@@ -1,0 +1,1741 @@
+//! Swipe-KeyPad state machine.
+//!
+//! Activation: an active editable field (focus probe) + hold □ for 450 ms
+//! (cancelled if another button/stick/touch is used) shows the overlay and
+//! requests input capture. While open: × or LMB click on the field reopens it
+//! after a 600 ms cooldown; △ closes it; physical keyboard typing closes it
+//! (the key itself is not swallowed); losing field focus / guard / mode change
+//! closes it.
+//!
+//! Swipe typing: hold □ (450 ms hold opened it, or press □ again) and draw on
+//! the touchpad with one finger. Lifting the finger keeps the session and the
+//! decoded candidates; releasing □ commits the selected candidate (word +
+//! space). D-pad hops the key focus (with auto-repeat), the left stick moves a
+//! virtual cursor, × activates the focused/hovered key or chip, ○ cancels a
+//! pending swipe or deletes a character, L1/R1 cycle suggestions/quick replies.
+
+use crate::decoder::{Candidate, Decoder};
+use crate::inject::{Injector, PhysicalKeys};
+use crate::model::*;
+use crate::overlay::{Focus, Overlay, View};
+use crate::shm::*;
+use crate::uia::FocusProbe;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_BACK, VK_LBUTTON, VK_RETURN};
+
+pub const SQUARE_HOLD_MS: u64 = 450;
+pub const REOPEN_COOLDOWN_MS: u64 = 600;
+pub const FOCUS_LOST_CLOSE_MS: u64 = 350;
+const TOUCH_SAMPLE_GAP_PX: f32 = 9.0;
+const STICK_DEADZONE: i32 = 42;
+const CURSOR_SPEED_PX_PER_SEC: f32 = 900.0;
+
+pub const LAYOUT_RU: usize = 0;
+pub const LAYOUT_EN: usize = 1;
+pub const LAYOUT_SYM: usize = 2;
+
+#[derive(Clone, Debug)]
+struct Page {
+    kind: &'static str,
+    items: Vec<String>,
+}
+
+struct PendingSwipe {
+    points_px: Vec<(f32, f32)>,
+    candidates: Vec<Candidate>,
+    selected: usize,
+}
+
+struct Stroke {
+    touch_id: u8,
+    points_px: Vec<(f32, f32)>,
+    start_ms: u64,
+    last_sample: (f32, f32),
+}
+
+pub struct App {
+    pub model: Model,
+    geos: [Geometry; 3],
+    layout: usize,
+    letter_layout: usize,
+    decoder: Decoder,
+    pub overlay: Overlay,
+    injector: Injector,
+    probe: FocusProbe,
+    keys: PhysicalKeys,
+    frame: InputFrame,
+    prev_buttons: u32,
+    // session state
+    active: bool,
+    focus: Focus,
+    cursor: Option<(i32, i32)>,
+    cursor_target: Option<Focus>,
+    shift: bool,
+    pages: Vec<Page>,
+    page: usize,
+    pending: Option<PendingSwipe>,
+    preview: Vec<Candidate>,
+    stroke: Option<Stroke>,
+    last_word: Option<String>,
+    current_word: String,
+    // activation state
+    square_hold_start: Option<u64>,
+    square_armed: bool,
+    closed_at: u64,
+    editable_lost_since: Option<u64>,
+    lmb_prev: bool,
+    // dpad auto-repeat: per direction (since, last_repeat)
+    dpad_rep: [Option<(u64, u64)>; 4],
+    last_activity_ms: u64,
+    status_override: Option<(String, u64, bool)>,
+    last_paint: Option<Instant>,
+    dirty: bool,
+    pages_dirty: bool,
+    last_tick: Option<Instant>,
+    last_dt_ms: f32,
+    last_stroke_commit: Option<u64>,
+    pub commits: Vec<String>,
+    pub log_enabled: bool,
+    /// Unit-test override for the focus probe result (None = use the probe).
+    pub test_editable: Option<bool>,
+}
+
+fn now_ms() -> u64 {
+    // Monotonic milliseconds since the first call (independent from GetTickCount
+    // wrap-around; all state-machine timestamps use this clock).
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn btn_down(vk: u16) -> bool {
+    (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+}
+
+impl App {
+    pub fn new(
+        model: Model,
+        geos: [Geometry; 3],
+        decoder: Decoder,
+        overlay: Overlay,
+        injector: Injector,
+        probe: FocusProbe,
+    ) -> Self {
+        let ru_focus = geos[LAYOUT_RU].find("о").unwrap_or(0);
+        let mut app = Self {
+            model,
+            geos,
+            layout: LAYOUT_RU,
+            letter_layout: LAYOUT_RU,
+            decoder,
+            overlay,
+            injector,
+            probe,
+            keys: PhysicalKeys::new(),
+            frame: InputFrame::default(),
+            prev_buttons: 0,
+            active: false,
+            focus: Focus::Key(ru_focus),
+            cursor: None,
+            cursor_target: None,
+            shift: false,
+            pages: Vec::new(),
+            page: 0,
+            pending: None,
+            preview: Vec::new(),
+            stroke: None,
+            last_word: None,
+            current_word: String::new(),
+            square_hold_start: None,
+            square_armed: false,
+            closed_at: 0,
+            editable_lost_since: None,
+            lmb_prev: btn_down(VK_LBUTTON),
+            dpad_rep: [None; 4],
+            last_activity_ms: 0,
+            status_override: None,
+            last_paint: None,
+            dirty: true,
+            pages_dirty: true,
+            last_tick: None,
+            last_dt_ms: 8.0,
+            last_stroke_commit: None,
+            commits: Vec::new(),
+            log_enabled: true,
+            test_editable: None,
+        };
+        app.rebuild_pages();
+        app
+    }
+
+    fn editable_now(&self) -> bool {
+        match self.test_editable {
+            Some(v) => v,
+            None => self.probe.editable(),
+        }
+    }
+
+    pub fn lexicon_sizes(&self) -> (usize, usize) {
+        (self.decoder.lex.ru.len(), self.decoder.lex.en.len())
+    }
+
+    fn log(&self, msg: &str) {
+        if self.log_enabled {
+            eprintln!("swipe-keypad: {msg}");
+        }
+    }
+
+    pub fn geo(&self) -> &Geometry {
+        &self.geos[self.layout]
+    }
+
+    fn lang_tag(&self) -> &'static str {
+        if self.letter_layout == LAYOUT_RU {
+            "ru"
+        } else {
+            "en"
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn layout_name(&self) -> &str {
+        self.geo().name.as_str()
+    }
+
+    /// (capture_input, overlay_visible, status_code) for the host control block.
+    pub fn control(&self) -> (bool, bool, u32) {
+        let mut status = 0u32;
+        if self.active {
+            status |= 1;
+            if self.pending.is_some() {
+                status |= 0x100;
+            }
+            if self.stroke.is_some() {
+                status |= 0x200;
+            }
+            if self.injector.had_failure() {
+                status |= 0x1000;
+            }
+            if self.editable_now() {
+                status |= 0x2000;
+            }
+        }
+        (self.active, self.active, status)
+    }
+
+    pub fn probe_source(&self) -> &'static str {
+        self.probe.source()
+    }
+
+    pub fn probe_legacy(&self) -> bool {
+        self.probe.legacy()
+    }
+
+    pub fn pump_messages(&self) {
+        self.overlay.pump_messages();
+    }
+
+    // ------------------------------------------------------------------
+    // Main tick
+    // ------------------------------------------------------------------
+
+    pub fn tick(&mut self, frame: InputFrame, now_inst: Instant) {
+        self.tick_at(frame, now_ms(), now_inst);
+    }
+
+    /// Testable tick with explicit monotonic time in milliseconds.
+    pub fn tick_at(&mut self, frame: InputFrame, now: u64, now_inst: Instant) {
+        self.frame = frame;
+        self.probe.pump(now_inst);
+        let dt_ms = self
+            .last_tick
+            .map(|t| now_inst.saturating_duration_since(t).as_millis().min(100) as f32)
+            .unwrap_or(8.0);
+        self.last_tick = Some(now_inst);
+        self.last_dt_ms = dt_ms;
+        // Expire status override.
+        if let Some((_, until, _)) = &self.status_override {
+            if now >= *until {
+                self.status_override = None;
+                self.dirty = true;
+            }
+        }
+        if self.active {
+            self.tick_active(now);
+            self.prev_buttons = self.frame.buttons;
+        } else {
+            self.tick_closed(now);
+            self.prev_buttons = self.frame.buttons;
+        }
+        if self.pages_dirty {
+            self.rebuild_pages();
+        }
+        // Repaint at ~30 fps while visible, or immediately when dirty.
+        if self.active {
+            let due = self
+                .last_paint
+                .map(|t| now_inst.saturating_duration_since(t) >= Duration::from_millis(33))
+                .unwrap_or(true);
+            if self.dirty || due {
+                self.paint();
+                self.last_paint = Some(now_inst);
+                self.dirty = false;
+            }
+        }
+        let _ = dt_ms;
+    }
+
+    fn set_status(&mut self, text: &str, duration_ms: u64, error: bool, now: u64) {
+        self.status_override = Some((text.to_string(), now.saturating_add(duration_ms), error));
+        self.dirty = true;
+    }
+
+    // ------------------------------------------------------------------
+    // Closed state: hold □ / × / LMB reopen
+    // ------------------------------------------------------------------
+
+    fn can_open(&self) -> bool {
+        let f = &self.frame;
+        f.connected()
+            && f.capture_granted()
+            && f.input_allowed()
+            && !f.guard_blocked()
+            && self.editable_now()
+    }
+
+    fn partner_activity(&self) -> bool {
+        let f = &self.frame;
+        let partner_buttons = BTN_CROSS
+            | BTN_CIRCLE
+            | BTN_TRIANGLE
+            | BTN_DPAD_UP
+            | BTN_DPAD_RIGHT
+            | BTN_DPAD_DOWN
+            | BTN_DPAD_LEFT
+            | BTN_L1
+            | BTN_R1
+            | BTN_L2_DIGITAL
+            | BTN_R2_DIGITAL
+            | BTN_CREATE
+            | BTN_OPTIONS
+            | BTN_L3
+            | BTN_R3
+            | BTN_PS
+            | BTN_TOUCH_CLICK
+            | BTN_MUTE;
+        if f.buttons & partner_buttons != 0 {
+            return true;
+        }
+        let stick = |v: u8| (v as i32 - 128).abs() > 38;
+        if stick(f.lx) || stick(f.ly) || stick(f.rx) || stick(f.ry) {
+            return true;
+        }
+        f.touch[0].active || f.touch[1].active
+    }
+
+    fn tick_closed(&mut self, now: u64) {
+        let f = self.frame;
+        let can = self.can_open();
+        // Track LMB edges for reopen-on-click-on-field.
+        let lmb = btn_down(VK_LBUTTON);
+        let lmb_edge = lmb && !self.lmb_prev;
+        self.lmb_prev = lmb;
+        let cross_edge = f.btn(BTN_CROSS) && (self.prev_buttons & BTN_CROSS) == 0;
+        let square = f.btn(BTN_SQUARE);
+        if !can || self.partner_activity() {
+            self.square_hold_start = None;
+        } else if square {
+            match self.square_hold_start {
+                None => {
+                    self.square_hold_start = Some(now);
+                    self.log("□ удерживается при активном поле — ожидание 450 мс");
+                }
+                Some(t) if now.saturating_sub(t) >= SQUARE_HOLD_MS => {
+                    self.square_hold_start = None;
+                    self.open(now, true);
+                    return;
+                }
+                _ => {}
+            }
+        } else {
+            self.square_hold_start = None;
+        }
+        if self.active {
+            return;
+        }
+        // Reopen via × or LMB click on the field, respecting the cooldown.
+        if can && now.saturating_sub(self.closed_at) >= REOPEN_COOLDOWN_MS {
+            if cross_edge {
+                self.open(now, false);
+                self.log("повторный вызов: ×");
+            } else if lmb_edge {
+                self.open(now, false);
+                self.log("повторный вызов: ЛКМ");
+            }
+        }
+    }
+
+    fn open(&mut self, now: u64, by_square: bool) {
+        if self.active {
+            return;
+        }
+        self.active = true;
+        self.square_armed = by_square;
+        self.square_hold_start = None;
+        self.cursor = None;
+        self.cursor_target = None;
+        self.stroke = None;
+        self.preview.clear();
+        self.pending = None;
+        self.editable_lost_since = None;
+        self.shift = false;
+        self.dpad_rep = [None; 4];
+        self.page = 0;
+        self.pages_dirty = true;
+        self.rebuild_pages();
+        // Keys already held when opening must not count as fresh presses, and
+        // a physical keyboard key held right now must not close the overlay.
+        self.keys.latch(now as u32);
+        self.lmb_prev = btn_down(VK_LBUTTON);
+        self.overlay.show();
+        self.last_paint = None;
+        self.dirty = true;
+        self.last_activity_ms = now;
+        self.log(&format!(
+            "оверлей открыт ({}), раскладка {}, поле: {}",
+            if by_square { "удержание □" } else { "×/ЛКМ" },
+            self.geo().name,
+            self.probe.source()
+        ));
+    }
+
+    fn close(&mut self, now: u64, reason: &str) {
+        if !self.active {
+            return;
+        }
+        self.overlay.hide();
+        self.active = false;
+        self.square_armed = false;
+        self.square_hold_start = None;
+        self.cursor = None;
+        self.cursor_target = None;
+        self.stroke = None;
+        self.preview.clear();
+        self.pending = None;
+        self.editable_lost_since = None;
+        self.closed_at = now;
+        self.dpad_rep = [None; 4];
+        self.log(&format!("оверлей закрыт: {reason}"));
+    }
+
+    // ------------------------------------------------------------------
+    // Active state
+    // ------------------------------------------------------------------
+
+    fn tick_active(&mut self, now: u64) {
+        let f = self.frame;
+        // Hard stops: guard/UIPI/mode change, or field focus lost.
+        if f.guard_blocked() || !f.input_allowed() || !f.capture_granted() {
+            self.close(now, "захват ввода больше не разрешён (guard/режим)");
+            return;
+        }
+        if !self.editable_now() {
+            match self.editable_lost_since {
+                None => self.editable_lost_since = Some(now),
+                Some(t) if now.saturating_sub(t) >= FOCUS_LOST_CLOSE_MS => {
+                    self.close(now, "поле ввода потеряло фокус");
+                    return;
+                }
+                _ => {}
+            }
+        } else {
+            self.editable_lost_since = None;
+        }
+        // Physical keyboard typing closes the overlay without swallowing the key.
+        if let Some(vk) = self.keys.poll(now as u32) {
+            self.log(&format!("физическая клавиатура (VK 0x{vk:02X}) — закрытие"));
+            self.close(now, "ввод с физической клавиатуры");
+            return;
+        }
+        // Geometry may change inside this tick (layout switches).
+        let buttons = f.buttons;
+        let prev = self.prev_buttons;
+        let edge = |bit: u32| (buttons & bit) != 0 && (prev & bit) == 0;
+        let released = |bit: u32| (buttons & bit) == 0 && (prev & bit) != 0;
+
+        // △ closes.
+        if edge(BTN_TRIANGLE) {
+            self.close(now, "△");
+            return;
+        }
+        // □ swipe-hold arming.
+        if edge(BTN_SQUARE) && !self.square_armed {
+            self.square_armed = true;
+            self.stroke = None;
+            self.preview.clear();
+            self.last_activity_ms = now;
+            self.log("□ нажата — режим свайпа активен");
+        }
+        // ○: cancel pending swipe, otherwise backspace.
+        if edge(BTN_CIRCLE) {
+            if self.pending.is_some() {
+                self.pending = None;
+                self.page = 0;
+                self.pages_dirty = true;
+                self.set_status("Свайп отменён", 1200, false, now);
+            } else {
+                self.do_backspace(now);
+            }
+        }
+        // L1 / R1: candidates while pending, otherwise suggestion pages.
+        if edge(BTN_L1) {
+            self.cycle_lr(-1, now);
+        }
+        if edge(BTN_R1) {
+            self.cycle_lr(1, now);
+        }
+        // × / touchpad click: activate focused or hovered item.
+        if edge(BTN_CROSS) || edge(BTN_TOUCH_CLICK) {
+            self.activate(now);
+            if !self.active {
+                return;
+            }
+        }
+        // D-pad hops with auto-repeat.
+        self.handle_dpad(now);
+        // Left stick virtual cursor.
+        self.handle_stick(now);
+        // Touchpad swipe (only while □ is held).
+        self.handle_touch(now);
+        // □ release commits the pending/active swipe.
+        if released(BTN_SQUARE) && self.square_armed {
+            self.square_armed = false;
+            if self.stroke.is_some() {
+                self.finalize_stroke(now);
+            }
+            if self.pending.is_some() {
+                self.commit_selected(now);
+            } else {
+                self.log("□ отпущена без свайпа — оверлей остаётся открытым");
+            }
+        }
+        if self.stroke.is_some() && !f.btn(BTN_SQUARE) {
+            // Defensive: finger still down after □ was released (e.g. state loss).
+            self.square_armed = false;
+            if self.stroke.is_some() {
+                self.finalize_stroke(now);
+            }
+        }
+    }
+
+    fn cycle_lr(&mut self, dir: i32, now: u64) {
+        if self.pending.is_some() {
+            let mut info = (0usize, 0usize, String::new());
+            if let Some(p) = &mut self.pending {
+                let n = p.candidates.len();
+                if n > 1 {
+                    p.selected = ((p.selected as i32 + dir).rem_euclid(n as i32)) as usize;
+                }
+                info = (
+                    p.selected,
+                    n,
+                    p.candidates.get(p.selected).map(|c| c.word.clone()).unwrap_or_default(),
+                );
+            }
+            if info.1 > 1 {
+                self.dirty = true;
+                self.last_activity_ms = now;
+                let word = info.2.clone();
+                self.log(&format!("кандидат {}/{}: {word}", info.0 + 1, info.1));
+            }
+            return;
+        }
+        if self.pages.len() > 1 && self.stroke.is_none() {
+            let n = self.pages.len() as i32;
+            self.page = ((self.page as i32 + dir).rem_euclid(n)) as usize;
+            let kind = self.pages[self.page].kind;
+            self.dirty = true;
+            self.last_activity_ms = now;
+            self.log(&format!("страница подсказок {}: {kind}", self.page + 1));
+        }
+    }
+
+    fn handle_dpad(&mut self, now: u64) {
+        let dirs: [(u32, HopDir); 4] = [
+            (BTN_DPAD_UP, HopDir::Up),
+            (BTN_DPAD_DOWN, HopDir::Down),
+            (BTN_DPAD_LEFT, HopDir::Left),
+            (BTN_DPAD_RIGHT, HopDir::Right),
+        ];
+        for (i, (bit, dir)) in dirs.iter().enumerate() {
+            let down = self.frame.btn(*bit);
+            if down {
+                let fire = match self.dpad_rep[i] {
+                    None => {
+                        self.dpad_rep[i] = Some((now, now));
+                        true
+                    }
+                    Some((since, last)) => {
+                        if now.saturating_sub(since) >= 350 && now.saturating_sub(last) >= 115 {
+                            self.dpad_rep[i] = Some((since, now));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if fire {
+                    // D-pad switches back from cursor to hop focus.
+                    if self.cursor.is_some() {
+                        self.cursor = None;
+                        self.cursor_target = None;
+                        self.dirty = true;
+                    }
+                    self.hop_focus(*dir);
+                    self.last_activity_ms = now;
+                }
+            } else {
+                self.dpad_rep[i] = None;
+            }
+        }
+    }
+
+    fn hop_focus(&mut self, dir: HopDir) {
+        let geo = self.geo();
+        let new_focus = match self.focus {
+            Focus::Key(k) => {
+                if dir == HopDir::Up && geo.keys[k].row == 0 {
+                    // Jump from the top letter row into the suggestion strip.
+                    let cx = geo.keys[k].cx();
+                    let slot = self.slot_for_x(cx);
+                    Focus::Strip(slot)
+                } else if let Some(nk) = geo.hop(k, dir) {
+                    Focus::Key(nk)
+                } else {
+                    Focus::Key(k)
+                }
+            }
+            Focus::Strip(slot) => match dir {
+                HopDir::Left => Focus::Strip(slot.saturating_sub(1)),
+                HopDir::Right => Focus::Strip((slot + 1).min(3)),
+                HopDir::Up => Focus::Strip(slot),
+                HopDir::Down => {
+                    let cx = self.canonical_x_for_slot(slot);
+                    let k = geo.nearest_in_row(0, cx);
+                    Focus::Key(k)
+                }
+            },
+        };
+        if new_focus != self.focus {
+            self.focus = new_focus;
+            self.dirty = true;
+        }
+    }
+
+    fn slot_for_x(&self, cx: f32) -> usize {
+        let kbd_w = (self.overlay.width() - 28) as f32;
+        let px = 14.0 + cx / NORM_W * kbd_w;
+        let mut best = 0;
+        let mut best_d = f32::MAX;
+        for s in 0..4 {
+            let r = self.overlay.strip_rect(s);
+            let c = (r.0 + r.2) as f32 * 0.5;
+            let d = (c - px).abs();
+            if d < best_d {
+                best_d = d;
+                best = s;
+            }
+        }
+        best
+    }
+
+    fn canonical_x_for_slot(&self, slot: usize) -> f32 {
+        let r = self.overlay.strip_rect(slot);
+        let kbd_w = (self.overlay.width() - 28) as f32;
+        let px = (r.0 + r.2) as f32 * 0.5;
+        ((px - 14.0) / kbd_w * NORM_W).clamp(0.0, NORM_W)
+    }
+
+    fn handle_stick(&mut self, now: u64) {
+        let _ = now;
+        let dx = self.frame.lx as i32 - 128;
+        let dy = self.frame.ly as i32 - 128;
+        if dx.abs() <= STICK_DEADZONE && dy.abs() <= STICK_DEADZONE {
+            return;
+        }
+        let geo = self.geo();
+        let (mut cx, mut cy) = match self.cursor {
+            Some(c) => c,
+            None => {
+                // Start at the centre of the focused control.
+                let r = self.overlay.focus_rect(geo, self.focus);
+                let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
+                self.log("левая ручка: виртуальный курсор активирован");
+                c
+            }
+        };
+        let dt = (self.last_dt_ms / 1000.0).clamp(0.001, 0.05);
+        let norm = |v: i32| -> f32 {
+            let a = v.abs() - STICK_DEADZONE;
+            if a <= 0 {
+                0.0
+            } else {
+                (a as f32 / (127.0 - STICK_DEADZONE as f32)).clamp(0.0, 1.0) * v.signum() as f32
+            }
+        };
+        let step = CURSOR_SPEED_PX_PER_SEC * dt;
+        cx = (cx as f32 + norm(dx) * step).round() as i32;
+        cy = (cy as f32 + norm(dy) * step).round() as i32;
+        cx = cx.clamp(0, self.overlay.width() - 1);
+        cy = cy.clamp(0, self.overlay.height() - 1);
+        if let Some((ox, oy)) = self.cursor {
+            if (ox, oy) != (cx, cy) {
+                self.dirty = true;
+            }
+        } else {
+            self.dirty = true;
+        }
+        self.cursor = Some((cx, cy));
+        let hit = self.overlay.hit_test(self.geo(), cx, cy);
+        if hit != self.cursor_target {
+            self.cursor_target = hit;
+            self.dirty = true;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Touchpad swipe
+    // ------------------------------------------------------------------
+
+    fn primary_touch(&self, prefer_id: Option<u8>) -> Option<Touch> {
+        let t0 = self.frame.touch[0];
+        let t1 = self.frame.touch[1];
+        if let Some(id) = prefer_id {
+            if t0.active && t0.id == id {
+                return Some(t0);
+            }
+            if t1.active && t1.id == id {
+                return Some(t1);
+            }
+            return None;
+        }
+        if t0.active {
+            Some(t0)
+        } else if t1.active {
+            Some(t1)
+        } else {
+            None
+        }
+    }
+
+    fn handle_touch(&mut self, now: u64) {
+        let square_held = self.frame.btn(BTN_SQUARE) && self.square_armed;
+        if !square_held {
+            // Swipe typing requires holding □; ignore touches otherwise.
+            return;
+        }
+        let stroke_id = self.stroke.as_ref().map(|s| s.touch_id);
+        let touch = self.primary_touch(stroke_id);
+        match (&self.stroke, touch) {
+            (None, Some(t)) => {
+                // New stroke begins.
+                let p = (t.x as f32, t.y as f32);
+                self.stroke = Some(Stroke {
+                    touch_id: t.id,
+                    points_px: vec![p],
+                    start_ms: now,
+                    last_sample: p,
+                });
+                self.preview.clear();
+                self.last_activity_ms = now;
+                self.log(&format!("свайп начат: ({}, {})", t.x, t.y));
+                self.dirty = true;
+            }
+            (Some(stroke), Some(t)) => {
+                let p = (t.x as f32, t.y as f32);
+                let d = ((p.0 - stroke.last_sample.0).powi(2) + (p.1 - stroke.last_sample.1).powi(2)).sqrt();
+                if d >= TOUCH_SAMPLE_GAP_PX {
+                    let s = self.stroke.as_mut().unwrap();
+                    s.points_px.push(p);
+                    s.last_sample = p;
+                    self.dirty = true;
+                }
+                let dur = now.saturating_sub(self.stroke.as_ref().unwrap().start_ms);
+                if dur > self.model.decoder.max_duration_ms as u64 {
+                    // Overlong stroke: finish it (keeps the last good path).
+                    self.finalize_stroke(now);
+                    return;
+                }
+                let last_preview = self
+                    .last_stroke_commit
+                    .map(|t| now.saturating_sub(t))
+                    .unwrap_or(u64::MAX);
+                if dur >= self.model.decoder.min_duration_ms as u64
+                    && last_preview >= self.model.decoder.preview_interval_ms as u64
+                {
+                    self.last_stroke_commit = Some(now);
+                    let pts = self.stroke.as_ref().map(|s| s.points_px.clone()).unwrap_or_default();
+                    if self.path_len_px(&pts) >= self.model.decoder.min_path_px {
+                        let cands = self.decode_px(&pts);
+                        if cands != self.preview {
+                            self.preview = cands;
+                            self.pages_dirty = true;
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+            (Some(_), None) => {
+                // Finger lifted: the candidate stays, the session continues.
+                self.finalize_stroke(now);
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn path_len_px(&self, pts: &[(f32, f32)]) -> f32 {
+        let mut len = 0.0f32;
+        for w in pts.windows(2) {
+            len += ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+        }
+        len
+    }
+
+    fn decode_px(&self, pts_px: &[(f32, f32)]) -> Vec<Candidate> {
+        let geo = self.geo();
+        let can: Vec<(f32, f32)> = pts_px
+            .iter()
+            .map(|&(x, y)| geo.pad_to_canonical(x, y))
+            .collect();
+        self.decoder.decode(&can, self.lang_tag(), geo)
+    }
+
+    fn finalize_stroke(&mut self, now: u64) {
+        let Some(stroke) = self.stroke.take() else { return };
+        let pts = stroke.points_px;
+        let dur = now.saturating_sub(stroke.start_ms);
+        let len = self.path_len_px(&pts);
+        let too_short = len < self.model.decoder.min_path_px
+            || dur < self.model.decoder.min_duration_ms as u64;
+        self.preview.clear();
+        self.last_stroke_commit = None;
+        if too_short {
+            self.log(&format!(
+                "свайп слишком короткий ({} px, {} мс) — игнорируется",
+                len.round() as i32,
+                dur
+            ));
+            self.set_status("Слишком короткий свайп", 1400, false, now);
+            self.pages_dirty = true;
+            self.dirty = true;
+            return;
+        }
+        let cands = self.decode_px(&pts);
+        if cands.is_empty() {
+            self.pending = None;
+            self.set_status("Не распознано", 1400, false, now);
+            self.log("свайп: кандидатов нет");
+        } else {
+            let top: Vec<String> = cands.iter().take(3).map(|c| format!("{} ({:.2})", c.word, c.score)).collect();
+            self.log(&format!("свайп распознан: {}", top.join(", ")));
+            self.pending = Some(PendingSwipe { points_px: pts, candidates: cands, selected: 0 });
+            self.page = 0;
+            self.set_status("Кандидаты: L1/R1 — выбрать, □ — вставить", 8000, false, now);
+        }
+        self.pages_dirty = true;
+        self.dirty = true;
+        self.last_activity_ms = now;
+    }
+
+    // ------------------------------------------------------------------
+    // Text actions
+    // ------------------------------------------------------------------
+
+    fn note_injected_text(&mut self, s: &str) {
+        let mut boundary = false;
+        for ch in s.chars() {
+            if ch.is_alphabetic() {
+                for lc in ch.to_lowercase() {
+                    self.current_word.push(lc);
+                }
+            } else if ch == '\'' || ch == '-' || ch == '’' {
+                // keep the word going (don't care / чей-то)
+            } else {
+                if !self.current_word.is_empty() {
+                    self.last_word = Some(std::mem::take(&mut self.current_word));
+                    boundary = true;
+                }
+            }
+        }
+        if boundary {
+            self.pages_dirty = true;
+        }
+    }
+
+    fn check_inject(&mut self, now: u64) {
+        if self.injector.had_failure() {
+            let code = self.injector.last_error();
+            self.set_status(
+                &format!("Не удалось ввести текст (код {code}; окно повышено?)"),
+                3500,
+                true,
+                now,
+            );
+            self.log(&format!("SendInput ошибка, код {code}"));
+            self.injector.clear_failure();
+        }
+    }
+
+    fn apply_shift(&mut self, text: &str) -> String {
+        if !self.shift {
+            return text.to_string();
+        }
+        self.shift = false;
+        let mut out = String::with_capacity(text.len());
+        let mut it = text.chars();
+        if let Some(c) = it.next() {
+            for uc in c.to_uppercase() {
+                out.push(uc);
+            }
+            out.extend(it);
+        }
+        out
+    }
+
+    /// Commit a decoded candidate / suggestion word: inject `word` + space.
+    fn commit_word(&mut self, word: &str, now: u64) {
+        let typed = self.apply_shift(word);
+        let ok = self.injector.type_str(&typed) && self.injector.type_char(' ');
+        self.check_inject(now);
+        if ok {
+            let lw = word.chars().flat_map(|c| c.to_lowercase()).collect::<String>();
+            self.last_word = Some(lw);
+            self.current_word.clear();
+            self.commits.push(typed.clone());
+            self.log(&format!("вставлено слово: {typed}"));
+        }
+        self.shift = false;
+        self.pages_dirty = true;
+        self.dirty = true;
+        self.last_activity_ms = now;
+        self.page = 0;
+    }
+
+    fn commit_selected(&mut self, now: u64) {
+        let Some(pending) = self.pending.take() else { return };
+        let Some(cand) = pending.candidates.get(pending.selected) else {
+            self.pages_dirty = true;
+            return;
+        };
+        let word = cand.word.clone();
+        // Online heat-map adaptation from the accepted swipe.
+        let geo = self.geos[self.layout].clone();
+        let can: Vec<(f32, f32)> = pending
+            .points_px
+            .iter()
+            .map(|&(x, y)| geo.pad_to_canonical(x, y))
+            .collect();
+        let lang = self.lang_tag();
+        self.decoder.adapt(&can, lang, &geo, &word);
+        self.commit_word(&word, now);
+        self.set_status(&format!("Вставлено: {word}"), 1500, false, now);
+    }
+
+    fn do_backspace(&mut self, now: u64) {
+        self.injector.backspace();
+        self.keys.ignore_vk(VK_BACK, now as u32, 240);
+        self.check_inject(now);
+        self.current_word.pop();
+        self.shift = false;
+        self.dirty = true;
+        self.last_activity_ms = now;
+    }
+
+    fn switch_layout(&mut self, new_layout: usize, focus_label: Option<&str>, now: u64) {
+        if new_layout == self.layout && focus_label.is_none() {
+            return;
+        }
+        let old_cx = match self.focus {
+            Focus::Key(k) => self.geo().keys.get(k).map(|k| k.cx()),
+            Focus::Strip(_) => None,
+        };
+        self.layout = new_layout;
+        if new_layout != LAYOUT_SYM {
+            self.letter_layout = new_layout;
+        }
+        self.preview.clear();
+        let geo = &self.geos[self.layout];
+        let new_focus = if let Some(label) = focus_label {
+            geo.find(label)
+                .or_else(|| old_cx.map(|cx| geo.nearest_in_row(0, cx)))
+                .unwrap_or(0)
+        } else {
+            geo.nearest_in_row(0, old_cx.unwrap_or(5.0))
+        };
+        self.focus = Focus::Key(new_focus);
+        self.pages_dirty = true;
+        self.dirty = true;
+        self.last_activity_ms = now;
+        self.log(&format!("раскладка: {}", self.geos[self.layout].name));
+    }
+
+    fn activate(&mut self, now: u64) {
+        let target = if self.cursor.is_some() {
+            self.cursor_target.or(Some(self.focus))
+        } else {
+            Some(self.focus)
+        };
+        let Some(target) = target else { return };
+        self.last_activity_ms = now;
+        match target {
+            Focus::Strip(slot) => {
+                let item = self
+                    .pages
+                    .get(self.page)
+                    .and_then(|p| p.items.get(slot))
+                    .cloned();
+                let kind = self.pages.get(self.page).map(|p| p.kind).unwrap_or("replies");
+                let Some(item) = item else { return };
+                if self.pending.is_some() {
+                    if let Some(p) = &mut self.pending {
+                        let idx = p.candidates.iter().position(|c| c.word == item).unwrap_or(0);
+                        p.selected = idx;
+                    }
+                    self.commit_selected(now);
+                } else if kind == "words" {
+                    self.commit_word(&item, now);
+                } else {
+                    // Quick reply: insert the whole phrase as is.
+                    let typed = self.apply_shift(&item);
+                    let ok = self.injector.type_str(&typed);
+                    self.check_inject(now);
+                    if ok {
+                        self.injector.type_char(' ');
+                        let words: Vec<String> = typed
+                            .split(|c: char| !c.is_alphabetic())
+                            .filter(|w| !w.is_empty())
+                            .map(|w| w.to_lowercase())
+                            .collect();
+                        self.last_word = words.last().cloned();
+                        self.current_word.clear();
+                        self.commits.push(typed.clone());
+                        self.log(&format!("быстрый ответ: {typed}"));
+                    }
+                    self.shift = false;
+                    self.page = 0;
+                    self.pages_dirty = true;
+                    self.dirty = true;
+                }
+            }
+            Focus::Key(idx) => {
+                let Some(label) = self.geo().keys.get(idx).map(|k| k.label.clone()) else { return };
+                self.activate_key(&label, now);
+            }
+        }
+    }
+
+    fn activate_key(&mut self, label: &str, now: u64) {
+        match label {
+            K_SHIFT => {
+                self.shift = !self.shift;
+                self.dirty = true;
+                self.log(&format!("Shift: {}", if self.shift { "вкл" } else { "выкл" }));
+            }
+            K_BACK => self.do_backspace(now),
+            K_ENTER => {
+                self.injector.enter();
+                self.keys.ignore_vk(VK_RETURN, now as u32, 240);
+                self.check_inject(now);
+                self.commits.push("\n".into());
+                self.log("вставлен Enter — закрытие");
+                self.close(now, "клавиша Ввод");
+            }
+            K_SPACE => {
+                let ok = self.injector.type_char(' ');
+                self.check_inject(now);
+                if ok {
+                    self.note_injected_text(" ");
+                }
+                self.shift = false;
+                self.pages_dirty = true;
+                self.dirty = true;
+            }
+            K_PERIOD => {
+                let _ = self.injector.type_char('.');
+                self.check_inject(now);
+                self.note_injected_text(".");
+                self.shift = false;
+                self.dirty = true;
+            }
+            K_COMMA => {
+                let _ = self.injector.type_char(',');
+                self.check_inject(now);
+                self.note_injected_text(",");
+                self.shift = false;
+                self.dirty = true;
+            }
+            K_123 => self.switch_layout(LAYOUT_SYM, None, now),
+            K_LETTERS => self.switch_layout(self.letter_layout, None, now),
+            K_LANG => {
+                let next = if self.layout == LAYOUT_SYM {
+                    LAYOUT_RU + (1 - self.letter_layout)
+                } else {
+                    LAYOUT_RU + (1 - self.letter_layout)
+                };
+                self.switch_layout(next, Some(K_LANG), now);
+            }
+            other => {
+                // Single printable character key.
+                if let Some(ch) = other.chars().next() {
+                    let typed = if self.shift {
+                        self.shift = false;
+                        ch.to_uppercase().next().unwrap_or(ch)
+                    } else {
+                        ch
+                    };
+                    let ok = self.injector.type_char(typed);
+                    self.check_inject(now);
+                    if ok {
+                        let mut buf = [0u8; 4];
+                        self.note_injected_text(typed.encode_utf8(&mut buf));
+                    }
+                    self.shift = false;
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Suggestions
+    // ------------------------------------------------------------------
+
+    fn rebuild_pages(&mut self) {
+        let mut pages: Vec<Page> = Vec::new();
+        // Candidates: pending swipe first, live preview while the finger is down.
+        let cands: Vec<String> = if let Some(p) = &self.pending {
+            p.candidates.iter().take(4).map(|c| c.word.clone()).collect()
+        } else if self.stroke.is_some() && self.square_armed {
+            self.preview.iter().take(4).map(|c| c.word.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        if !cands.is_empty() {
+            pages.push(Page { kind: "candidates", items: cands });
+        }
+        // Next-word suggestions after the last typed word, else defaults.
+        let mut words: Vec<String> = Vec::new();
+        if let Some(lw) = &self.last_word {
+            if let Some(list) = self.model.next_words.get(lw) {
+                for w in list {
+                    if words.len() < 4 && !words.iter().any(|x| x == w) {
+                        words.push(w.clone());
+                    }
+                }
+            }
+        }
+        if words.is_empty() {
+            let def = match self.lang_tag() {
+                "ru" => &self.model.default_suggestions.ru,
+                _ => &self.model.default_suggestions.en,
+            };
+            for w in def.iter().take(4) {
+                words.push(w.clone());
+            }
+        }
+        if !words.is_empty() {
+            pages.push(Page { kind: "words", items: words });
+        }
+        // Quick replies: context-specific after the last word, else default.
+        let replies: Vec<String> = self
+            .last_word
+            .as_ref()
+            .and_then(|lw| self.model.quick_replies.after.get(lw))
+            .cloned()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| self.model.quick_replies.default.clone());
+        for chunk in replies.chunks(4) {
+            pages.push(Page { kind: "replies", items: chunk.to_vec() });
+        }
+        if pages.is_empty() {
+            pages.push(Page { kind: "replies", items: Vec::new() });
+        }
+        self.pages = pages;
+        if self.pending.is_some() || self.stroke.is_some() {
+            self.page = 0;
+        } else if self.page >= self.pages.len() {
+            self.page = 0;
+        }
+        self.pages_dirty = false;
+        self.dirty = true;
+    }
+
+    fn strip_items(&self) -> [String; 4] {
+        let mut out: [String; 4] = Default::default();
+        if let Some(p) = self.pages.get(self.page) {
+            for (i, it) in p.items.iter().take(4).enumerate() {
+                out[i] = it.clone();
+            }
+        }
+        out
+    }
+
+    fn paint(&mut self) {
+        let geo = self.geos[self.layout].clone();
+        let strip = self.strip_items();
+        let page_kind = self.pages.get(self.page).map(|p| p.kind).unwrap_or("replies");
+        let selected_candidate = if page_kind == "candidates" {
+            if let Some(p) = &self.pending {
+                Some(p.selected)
+            } else if self.stroke.is_some() && self.square_armed {
+                Some(0)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let trail_canon: Vec<(f32, f32)> = if self.square_armed {
+            self.stroke
+                .as_ref()
+                .map(|s| {
+                    s.points_px
+                        .iter()
+                        .map(|&(x, y)| geo.pad_to_canonical(x, y))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let hover = if self.cursor.is_some() { self.cursor_target } else { None };
+        let (status, error): (String, bool) = if let Some((text, _, err)) = &self.status_override {
+            (text.clone(), *err)
+        } else if self.stroke.is_some() {
+            ("Свайп…".to_string(), false)
+        } else if self.pending.is_some() {
+            ("Кандидаты".to_string(), false)
+        } else if self.square_armed {
+            ("Ведите по тачпаду".to_string(), false)
+        } else {
+            let kind_txt = match page_kind {
+                "words" => "Подсказки",
+                "replies" => "Быстрые ответы",
+                _ => "Подсказки",
+            };
+            (kind_txt.to_string(), false)
+        };
+        let view = View {
+            geo: &geo,
+            strip: &strip,
+            page: self.page,
+            pages: self.pages.len(),
+            focus: Some(self.focus),
+            hover,
+            cursor: self.cursor,
+            trail: &trail_canon,
+            selected_candidate,
+            status: &status,
+            error,
+            shift: self.shift,
+            page_kind,
+        };
+        self.overlay.paint(&view);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inject::Injector;
+    use crate::lexicon::Lexicon;
+    use std::time::Duration;
+
+    fn build_app() -> App {
+        let model: Model = serde_json::from_str(include_str!("../data/model.json")).unwrap();
+        let ru = Geometry::build("ru", &model.keyboard.ru, &model.keyboard);
+        let en = Geometry::build("en", &model.keyboard.en, &model.keyboard);
+        let sym = Geometry::build("sym", &model.keyboard.sym, &model.keyboard);
+        let lex_path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/lexicon.bin");
+        let lex = Lexicon::from_bytes(&std::fs::read(lex_path).unwrap()).unwrap();
+        let dec = Decoder::new(lex, model.heatmap.clone(), model.decoder.points as usize, &ru, &en);
+        let ov = Overlay::new(model.transparency_percent).unwrap();
+        let mut app = App::new(model, [ru, en, sym], dec, ov, Injector::dry_run(), FocusProbe::new());
+        app.log_enabled = false;
+        app.test_editable = Some(true);
+        app
+    }
+
+    fn frame() -> InputFrame {
+        InputFrame {
+            flags: IN_CONNECTED | IN_FULL | IN_CAPTURE_GRANTED | IN_INPUT_ALLOWED,
+            lx: 128,
+            ly: 128,
+            rx: 128,
+            ry: 128,
+            ..InputFrame::default()
+        }
+    }
+
+    struct Clock {
+        t0: Instant,
+        t: u64,
+    }
+    impl Clock {
+        fn new() -> Self {
+            Self { t0: Instant::now(), t: 0 }
+        }
+        fn step(&mut self, ms: u64) -> (u64, Instant) {
+            self.t += ms;
+            (self.t, self.t0 + Duration::from_millis(self.t))
+        }
+    }
+
+    fn tick(app: &mut App, c: &mut Clock, f: InputFrame, ms: u64) {
+        let (t, inst) = c.step(ms);
+        app.tick_at(f, t, inst);
+    }
+
+    /// Open the overlay with a real □ hold (450 ms).
+    fn open_by_square(app: &mut App, c: &mut Clock) {
+        let mut f = frame();
+        f.buttons = BTN_SQUARE;
+        tick(app, c, f, 16);
+        for _ in 0..32 {
+            tick(app, c, f, 16);
+        }
+        assert!(app.active, "overlay must open after holding □ for 450 ms");
+    }
+
+    fn synth_px(app: &App, word: &str) -> Vec<(u16, u16)> {
+        let geo = &app.geos[0];
+        let centers: Vec<(f32, f32)> = word.chars().map(|c| *geo.char_centers.get(&c).unwrap()).collect();
+        let mut path: Vec<(f32, f32)> = Vec::new();
+        for (i, c) in centers.iter().enumerate() {
+            if i > 0 {
+                let prev = centers[i - 1];
+                for s in 1..4 {
+                    let k = s as f32 / 4.0;
+                    path.push((prev.0 + (c.0 - prev.0) * k, prev.1 + (c.1 - prev.1) * k));
+                }
+            }
+            path.push(*c);
+        }
+        path.iter()
+            .map(|&(x, y)| {
+                (
+                    (x / NORM_W * 1920.0).round().clamp(0.0, 1919.0) as u16,
+                    (y / geo.height * 1080.0).round().clamp(0.0, 1079.0) as u16,
+                )
+            })
+            .collect()
+    }
+
+    /// Draw a full swipe on the touchpad while □ is held, then lift the finger.
+    fn swipe_and_lift(app: &mut App, c: &mut Clock, f: &mut InputFrame, word: &str) {
+        let pts = synth_px(app, word);
+        for &(x, y) in &pts {
+            f.touch[0] = Touch { active: true, id: 3, x, y };
+            tick(app, c, *f, 15);
+        }
+        // Finger lifts: the session continues, candidates stay.
+        f.touch[0] = Touch { active: false, id: 3, x: 0, y: 0 };
+        tick(app, c, *f, 15);
+    }
+
+    #[test]
+    fn hold_square_opens_and_close_reopen_rules() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        // 300 ms hold: not yet.
+        f.buttons = BTN_SQUARE;
+        for _ in 0..18 {
+            tick(&mut app, &mut c, f, 16);
+        }
+        assert!(!app.active, "must not open before 450 ms");
+        // Cross 450 ms: open with capture requested.
+        for _ in 0..12 {
+            tick(&mut app, &mut c, f, 16);
+        }
+        assert!(app.active);
+        assert!(app.square_armed);
+        let (cap, vis, st) = app.control();
+        assert!(cap && vis && st & 1 != 0);
+        // Release □ with no swipe: overlay stays open, capture stays.
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        assert!(app.active && app.control().0);
+        // △ closes and clears capture.
+        f.buttons = BTN_TRIANGLE;
+        tick(&mut app, &mut c, f, 20);
+        assert!(!app.active);
+        assert_eq!(app.control(), (false, false, 0));
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        let closed_at = app.closed_at;
+        // × inside the 600 ms cooldown does not reopen.
+        f.buttons = BTN_CROSS;
+        tick(&mut app, &mut c, f, 200);
+        assert!(!app.active, "cooldown must block immediate reopen");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        // After the cooldown × reopens (without □).
+        assert!(app.closed_at == closed_at);
+        // Advance beyond 600 ms since close.
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 450);
+        f.buttons = BTN_CROSS;
+        tick(&mut app, &mut c, f, 16);
+        assert!(app.active, "× must reopen after cooldown");
+        assert!(!app.square_armed, "opened by ×: swipe needs a fresh □ hold");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        // Close again via △.
+        f.buttons = BTN_TRIANGLE;
+        tick(&mut app, &mut c, f, 20);
+        assert!(!app.active);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 700);
+        // Partner button/stick/touch cancels the □ hold timer.
+        f.buttons = BTN_SQUARE;
+        for _ in 0..20 {
+            tick(&mut app, &mut c, f, 16); // ~320 ms
+        }
+        f.buttons = BTN_SQUARE | BTN_CIRCLE;
+        tick(&mut app, &mut c, f, 16); // cancels
+        assert!(!app.active);
+        f.buttons = BTN_SQUARE;
+        for _ in 0..20 {
+            tick(&mut app, &mut c, f, 16); // restarted: ~320 ms
+        }
+        assert!(!app.active, "hold timer must restart after partner activity");
+        for _ in 0..12 {
+            tick(&mut app, &mut c, f, 16); // total ~512 ms
+        }
+        assert!(app.active);
+        // Stick activity also cancels: close, wait, hold with stick deflected.
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        f.buttons = BTN_TRIANGLE;
+        tick(&mut app, &mut c, f, 20);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 700);
+        let mut g = f;
+        g.buttons = BTN_SQUARE;
+        g.lx = 200;
+        for _ in 0..40 {
+            tick(&mut app, &mut c, g, 16);
+        }
+        assert!(!app.active, "stick deflection must cancel the □ hold");
+        // Not editable → never opens.
+        app.test_editable = Some(false);
+        g.lx = 128;
+        for _ in 0..40 {
+            tick(&mut app, &mut c, g, 16);
+        }
+        assert!(!app.active, "no editable field → no overlay");
+    }
+
+    #[test]
+    fn swipe_hold_lift_keeps_session_and_square_release_commits() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE; // keep □ held for the swipe
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        // Finger lifted: session continues, nothing injected yet.
+        assert!(app.active);
+        assert!(app.injector.record.is_empty(), "must not inject before □ release");
+        let p = app.pending.as_ref().expect("pending swipe after lift");
+        let words: Vec<&str> = p.candidates.iter().map(|c| c.word.as_str()).collect();
+        assert_eq!(words[0], "привет", "candidates: {words:?}");
+        assert!(words.len() >= 3, "top-3 candidates expected: {words:?}");
+        assert_eq!(app.pages[0].kind, "candidates");
+        assert_eq!(app.pages[0].items[0], "привет");
+        // Second swipe in the same □ hold is possible (lift continued the session):
+        // it replaces the pending candidates.
+        swipe_and_lift(&mut app, &mut c, &mut f, "спасибо");
+        assert_eq!(app.pending.as_ref().unwrap().candidates[0].word, "спасибо");
+        // Release □ → commits the selected candidate + space.
+        f.buttons = 0;
+        f.touch[0].active = false;
+        tick(&mut app, &mut c, f, 16);
+        assert!(app.active, "overlay stays open after committing a word");
+        assert!(app.pending.is_none());
+        assert_eq!(app.injector.record.join(""), "спасибо ");
+        assert_eq!(app.commits, vec!["спасибо".to_string()]);
+        assert_eq!(app.last_word.as_deref(), Some("спасибо"));
+        // Suggestions switched to contextual next words.
+        assert_eq!(app.pages[0].kind, "words");
+        assert_eq!(app.pages[0].items[0], "большое");
+    }
+
+    #[test]
+    fn candidate_cycling_cancel_backspace_and_enter() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE; // keep □ held for the swipe
+        swipe_and_lift(&mut app, &mut c, &mut f, "дела");
+        let p = app.pending.as_ref().unwrap();
+        assert_eq!(p.candidates[0].word, "дела");
+        let second = p.candidates[1].word.clone();
+        // R1 cycles the selected candidate while □ is still held.
+        f.buttons = BTN_SQUARE | BTN_R1;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.pending.as_ref().unwrap().selected, 1);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        assert!(app.active && app.pending.is_some());
+        // Release □ → commits candidate #2.
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), format!("{second} "));
+        assert!(app.pending.is_none());
+        // ○ without a pending swipe = backspace.
+        f.buttons = BTN_CIRCLE;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.last().map(|s| s.as_str()), Some("<BS>"));
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // Pending swipe: ○ cancels it instead of deleting text.
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16); // arm □ again
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        assert!(app.pending.is_some());
+        let rec_len = app.injector.record.len();
+        f.buttons = BTN_SQUARE | BTN_CIRCLE;
+        tick(&mut app, &mut c, f, 16);
+        assert!(app.pending.is_none());
+        assert_eq!(app.injector.record.len(), rec_len, "○ must cancel, not delete");
+        assert!(app.active);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        // Enter key closes the overlay after injecting Enter.
+        let enter = app.geos[app.layout].find(K_ENTER).unwrap();
+        app.focus = Focus::Key(enter);
+        f.buttons = BTN_SQUARE | BTN_CROSS;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.last().map(|s| s.as_str()), Some("<ENTER>"));
+        assert!(!app.active, "Enter commits and closes the overlay");
+    }
+
+    #[test]
+    fn dpad_hops_between_keys_and_strip() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20); // release □, stay open
+        let geo = app.geos[LAYOUT_RU].clone();
+        let o = geo.find("о").unwrap();
+        assert_eq!(app.focus, Focus::Key(o));
+        // Left hop: о → р.
+        f.buttons = BTN_DPAD_LEFT;
+        tick(&mut app, &mut c, f, 16);
+        let r = geo.find("р").unwrap();
+        assert_eq!(app.focus, Focus::Key(r));
+        // Holding left repeats after 350 ms (quick hops), then stops after release.
+        for _ in 0..20 {
+            tick(&mut app, &mut c, f, 16); // 320 ms
+        }
+        assert_eq!(app.focus, Focus::Key(r), "no repeat before 350 ms");
+        for _ in 0..10 {
+            tick(&mut app, &mut c, f, 16);
+        }
+        let p = geo.find("п").unwrap();
+        let _ = p;
+        // Two hops fired (р → п → а): the 350 ms delay + two 115 ms repeats.
+        assert_eq!(app.focus, Focus::Key(geo.find("а").unwrap()), "auto-repeat must hop left twice");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // Up from the current key → nearest key in row 0.
+        let cur = match app.focus {
+            Focus::Key(k) => k,
+            other => panic!("expected key focus, got {other:?}"),
+        };
+        f.buttons = BTN_DPAD_UP;
+        tick(&mut app, &mut c, f, 16);
+        let expected = geo.nearest_in_row(0, geo.keys[cur].cx());
+        assert_eq!(app.focus, Focus::Key(expected));
+        // Keep the old variable only for messaging expectations below.
+        let _ = geo.find("п").unwrap();
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // Up from row 0 → suggestion strip.
+        f.buttons = BTN_DPAD_UP;
+        tick(&mut app, &mut c, f, 16);
+        let slot = match app.focus {
+            Focus::Strip(s) => s,
+            other => panic!("expected strip focus, got {other:?}"),
+        };
+        f.buttons = BTN_DPAD_RIGHT;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.focus, Focus::Strip((slot + 1).min(3)));
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // Down from strip → top row key, × activates it.
+        f.buttons = BTN_DPAD_DOWN;
+        tick(&mut app, &mut c, f, 16);
+        let k = match app.focus {
+            Focus::Key(k) => k,
+            other => panic!("expected key focus, got {other:?}"),
+        };
+        let label = geo.keys[k].label.clone();
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        f.buttons = BTN_CROSS;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), label);
+    }
+
+    #[test]
+    fn stick_cursor_activates_hovered_key_and_dpad_returns_to_hop_mode() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        let geo = app.geos[LAYOUT_RU].clone();
+        let a = geo.find("а").unwrap();
+        let r = app.overlay.key_rect(&geo, a);
+        let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
+        // Put the virtual cursor on "а" and nudge the stick right: still on "а".
+        app.cursor = Some(center);
+        f.lx = 128 + 50;
+        tick(&mut app, &mut c, f, 16);
+        let (cx, _) = app.cursor.expect("cursor active");
+        assert!(cx > center.0, "cursor must move right with the stick");
+        assert_eq!(app.cursor_target, Some(Focus::Key(a)));
+        f.lx = 128;
+        tick(&mut app, &mut c, f, 16);
+        // × activates the hovered key, not the hop focus ("о").
+        f.buttons = BTN_CROSS;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), "а");
+        assert_eq!(app.current_word, "а");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // Any D-pad press returns to hop focus and hides the cursor.
+        f.buttons = BTN_DPAD_RIGHT;
+        tick(&mut app, &mut c, f, 16);
+        assert!(app.cursor.is_none());
+        assert!(matches!(app.focus, Focus::Key(_)));
+        // Stick neutral does not start a cursor.
+        f.buttons = 0;
+        for _ in 0..5 {
+            tick(&mut app, &mut c, f, 16);
+        }
+        assert!(app.cursor.is_none());
+    }
+
+    #[test]
+    fn language_switch_shift_quick_replies_and_suggestions() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // Default strip: words page then quick-reply pages.
+        assert_eq!(app.pages[0].kind, "words");
+        assert_eq!(app.pages[0].items[0], "привет");
+        assert!(app.pages.iter().any(|p| p.kind == "replies"));
+        // Language key: ru → en, focus stays on the language key.
+        let t = c.t;
+        app.activate_key(K_LANG, t);
+        assert_eq!(app.layout, LAYOUT_EN);
+        assert_eq!(app.lang_tag(), "en");
+        let en_lang = app.geos[LAYOUT_EN].find(K_LANG).unwrap();
+        assert_eq!(app.focus, Focus::Key(en_lang));
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].items[0], "hello");
+        // 123 → symbols, letters → back to en.
+        app.activate_key(K_123, t);
+        assert_eq!(app.layout, LAYOUT_SYM);
+        app.activate_key(K_LETTERS, t);
+        assert_eq!(app.layout, LAYOUT_EN);
+        app.activate_key(K_LANG, t);
+        assert_eq!(app.layout, LAYOUT_RU);
+        // Shift + letter key: one-shot uppercase, then lowercase again.
+        app.focus = Focus::Key(app.geos[LAYOUT_RU].find("а").unwrap());
+        app.activate_key(K_SHIFT, t);
+        assert!(app.shift);
+        let a = app.geos[LAYOUT_RU].find("а").unwrap();
+        app.focus = Focus::Key(a);
+        // × edge activates focused key "а" with Shift → "А".
+        f.buttons = BTN_CROSS;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), "А");
+        assert!(!app.shift, "Shift is one-shot");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // R1 page → quick replies; × on slot 0 inserts the whole phrase.
+        let words_page = app.page;
+        f.buttons = BTN_R1;
+        tick(&mut app, &mut c, f, 16);
+        assert_ne!(app.page, words_page);
+        assert_eq!(app.pages[app.page].kind, "replies");
+        app.focus = Focus::Strip(0);
+        let reply = app.pages[app.page].items[0].clone();
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        f.buttons = BTN_CROSS;
+        tick(&mut app, &mut c, f, 16);
+        let mut expected = String::from("А");
+        expected.push_str(&reply);
+        expected.push(' '); // quick replies are inserted with a trailing space
+        assert_eq!(app.injector.record.join(""), expected);
+        // Contextual quick replies after "привет" (via last_word).
+        app.last_word = Some("привет".into());
+        app.pages_dirty = true;
+        tick(&mut app, &mut c, f, 16);
+        let replies: Vec<&Page> = app.pages.iter().filter(|p| p.kind == "replies").collect();
+        assert_eq!(replies[0].items[0], "Привет!");
+        assert!(app.pages[0].items.contains(&"как".to_string()));
+    }
+
+    #[test]
+    fn focus_loss_guard_and_capture_loss_close_overlay() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        // Lost focus: closes after ~350 ms, not immediately.
+        app.test_editable = Some(false);
+        tick(&mut app, &mut c, f, 100);
+        tick(&mut app, &mut c, f, 100);
+        assert!(app.active, "closes only after the focus-lost grace period");
+        tick(&mut app, &mut c, f, 260);
+        assert!(!app.active);
+        app.test_editable = Some(true);
+        // Reopen with □ hold, then lose capture permission (e.g. guard).
+        open_by_square(&mut app, &mut c);
+        let mut g = frame();
+        g.buttons = BTN_SQUARE;
+        g.flags = IN_CONNECTED | IN_FULL | IN_GUARD_BLOCKED;
+        tick(&mut app, &mut c, g, 16);
+        assert!(!app.active, "guard block closes immediately");
+        // Focus regained within the grace period keeps the overlay open.
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        app.test_editable = Some(false);
+        tick(&mut app, &mut c, f, 100);
+        app.test_editable = Some(true);
+        tick(&mut app, &mut c, f, 100);
+        tick(&mut app, &mut c, f, 300);
+        assert!(app.active, "focus regained in time → stays open");
+    }
+}
