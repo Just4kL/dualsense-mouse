@@ -1,0 +1,85 @@
+{
+  "rules_version": 1,
+  "comment": "Confirmed anti-cheat families used by src/anticheat.rs. Only status=confirmed rules trigger the safety switch. Names are matched case-insensitively: processes = exe base names, services = running Win32 service names, service_prefixes = running service name prefixes, drivers = loaded kernel driver base names. Candidate entries are kept for documentation and never trigger.",
+  "rules": [
+    {
+      "id": "riot-vanguard",
+      "label": "Riot Vanguard",
+      "status": "confirmed",
+      "processes": ["vgc.exe", "vgtray.exe"],
+      "services": ["vgc", "vgk"],
+      "drivers": ["vgk.sys"]
+    },
+    {
+      "id": "easy-anticheat",
+      "label": "Easy Anti-Cheat",
+      "status": "confirmed",
+      "processes": ["easyanticheat.exe", "easyanticheat_eos.exe", "start_protected_game.exe"],
+      "services": ["EasyAntiCheat", "EasyAntiCheat_EOSSys"],
+      "drivers": ["EasyAntiCheat.sys", "EasyAntiCheat_EOS.sys"]
+    },
+    {
+      "id": "battleye",
+      "label": "BattlEye",
+      "status": "confirmed",
+      "processes": ["beservice.exe", "beservice_x64.exe"],
+      "services": ["BEService"],
+      "drivers": ["BEDaisy.sys"]
+    },
+    {
+      "id": "faceit",
+      "label": "FACEIT Anti-Cheat",
+      "status": "confirmed",
+      "processes": ["faceitclient.exe", "faceitservice.exe"],
+      "services": ["FACEITService"],
+      "drivers": ["FACEIT.sys"]
+    },
+    {
+      "id": "esea",
+      "label": "ESEA",
+      "status": "confirmed",
+      "processes": ["eseaclient.exe"],
+      "drivers": ["ESEADriver2.sys"]
+    },
+    {
+      "id": "punkbuster",
+      "label": "PunkBuster",
+      "status": "confirmed",
+      "processes": ["pnkbstra.exe", "pnkbstrb.exe"],
+      "services": ["PnkBstrA", "PnkBstrB"]
+    },
+    {
+      "id": "xigncode3",
+      "label": "XIGNCODE3",
+      "status": "confirmed",
+      "drivers": ["xhunter1.sys", "xhunter2.sys"]
+    },
+    {
+      "id": "gameguard",
+      "label": "nProtect GameGuard",
+      "status": "confirmed",
+      "processes": ["GameMon.des", "GameMon64.des", "GameGuard.des"],
+      "services": ["npggsvc"]
+    },
+    {
+      "id": "hoyoverse",
+      "label": "HoYoverse Anti-Cheat",
+      "status": "confirmed",
+      "drivers": ["mhyprot2.sys", "mhyprot3.sys", "HoYoKProtect.sys"]
+    },
+    {
+      "id": "ricochet",
+      "label": "Ricochet (Call of Duty)",
+      "status": "confirmed",
+      "service_prefixes": ["atvi-randgrid_"],
+      "drivers": ["randgrid.sys"]
+    },
+    {
+      "id": "ace-candidate",
+      "label": "Anti-Cheat Expert (кандидат)",
+      "status": "candidate",
+      "processes": ["eaauthcheat.gameservice.exe"],
+      "drivers": ["ace-base.sys"]
+    }
+  ]
+}

@@ -11,8 +11,10 @@
     windows_subsystem = "windows"
 )]
 
+mod anticheat;
 mod audio;
 mod doom;
+mod driver;
 mod dualsense;
 mod engine2;
 mod extensions;
@@ -177,7 +179,7 @@ fn main() {
     }
     if let Some(name) = cli.simulate_anticheat.clone() {
         if let Ok(mut m) = shared.mock_anticheat.lock() {
-            *m = Some(name);
+            *m = Some(state::MockAntiCheat { name, source: "cli".into(), until: None });
         }
         log::warn("Включена симуляция античита для проверки safety switch");
     }
@@ -336,6 +338,19 @@ fn engine_worker(shared: Arc<Shared>) {
                     if let Some(reason) = want.reason() {
                         shared.note_inject_notice(reason);
                     }
+                    // Leave the driver (if it was active) before suspending:
+                    // the driver releases held buttons even under UIPI.
+                    let (pref, mode_now) = (
+                        shared.cfg_arc().app.mouse_driver,
+                        shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive),
+                    );
+                    let (ac_active, ac_scan_ok) = shared
+                        .anti_cheat
+                        .lock()
+                        .ok()
+                        .map(|a| (a.active, a.scan_ok))
+                        .unwrap_or((true, false));
+                    sink.update_mouse_backend(pref, mode_now, true, ac_active, ac_scan_ok);
                     engine.abort();
                     sink.suspend();
                     shared.set_tester_drag(false, 0.0, 0.0);
@@ -376,6 +391,19 @@ fn engine_worker(shared: Arc<Shared>) {
                     });
                 }
             }
+            // Optional virtual-mouse driver: pick the effective backend on the
+            // same ~10 Hz cadence (guard/UIPI, mode, anti-cheat, availability).
+            let (pref, mode_now) = (
+                shared.cfg_arc().app.mouse_driver,
+                shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive),
+            );
+            let (ac_active, ac_scan_ok) = shared
+                .anti_cheat
+                .lock()
+                .ok()
+                .map(|a| (a.active, a.scan_ok))
+                .unwrap_or((true, false));
+            sink.update_mouse_backend(pref, mode_now, guard != GuardKind::None, ac_active, ac_scan_ok);
         }
         if guard != GuardKind::None {
             // Blocked: do not tick the engine and do not call SendInput. Tell

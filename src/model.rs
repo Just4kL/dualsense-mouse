@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// Hard limits for recorded macros (a macro is keyboard-only; mouse clicks
 /// and cursor motion stay ordinary profile actions).
@@ -462,6 +462,38 @@ impl Default for ThemeMode {
     }
 }
 
+/// Presentation mode of the web UI. Existing configs are migrated to
+/// `Advanced` (the full set of screens), brand-new configs start in `Simple`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiMode {
+    Simple,
+    Advanced,
+}
+
+impl Default for UiMode {
+    fn default() -> Self {
+        Self::Simple
+    }
+}
+
+/// What happens when an anti-cheat is detected. `Passive` is the default
+/// safety switch (input pause); `SendInput` keeps normal input running through
+/// SendInput while the optional mouse driver stays disabled.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AntiCheatAction {
+    Passive,
+    #[serde(rename = "sendinput")]
+    SendInput,
+}
+
+impl Default for AntiCheatAction {
+    fn default() -> Self {
+        Self::Passive
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct OverlaySettings {
@@ -639,6 +671,15 @@ pub struct AppSettings {
     /// Browser profiles: hold Square + move the cursor stick to draw
     /// Yandex-Browser-style mouse gestures.
     pub browser_gestures: bool,
+    /// Web UI presentation mode (`Simple` for brand-new configs; migrated
+    /// configs are switched to `Advanced` by the v7 migration).
+    pub ui_mode: UiMode,
+    /// Use the optional DSM virtual mouse driver (when installed and allowed)
+    /// instead of SendInput for cursor movement, buttons and wheel.
+    pub mouse_driver: bool,
+    /// Reaction to a detected anti-cheat: `Passive` (default, pause all
+    /// input) or `SendInput` (keep working through SendInput, driver off).
+    pub anticheat_action: AntiCheatAction,
 }
 
 impl Default for AppSettings {
@@ -653,6 +694,9 @@ impl Default for AppSettings {
             onboarding: OnboardingStage::NotStarted,
             mouse_stick: MouseStick::Left,
             browser_gestures: true,
+            ui_mode: UiMode::Simple,
+            mouse_driver: true,
+            anticheat_action: AntiCheatAction::Passive,
         }
     }
 }

@@ -9,9 +9,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -22,7 +19,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const SCAN_INTERVAL: Duration = Duration::from_millis(60);
+/// Anti-cheat scan cadence: fast while the optional mouse driver is active
+/// (auto-switch to SendInput quickly), relaxed otherwise.
 const AC_INTERVAL: Duration = Duration::from_secs(2);
+const AC_INTERVAL_DRIVER: Duration = Duration::from_millis(500);
 const STEAM_RESCAN: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------
@@ -267,87 +267,107 @@ pub fn foreground_target() -> Option<TargetInfo> {
 }
 
 // ---------------------------------------------------------------------------
-// Anti-cheat safety scan
+// Anti-cheat safety scan (rules: assets/anticheat_rules.json, src/anticheat.rs)
 // ---------------------------------------------------------------------------
 
-const AC_PROCESSES: &[(&str, &str)] = &[
-    ("easyanticheat.exe", "EasyAntiCheat"),
-    ("easyanticheat_eos.exe", "EasyAntiCheat EOS"),
-    ("start_protected_game.exe", "EasyAntiCheat (запуск игры)"),
-    ("beservice.exe", "BattlEye"),
-    ("beservice_x64.exe", "BattlEye"),
-    ("vgc.exe", "Riot Vanguard"),
-    ("vgtray.exe", "Riot Vanguard"),
-    ("faceitclient.exe", "FACEIT"),
-    ("faceitservice.exe", "FACEIT"),
-    ("eseaclient.exe", "ESEA"),
-];
-
-/// Pure matcher, unit-testable without real anti-cheat software.
+/// Process-only matcher kept as a thin wrapper around the shared rule list
+/// (used by unit tests and diagnostics).
+#[allow(dead_code)]
 pub fn match_anticheat_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for n in names {
-        let low = n.to_ascii_lowercase();
-        for (proc_name, label) in AC_PROCESSES {
-            if low == *proc_name && !found.iter().any(|f| f == label) {
-                found.push((*label).to_string());
-            }
-        }
-    }
-    found
+    crate::anticheat::match_process_names(names)
 }
 
-/// Enumerate running processes and return known anti-cheat labels.
-pub fn scan_anticheat_processes() -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if !snap.is_null() && snap != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-            let mut pe: PROCESSENTRY32W = std::mem::zeroed();
-            pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            if Process32FirstW(snap, &mut pe) != 0 {
-                loop {
-                    let end = pe.szExeFile.iter().position(|c| *c == 0).unwrap_or(pe.szExeFile.len());
-                    let name = String::from_utf16_lossy(&pe.szExeFile[..end]);
-                    names.push(name);
-                    if Process32NextW(snap, &mut pe) == 0 {
-                        break;
+/// Run one anti-cheat scan round: processes + running services + loaded
+/// drivers, QA mocks (CLI or `/api/dev/anticheat`, with optional TTL) and the
+/// hysteresis tracker. Publishes `Shared::anti_cheat` and returns the status.
+fn update_anticheat(shared: &Shared, tracker: &mut crate::anticheat::Tracker, now_ms: u64) -> AntiCheatStatus {
+    let snap = crate::anticheat::scan_snapshot();
+    let mut found = crate::anticheat::evaluate(&snap, crate::anticheat::rules());
+    let mock = {
+        let now = Instant::now();
+        match shared.mock_anticheat.lock() {
+            Ok(mut g) => {
+                if let Some(m) = g.as_ref() {
+                    if m.until.map(|u| now >= u).unwrap_or(false) {
+                        *g = None;
+                        None
+                    } else {
+                        Some(m.clone())
                     }
+                } else {
+                    None
                 }
             }
-            CloseHandle(snap);
+            Err(_) => None,
         }
+    };
+    let has_mock = mock.is_some();
+    if let Some(m) = mock {
+        found.push(crate::anticheat::Detection {
+            rule_id: format!("mock:{}", m.name.to_ascii_lowercase()),
+            label: format!("{} (симуляция)", m.name),
+            kind: "mock",
+            name: m.source,
+        });
     }
-    match_anticheat_names(names.iter().map(|s| s.as_str()))
-}
-
-fn update_anticheat(shared: &Shared) -> AntiCheatStatus {
-    let mut detected = scan_anticheat_processes();
-    if let Ok(mock) = shared.mock_anticheat.lock() {
-        if let Some(name) = mock.as_ref() {
-            let label = format!("{name} (симуляция)");
-            if !detected.iter().any(|d| d == &label) {
-                detected.push(label);
-            }
-        }
-    }
-    let passive = !detected.is_empty();
+    // A QA mock keeps working even if one of the real collectors failed.
+    let effective_ok = snap.scan_ok || has_mock;
+    tracker.update(now_ms, found, effective_ok);
+    let detections = tracker.detections().to_vec();
+    let detected = crate::anticheat::labels(&detections);
+    let active = !detections.is_empty();
+    let action = shared.cfg_arc().app.anticheat_action;
+    let passive = active && action == crate::model::AntiCheatAction::Passive;
+    let status = AntiCheatStatus {
+        detected,
+        passive,
+        active,
+        scan_ok: snap.scan_ok,
+        rules_version: crate::anticheat::rules().rules_version,
+        detections,
+    };
     if let Ok(mut ac) = shared.anti_cheat.lock() {
-        let changed = ac.detected != detected;
-        ac.detected = detected.clone();
-        ac.passive = passive;
-        if changed {
+        let was_active = ac.active;
+        let was_passive = ac.passive;
+        let was_scan_ok = ac.scan_ok;
+        let details_changed = ac.detections != status.detections;
+        *ac = status.clone();
+        if active && !was_active {
+            let names: Vec<String> = status
+                .detections
+                .iter()
+                .map(|d| format!("{}: {} ({})", d.label, d.name, d.kind))
+                .collect();
             if passive {
                 log::warn(format!(
                     "Safety switch: обнаружен античит ({}). Ввод и оверлей приостановлены — пассивный режим.",
-                    detected.join(", ")
+                    names.join(", ")
                 ));
             } else {
-                log::info("Safety switch: античиты не обнаружены, можно вернуться к обычной работе");
+                log::warn(format!(
+                    "Обнаружен античит ({}). Драйвер мыши отключён; ввод продолжает работать через SendInput (политика anticheat_action=sendinput).",
+                    names.join(", ")
+                ));
             }
+        } else if !active && was_active {
+            log::info("Safety switch: античиты не обнаружены (после гистерезиса), можно вернуться к обычной работе");
+        } else if active && was_passive != passive {
+            log::info(if passive {
+                "Античит активен: политика изменена на пассивный режим"
+            } else {
+                "Античит активен: политика изменена на SendInput (драйвер остаётся отключён)"
+            });
+        } else if details_changed && active {
+            log::info(format!(
+                "Античит: набор обнаружений обновлён ({})",
+                status.detected.join(", ")
+            ));
+        }
+        if was_scan_ok && !status.scan_ok {
+            log::warn("Не удалось прочитать список процессов/служб/драйверов: драйвер мыши остаётся отключённым до успешного сканирования");
         }
     }
-    AntiCheatStatus { detected, passive }
+    status
 }
 
 // ---------------------------------------------------------------------------
@@ -567,14 +587,26 @@ pub fn run(shared: Arc<Shared>) {
     let mut last_steam = Instant::now();
     let mut last_key = String::new();
     let mut ac = AntiCheatStatus::default();
+    let mut ac_tracker = crate::anticheat::Tracker::new(
+        crate::anticheat::CLEAR_HOLD_MS,
+        crate::anticheat::CLEAR_MIN_SCANS,
+    );
+    let ac_clock = Instant::now();
 
     while shared.running.load(Ordering::Relaxed) {
         if last_steam.elapsed() >= STEAM_RESCAN {
             steam = SteamGames::scan();
             last_steam = Instant::now();
         }
-        if last_ac.elapsed() >= AC_INTERVAL {
-            ac = update_anticheat(&shared);
+        let driver_active = shared
+            .input_backend
+            .lock()
+            .ok()
+            .map(|b| b.active == "driver")
+            .unwrap_or(false);
+        let ac_interval = if driver_active { AC_INTERVAL_DRIVER } else { AC_INTERVAL };
+        if last_ac.elapsed() >= ac_interval {
+            ac = update_anticheat(&shared, &mut ac_tracker, ac_clock.elapsed().as_millis() as u64);
             last_ac = Instant::now();
         }
 
@@ -716,10 +748,12 @@ mod tests {
     fn anti_cheat_name_matching_dedupes() {
         let names = ["EasyAntiCheat.exe", "chrome.exe", "vgc.exe", "vgtray.exe", "start_protected_game.exe"];
         let found = match_anticheat_names(names.iter().copied());
-        assert!(found.contains(&"EasyAntiCheat".to_string()));
+        assert!(found.contains(&"Easy Anti-Cheat".to_string()));
         assert!(found.contains(&"Riot Vanguard".to_string()));
         assert_eq!(found.iter().filter(|x| *x == "Riot Vanguard").count(), 1);
-        assert!(!found.iter().any(|x| x.contains("chrome")));
+        assert!(!found.iter().any(|x| x.to_ascii_lowercase().contains("chrome")));
+        // Ordinary processes never trigger the safety switch.
+        assert!(match_anticheat_names(["steam.exe", "steamservice.exe", "explorer.exe", "chrome.exe"].into_iter()).is_empty());
     }
 
     #[test]

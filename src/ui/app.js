@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    DualSense Mouse v2 — web UI controller
    Vanilla JS, no external dependencies. Talks only to same-origin /api/*.
    ========================================================================== */
@@ -174,6 +174,7 @@
   };
 
   const SCREENS = {
+    simple: { title: 'Главная', subtitle: 'Простой режим: основное и готовые преднастройки' },
     gamepad: { title: 'Геймпад', subtitle: 'Схема управления и живой статус' },
     profiles: { title: 'Профили', subtitle: 'Автопереключение по окну под курсором' },
     recommendations: { title: 'Рекомендации', subtitle: 'Готовые раскладки и системные слоты' },
@@ -306,6 +307,15 @@
     extensions: [],
     extBusyId: '',
     _extSig: '',
+    // UI modes (simple / advanced) + mouse driver status
+    advScreen: 'gamepad',
+    uiSwitching: false,
+    undoRec: null,
+    undoBusy: false,
+    _simpleBuilt: false,
+    // Inspector: state of the collapsible "Другие действия" section
+    inspMoreOpen: false,
+    _inspSrc: '',
     // system / relocate
     relocatePath: '',
     relocateError: '',
@@ -1007,10 +1017,15 @@
     }
     const ac = d.anti_cheat || {};
     const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
-    if (mode === 'passive' || ac.passive || detected.length) {
+    if (mode === 'passive' || ac.passive) {
       list.push({
         id: 'anticheat', kind: 'danger', title: 'Пассивный режим — обнаружен античит',
-        text: (detected.length ? 'Обнаружено: ' + detected.join(', ') + '. ' : '') + 'Ввод отпущен, оверлей скрыт. Режим отключится сам, когда античит перестанет работать; обхода нет.',
+        text: (detected.length ? 'Обнаружено: ' + detected.join(', ') + '. ' : '') + 'Ввод отпущен, оверлей скрыт, драйвер мыши не используется. Режим отключится сам, когда античит перестанет работать; обхода нет.',
+      });
+    } else if (ac.active || detected.length) {
+      list.push({
+        id: 'anticheat-sendinput', kind: 'warn', title: 'Античит: драйвер мыши отключён, работает SendInput',
+        text: (detected.length ? 'Обнаружено: ' + detected.join(', ') + '. ' : '') + 'Обычное управление продолжает работать через стандартный SendInput (политика «Работать через SendInput»).',
       });
     }
     if (mode === 'handoff') {
@@ -1435,72 +1450,6 @@
     syncRanges(dc);
   }
 
-  /* ---- Optional extensions (generic; the main branch ships none) ---- */
-  function extStatusText(e) {
-    switch (e && e.status) {
-      case 'active': return 'активно';
-      case 'running': return 'запущено';
-      case 'starting': return 'запускается…';
-      case 'disabled': return 'выключено';
-      case 'invalid': return 'некорректное расширение';
-      case 'error': return 'ошибка запуска';
-      default: return String((e && e.status) || 'неизвестно');
-    }
-  }
-  function systemExtensionsHtml() {
-    const list = Array.isArray(state.extensions) ? state.extensions : [];
-    if (!list.length) {
-      return '<div class="ext-empty"><b>Расширения не установлены.</b> Основная программа работает без них. Чтобы добавить расширение, поместите его папку (например, <code class="inline-code">swipe-keypad</code>) в <code class="inline-code">extensions</code> рядом с программой или в <code class="inline-code">%LOCALAPPDATA%\\DualSenseMouse\\extensions</code> — сервис подхватит её без перезапуска. Если папку удалить, программа продолжит работать.</div>';
-    }
-    return '<div class="ext-list">' + list.map(function (e) {
-      const id = String(e && e.id || '');
-      const busy = state.extBusyId === id;
-      const enabled = !!e.enabled;
-      const valid = !!e.valid;
-      const statusCls = valid ? (enabled ? 'is-on' : '') : 'is-bad';
-      const badges = (e.premium ? '<span class="ext-badge ext-badge-premium">Премиум-расширение</span>' : '') +
-        (!valid ? '<span class="ext-badge ext-badge-error">Ошибка</span>' : '');
-      const toggle = valid
-        ? '<label class="switch-row ext-toggle"><span class="switch"><input type="checkbox" data-ext-toggle="' + escAttr(id) + '"' + (enabled ? ' checked' : '') + (busy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
-            '<span class="switch-copy"><b>' + (enabled ? 'Расширение включено' : 'Включить расширение') + '</b><small>' + (busy ? 'Применяем…' : (enabled ? 'Работает как отдельный процесс; ввод DualSense передаётся ему, а встроенные слои на время захвата отключаются.' : 'Премиум-дополнение не входит в основную поставку и включается только по вашему решению.')) + '</small></span></label>'
-        : '';
-      return '<div class="ext-item ' + statusCls + '">' +
-        '<div class="ext-head"><div class="ext-name-row"><b>' + esc(e.name || id) + '</b>' +
-          (e.version ? '<span class="ext-ver">v' + esc(e.version) + '</span>' : '') + badges +
-          '<span class="ext-status" data-status="' + escAttr(e.status || '') + '">' + esc(extStatusText(e)) + '</span></div>' +
-          '<code class="code-chip">' + esc(id) + '</code>' +
-          (e.description ? '<p class="ext-desc">' + esc(e.description) + '</p>' : '') +
-          (e.error ? '<div class="field-error" role="alert">' + esc(e.error) + '</div>' : '') +
-        '</div>' + toggle + '</div>';
-    }).join('') + '</div>';
-  }
-  function refreshExtensionsDom(force) {
-    const host = $('#sys-ext-body'); if (!host) return;
-    const sig = JSON.stringify([state.extensions, state.extBusyId]);
-    if (!force && host.dataset.sig === sig) return;
-    host.dataset.sig = sig;
-    host.innerHTML = systemExtensionsHtml();
-  }
-  async function toggleExtension(id, enabled) {
-    if (state.extBusyId || state.sessionExpired) return;
-    state.extBusyId = id;
-    refreshExtensionsDom(true);
-    try {
-      const resp = await api('/api/extensions/toggle', { method: 'POST', body: { id: id, enabled: !!enabled } });
-      if (Array.isArray(resp.extensions)) {
-        state.extensions = resp.extensions;
-        state._extSig = JSON.stringify(resp.extensions);
-      }
-      makeToast(enabled ? 'Расширение включается…' : 'Расширение выключено', enabled ? 'info' : 'success', 2800);
-    } catch (err) {
-      if (!err.unauthorized) makeToast('Не удалось переключить расширение: ' + err.message, 'error', 6500);
-      try { await loadBootstrap({ refresh: true }); } catch (_) { /* ignore */ }
-    }
-    state.extBusyId = '';
-    try { await loadBootstrap({ refresh: true }); } catch (_) { /* ignore */ }
-    refreshExtensionsDom(true);
-  }
-
   /* ---- Optional extensions (generic add-on loader; core has none built in) ---- */
   function extStatusLabel(e) {
     switch (e && e.status) {
@@ -1581,6 +1530,8 @@
       d.full_mode, d.has_state, d.battery, d.anti_cheat, d.cursor && d.cursor.exe, d.foreground && d.foreground.exe,
       d.inject_blocked, d.dry_run, d.ui_focused, d.enabled,
       d.inject_reason, d.inject_recent && d.inject_recent.reason,
+      d.input_backend, d.input_backend_reason,
+      d.mouse_driver && [d.mouse_driver.state, d.mouse_driver.version, d.mouse_driver.error, d.mouse_driver.mock],
       doomStructuralSig(d),
     ]);
   }
@@ -1653,6 +1604,7 @@
     renderDoomBanner();
     updateGamepadHeader();
     updateRecContext();
+    updateBackendUi();
     const wrap = $('#pad-wrap');
     if (wrap) wrap.dataset.mode = d.mode || 'normal';
     if (state.screen === 'system') updateSystemDynamicDom();
@@ -2636,10 +2588,13 @@
 
   function onServerConfigAdopted() {
     clearTimeout(state.saveTimer); state.saveTimer = null;
+    applyUiMode();
+    ensureScreenAllowed();
     applyTheme();
     applyPadShape();
     updateHeader();
     updateOverlayPreview();
+    if (state.screen === 'simple') { renderSimpleScreen(); }
     if (state.screen === 'overlay' && !isEditingOverlay()) syncOverlayControls();
     updateGamepadHeader();
     renderPadTags();
@@ -2653,6 +2608,7 @@
     if (state.screen === 'system') {
       if (!isEditingSystemText()) renderSystemScreen(); else updateSystemDynamicDom();
     }
+    refreshDriverCard();
   }
 
   function adoptExternalConfig(cfg, saveInfo) {
@@ -2669,10 +2625,14 @@
   }
 
   function refreshUiFromState() {
+    applyUiMode();
+    ensureScreenAllowed();
     applyTheme();
     applyPadShape(false);
     updateHeader();
-    if (state.screen === 'gamepad') {
+    if (state.screen === 'simple') {
+      renderSimpleScreen();
+    } else if (state.screen === 'gamepad') {
       updateGamepadHeader(); renderPadTags(); renderPadExtra(); updateInspectorIfSafe(); renderRecMini();
     } else if (state.screen === 'profiles') {
       renderProfilesList();
@@ -2688,6 +2648,7 @@
     }
     syncDisplayUi(true);
     updateLiveDom();
+    updateBackendUi();
   }
 
   function applyBootstrap(data, opts) {
@@ -2745,8 +2706,10 @@
     state._profActiveSig = '';
 
     if (initial) {
+      applyUiMode();
       applyTheme();
       updateHeader();
+      updateBackendUi();
     } else {
       refreshUiFromState();
     }
@@ -2770,11 +2733,504 @@
   }
 
   /* ---------------------------------------------------------------------- *
+   *  UI modes (Simple / Advanced) + optional mouse driver status
+   * ---------------------------------------------------------------------- */
+  function appCfgMut() {
+    if (!state.config) return {};
+    if (!state.config.app || typeof state.config.app !== 'object') state.config.app = {};
+    return state.config.app;
+  }
+  function uiMode() {
+    return (state.config && state.config.app && state.config.app.ui_mode === 'simple') ? 'simple' : 'advanced';
+  }
+  function applyUiMode() {
+    const mode = uiMode();
+    if (document.documentElement.dataset.uiMode !== mode) document.documentElement.dataset.uiMode = mode;
+    $$('#ui-mode-switch [data-ui-mode]').forEach(function (b) {
+      const on = b.dataset.uiMode === mode;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  function ensureScreenAllowed() {
+    const mode = uiMode();
+    if (mode === 'simple' && state.screen !== 'simple') {
+      state.advScreen = state.screen || 'gamepad';
+      go('simple', { keepScroll: true });
+    } else if (mode === 'advanced' && state.screen === 'simple') {
+      let dest = state.advScreen || 'gamepad';
+      if (dest === 'simple' || !SCREENS[dest]) dest = 'gamepad';
+      go(dest, { keepScroll: true });
+    }
+  }
+  function announceMode(mode) {
+    setText($('#mode-live'), mode === 'simple' ? 'Включён простой режим' : 'Включён продвинутый режим');
+  }
+  function backendReasonLabel(reason) {
+    const map = {
+      active: 'драйвер активен',
+      driver_disabled: 'драйвер отключён в настройках',
+      driver_not_installed: 'драйвер не установлен',
+      driver_error: 'ошибка драйвера',
+      anticheat: 'обнаружен античит',
+      anticheat_scan: 'сканер античитов недоступен',
+      guard: 'guard Windows (UAC/UIPI)',
+      mode: 'режим не использует мышь',
+      dry_run: 'проверка dry-run',
+      starting: 'запуск…',
+    };
+    return map[reason] || String(reason || '—');
+  }
+  function driverStatusInfo(d) {
+    d = d || {};
+    const ib = d.input_backend || 'sendinput';
+    const reason = d.input_backend_reason || 'starting';
+    const md = d.mouse_driver || {};
+    const ac = d.anti_cheat || {};
+    const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
+    const acActive = !!ac.active || detected.length > 0;
+    const names = detected.join(', ');
+    if (d.dry_run) {
+      return { cls: 'neutral', title: 'Проверка (dry-run)', text: 'Ввод не отправляется в Windows — драйвер и SendInput не используются.' };
+    }
+    if (acActive && (ac.passive || d.mode === 'passive')) {
+      return {
+        cls: 'warn', title: 'Пассивный режим — обнаружен античит',
+        text: (names ? 'Обнаружено: ' + names + '. ' : '') + 'Ввод приостановлен, драйвер мыши не используется. Режим отключится сам после завершения античита; обхода нет.',
+      };
+    }
+    if (acActive) {
+      return {
+        cls: 'warn', title: 'Античит' + (names ? ': ' + names : '') + ' — работает SendInput',
+        text: 'Драйвер мыши отключён автоматически; управление продолжает работать через обычный SendInput.',
+      };
+    }
+    if (ib === 'driver') {
+      return {
+        cls: 'ok', title: md.mock ? 'Мышь работает через драйвер (QA-симуляция)' : 'Мышь работает через драйвер',
+        text: 'Виртуальный драйвер DSM активен' + (md.version ? ' (ABI ' + md.version + ')' : '') + '. При запуске античита ввод сам переключится на SendInput.',
+      };
+    }
+    if (md.state === 'disabled') return { cls: 'neutral', title: 'Драйвер мыши отключён в настройках — используется SendInput', text: 'Включить можно ниже в карточке драйвера или в «Система → Драйвер мыши» продвинутого режима.' };
+    if (md.state === 'error') return { cls: 'danger', title: 'Ошибка драйвера мыши — используется SendInput', text: (md.error || 'Драйвер не ответил.') + ' Ввод продолжает работать через SendInput.' };
+    if (md.state === 'ready') return { cls: 'neutral', title: 'Драйвер готов, но сейчас не используется', text: 'Причина: ' + backendReasonLabel(reason) + '. Ввод идёт через SendInput.' };
+    if (md.state === 'not_installed' || reason === 'driver_not_installed') {
+      return { cls: 'neutral', title: 'Драйвер мыши не установлен — используется SendInput', text: 'Это нормально: всё работает через стандартный SendInput. Исходники драйвера и инструкция — в папке driver/ репозитория.' };
+    }
+    if (reason === 'guard') return { cls: 'neutral', title: 'Используется SendInput (активен guard Windows)', text: 'Повышенное окно или защищённый рабочий стол: драйвер мыши временно не используется.' };
+    if (reason === 'mode') return { cls: 'neutral', title: 'Используется SendInput', text: 'Текущий режим (' + modeLabel(d.mode || 'normal') + ') не использует мышь.' };
+    if (reason === 'anticheat_scan') return { cls: 'warn', title: 'Не удалось проверить античиты — используется SendInput', text: 'Драйвер мыши отключён до успешного сканирования процессов, служб и драйверов.' };
+    return { cls: 'neutral', title: 'Используется SendInput', text: 'Причина: ' + backendReasonLabel(reason) + '.' };
+  }
+  function driverCardBodyHtml(info) {
+    const d = state.display || {};
+    const md = d.mouse_driver || {};
+    const ac = d.anti_cheat || {};
+    const app = (state.config && state.config.app) || {};
+    const pref = app.mouse_driver !== false;
+    const action = app.anticheat_action === 'sendinput' ? 'sendinput' : 'passive';
+    const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
+    const stateText = ({ active: 'активен', ready: 'готов', not_installed: 'не установлен', error: 'ошибка', disabled: 'отключён в настройках', unknown: 'проверка…' })[md.state] || md.state || '—';
+    const acText = (ac.active || detected.length)
+      ? ((detected.length ? detected.join(', ') : 'обнаружен') + (ac.passive ? ' · пауза ввода' : ' · работает SendInput'))
+      : (ac.scan_ok === false ? 'сканер недоступен — драйвер отключён' : 'не обнаружен');
+    return '<div class="driver-card-body" data-state="' + escAttr(info.cls) + '">' +
+      '<div class="driver-status"><span class="status-dot" aria-hidden="true"></span><div><b>' + esc(info.title) + '</b><p>' + esc(info.text) + '</p></div></div>' +
+      '<div class="stat-grid driver-stats">' +
+        '<div class="stat"><span class="stat-label">Драйвер</span><span class="stat-val">' + esc(stateText) + (md.version ? ' · ABI ' + esc(String(md.version)) : '') + (md.mock ? ' · QA-симуляция' : '') + '</span></div>' +
+        '<div class="stat"><span class="stat-label">Античит</span><span class="stat-val">' + esc(acText) + '</span></div>' +
+      '</div>' +
+      '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-mouse-driver"' + (pref ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Использовать драйвер мыши (если установлен)</b><small>Курсор, кнопки и колесо идут через виртуальный драйвер DSM; без драйвера, при ошибке, в guard-режиме и при античите автоматически используется SendInput. Клавиатура и колесо с модификатором всегда идут через SendInput.</small></span></label>' +
+      '<div class="driver-policy"><span class="simple-label">Если обнаружен античит</span><div class="seg" role="group" aria-label="Политика при античите">' +
+        '<button type="button" class="seg-btn' + (action === 'passive' ? ' is-active' : '') + '" data-ac-action="passive" aria-pressed="' + (action === 'passive' ? 'true' : 'false') + '" title="Как раньше: ввод полностью приостанавливается">Пауза ввода (по умолчанию)</button>' +
+        '<button type="button" class="seg-btn' + (action === 'sendinput' ? ' is-active' : '') + '" data-ac-action="sendinput" aria-pressed="' + (action === 'sendinput' ? 'true' : 'false') + '" title="Драйвер отключается, обычная работа продолжается через SendInput">Работать через SendInput</button>' +
+      '</div></div>' +
+      (md.error ? '<div class="field-error" role="alert">' + esc(String(md.error)) + '</div>' : '') +
+      '<p class="hint">Драйвер не входит в поставку: исходники KMDF/VHF-драйвера, INF и скрипты — в папке <code class="inline-code">driver/</code> репозитория (сборка требует WDK и подписи). Без установленного драйвера всё работает через SendInput, как раньше. При обнаружении античита драйвер не используется никогда.</p>' +
+    '</div>';
+  }
+  function refreshDriverCard() {
+    const host = $('#sys-driver-body'); if (!host) return;
+    const d = state.display || {};
+    const app = (state.config && state.config.app) || {};
+    const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.anticheat_action || 'passive']);
+    if (host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+    host.innerHTML = driverCardBodyHtml(driverStatusInfo(d));
+  }
+  function updateBackendUi() {
+    const d = state.display || {};
+    const ac = d.anti_cheat || {};
+    const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
+    const ib = d.input_backend || 'sendinput';
+    const acActive = !!ac.active || detected.length > 0;
+    const chip = $('#hdr-backend');
+    if (chip) {
+      chip.dataset.backend = ib;
+      chip.dataset.reason = d.input_backend_reason || '';
+      let text = ib === 'driver' ? 'Драйвер мыши' : 'SendInput';
+      if (ib !== 'driver' && acActive) text = 'SendInput · античит';
+      setText($('#hdr-backend-text'), text);
+      chip.title = (ib === 'driver' ? 'Мышь работает через виртуальный драйвер DSM' : 'Мышь работает через SendInput') +
+        (acActive ? ' · античит: ' + (detected.join(', ') || 'обнаружен') + ' — драйвер отключён' : '') +
+        ' · ' + backendReasonLabel(d.input_backend_reason || 'starting');
+    }
+    refreshDriverCard();
+    if (state.screen === 'simple') updateSimpleDom();
+  }
+
+  // ---- mode switch with the "curtain" transition (two halves close, UI
+  // changes under them, then they open again; CSS transforms only) ----
+  function switchUiMode(next, opts) {
+    opts = opts || {};
+    if (!state.config || state.uiSwitching || state.sessionExpired) return;
+    if (next !== 'simple' && next !== 'advanced') return;
+    if (uiMode() === next) return;
+    const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const curtain = $('#mode-curtain');
+    const label = $('#mode-curtain-label');
+    const app = $('#app');
+    let target = opts.screen || (next === 'simple' ? 'simple' : (state.advScreen || 'gamepad'));
+    if (next === 'advanced' && (target === 'simple' || !SCREENS[target])) target = 'gamepad';
+    if (state.keyCapture) { try { cancelCapture(); } catch (_) { /* ignore */ } }
+    if (state.macroRec && state.macroRec.active) { try { stopMacroRecording({ silent: true }); } catch (_) { /* ignore */ } }
+    const afterReveal = function () {
+      if (curtain) { curtain.hidden = true; curtain.classList.remove('is-revealing', 'is-covering'); }
+      if (app) app.removeAttribute('aria-busy');
+      state.uiSwitching = false;
+      announceMode(next);
+      const btn = document.querySelector('#ui-mode-switch [data-ui-mode="' + next + '"]');
+      if (btn) { try { btn.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }
+    };
+    const commit = function () {
+      const prev = state.screen;
+      if (prev !== 'simple' && prev !== 'advanced') state.advScreen = prev;
+      const cfgApp = appCfgMut();
+      cfgApp.ui_mode = next;
+      applyUiMode();
+      // Navigate while the UI is covered.
+      if (next === 'simple') go('simple', { keepScroll: true });
+      else go(target, { keepScroll: true });
+      scheduleSave();
+    };
+    if (reduce || !curtain) {
+      commit();
+      afterReveal();
+      return;
+    }
+    state.uiSwitching = true;
+    if (app) app.setAttribute('aria-busy', 'true');
+    if (label) label.textContent = next === 'simple' ? 'Простой режим' : 'Продвинутый режим';
+    curtain.dataset.to = next;
+    curtain.classList.remove('is-revealing', 'is-covering');
+    curtain.hidden = false;
+    void curtain.offsetWidth; // flush styles so the transition runs
+    curtain.classList.add('is-covering');
+    setTimeout(function () {
+      commit();
+      if (!curtain) { afterReveal(); return; }
+      curtain.classList.remove('is-covering');
+      curtain.classList.add('is-revealing');
+      setTimeout(afterReveal, 300);
+    }, 185);
+  }
+
+  // ---- Simple screen ----
+  function simpleThemeSegHtml(cur) {
+    return [['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(function (t) {
+      const on = cur === t[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-simple-theme="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+    }).join('');
+  }
+  function simpleScreenHtml() {
+    const app = (state.config && state.config.app) || {};
+    return '<div class="simple-wrap">' +
+      '<section class="card simple-hero">' +
+        '<div class="simple-hero-top">' +
+          '<div class="simple-conn"><span class="status-dot" id="simple-conn-dot" data-state="idle" aria-hidden="true"></span>' +
+            '<div><b id="simple-conn-title">Проверка подключения…</b><small id="simple-conn-sub"></small></div></div>' +
+          '<div class="simple-hero-badges"><span class="mode-chip" id="simple-mode-badge" data-mode="normal"></span>' +
+            '<span class="simple-profile-name" id="simple-profile-name"></span></div>' +
+        '</div>' +
+        '<div class="simple-hero-actions">' +
+          '<label class="switch-row simple-enabled-row"><span class="switch switch-lg"><input type="checkbox" id="simple-enabled" checked><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b id="simple-enabled-title">Ввод включён</b><small id="simple-enabled-hint">Кнопки геймпада управляют мышью и клавиатурой в активном профиле.</small></span></label>' +
+          '<div class="simple-theme"><span class="simple-label">Тема</span><div class="seg" id="simple-theme-seg" role="group" aria-label="Тема оформления">' + simpleThemeSegHtml(app.ui_theme || 'auto') + '</div></div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="card simple-scenarios">' +
+        '<div class="card-head"><div><div class="eyebrow">Сценарии</div><h2 class="card-title">Что настроить</h2>' +
+          '<p class="card-desc">Выберите готовый профиль — он станет активным. Ваши привязки кнопок при этом не меняются.</p></div></div>' +
+        '<div class="simple-scenario-grid" id="simple-scenarios"></div>' +
+        '<div class="simple-browser-picker" id="simple-browser-picker" hidden></div>' +
+        '<div class="simple-rec" id="simple-rec" hidden></div>' +
+      '</section>' +
+      '<section class="card simple-driver-card" id="simple-driver-card" data-state="neutral">' +
+        '<span class="simple-driver-icon" aria-hidden="true">' + ICON.info + '</span>' +
+        '<div class="simple-driver-copy"><b id="simple-driver-title">Проверка драйвера мыши…</b><p id="simple-driver-text"></p></div>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-simple-action="driver-details">Подробнее</button>' +
+      '</section>' +
+      '<section class="card simple-extra">' +
+        '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Оверлей и подсказка</h2></div></div>' +
+        '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-ov="visible"><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Оверлей заряда</b><small>Вертикальный столб заряда DualSense у края экрана.</small></span></label>' +
+        '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-ov="hide_in_games"><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Скрывать оверлей в играх</b><small>В полноэкранных играх столб заряда не показывается.</small></span></label>' +
+        '<details class="simple-help"><summary>Что умеют кнопки</summary><ul>' +
+          '<li><b>×</b> — левая кнопка мыши, <b>○</b> — правая (в профиле «Рабочий стол»), <b>△</b> — Esc.</li>' +
+          '<li><b>Левая ручка</b> двигает курсор, вторая ручка — прокрутка.</li>' +
+          '<li><b>D-pad</b> — стрелки и навигация, <b>L3 + R3</b> — Alt+Tab.</li>' +
+          '<li>Готовые сочетания для браузера, Telegram и других программ включаются кнопкой «Применить» выше.</li>' +
+        '</ul></details>' +
+      '</section>' +
+      '<p class="simple-foot">Нужны макросы, слой □, тестер ввода и тонкие настройки? Переключитесь в <b>Продвинутый режим</b> в шапке — все данные сохранятся.</p>' +
+    '</div>';
+  }
+  function simpleScenarioKind(p) {
+    if (!p) return '';
+    if (p.kind === 'game') return 'игра · handoff';
+    if (p.kind === 'browser') return 'браузер';
+    return 'обычный';
+  }
+  function updateSimpleScenarios() {
+    const host = $('#simple-scenarios'); if (!host) return;
+    const all = profiles().filter(function (p) { return p && p.enabled !== false && p.kind !== 'game'; });
+    const d = state.display || {};
+    const activeProf = profileById(d.active_profile || '');
+    const browserProfiles = all.filter(function (p) { return p.kind === 'browser'; });
+    const genericBrowsers = browserProfiles.filter(function (p) { return p.id === 'browser'; });
+    const browserTarget = genericBrowsers.length ? genericBrowsers[0] : browserProfiles[0];
+    // Casual-friendly order: one "Браузер" group card (with a browser picker
+    // below when a browser profile is active) instead of a wall of browsers.
+    const priority = ['desktop', 'telegram', 'discord', 'explorer', 'word', 'excel', 'vscode', 'media', 'steam'];
+    const ordered = [];
+    priority.forEach(function (id) {
+      const p = all.find(function (x) { return x.id === id; });
+      if (p && ordered.indexOf(p) < 0) ordered.push(p);
+    });
+    all.forEach(function (p) {
+      if (p.kind === 'browser') return;
+      if (ordered.length < 9 && ordered.indexOf(p) < 0) ordered.push(p);
+    });
+    const list = ordered.slice(0, 10);
+    const sig = JSON.stringify([
+      list.map(function (p) { return [p.id, p.name || p.id, p.kind || 'normal']; }),
+      browserProfiles.map(function (p) { return [p.id, p.name || p.id]; }),
+      browserTarget ? browserTarget.id : '',
+    ]);
+    if (host.dataset.sig !== sig) {
+      host.dataset.sig = sig;
+      const html = ['<button type="button" class="simple-scenario" data-simple-scenario="__auto__"><b>Авто</b><small>по окну под курсором</small></button>'];
+      let browserInserted = false;
+      const pushBrowser = function () {
+        if (browserInserted || !browserTarget) return;
+        browserInserted = true;
+        html.push('<button type="button" class="simple-scenario simple-scenario-group" data-simple-scenario="__browser_group__"><b>Браузер</b><small>выбор браузера ниже</small></button>');
+      };
+      list.forEach(function (p) {
+        if (!browserInserted && p.id !== 'desktop') pushBrowser();
+        html.push('<button type="button" class="simple-scenario" data-simple-scenario="' + escAttr(p.id) + '"><b>' + esc(p.name || p.id) + '</b><small>' + esc(simpleScenarioKind(p)) + '</small></button>');
+      });
+      pushBrowser();
+      host.innerHTML = html.join('');
+    }
+    $$('[data-simple-scenario]', host).forEach(function (b) {
+      const id = b.dataset.simpleScenario;
+      let on;
+      if (id === '__auto__') on = d.manual !== true;
+      else if (id === '__browser_group__') on = !!(activeProf && activeProf.kind === 'browser');
+      else on = d.active_profile === id;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    // Specific browser picker (shown while a browser profile is active).
+    const picker = $('#simple-browser-picker');
+    if (picker) {
+      const isBrowser = !!(activeProf && activeProf.kind === 'browser');
+      picker.hidden = !(isBrowser && browserProfiles.length > 0);
+      if (!picker.hidden) {
+        const psig = JSON.stringify(browserProfiles.map(function (p) { return [p.id, p.name || p.id]; }));
+        if (picker.dataset.sig !== psig) {
+          picker.dataset.sig = psig;
+          picker.innerHTML = '<span class="simple-label">Какой браузер:</span><div class="simple-browser-chips" role="group" aria-label="Выбор браузера">' +
+            browserProfiles.map(function (p) {
+              return '<button type="button" class="simple-browser-chip" data-simple-browser="' + escAttr(p.id) + '">' + esc(p.name || p.id) + '</button>';
+            }).join('') + '</div>';
+        }
+        $$('[data-simple-browser]', picker).forEach(function (b) {
+          const on = d.active_profile === b.dataset.simpleBrowser;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+      }
+    }
+    const more = $('#simple-scenarios-more');
+    if (more) more.hidden = all.length <= list.length;
+  }
+  function updateSimpleRec() {
+    const host = $('#simple-rec'); if (!host) return;
+    const d = state.display || {};
+    const activeId = d.active_profile || '';
+    const rec = (state.recommendations || []).find(function (r) { return r && r.preset === true && r.profile === activeId; });
+    let html = '';
+    if (rec && !rec.applied) {
+      const n = Array.isArray(rec.changes) ? rec.changes.length : 0;
+      html = '<div class="simple-rec-row"><div><b>' + esc(rec.title || 'Рекомендованные настройки') + '</b><small>' + esc(rec.description || '') + '</small></div>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-simple-apply-rec="' + escAttr(rec.id) + '"' + (state.recBusyId ? ' disabled' : '') + '>' +
+        (state.recBusyId ? 'Применяем…' : 'Применить' + (n ? ' (' + n + ')' : '')) + '</button></div>';
+    } else if (state.undoRec && state.undoRec.profile === activeId) {
+      html = '<div class="simple-rec-row"><div><b>Настройки применены</b><small>Можно вернуть прежние привязки профиля одним нажатием.</small></div>' +
+        '<button type="button" class="btn btn-soft btn-sm" data-simple-undo="1"' + (state.undoBusy ? ' disabled' : '') + '>' + (state.undoBusy ? 'Возвращаем…' : 'Вернуть мои настройки') + '</button></div>';
+    } else if (rec && rec.applied) {
+      html = '<div class="simple-rec-row is-done"><div><b>' + esc(rec.title || 'Рекомендованные настройки') + '</b><small>Готовая раскладка уже применена к профилю.</small></div>' +
+        '<span class="applied-badge">' + ICON.check + 'Применено</span></div>';
+    }
+    host.innerHTML = html;
+    host.hidden = !html;
+  }
+  function updateSimpleDom() {
+    if (!state.config) return;
+    const host = $('#screen-simple'); if (!host) return;
+    if (!state._simpleBuilt || !$('#simple-enabled', host)) {
+      host.innerHTML = simpleScreenHtml();
+      state._simpleBuilt = true;
+    }
+    const d = state.display || {};
+    const cfg = state.config || {};
+    const app = cfg.app || {};
+    const ov = cfg.overlay || {};
+    const connected = d.connected === true;
+    const dot = $('#simple-conn-dot');
+    if (dot) dot.dataset.state = connected ? 'on' : (d.dry_run ? 'idle' : 'idle');
+    setText($('#simple-conn-title'), connected ? 'DualSense подключён' : 'Геймпад не найден');
+    const tr = d.transport === 'bluetooth' ? 'Bluetooth' : (d.transport === 'usb' ? 'USB' : '');
+    const batt = d.battery && typeof d.battery.percent === 'number' ? d.battery.percent + '%' : '';
+    setText($('#simple-conn-sub'), connected ? [tr, batt, d.full_mode === false ? 'простой режим BT' : ''].filter(Boolean).join(' · ') : 'Подключите геймпад по USB или Bluetooth — настройки уже доступны.');
+    const mode = d.mode || 'normal';
+    const badge = $('#simple-mode-badge');
+    if (badge) { badge.dataset.mode = mode; badge.textContent = modeLabel(mode); badge.title = displayReasonText(d) || modeLabel(mode); }
+    setText($('#simple-profile-name'), 'Профиль: ' + (d.active_profile_name || d.active_profile || '—') + (d.manual ? ' · выбран вручную' : ' · авто'));
+    const paused = isPaused();
+    const en = $('#simple-enabled');
+    if (en) { en.checked = !paused; en.disabled = !!state.enabledBusy; }
+    setText($('#simple-enabled-title'), paused ? 'Ввод на паузе' : 'Ввод включён');
+    setText($('#simple-enabled-hint'), paused ? 'Нажмите, чтобы вернуть управление мышью и клавиатурой.' : 'Кнопки геймпада управляют мышью и клавиатурой в активном профиле.');
+    const themeCur = app.ui_theme || 'auto';
+    $$('#screen-simple [data-simple-theme]').forEach(function (b) {
+      const on = b.dataset.simpleTheme === themeCur;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    $$('#screen-simple [data-simple-ov]').forEach(function (cb) {
+      cb.checked = !!ov[cb.dataset.simpleOv];
+    });
+    updateSimpleScenarios();
+    updateSimpleRec();
+    const info = driverStatusInfo(d);
+    const card = $('#simple-driver-card');
+    if (card) {
+      card.dataset.state = info.cls;
+      setText($('#simple-driver-title'), info.title);
+      setText($('#simple-driver-text'), info.text);
+    }
+  }
+  function renderSimpleScreen() {
+    if (!state.config) return;
+    const host = $('#screen-simple'); if (!host) return;
+    if (!state._simpleBuilt || !$('#simple-enabled', host)) {
+      host.innerHTML = simpleScreenHtml();
+      state._simpleBuilt = true;
+      $$('#simple-scenarios-more', host);
+    }
+    updateSimpleDom();
+  }
+  function onSimpleClick(e) {
+    if (!state.config) return;
+    const sc = e.target.closest('[data-simple-scenario]');
+    if (sc) {
+      const id = sc.dataset.simpleScenario;
+      if (id === '__auto__') activateProfile(null);
+      else if (id === '__browser_group__') {
+        const all = profiles().filter(function (p) { return p && p.enabled !== false && p.kind === 'browser'; });
+        const target = all.find(function (p) { return p.id === 'browser'; }) || all[0];
+        if (target) activateProfile(target.id);
+      }
+      else activateProfile(id);
+      return;
+    }
+    const br = e.target.closest('[data-simple-browser]');
+    if (br) { activateProfile(br.dataset.simpleBrowser); return; }
+    const apply = e.target.closest('[data-simple-apply-rec]');
+    if (apply) { if (!apply.disabled) applyRecommendation(apply.dataset.simpleApplyRec); return; }
+    if (e.target.closest('[data-simple-undo]')) { undoLastRecommendation(); return; }
+    const theme = e.target.closest('[data-simple-theme]');
+    if (theme) {
+      const a = appCfgMut();
+      const t = theme.dataset.simpleTheme;
+      a.ui_theme = (t === 'dark' || t === 'light') ? t : 'auto';
+      applyTheme();
+      updateSimpleDom();
+      scheduleSave();
+      return;
+    }
+    const act = e.target.closest('[data-simple-action]');
+    if (act) {
+      if (act.dataset.simpleAction === 'driver-details') switchUiMode('advanced', { screen: 'system' });
+      return;
+    }
+  }
+  function onSimpleChange(e) {
+    const el = e.target;
+    if (!el || !el.matches || !state.config) return;
+    if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
+    if (el.matches('[data-simple-ov]')) {
+      if (!state.config.overlay || typeof state.config.overlay !== 'object') state.config.overlay = {};
+      state.config.overlay[el.dataset.simpleOv] = !!el.checked;
+      scheduleSave();
+      return;
+    }
+  }
+  async function undoLastRecommendation() {
+    const u = state.undoRec;
+    if (!u || !u.token || state.undoBusy || state.sessionExpired) return;
+    state.undoBusy = true;
+    updateSimpleDom();
+    try {
+      await flushSaveNow();
+      const resp = await api('/api/recommendations/undo', { method: 'POST', body: { token: u.token } });
+      if (resp && resp.ok && resp.config) {
+        clearTimeout(state.saveTimer); state.saveTimer = null;
+        state.undoRec = null;
+        adoptExternalConfig(resp.config, resp.save || {});
+        makeToast('Прежние настройки профиля восстановлены', 'success', 3000);
+        try { await loadBootstrap({ refresh: true }); } catch (_) { /* keep local state */ }
+      } else {
+        state.undoRec = null;
+        makeToast((resp && resp.error) || 'Не удалось вернуть настройки', 'error', 5000);
+      }
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось вернуть настройки: ' + err.message, 'error', 6000);
+    }
+    state.undoBusy = false;
+    refreshUiFromState();
+  }
+
+  /* ---------------------------------------------------------------------- *
    *  Navigation
    * ---------------------------------------------------------------------- */
   function go(screen, opts) {
     opts = opts || {};
     if (!SCREENS[screen]) screen = 'gamepad';
+    const mode = uiMode();
+    if (mode === 'simple' && screen !== 'simple') {
+      if (state.config) state.advScreen = screen;
+      screen = 'simple';
+    } else if (mode === 'advanced' && screen === 'simple') {
+      screen = state.advScreen || 'gamepad';
+      if (screen === 'simple' || !SCREENS[screen]) screen = 'gamepad';
+    }
+    if (mode === 'advanced' && screen !== 'simple' && state.booted) state.advScreen = screen;
     if (state.keyCapture) cancelCapture();
     state.screen = screen;
     $$('#nav .nav-item').forEach(function (b) {
@@ -2795,7 +3251,9 @@
   function renderScreen(screen, opts) {
     if (!state.booted || !state.config) return;
     if (screen !== 'gamepad' && state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
-    if (screen === 'gamepad') {
+    if (screen === 'simple') {
+      renderSimpleScreen();
+    } else if (screen === 'gamepad') {
       applyPadShape(false);
       updateGamepadHeader();
       renderPadTags();
@@ -2962,25 +3420,22 @@
     updateResetBtn(a);
   }
 
-  function keyBodyHtml(action) {
+  // Manual key controls live in the collapsible "Другие действия" section;
+  // the primary recorder is the big "press a key or a combo of up to 3 keys"
+  // button rendered by actionBodyInnerHtml().
+  function keyManualBodyHtml(action) {
     const vk = Number(action.vk) || 0;
     const mods = Array.isArray(action.mods) ? action.mods : [];
-    const capturing = state.keyCapture;
     const modBtns = [['ctrl', 'Ctrl'], ['shift', 'Shift'], ['alt', 'Alt'], ['win', 'Win']].map(function (m) {
       return '<label class="mod-check"><input type="checkbox" data-insp-mod="' + m[0] + '"' + (mods.indexOf(m[0]) >= 0 ? ' checked' : '') + '><span>' + m[1] + '</span></label>';
     }).join('');
     return '' +
-      '<div class="insp-key-row">' +
-        '<button type="button" class="btn ' + (capturing ? 'btn-danger-soft' : 'btn-soft') + ' btn-sm" data-insp="capture">' + (capturing ? 'Слушаю…' : 'Нажать…') + '</button>' +
-        '<p class="hint">' + (capturing ? 'Нажмите клавишу или сочетание. <kbd>Esc</kbd> без модификаторов — отмена.' : 'Захват слушает клавиатуру, пока вы не нажмёте клавишу. Часть сочетаний перехватывает сам браузер (Ctrl+W, Alt+F4) — их можно собрать вручную ниже.') + '</p>' +
-      '</div>' +
-      (capturing ? '<div class="capture-box"><span class="capture-pulse" aria-hidden="true"></span><span>Слушаю клавиатуру… <kbd>Esc</kbd> — отменить захват</span><button type="button" class="btn btn-ghost btn-sm" data-insp="capture-cancel">Отмена</button></div>' : '') +
-      (state.captureError ? '<div class="field-error" role="alert">' + esc(state.captureError) + '</div>' : '') +
       '<div class="insp-grid2">' +
         '<label class="mini-field"><span>Частая клавиша</span><select class="select select-sm" data-insp="key-select">' + keyOptionsHtml(vk) + '</select></label>' +
         '<div class="mini-field"><span>Клавиша сейчас</span><div class="readonly-pill"><span data-key-readout>' + esc(keyName(vk)) + '</span><span class="muted">VK <span data-key-vk>' + (vk || '—') + '</span></span></div></div>' +
       '</div>' +
       '<div class="mods-row" role="group" aria-label="Модификаторы">' + modBtns + '</div>' +
+      '<p class="hint">Ручной выбор нужен для сочетаний, которые браузер забирает себе (Ctrl+W, Alt+F4, Win+…): выберите клавишу и модификаторы. Всего в сочетании до трёх клавиш.</p>' +
       '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-insp="repeat"' + (action.repeat ? ' checked' : '') + '><span class="switch-track"></span></span>' +
         '<span class="switch-copy"><b>Повторять при удержании</b><small>Клавиша повторяется, пока вы держите кнопку геймпада.</small></span></label>';
   }
@@ -3185,18 +3640,39 @@
     }
     let type = action.type || 'disabled';
     if (!ACTION_TYPES.some(function (t) { return t[0] === type; })) type = 'disabled';
+    const capturing = !!state.keyCapture;
+    // Primary control: one clear recorder — "press a key or a combo of up to
+    // three keys". Everything else (mouse, launch, system, macro, manual key
+    // selection) is one click away in the collapsible "Другие действия".
+    const quick = '<div class="insp-quick">' +
+      '<button type="button" class="insp-quick-btn' + (capturing ? ' is-capturing' : '') + '" data-insp="capture" aria-pressed="' + (capturing ? 'true' : 'false') + '">' +
+        '<span class="insp-quick-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.6"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/></svg></span>' +
+        '<span class="insp-quick-copy"><b>' + (capturing ? 'Слушаю клавиатуру…' : 'Нажмите клавишу или сочетание клавиш') + '</b>' +
+          '<small>' + (capturing ? 'До трёх клавиш, например Ctrl+Shift+T. <kbd>Esc</kbd> — отмена.' : 'До трёх клавиш: например Alt+Tab, Ctrl+C, Ctrl+Shift+Tab. Нажмите, чтобы записать.') + '</small></span>' +
+        '<span class="insp-quick-cta">' + (capturing ? 'Слушаю…' : 'Записать') + '</span>' +
+      '</button>' +
+      (capturing ? '<div class="capture-box"><span class="capture-pulse" aria-hidden="true"></span><span>Нажмите клавишу или сочетание до трёх клавиш. <kbd>Esc</kbd> — отменить захват</span><button type="button" class="btn btn-ghost btn-sm" data-insp="capture-cancel">Отмена</button></div>' : '') +
+      (state.captureError ? '<div class="field-error" role="alert">' + esc(state.captureError) + '</div>' : '') +
+    '</div>';
     let body = '';
-    if (type === 'key') body = keyBodyHtml(action);
+    if (type === 'key') body = keyManualBodyHtml(action);
     else if (type === 'macro') body = macroBodyHtml(action);
     else if (type === 'mouse') body = mouseBodyHtml(action);
     else if (type === 'launch') body = launchBodyHtml(src, action);
     else if (type === 'system') body = systemBodyHtml(action);
-    else body = '<div class="insp-note">Зона отключена и ничего не делает. Выберите тип действия, чтобы назначить её.</div>';
+    else body = '<div class="insp-note">Зона отключена и ничего не делает. Нажмите «Записать» выше, чтобы назначить клавишу или сочетание, или выберите другой тип действия.</div>';
     const typeOpts = ACTION_TYPES.map(function (t) {
       return '<option value="' + t[0] + '"' + (t[0] === type ? ' selected' : '') + '>' + t[1] + '</option>';
     }).join('');
-    return '<label class="mini-field"><span>Тип действия</span><select class="select" data-insp="type">' + typeOpts + '</select></label>' +
-      '<div class="action-body">' + body + '</div>';
+    const cur = describeAction(action);
+    return quick +
+      '<details class="insp-more" id="insp-more"' + (state.inspMoreOpen ? ' open' : '') + '>' +
+        '<summary>Другие действия и ручная настройка <span class="insp-more-cur">' + esc(cur) + '</span></summary>' +
+        '<div class="insp-more-body">' +
+          '<label class="mini-field"><span>Тип действия</span><select class="select" data-insp="type">' + typeOpts + '</select></label>' +
+          '<div class="action-body">' + body + '</div>' +
+        '</div>' +
+      '</details>';
   }
 
   function renderActionBody() {
@@ -3269,6 +3745,11 @@
     const host = $('#inspector-body'); if (!host) return;
     const p = activeProfile();
     const src = state.selectedSource;
+    if (state._inspSrc !== src) {
+      state._inspSrc = src;
+      state.inspMoreOpen = false;
+      state.captureError = '';
+    }
     const meta = sourceMeta(src);
     const action = getBinding(p, src);
     const isTrigger = src === 'l2' || src === 'r2';
@@ -3357,7 +3838,7 @@
     }
     const vk = keyToVk(e);
     if (!vk) {
-      state.captureError = 'Эта клавиша не поддерживается. Используйте буквы, цифры, F1–F12, стрелки, Enter, Esc, Tab, Space, Backspace, Delete, Home, End, PageUp, PageDown, Insert или выберите вручную ниже.';
+      state.captureError = 'Эта клавиша не поддерживается. Используйте буквы, цифры, F1–F12, стрелки, Enter, Esc, Tab, Space, Backspace, Delete, Home, End, PageUp, PageDown, Insert — или выберите вручную в «Другие действия».';
       renderActionBody();
       const btn = $('#inspector [data-insp="capture-cancel"]'); if (btn) { try { btn.focus(); } catch (_) {} }
       return;
@@ -3367,6 +3848,13 @@
     if (e.shiftKey) mods.push('shift');
     if (e.altKey) mods.push('alt');
     if (e.metaKey) mods.push('win');
+    // At most three keys in total: up to two modifiers + one main key.
+    if (mods.length + 1 > 3) {
+      state.captureError = 'До трёх клавиш в сочетании: например Ctrl+Shift+T или Alt+Tab. Отпустите лишний модификатор и нажмите снова.';
+      renderActionBody();
+      const cancelBtn = $('#inspector [data-insp="capture-cancel"]'); if (cancelBtn) { try { cancelBtn.focus(); } catch (_) {} }
+      return;
+    }
     const p = activeProfile(); if (!p) { cancelCapture(); return; }
     const cur = getBinding(p, state.selectedSource);
     const next = { type: 'key', vk: vk, mods: mods, repeat: !!cur.repeat };
@@ -3420,6 +3908,11 @@
   }
 
   function onInspectorClick(e) {
+    if (e.target.closest && e.target.closest('.insp-more > summary')) {
+      // The details element toggles itself right after this click; remember
+      // the new state so re-renders (capture, type change) keep it open.
+      state.inspMoreOpen = !state.inspMoreOpen;
+    }
     const btn = e.target.closest('[data-insp], [data-goto-source]');
     if (!btn) return;
     if (btn.dataset.gotoSource) { selectSource(btn.dataset.gotoSource, { scroll: false }); return; }
@@ -4105,22 +4598,30 @@
   async function applyRecommendation(id) {
     if (!id || state.recBusyId) return;
     state.recBusyId = id;
+    const profBefore = (state.display && state.display.active_profile) || '';
     renderRecList();
     renderRecMini();
+    if (state.screen === 'simple') updateSimpleDom();
     try {
       const resp = await api('/api/recommendations/apply', { method: 'POST', body: { id: id } });
       clearTimeout(state.saveTimer); state.saveTimer = null;
-      if (resp.config) adoptExternalConfig(resp.config, resp.save || {});
-      else if (resp.save) { state.save = mergeSave(state.save, resp.save); updateHeader(); }
-      makeToast('Рекомендация применена', 'success', 3000);
-      try { await loadBootstrap({ refresh: true }); }
-      catch (err) { if (!err.unauthorized) { /* keep local state */ } }
+      if (resp && resp.ok === false) {
+        makeToast(resp.error || 'Не удалось применить рекомендацию', 'error', 6000);
+      } else {
+        if (resp && resp.undo_token) state.undoRec = { token: resp.undo_token, profile: profBefore };
+        if (resp.config) adoptExternalConfig(resp.config, resp.save || {});
+        else if (resp.save) { state.save = mergeSave(state.save, resp.save); updateHeader(); }
+        makeToast('Рекомендация применена', 'success', 3000);
+        try { await loadBootstrap({ refresh: true }); }
+        catch (err) { if (!err.unauthorized) { /* keep local state */ } }
+      }
     } catch (err) {
       if (!err.unauthorized) makeToast('Не удалось применить рекомендацию: ' + err.message, 'error', 6500);
     }
     state.recBusyId = null;
     renderRecList();
     renderRecMini();
+    if (state.screen === 'simple') updateSimpleDom();
   }
 
   /* ====================================================================== *
@@ -4717,6 +5218,12 @@
             '</div>'
           : '') +
 
+        '<div class="card sys-card sys-span2" id="sys-driver-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Ввод</div><h2 class="card-title">Драйвер мыши</h2>' +
+            '<p class="card-desc">Необязательный виртуальный драйвер DSM (KMDF/VHF). Если он не установлен, отключён или запущен античит — мышь автоматически работает через SendInput.</p></div></div>' +
+          '<div id="sys-driver-body">' + driverCardBodyHtml(driverStatusInfo(state.display || {})) + '</div>' +
+        '</div>' +
+
         '<div class="card sys-card sys-span2 ext-card" id="sys-ext-card">' +
           '<div class="card-head"><div><div class="eyebrow">Дополнения</div><h2 class="card-title">Расширения</h2>' +
             '<p class="card-desc">Необязательные премиум-расширения подключаются папкой в <code>extensions</code> и включаются здесь. Основная программа работает и без них; если папку удалить, сервис продолжит работать.</p></div></div>' +
@@ -4730,6 +5237,7 @@
     const conn = $('#sys-conn-body'); if (conn) conn.innerHTML = systemConnectionHtml();
     const sec = $('#sys-sec-status'); if (sec) sec.innerHTML = securityStatusHtml();
     refreshExtensionsDom(false);
+    refreshDriverCard();
     const doomBody = $('#sys-doom-body'); if (doomBody) doomBody.innerHTML = systemDoomBodyHtml();
     const dc = $('#sys-doom-controls');
     if (dc) {
@@ -4764,6 +5272,7 @@
     state.enabledBusy = true;
     updatePauseButton();
     updateSystemDynamicDom();
+    if (state.screen === 'simple') updateSimpleDom();
     try {
       await api('/api/enabled', { method: 'POST', body: { enabled: !!enabled } });
       await loadBootstrap({ refresh: true });
@@ -4774,6 +5283,7 @@
     state.enabledBusy = false;
     updatePauseButton();
     updateSystemDynamicDom();
+    if (state.screen === 'simple') updateSimpleDom();
   }
 
   async function setAutostart(enabled, tray) {
@@ -4864,6 +5374,18 @@
   }
 
   function onSystemClick(e) {
+    const acBtn = e.target.closest('[data-ac-action]');
+    if (acBtn) {
+      if (!state.config) return;
+      const v = acBtn.dataset.acAction === 'sendinput' ? 'sendinput' : 'passive';
+      const a = appCfgMut();
+      if ((a.anticheat_action || 'passive') === v) return;
+      a.anticheat_action = v;
+      refreshDriverCard();
+      scheduleSave();
+      makeToast(v === 'passive' ? 'При античите: пауза ввода (как раньше)' : 'При античите: работа через SendInput, драйвер отключается', 'info', 3400);
+      return;
+    }
     const doomLayoutBtn = e.target.closest('[data-doom-layout]');
     if (doomLayoutBtn) {
       if (!state.config) return;
@@ -4959,6 +5481,14 @@
     const el = e.target;
     if (!el || !el.matches) return;
     if (el.id === 'sys-enabled') { setEnabled(!!el.checked); return; }
+    if (el.id === 'sys-mouse-driver') {
+      if (!state.config) return;
+      const a = appCfgMut();
+      a.mouse_driver = !!el.checked;
+      refreshDriverCard();
+      scheduleSave();
+      return;
+    }
     if (el.matches && el.matches('[data-ext-toggle]')) {
       toggleExtension(el.dataset.extToggle, !!el.checked);
       return;
@@ -5190,6 +5720,23 @@
       if (b) go(b.dataset.nav);
     });
 
+    // Simple / Advanced mode switch + simple screen
+    const modeSwitch = $('#ui-mode-switch');
+    if (modeSwitch) modeSwitch.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-ui-mode]');
+      if (b) switchUiMode(b.dataset.uiMode);
+    });
+    const simpleHost = $('#screen-simple');
+    if (simpleHost) {
+      simpleHost.addEventListener('click', onSimpleClick);
+      simpleHost.addEventListener('change', onSimpleChange);
+    }
+    const backendChip = $('#hdr-backend');
+    if (backendChip) backendChip.addEventListener('click', function () {
+      if (uiMode() === 'simple') switchUiMode('advanced', { screen: 'system' });
+      else go('system');
+    });
+
     // Header
     const savePill = $('#save-pill');
     if (savePill) savePill.addEventListener('click', function () {
@@ -5277,6 +5824,10 @@
       insp.addEventListener('input', onInspectorInput);
       insp.addEventListener('change', onInspectorChange);
       insp.addEventListener('focusout', onInspectorFocusOut);
+      insp.addEventListener('toggle', function (e) {
+        const d = e.target && e.target.closest ? e.target.closest('.insp-more') : null;
+        if (d) state.inspMoreOpen = !!d.open;
+      }, true);
     }
 
     // Recommendations apply

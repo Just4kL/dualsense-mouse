@@ -1,10 +1,17 @@
-//! User-mode input injection (SendInput), system actions (COM Shell dispatch
-//! for minimize/restore-all) and application launchers. No DLL injection, no
-//! drivers, no hooks.
+//! User-mode input injection (SendInput), optional DSM virtual mouse driver
+//! backend, system actions (COM Shell dispatch for minimize/restore-all) and
+//! application launchers. No DLL injection, no hooks. The optional driver is
+//! only used when installed and allowed; otherwise everything goes through
+//! SendInput exactly as before.
 
+use crate::driver::{
+    button_input, buttons_mask, choose_backend, move_input, split_move, split_wheel, wheel_input,
+    DsmMouseInput, DriverMouse, InputBackendStatus, MouseBackendKind, DRIVER_ABI_VERSION,
+};
 use crate::engine2::DoomOutput;
 use crate::log;
 use crate::model::{CursorModeV2, DoomSettings, MouseButtonName};
+use crate::state::Mode;
 use crate::win;
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -64,6 +71,26 @@ pub struct WinSink {
     /// replayed on resume.
     pending_keys: Vec<u16>,
     pending_buttons: [bool; 3],
+    // ---- optional own virtual-mouse driver backend ----
+    mouse_backend: MouseBackendKind,
+    driver: Option<DriverMouse>,
+    driver_mock: bool,
+    /// "unknown" | "ready" | "not_installed" | "error" | "disabled"
+    driver_state: &'static str,
+    driver_error: Option<String>,
+    driver_version: Option<u32>,
+    driver_next_probe: Instant,
+    published_status: Option<PublishedBackend>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PublishedBackend {
+    active: &'static str,
+    pref: &'static str,
+    driver_state: &'static str,
+    reason: &'static str,
+    driver_error: Option<String>,
+    mock: bool,
 }
 
 impl WinSink {
@@ -80,7 +107,278 @@ impl WinSink {
             logged_dry: false,
             pending_keys: Vec::new(),
             pending_buttons: [false; 3],
+            mouse_backend: MouseBackendKind::SendInput,
+            driver: None,
+            driver_mock: false,
+            driver_state: "unknown",
+            driver_error: None,
+            driver_version: None,
+            driver_next_probe: Instant::now(),
+            published_status: None,
         }
+    }
+
+    fn use_driver(&self) -> bool {
+        self.mouse_backend == MouseBackendKind::Driver && (self.driver.is_some() || self.driver_mock)
+    }
+
+    /// Deliver one report through the driver (or the QA mock). Returns false
+    /// when the driver failed; the backend then immediately falls back to
+    /// SendInput and the caller replays the event through SendInput.
+    fn driver_send_ok(&mut self, input: DsmMouseInput) -> bool {
+        if self.driver_mock {
+            self.shared
+                .driver_mock_sends
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        if let Some(d) = &self.driver {
+            match d.send(&input) {
+                Ok(()) => return true,
+                Err(e) => {
+                    let msg = e.describe();
+                    log::warn(format!(
+                        "Драйвер виртуальной мыши недоступен ({msg}); переключаюсь на SendInput"
+                    ));
+                    self.note_driver_failure(msg);
+                    return false;
+                }
+            }
+        }
+        self.note_driver_failure("драйвер виртуальной мыши не открыт".to_string());
+        false
+    }
+
+    /// The driver failed mid-flight: drop the handle, re-sync button state on
+    /// SendInput (release everything, then re-press what is still held) and
+    /// publish the fallback status.
+    fn note_driver_failure(&mut self, msg: String) {
+        self.driver = None;
+        self.driver_mock = false;
+        self.driver_state = "error";
+        self.driver_error = Some(msg);
+        self.driver_version = None;
+        self.driver_next_probe = Instant::now() + Duration::from_secs(3);
+        self.mouse_backend = MouseBackendKind::SendInput;
+        if self.inject {
+            // Re-sync the three buttons on SendInput: a button released via
+            // the driver must not stay logically pressed, and a button still
+            // held must keep working through SendInput.
+            for flag in [MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP] {
+                self.send_mouse(0, 0, 0, flag);
+            }
+            if self.lmb {
+                self.send_mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN);
+            }
+            if self.rmb {
+                self.send_mouse(0, 0, 0, MOUSEEVENTF_RIGHTDOWN);
+            }
+            if self.mmb {
+                self.send_mouse(0, 0, 0, MOUSEEVENTF_MIDDLEDOWN);
+            }
+        }
+        self.publish_backend_status(
+            MouseBackendKind::SendInput,
+            Some("driver_error"),
+        );
+    }
+
+    fn publish_backend_status(&mut self, kind: MouseBackendKind, reason: Option<&'static str>) {
+        let pref = if self.shared.cfg_arc().app.mouse_driver { "auto" } else { "off" };
+        let driver_state = if kind == MouseBackendKind::Driver {
+            "active"
+        } else {
+            self.driver_state
+        };
+        let prev = self.published_status.clone();
+        let reason_owned: &'static str = reason.unwrap_or("starting");
+        let status = InputBackendStatus {
+            active: kind.as_str().to_string(),
+            pref: pref.to_string(),
+            driver_state: driver_state.to_string(),
+            reason: reason_owned.to_string(),
+            driver_version: self.driver_version,
+            driver_error: self.driver_error.clone(),
+            mock: self.driver_mock && (kind == MouseBackendKind::Driver || self.driver_state == "error"),
+        };
+        let key = PublishedBackend {
+            active: kind.as_str(),
+            pref,
+            driver_state,
+            reason: reason_owned,
+            driver_error: self.driver_error.clone(),
+            mock: status.mock,
+        };
+        if prev.as_ref() != Some(&key) {
+            self.published_status = Some(key);
+            if let Ok(mut slot) = self.shared.input_backend.lock() {
+                *slot = status;
+            }
+        }
+    }
+
+    /// Release mouse buttons held through the current backend, then switch
+    /// the backend. Called only from the engine thread (single owner of the
+    /// sink), so there are no races with input emission.
+    fn switch_mouse_backend(&mut self, new_kind: MouseBackendKind) {
+        if new_kind == self.mouse_backend {
+            return;
+        }
+        let any_held = self.lmb || self.rmb || self.mmb;
+        if any_held {
+            match self.mouse_backend {
+                MouseBackendKind::Driver => {
+                    if self.driver_mock {
+                        self.shared
+                            .driver_mock_sends
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    } else if let Some(d) = &self.driver {
+                        let _ = d.reset();
+                    }
+                }
+                MouseBackendKind::SendInput => {
+                    if self.inject {
+                        if self.lmb {
+                            self.send_mouse(0, 0, 0, MOUSEEVENTF_LEFTUP);
+                        }
+                        if self.rmb {
+                            self.send_mouse(0, 0, 0, MOUSEEVENTF_RIGHTUP);
+                        }
+                        if self.mmb {
+                            self.send_mouse(0, 0, 0, MOUSEEVENTF_MIDDLEUP);
+                        }
+                    }
+                }
+            }
+        }
+        let old = self.mouse_backend;
+        self.mouse_backend = new_kind;
+        self.lmb = false;
+        self.rmb = false;
+        self.mmb = false;
+        self.pending_buttons = [false; 3];
+        log::info(format!(
+            "Бэкенд мыши: {} → {}",
+            old.as_str(),
+            new_kind.as_str()
+        ));
+    }
+
+    /// Engine guard-loop hook (~10 Hz): pick the effective mouse backend from
+    /// the user preference, driver availability, guard, mode and anti-cheat
+    /// state; switch on the fly when it changes and publish the status.
+    pub fn update_mouse_backend(
+        &mut self,
+        pref_driver: bool,
+        mode: Mode,
+        guard_blocked: bool,
+        anticheat_active: bool,
+        scan_ok: bool,
+    ) {
+        let now = Instant::now();
+        let dev = self.shared.dev_driver.lock().ok().and_then(|g| g.clone());
+        if !pref_driver {
+            self.driver = None;
+            self.driver_mock = false;
+            self.driver_state = "disabled";
+            self.driver_error = None;
+            self.driver_version = None;
+        } else if let Some(d) = dev {
+            // QA simulation replaces the real device completely.
+            self.driver = None;
+            self.driver_mock = false;
+            match d.present {
+                Some(true) if d.fail_send => {
+                    self.driver_state = "error";
+                    self.driver_error = Some("Симуляция ошибки драйвера (dev hook)".into());
+                    self.driver_version = None;
+                }
+                Some(true) => {
+                    self.driver_mock = true;
+                    self.driver_state = "ready";
+                    self.driver_error = None;
+                    self.driver_version = Some(DRIVER_ABI_VERSION);
+                }
+                _ => {
+                    self.driver_state = "not_installed";
+                    self.driver_error = None;
+                    self.driver_version = None;
+                }
+            }
+        } else if self.driver_mock {
+            // Left the QA simulation: reset and probe the real device next tick.
+            self.driver_mock = false;
+            self.driver_state = "unknown";
+            self.driver_error = None;
+            self.driver_version = None;
+            self.driver_next_probe = now;
+        } else if self.driver.is_none() && now >= self.driver_next_probe {
+            match DriverMouse::open() {
+                Ok(d) => {
+                    log::info(format!(
+                        "Драйвер виртуальной мыши найден (ABI {})",
+                        d.version
+                    ));
+                    self.driver_version = Some(d.version);
+                    self.driver = Some(d);
+                    self.driver_state = "ready";
+                    self.driver_error = None;
+                }
+                Err(e) => {
+                    use crate::driver::DriverError;
+                    let new_state = match e {
+                        DriverError::NotInstalled => "not_installed",
+                        _ => "error",
+                    };
+                    if self.driver_state != new_state {
+                        match &e {
+                            DriverError::NotInstalled => {
+                                log::info("Драйвер виртуальной мыши не установлен — используется SendInput")
+                            }
+                            _ => log::warn(format!(
+                                "Драйвер виртуальной мыши недоступен ({}); используется SendInput",
+                                e.describe()
+                            )),
+                        }
+                    }
+                    self.driver_state = new_state;
+                    self.driver_error = if e == DriverError::NotInstalled {
+                        None
+                    } else {
+                        Some(e.describe())
+                    };
+                    self.driver_version = None;
+                    self.driver_next_probe = now
+                        + if new_state == "not_installed" {
+                            Duration::from_secs(3)
+                        } else {
+                            Duration::from_secs(5)
+                        };
+                }
+            }
+        }
+        let driver_ready = self.driver.is_some() || (self.driver_mock && self.driver_state == "ready");
+        let err = self.driver_error.clone();
+        let mode_allows = matches!(mode, Mode::Normal | Mode::Mismatch);
+        let (use_driver, reason) = choose_backend(
+            pref_driver,
+            !self.inject,
+            driver_ready,
+            err.as_deref(),
+            guard_blocked,
+            mode_allows,
+            anticheat_active,
+            scan_ok,
+        );
+        let kind = if use_driver {
+            MouseBackendKind::Driver
+        } else {
+            MouseBackendKind::SendInput
+        };
+        self.switch_mouse_backend(kind);
+        // driver_state shown in the status: "active" while the driver backend
+        // really emits input, otherwise the availability state.
+        self.publish_backend_status(kind, Some(reason));
     }
 
     fn note_ok(&mut self) {
@@ -123,6 +421,9 @@ impl WinSink {
     }
 
     fn send_mouse(&mut self, dx: i32, dy: i32, data: u32, flags: u32) -> bool {
+        self.shared
+            .sendinput_mouse_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut input: INPUT = unsafe { std::mem::zeroed() };
         input.r#type = INPUT_MOUSE;
         input.Anonymous.mi = MOUSEINPUT {
@@ -155,6 +456,35 @@ impl WinSink {
         if !self.inject || (dx == 0 && dy == 0) {
             return;
         }
+        if self.use_driver() {
+            // The virtual HID mouse is relative-only: Absolute mode is sent as
+            // a relative delta to the clamped target position.
+            let (mx, my) = match mode {
+                CursorModeV2::Relative => (dx, dy),
+                CursorModeV2::Absolute => {
+                    let Some((cx, cy)) = win::cursor_pos() else { return };
+                    let (vx, vy, vw, vh) = win::virtual_screen();
+                    let tx = (cx as i64 + dx as i64).clamp(vx as i64, vx as i64 + vw as i64 - 1);
+                    let ty = (cy as i64 + dy as i64).clamp(vy as i64, vy as i64 + vh as i64 - 1);
+                    ((tx - cx as i64) as i32, (ty - cy as i64) as i32)
+                }
+            };
+            if mx == 0 && my == 0 {
+                return;
+            }
+            for (sx, sy) in split_move(mx, my) {
+                if !self.driver_send_ok(move_input(sx, sy)) {
+                    // Driver failed mid-move: finish the whole move on SendInput.
+                    self.move_cursor_sendinput(mx, my, mode);
+                    return;
+                }
+            }
+            return;
+        }
+        self.move_cursor_sendinput(dx, dy, mode);
+    }
+
+    fn move_cursor_sendinput(&mut self, dx: i32, dy: i32, mode: CursorModeV2) {
         match mode {
             CursorModeV2::Absolute => {
                 let Some((cx, cy)) = win::cursor_pos() else { return };
@@ -174,6 +504,9 @@ impl WinSink {
                     dwExtraInfo: 0,
                 };
                 let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+                self.shared
+                    .sendinput_mouse_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.after_send(sent, "абсолютное перемещение");
             }
             CursorModeV2::Relative => {
@@ -201,7 +534,18 @@ impl WinSink {
             1 => self.rmb = down,
             _ => self.mmb = down,
         }
-        if self.inject && !self.send_mouse(0, 0, 0, flag) && !down {
+        if !self.inject {
+            return;
+        }
+        if self.use_driver() {
+            let mask = buttons_mask(self.lmb, self.rmb, self.mmb);
+            if !self.driver_send_ok(button_input(mask)) {
+                // note_driver_failure() already re-synced the held buttons on
+                // SendInput (releases everything, then re-presses held ones).
+            }
+            return;
+        }
+        if !self.send_mouse(0, 0, 0, flag) && !down {
             // The button-up was rejected (e.g. an elevated window took focus
             // between guard polls): replay it on resume so it cannot stick.
             self.pending_buttons[idx] = true;
@@ -209,13 +553,21 @@ impl WinSink {
     }
 
     fn wheel(&mut self, vertical: bool, delta: i32) {
-        if delta == 0 {
+        if delta == 0 || !self.inject {
             return;
         }
-        if self.inject {
-            let flag = if vertical { MOUSEEVENTF_WHEEL } else { MOUSEEVENTF_HWHEEL };
-            self.send_mouse(0, 0, delta as u32, flag);
+        if self.use_driver() {
+            for step in split_wheel(delta) {
+                if !self.driver_send_ok(wheel_input(vertical, step)) {
+                    let flag = if vertical { MOUSEEVENTF_WHEEL } else { MOUSEEVENTF_HWHEEL };
+                    self.send_mouse(0, 0, delta as u32, flag);
+                    return;
+                }
+            }
+            return;
         }
+        let flag = if vertical { MOUSEEVENTF_WHEEL } else { MOUSEEVENTF_HWHEEL };
+        self.send_mouse(0, 0, delta as u32, flag);
     }
 
     /// One atomic SendInput batch: modifier down → wheel → modifier up.
@@ -483,24 +835,50 @@ impl WinSink {
                 self.send_key_raw(vk, true);
             }
         }
-        if self.lmb {
-            self.lmb = false;
-            if self.inject {
-                self.send_mouse(0, 0, 0, MOUSEEVENTF_LEFTUP);
+        let was = (self.lmb, self.rmb, self.mmb);
+        if was.0 || was.1 || was.2 {
+            match self.mouse_backend {
+                MouseBackendKind::Driver => {
+                    if self.driver_mock {
+                        self.shared
+                            .driver_mock_sends
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    } else if let Some(d) = &self.driver {
+                        if let Err(e) = d.reset() {
+                            let msg = e.describe();
+                            // note_driver_failure() re-syncs on SendInput; clear
+                            // the flags first so it does not re-press them.
+                            self.lmb = false;
+                            self.rmb = false;
+                            self.mmb = false;
+                            log::warn(format!(
+                                "Драйвер виртуальной мыши не сбросил кнопки ({msg}); переключаюсь на SendInput"
+                            ));
+                            self.note_driver_failure(msg);
+                        }
+                    }
+                }
+                MouseBackendKind::SendInput => {
+                    if self.inject {
+                        if was.0 {
+                            self.send_mouse(0, 0, 0, MOUSEEVENTF_LEFTUP);
+                        }
+                        if was.1 {
+                            self.send_mouse(0, 0, 0, MOUSEEVENTF_RIGHTUP);
+                        }
+                        if was.2 {
+                            self.send_mouse(0, 0, 0, MOUSEEVENTF_MIDDLEUP);
+                        }
+                    }
+                    self.lmb = false;
+                    self.rmb = false;
+                    self.mmb = false;
+                }
             }
         }
-        if self.rmb {
-            self.rmb = false;
-            if self.inject {
-                self.send_mouse(0, 0, 0, MOUSEEVENTF_RIGHTUP);
-            }
-        }
-        if self.mmb {
-            self.mmb = false;
-            if self.inject {
-                self.send_mouse(0, 0, 0, MOUSEEVENTF_MIDDLEUP);
-            }
-        }
+        self.lmb = false;
+        self.rmb = false;
+        self.mmb = false;
         self.pending_keys.clear();
         self.pending_buttons = [false; 3];
     }

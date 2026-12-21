@@ -6,7 +6,13 @@
   and cached there; nothing is installed into Windows and no admin rights are
   needed. Usage:
       powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1
-      powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1 -Version 0.2.1
+      powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1 -Version 0.2.0-alpha.1
+
+  The file name and the app version may be a semver prerelease (0.2.0-alpha.1),
+  but WiX / Windows Installer only accepts a numeric ProductVersion
+  (major.minor.build), so the MSI uses the numeric core (0.2.0) for ARP while
+  the file keeps the full version in its name:
+      DualSenseMouse-0.2.0-alpha.1-x64.msi
 #>
 param(
     [string]$Version = '',
@@ -30,6 +36,13 @@ if (-not $Version) {
     else { throw 'Could not read package version from Cargo.toml; pass -Version.' }
 }
 if (-not $OutputDir) { $OutputDir = $dist }
+# WiX ProductVersion must be numeric (major.minor.build <= 255.255.65535):
+# strip a semver prerelease/build suffix for the MSI property, keep the full
+# version in the file name.
+$msiVersion = ($Version.Trim() -split '[-+]')[0]
+if ($msiVersion -notmatch '^\d+\.\d+\.\d+$') {
+    throw "MSI ProductVersion must be numeric major.minor.build; got '$Version' (core '$msiVersion')."
+}
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
 
@@ -69,7 +82,7 @@ $msi = Join-Path $OutputDir $msiName
 $wixobj = Join-Path $obj 'DualSenseMouse.wixobj'
 
 & $candle -nologo -arch x64 -ext WixUIExtension `
-    "-dDistDir=$dist" "-dProductVersion=$Version" "-dIconFile=$icon" `
+    "-dDistDir=$dist" "-dProductVersion=$msiVersion" "-dIconFile=$icon" `
     -out $wixobj $wxs
 if ($LASTEXITCODE -ne 0) { throw "candle failed with exit code $LASTEXITCODE" }
 
@@ -82,4 +95,4 @@ $wixpdb = [System.IO.Path]::ChangeExtension($msi, '.wixpdb')
 if (Test-Path $wixpdb) { Move-Item $wixpdb (Join-Path $obj 'DualSenseMouse.wixpdb') -Force }
 
 $item = Get-Item $msi
-Write-Host ("MSI built: {0} ({1:N0} bytes)" -f $item.FullName, $item.Length)
+Write-Host ("MSI built: {0} ({1:N0} bytes; ProductVersion {2}, file version {3})" -f $item.FullName, $item.Length, $msiVersion, $Version)

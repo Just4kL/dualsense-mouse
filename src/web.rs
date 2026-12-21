@@ -272,6 +272,12 @@ fn display_json(shared: &Shared) -> Value {
     let rt = shared.runtime.lock().ok().map(|r| r.clone()).unwrap_or_default();
     let (connected, battery, transport, full_mode, error, has_state) = battery_json(shared);
     let ac = shared.anti_cheat.lock().ok().map(|a| a.clone()).unwrap_or_default();
+    let ib = shared
+        .input_backend
+        .lock()
+        .ok()
+        .map(|b| b.clone())
+        .unwrap_or_default();
     let memory = shared.memory.lock().ok().map(|m| *m).unwrap_or_default();
     let secure_desktop = shared.secure_desktop.load(Ordering::Relaxed);
     let elevated_foreground = shared.elevated_foreground.load(Ordering::Relaxed);
@@ -311,7 +317,25 @@ fn display_json(shared: &Shared) -> Value {
         "battery": battery,
         "full_mode": full_mode,
         "error": error,
-        "anti_cheat": { "passive": ac.passive, "detected": ac.detected },
+        "anti_cheat": {
+            "passive": ac.passive,
+            "active": ac.active,
+            "scan_ok": ac.scan_ok,
+            "rules_version": ac.rules_version,
+            "detected": ac.detected,
+            "detections": ac.detections,
+        },
+        "input_backend": ib.active,
+        "input_backend_reason": ib.reason,
+        "mouse_driver": {
+            "state": ib.driver_state,
+            "pref": ib.pref,
+            "version": ib.driver_version,
+            "error": ib.driver_error,
+            "mock": ib.mock,
+            "sends": shared.driver_mock_sends.load(Ordering::Relaxed),
+        },
+        "sendinput_mouse_calls": shared.sendinput_mouse_calls.load(Ordering::Relaxed),
         "ui_focused": shared.ui_focused(),
         "memory": memory_json(&memory),
         "enabled": shared.enabled.load(Ordering::Relaxed),
@@ -996,6 +1020,124 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             shared.set_tester_drag(b.active, b.vx, b.vy);
             send_json(stream, 200, &json!({"ok": true}));
         }
+        ("POST", "/api/dev/anticheat") => {
+            // QA-only: simulate an anti-cheat detection (no TTL = until cleared).
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            #[derive(serde::Deserialize)]
+            struct B {
+                active: bool,
+                #[serde(default)]
+                name: Option<String>,
+                #[serde(default)]
+                source: Option<String>,
+                #[serde(default)]
+                ttl_ms: Option<u64>,
+            }
+            let b: B = parse_json(&req)?;
+            if let Ok(mut m) = shared.mock_anticheat.lock() {
+                if b.active {
+                    let name = b
+                        .name
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "EasyAntiCheat".to_string());
+                    let ttl = b.ttl_ms.unwrap_or(0).min(120_000);
+                    *m = Some(crate::state::MockAntiCheat {
+                        name: name.chars().take(48).collect(),
+                        source: b.source.unwrap_or_else(|| "dev".into()),
+                        until: if ttl > 0 {
+                            Some(Instant::now() + Duration::from_millis(ttl))
+                        } else {
+                            None
+                        },
+                    });
+                } else {
+                    *m = None;
+                }
+            }
+            log::info(format!(
+                "QA: симуляция античита {}",
+                if b.active { "включена" } else { "выключена" }
+            ));
+            send_json(stream, 200, &json!({"ok": true, "active": b.active}));
+        }
+        ("POST", "/api/dev/driver") => {
+            // QA-only: simulate the optional mouse driver (never touches a real
+            // device). `clear: true` returns to the real probe.
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            #[derive(serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                present: Option<bool>,
+                #[serde(default)]
+                fail_send: bool,
+                #[serde(default)]
+                clear: bool,
+                #[serde(default)]
+                reset_counters: bool,
+            }
+            let b: B = parse_json(&req)?;
+            if let Ok(mut g) = shared.dev_driver.lock() {
+                if b.clear {
+                    *g = None;
+                } else {
+                    *g = Some(crate::state::DevDriverOverride {
+                        present: Some(b.present.unwrap_or(true)),
+                        fail_send: b.fail_send,
+                    });
+                }
+            }
+            if b.reset_counters || b.clear {
+                shared
+                    .driver_mock_sends
+                    .store(0, Ordering::Relaxed);
+                shared
+                    .sendinput_mouse_calls
+                    .store(0, Ordering::Relaxed);
+            }
+            log::info(format!(
+                "QA: симуляция драйвера мыши {}",
+                if b.clear {
+                    "выключена".to_string()
+                } else {
+                    format!(
+                        "present={} fail_send={}",
+                        b.present.unwrap_or(true),
+                        b.fail_send
+                    )
+                }
+            ));
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("GET", "/api/dev/state") => {
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            let ib = shared
+                .input_backend
+                .lock()
+                .ok()
+                .map(|b| b.clone())
+                .unwrap_or_default();
+            let ac = shared.anti_cheat.lock().ok().map(|a| a.clone()).unwrap_or_default();
+            send_json(stream, 200, &json!({
+                "ok": true,
+                "input_backend": ib.active,
+                "input_backend_reason": ib.reason,
+                "driver_state": ib.driver_state,
+                "driver_error": ib.driver_error,
+                "mock": ib.mock,
+                "driver_mock_sends": shared.driver_mock_sends.load(Ordering::Relaxed),
+                "sendinput_mouse_calls": shared.sendinput_mouse_calls.load(Ordering::Relaxed),
+                "anticheat": {
+                    "passive": ac.passive, "active": ac.active, "scan_ok": ac.scan_ok,
+                    "detected": ac.detected, "detections": ac.detections, "rules_version": ac.rules_version,
+                },
+            }));
+        }
         ("GET", "/api/logs") => {
             send_json(stream, 200, &json!({ "logs": log::entries(200) }));
         }
@@ -1049,6 +1191,40 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             }
             send_json(stream, 200, &json!({"ok": true}));
         }
+        ("POST", "/api/ui/mode") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                mode: UiMode,
+            }
+            let b: B = parse_json(&req)?;
+            let cur = shared.cfg_arc();
+            if cur.app.ui_mode == b.mode {
+                send_json(stream, 200, &json!({
+                    "ok": true,
+                    "config": (*cur).clone(),
+                    "save": save_json(shared),
+                    "cfg_seq": shared.cfg_seq(),
+                }));
+            } else {
+                drop(cur);
+                let mut cfg = (*shared.cfg_arc()).clone();
+                cfg.app.ui_mode = b.mode;
+                let clean = shared.replace_cfg(cfg);
+                log::info(format!(
+                    "Режим интерфейса переключён: {}",
+                    match b.mode {
+                        UiMode::Simple => "упрощённый",
+                        UiMode::Advanced => "продвинутый",
+                    }
+                ));
+                send_json(stream, 200, &json!({
+                    "ok": true,
+                    "config": clean,
+                    "save": save_json(shared),
+                    "cfg_seq": shared.cfg_seq(),
+                }));
+            }
+        }
         ("POST", "/api/recommendations/apply") => {
             #[derive(serde::Deserialize)]
             struct B { id: String }
@@ -1070,12 +1246,72 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 return Ok(());
             };
             let mut cfg = (*shared.cfg_arc()).clone();
+            // Snapshot the profile before applying so Simple/Advanced users can
+            // undo a recommended preset exactly (last 5 snapshots kept).
+            let snapshot = cfg.find_profile(&pid).cloned();
+            let undo_token = if snapshot.is_some() {
+                let token = format!("undo-{}", shared.preset_seq.fetch_add(1, Ordering::Relaxed) + 1);
+                if let (Some(old), Ok(mut q)) = (snapshot, shared.preset_snapshots.lock()) {
+                    q.push_back((token.clone(), pid.clone(), old));
+                    while q.len() > 5 {
+                        q.pop_front();
+                    }
+                }
+                Some(token)
+            } else {
+                None
+            };
             if crate::presets::apply_preset(&mut cfg, &pid) {
                 let clean = shared.replace_cfg(cfg);
                 log::info(format!("Применён готовый пресет профиля {pid}"));
-                send_json(stream, 200, &json!({"ok": true, "config": clean, "save": save_json(shared), "cfg_seq": shared.cfg_seq()}));
+                send_json(stream, 200, &json!({
+                    "ok": true,
+                    "config": clean,
+                    "undo_token": undo_token,
+                    "save": save_json(shared),
+                    "cfg_seq": shared.cfg_seq(),
+                }));
             } else {
+                // Nothing applied: drop the unused snapshot so tokens stay meaningful.
+                if let Some(t) = &undo_token {
+                    if let Ok(mut q) = shared.preset_snapshots.lock() {
+                        q.retain(|(tok, _, _)| tok != t);
+                    }
+                }
                 send_json(stream, 200, &json!({"ok": false, "error": "Для этого профиля нет готового пресета"}));
+            }
+        }
+        ("POST", "/api/recommendations/undo") => {
+            #[derive(serde::Deserialize)]
+            struct B { token: String }
+            let b: B = parse_json(&req)?;
+            let taken = {
+                match shared.preset_snapshots.lock() {
+                    Ok(mut q) => q
+                        .iter()
+                        .position(|(tok, _, _)| tok == &b.token)
+                        .and_then(|i| q.remove(i)),
+                    Err(_) => None,
+                }
+            };
+            let Some((_, pid, old_profile)) = taken else {
+                send_json(stream, 200, &json!({"ok": false, "error": "Снимок настроек не найден или уже использован"}));
+                return Ok(());
+            };
+            let mut cfg = (*shared.cfg_arc()).clone();
+            if let Some(pos) = cfg.profiles.iter().position(|p| p.id == pid) {
+                cfg.profiles[pos] = old_profile;
+                let clean = shared.replace_cfg(cfg);
+                log::info(format!("Восстановлены прежние настройки профиля {pid}"));
+                send_json(stream, 200, &json!({
+                    "ok": true,
+                    "profile": pid,
+                    "config": clean,
+                    "save": save_json(shared),
+                    "cfg_seq": shared.cfg_seq(),
+                }));
+            } else {
+                send_json(stream, 200, &json!({"ok": false, "error": "Профиль для отката больше не существует"}));
             }
         }
         ("POST", "/api/overlay/move") => {

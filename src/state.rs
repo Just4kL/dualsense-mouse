@@ -156,8 +156,38 @@ impl Default for LiveInput {
 
 #[derive(Clone, Debug, Default)]
 pub struct AntiCheatStatus {
+    /// Unique family labels (legacy list shown in the UI).
     pub detected: Vec<String>,
+    /// Default safety switch: anti-cheat is active and the policy is `passive`
+    /// → the watcher switches the whole app into `Mode::Passive`.
     pub passive: bool,
+    /// Any latched anti-cheat (independent of the passive/sendinput policy).
+    /// The optional mouse driver is never used while this is true.
+    pub active: bool,
+    /// Detector sources were readable in the last scan round.
+    pub scan_ok: bool,
+    /// Version of the embedded anti-cheat rule list.
+    pub rules_version: u32,
+    /// Detailed matches (rule id, family label, source, name).
+    pub detections: Vec<crate::anticheat::Detection>,
+}
+
+/// QA-only anti-cheat simulation (`--simulate-anticheat` / `/api/dev/anticheat`).
+#[derive(Clone, Debug)]
+pub struct MockAntiCheat {
+    pub name: String,
+    pub source: String,
+    /// None = active until the app exits or the hook clears it; Some = TTL.
+    pub until: Option<Instant>,
+}
+
+/// QA-only override for the optional mouse driver (`/api/dev/driver`).
+#[derive(Clone, Debug, Default)]
+pub struct DevDriverOverride {
+    /// Some(true) = simulated driver present, Some(false) = simulated absent.
+    pub present: Option<bool>,
+    /// Simulate a driver error (backend falls back to SendInput).
+    pub fail_send: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -205,7 +235,21 @@ pub struct Shared {
     pub ui_cache_loaded: AtomicBool,
     pub overlay_drag_until: Mutex<Option<Instant>>,
     pub notice: Mutex<Option<String>>,
-    pub mock_anticheat: Mutex<Option<String>>,
+    pub mock_anticheat: Mutex<Option<MockAntiCheat>>,
+    /// Effective mouse input backend + driver availability (published by the
+    /// engine's guard loop, read by the web UI and logs).
+    pub input_backend: Mutex<crate::driver::InputBackendStatus>,
+    /// QA-only driver simulation (DSM_TEST_HOOKS=1).
+    pub dev_driver: Mutex<Option<DevDriverOverride>>,
+    /// Number of mouse events delivered through the simulated driver (QA).
+    pub driver_mock_sends: AtomicU64,
+    /// Number of mouse events sent through SendInput (QA / diagnostics).
+    pub sendinput_mouse_calls: AtomicU64,
+    /// Recent recommendation preset snapshots for exact undo
+    /// (token, profile id, previous profile).
+    pub preset_snapshots: Mutex<VecDeque<(String, String, crate::model::Profile)>>,
+    /// Counter for preset snapshot tokens.
+    pub preset_seq: AtomicU64,
     pub doom: Mutex<DoomRuntime>,
     /// Set while SendInput fails (typically UIPI: elevated foreground window).
     pub inject_blocked: AtomicBool,
@@ -271,6 +315,12 @@ impl Shared {
             overlay_drag_until: Mutex::new(None),
             notice: Mutex::new(notice),
             mock_anticheat: Mutex::new(None),
+            input_backend: Mutex::new(crate::driver::InputBackendStatus::default()),
+            dev_driver: Mutex::new(None),
+            driver_mock_sends: AtomicU64::new(0),
+            sendinput_mouse_calls: AtomicU64::new(0),
+            preset_snapshots: Mutex::new(VecDeque::new()),
+            preset_seq: AtomicU64::new(0),
             doom: Mutex::new(DoomRuntime {
                 phase: "idle".into(),
                 ..DoomRuntime::default()

@@ -398,8 +398,33 @@ pub fn valid_extension_id(id: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
+/// Parse a semver-like version `X[.Y[.Z]][-prerelease][+build]`.
+/// The numeric core is returned; the prerelease suffix is validated but
+/// ignored for compatibility checks, so `0.2.0-alpha.1` satisfies
+/// `min_app = "0.2.0"` (prereleases of the same core are compatible).
 fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
-    let parts: Vec<&str> = s.trim().split('.').collect();
+    let trimmed = s.trim();
+    let no_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let (core, rest) = match no_v.find(['-', '+']) {
+        Some(i) => (&no_v[..i], &no_v[i..]),
+        None => (no_v, ""),
+    };
+    if let Some(after_dash) = rest.strip_prefix('-') {
+        let pre = after_dash.split('+').next().unwrap_or("");
+        if pre.is_empty() || !pre.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+            return None;
+        }
+        if let Some(build) = after_dash.split('+').nth(1) {
+            if build.is_empty() || !build.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+                return None;
+            }
+        }
+    } else if let Some(build) = rest.strip_prefix('+') {
+        if build.is_empty() || !build.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+            return None;
+        }
+    }
+    let parts: Vec<&str> = core.split('.').collect();
     if parts.is_empty() || parts.len() > 3 {
         return None;
     }
@@ -1129,5 +1154,27 @@ mod tests {
         fs::write(&path, "{broken").unwrap();
         assert!(load_enabled_at(&path).is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn version_parser_accepts_prerelease_and_compares_numeric_core() {
+        assert_eq!(parse_version("0.2.0"), Some((0, 2, 0)));
+        assert_eq!(parse_version("0.2.0-alpha.1"), Some((0, 2, 0)));
+        assert_eq!(parse_version("v0.2.0-alpha.1+build.7"), Some((0, 2, 0)));
+        assert_eq!(parse_version("1.2.3-rc.1"), Some((1, 2, 3)));
+        assert_eq!(parse_version("0.2"), Some((0, 2, 0)));
+        for bad in ["", "abc", "0.2.0-", "0.2.0-+x", "0.2.0-alpha!", "1.2.3.4", "0.x.0", "0.2.0+"] {
+            assert!(parse_version(bad).is_none(), "must reject {bad:?}");
+        }
+        // Prerelease of the same numeric core satisfies min_app = "0.2.0".
+        assert!(version_at_least("0.2.0-alpha.1", "0.2.0"));
+        assert!(version_at_least("0.2.0-alpha.1", "0.2.0-alpha.0"));
+        assert!(version_at_least("0.2.1", "0.2.0"));
+        assert!(!version_at_least("0.2.0-alpha.1", "0.2.1"));
+        assert!(!version_at_least("0.1.9", "0.2.0"));
+        assert!(!version_at_least("0.2.0-alpha.1", "9.9.9"));
+        // The running package version (with or without a prerelease suffix)
+        // is always accepted as min_app for itself.
+        assert!(version_at_least(env!("CARGO_PKG_VERSION"), "0.2.0"));
     }
 }

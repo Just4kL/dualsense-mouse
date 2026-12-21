@@ -391,8 +391,11 @@ fn load_from_path(path: &Path) -> (ConfigV2, Option<String>) {
                     );
                 }
             };
-            if let Some(legacy) = legacy_migrate(&value) {
+            if let Some(mut legacy) = legacy_migrate(&value) {
                 log::info("Обнаружен конфиг v1: настройки перенесены в профиль «Рабочий стол»");
+                // A migrated legacy config is an existing installation: keep
+                // the full (advanced) UI it had before.
+                legacy.app.ui_mode = UiMode::Advanced;
                 // Persist the migrated config (the old v1 file is kept in backups\)
                 // so the legacy file is not re-migrated on every launch.
                 let _ = save_settings_at(path, &legacy);
@@ -412,6 +415,11 @@ fn load_from_path(path: &Path) -> (ConfigV2, Option<String>) {
                         }
                         if old_schema < 6 && migrate_desktop_v6(&mut c) {
                             changed = true;
+                        }
+                        if old_schema < 7 {
+                            // Existing installations keep the full (advanced)
+                            // UI; only brand-new configs start in Simple mode.
+                            c.app.ui_mode = UiMode::Advanced;
                         }
                         c.schema_version = SCHEMA_VERSION;
                         let _ = save_settings_at(path, &c);
@@ -510,7 +518,8 @@ mod tests {
         // The migrated v1 config is persisted as current schema (old file backed up).
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 6);
+        assert_eq!(saved["schema_version"], 7);
+        assert_eq!(saved["app"]["ui_mode"], "advanced", "migrated configs stay in Advanced mode");
         assert_eq!(
             cfg.find_profile("desktop").unwrap().binding("circle"),
             Action::mouse(MouseButtonName::Right, MouseMode::Hold)
@@ -552,7 +561,10 @@ mod tests {
         assert_eq!(loaded.doom.action_for("cross"), "accept_fire");
         assert_eq!(loaded.doom.action_for("r1"), "run");
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 6);
+        assert_eq!(raw["schema_version"], 7);
+        assert_eq!(raw["app"]["ui_mode"], "advanced");
+        assert_eq!(raw["app"]["mouse_driver"], true);
+        assert_eq!(raw["app"]["anticheat_action"], "passive");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -625,7 +637,8 @@ mod tests {
         // Secret stays hidden until discovered; the file is now schema 6 and idempotent.
         assert!(!loaded.doom.discovered);
         let first = fs::read_to_string(&p).unwrap();
-        assert!(first.contains("\"schema_version\": 6"));
+        assert!(first.contains("\"schema_version\": 7"));
+        assert!(first.contains("\"ui_mode\": \"advanced\""));
         let (again, notice2) = load_from_path(&p);
         assert!(notice2.is_none());
         assert_eq!(again.find_profile("chrome").unwrap().binding("square+dpad_left"), Action::key(0x09, &["ctrl", "shift"]));
@@ -684,7 +697,8 @@ mod tests {
         assert_eq!(chrome.binding("square+dpad_left"), Action::key(0x09, &["ctrl", "shift"]));
         assert_eq!(chrome.binding("square+dpad_right"), Action::key(0x09, &["ctrl"]));
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 6);
+        assert_eq!(raw["schema_version"], 7);
+        assert_eq!(raw["app"]["ui_mode"], "advanced");
         // Desktop is migrated to the v6 layout (× LMB, ○ RMB, △ Esc).
         assert_eq!(loaded.find_profile("desktop").unwrap().binding("circle"), Action::mouse(MouseButtonName::Right, MouseMode::Hold));
         assert_eq!(loaded.find_profile("desktop").unwrap().binding("triangle"), Action::key(0x1B, &[]));
@@ -716,6 +730,71 @@ mod tests {
         }
         let count = fs::read_dir(d.join("backups")).map(|rd| rd.count()).unwrap_or(0);
         assert!(count <= MAX_BACKUPS, "backups={count}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn fresh_config_starts_simple_and_v6_migrates_to_advanced() {
+        // Brand-new config: Simple UI, driver on, anti-cheat action = Passive.
+        let fresh = ConfigV2::default();
+        assert_eq!(fresh.schema_version, 7);
+        assert_eq!(fresh.app.ui_mode, UiMode::Simple);
+        assert!(fresh.app.mouse_driver);
+        assert_eq!(fresh.app.anticheat_action, AntiCheatAction::Passive);
+        // Wire names used by the web UI and docs.
+        assert_eq!(serde_json::to_value(UiMode::Simple).unwrap(), "simple");
+        assert_eq!(serde_json::to_value(UiMode::Advanced).unwrap(), "advanced");
+        assert_eq!(serde_json::to_value(AntiCheatAction::Passive).unwrap(), "passive");
+        assert_eq!(serde_json::to_value(AntiCheatAction::SendInput).unwrap(), "sendinput");
+        let parsed: AntiCheatAction = serde_json::from_str("\"sendinput\"").unwrap();
+        assert_eq!(parsed, AntiCheatAction::SendInput);
+
+        // A real v6 file (no ui_mode / mouse_driver / anticheat_action fields)
+        // migrates to schema 7 as Advanced and keeps every custom binding.
+        let d = temp_dir("v6v7");
+        let p = d.join("config.json");
+        let mut cfg = ConfigV2::default();
+        cfg.schema_version = 6;
+        cfg.app.ui_mode = UiMode::Advanced;
+        {
+            let chrome = cfg.find_profile_mut("chrome").unwrap();
+            chrome.bindings.insert("dpad_up".into(), Action::key(0x77, &[]));
+        }
+        let mut value = serde_json::to_value(&cfg).unwrap();
+        let app = value["app"].as_object_mut().unwrap();
+        app.remove("ui_mode");
+        app.remove("mouse_driver");
+        app.remove("anticheat_action");
+        fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
+        let (loaded, notice) = load_from_path(&p);
+        assert!(notice.is_none());
+        assert_eq!(loaded.schema_version, 7);
+        assert_eq!(loaded.app.ui_mode, UiMode::Advanced, "existing config must stay advanced");
+        assert!(loaded.app.mouse_driver);
+        assert_eq!(loaded.app.anticheat_action, AntiCheatAction::Passive);
+        assert_eq!(
+            loaded.find_profile("chrome").unwrap().binding("dpad_up"),
+            Action::key(0x77, &[])
+        );
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 7);
+        assert_eq!(saved["app"]["ui_mode"], "advanced");
+        // Idempotent: a second load keeps everything and does not re-migrate.
+        let (again, notice2) = load_from_path(&p);
+        assert!(notice2.is_none());
+        assert_eq!(again.app.ui_mode, UiMode::Advanced);
+        assert_eq!(again.schema_version, 7);
+
+        // An explicit Simple choice in a v7 config survives a reload untouched.
+        let mut simple = ConfigV2::default();
+        simple.app.ui_mode = UiMode::Simple;
+        simple.app.anticheat_action = AntiCheatAction::SendInput;
+        simple.app.mouse_driver = false;
+        save_settings_at(&p, &simple).unwrap();
+        let (reloaded, _) = load_from_path(&p);
+        assert_eq!(reloaded.app.ui_mode, UiMode::Simple);
+        assert_eq!(reloaded.app.anticheat_action, AntiCheatAction::SendInput);
+        assert!(!reloaded.app.mouse_driver);
         let _ = fs::remove_dir_all(&d);
     }
 }

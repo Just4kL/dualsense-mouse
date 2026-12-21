@@ -5,3 +5,5 @@
 /doom/doomgeneric/build-mingw/
 /doom/doomgeneric/doom.exe
 /extensions/*/target/
+/dist/*.zip
+/dist/SHA256SUMS.txt
