@@ -1,0 +1,5 @@
+# Build scripts and proc-macros are compiled for the host triple `x86_64-pc-windows-gnu`
+# (see .cargo/config.toml), so the GNU-host toolchain is required on this machine.
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnu"
+profile = "minimal"

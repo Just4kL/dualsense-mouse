@@ -1,0 +1,447 @@
+//! DualSense Mouse v2 — tray-first background service.
+//!
+//! Threads: `dsm-hid` (controller reader), `dsm-engine` (500 Hz input engine),
+//! `dsm-watcher` (foreground/cursor window watcher, profile arbiter, Steam game
+//! detection, anti-cheat safety switch), `dsm-overlay` (layered battery widget),
+//! `dsm-tray` (tray icon + menu + notifications), `dsm-http` (loopback web UI).
+//! The heavy UI lives in the external browser, not in this process.
+
+#![cfg_attr(
+    all(not(debug_assertions), not(feature = "console")),
+    windows_subsystem = "windows"
+)]
+
+mod audio;
+mod doom;
+mod dualsense;
+mod engine2;
+mod hid;
+mod inject2;
+mod log;
+mod memtrim;
+mod model;
+mod overlay;
+mod presets;
+mod shortcut;
+mod state;
+mod tester;
+mod tray;
+mod v2config;
+mod watcher;
+mod web;
+mod win;
+
+use crate::engine2::{Engine, TickFlags};
+use crate::inject2::WinSink;
+use crate::state::{Mode, Shared};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const ENGINE_TICK: Duration = Duration::from_millis(2);
+const REPORT_FRESHNESS: Duration = Duration::from_millis(300);
+
+struct Cli {
+    dry_run: bool,
+    paused: bool,
+    no_browser: bool,
+    no_shortcuts: bool,
+    /// Start hidden in the tray: no browser window and no shortcut creation.
+    tray: bool,
+    simulate_anticheat: Option<String>,
+    help: bool,
+}
+
+fn parse_args() -> Cli {
+    let mut cli = Cli {
+        dry_run: false,
+        paused: false,
+        no_browser: false,
+        no_shortcuts: false,
+        tray: false,
+        simulate_anticheat: None,
+        help: false,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--dry-run" => cli.dry_run = true,
+            "--paused" => cli.paused = true,
+            "--no-browser" => cli.no_browser = true,
+            "--no-shortcuts" => cli.no_shortcuts = true,
+            // Used by the installer's autostart entry when "start in tray" is
+            // off: a normal start (browser opens). Accepted for clarity.
+            "--autostart" => {}
+            "--tray" | "--minimized" => cli.tray = true,
+            "--simulate-anticheat" => {
+                cli.simulate_anticheat = Some(args.next().unwrap_or_else(|| "EasyAntiCheat".into()));
+            }
+            "--help" | "-h" | "/?" => cli.help = true,
+            _ => {}
+        }
+    }
+    if cli.tray {
+        // Autostart / "start in tray": stay in the notification area only.
+        cli.no_browser = true;
+        cli.no_shortcuts = true;
+    }
+    cli
+}
+
+fn print_help() {
+    let lines = [
+        concat!(
+            "DualSense Mouse ",
+            env!("CARGO_PKG_VERSION"),
+            " — DualSense как параллельная мышь и клавиатура (фоновый сервис + веб-UI)."
+        ),
+        "",
+        "Использование: DualSenseMouse [параметры]",
+        "",
+        "Параметры:",
+        "  --dry-run                 Ничего не отправлять в Windows (только индикация и журнал).",
+        "  --paused                  Стартовать с выключенным вводом; включить можно в трее/web-UI.",
+        "  --no-browser              Не открывать браузер с настройками при запуске.",
+        "  --no-shortcuts            Не создавать ярлыки на рабочем столе и в меню «Пуск».",
+        "  --tray                    Запуск свёрнутым в трей: без браузера и без ярлыков (для автозагрузки).",
+        "  --simulate-anticheat [ИМЯ] Имитировать обнаружение античита (проверка safety switch).",
+        "  --help                    Показать эту справку.",
+        "",
+        "Приложение работает в трее; настройки открываются в браузере автоматически при запуске,",
+        "ярлыком «DualSense Mouse» на рабочем столе, из меню трея или повторным запуском exe.",
+        "Данные: %LOCALAPPDATA%\\DualSenseMouse (config.json, logs, cache, backups).",
+        "Переменные: DUALSENSE_MOUSE_DATA, DUALSENSE_MOUSE_CONFIG.",
+    ];
+    println!("{}", lines.join("\n"));
+}
+
+fn spawn_named<F>(threads: &mut Vec<JoinHandle<()>>, name: &str, stack: usize, f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    match std::thread::Builder::new()
+        .name(name.to_string())
+        .stack_size(stack)
+        .spawn(f)
+    {
+        Ok(h) => threads.push(h),
+        Err(e) => log::error(format!("Не удалось запустить поток {name}: {e}")),
+    }
+}
+
+fn main() {
+    let cli = parse_args();
+    if cli.help {
+        print_help();
+        return;
+    }
+
+    win::enable_dpi_awareness();
+
+    // Single instance: a second launch asks the running tray instance to open
+    // the web UI and exits.
+    let Some(_instance_guard) = win::acquire_single_instance() else {
+        return;
+    };
+
+    let (cfg, config_path, warning) = v2config::load_settings();
+    log::init(&v2config::log_dir(), cfg!(debug_assertions) || cfg!(feature = "console"));
+    log::set_level_str(&cfg.app.log_level);
+    log::info(format!(
+        "DualSense Mouse {} запускается (dry_run={}, paused={}, профилей={}), настройки: {}",
+        env!("CARGO_PKG_VERSION"),
+        cli.dry_run,
+        cli.paused,
+        cfg.profiles.len(),
+        config_path.display()
+    ));
+    if let Some(w) = &warning {
+        log::warn(w);
+    }
+
+    // Desktop + Start Menu shortcuts: the only obvious way back to the
+    // browser UI when the tray icon sits in the Windows 11 overflow area.
+    if !cli.no_shortcuts {
+        let created = shortcut::ensure_shortcuts();
+        if created.is_empty() {
+            log::warn("Ярлыки не созданы (рабочий стол/меню «Пуск» недоступны)");
+        }
+    }
+
+    let shared = Arc::new(Shared::new(cfg, config_path, cli.dry_run, warning));
+    shared.enabled.store(!cli.paused, Ordering::Relaxed);
+    if let Some(name) = cli.simulate_anticheat.clone() {
+        if let Ok(mut m) = shared.mock_anticheat.lock() {
+            *m = Some(name);
+        }
+        log::warn("Включена симуляция античита для проверки safety switch");
+    }
+    memtrim::publish_memory(&shared);
+
+    // Local web UI server first, so the tray and the startup browser can use it.
+    if let Err(e) = web::start(shared.clone()) {
+        log::error(format!("Веб-интерфейс не запущен: {e}"));
+    }
+
+    let mut threads: Vec<JoinHandle<()>> = Vec::new();
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-hid", 256 * 1024, move || hid::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-engine", 256 * 1024, move || engine_worker(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-watcher", 512 * 1024, move || watcher::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-overlay", 256 * 1024, move || overlay::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-input-tester", 256 * 1024, move || tester::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-doom", 256 * 1024, move || doom::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-tray", 256 * 1024, move || tray::run(sh));
+    }
+
+    if !cli.no_browser {
+        std::thread::Builder::new()
+            .name("dsm-open-ui".into())
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                std::thread::sleep(Duration::from_millis(700));
+                web::open_in_browser();
+            })
+            .ok();
+    }
+
+    // Main service loop: debounced auto-save, memory trim after the UI tab
+    // closes, periodic memory stats and shutdown checks.
+    let mut last_mem_publish = Instant::now();
+    while shared.running.load(Ordering::Relaxed) {
+        shared.maybe_save();
+        memtrim::maybe_auto_trim(&shared);
+        if last_mem_publish.elapsed() >= Duration::from_secs(2) {
+            memtrim::publish_memory(&shared);
+            last_mem_publish = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+
+    // Shutdown: stop threads (engine releases all held keys/buttons), save.
+    shared.running.store(false, Ordering::Relaxed);
+    for h in threads {
+        let _ = h.join();
+    }
+    shared.flush_save(true);
+    log::info("Приложение завершено");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuardKind {
+    None,
+    /// UAC consent / lock screen: input is on the isolated Winlogon desktop.
+    Secure,
+    /// Foreground window is elevated (High IL): UIPI blocks SendInput.
+    Elevated,
+}
+
+impl GuardKind {
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            GuardKind::None => None,
+            GuardKind::Secure => Some("secure_desktop"),
+            GuardKind::Elevated => Some("elevated_foreground"),
+        }
+    }
+}
+
+/// 500 Hz engine loop. Reads the resolved profile/mode from the watcher.
+fn engine_worker(shared: Arc<Shared>) {
+    let mut engine = Engine::new();
+    let mut sink = WinSink::new(!shared.dry_run, shared.clone());
+    let mut next = Instant::now();
+
+    // Windows input guard. SendInput is subject to UIPI and cannot cross into
+    // the UAC secure desktop, so instead of failing 500 times a second we
+    // detect the blocked state, release our bookkeeping and wait for input to
+    // become deliverable again.
+    let self_elevated = win::process_is_elevated(std::process::id()).unwrap_or(false);
+    shared.self_elevated.store(self_elevated, Ordering::Relaxed);
+    let mut guard = GuardKind::None;
+    let mut guard_clean = 0u8;
+    let mut next_guard_poll = Instant::now();
+    let mut last_unknown_desktop: Option<u32> = None;
+
+    while shared.running.load(Ordering::Relaxed) {
+        let now = Instant::now();
+
+        // ---- Windows input guard poll (~10 Hz, a bit faster while blocked) ----
+        if now >= next_guard_poll {
+            let poll_ms = if guard == GuardKind::None { 100 } else { 70 };
+            next_guard_poll = now + Duration::from_millis(poll_ms);
+            let desk = win::input_desktop_status();
+            let secure = desk == win::InputDesktop::Secure;
+            if let win::InputDesktop::Unknown(code) = desk {
+                if last_unknown_desktop != Some(code) {
+                    last_unknown_desktop = Some(code);
+                    log::warn(format!(
+                        "Не удалось определить активный рабочий стол Windows (код {code})"
+                    ));
+                }
+            } else {
+                last_unknown_desktop = None;
+            }
+            let fg_elevated = if !secure && !self_elevated {
+                win::foreground_pid().and_then(win::process_is_elevated)
+            } else {
+                None
+            };
+            let elevated = !secure && win::elevated_blocks(self_elevated, fg_elevated);
+            let want = if secure {
+                GuardKind::Secure
+            } else if elevated {
+                GuardKind::Elevated
+            } else {
+                GuardKind::None
+            };
+            if guard == GuardKind::None {
+                if want != GuardKind::None {
+                    guard = want;
+                    guard_clean = 0;
+                    shared.secure_desktop.store(want == GuardKind::Secure, Ordering::Relaxed);
+                    shared
+                        .elevated_foreground
+                        .store(want == GuardKind::Elevated, Ordering::Relaxed);
+                    shared.inject_blocked.store(false, Ordering::Relaxed);
+                    shared.inject_error.store(0, Ordering::Relaxed);
+                    if let Some(reason) = want.reason() {
+                        shared.note_inject_notice(reason);
+                    }
+                    engine.abort();
+                    sink.suspend();
+                    shared.set_tester_drag(false, 0.0, 0.0);
+                    log::warn(match want {
+                        GuardKind::Secure => {
+                            "Ввод приостановлен: активен защищённый рабочий стол Windows (UAC или экран блокировки)"
+                        }
+                        _ => "Ввод приостановлен: активное окно запущено от имени администратора (UIPI)",
+                    });
+                }
+            } else if want == guard {
+                guard_clean = 0;
+            } else if want != GuardKind::None {
+                // Direct switch between block reasons (rare, e.g. UAC prompt
+                // closing onto an elevated window): stay guarded.
+                guard = want;
+                guard_clean = 0;
+                shared.secure_desktop.store(want == GuardKind::Secure, Ordering::Relaxed);
+                shared
+                    .elevated_foreground
+                    .store(want == GuardKind::Elevated, Ordering::Relaxed);
+                if let Some(reason) = want.reason() {
+                    shared.note_inject_notice(reason);
+                }
+            } else {
+                // Require two consecutive clean polls before resuming input.
+                guard_clean = guard_clean.saturating_add(1);
+                if guard_clean >= 2 {
+                    let was = guard;
+                    guard = GuardKind::None;
+                    guard_clean = 0;
+                    shared.secure_desktop.store(false, Ordering::Relaxed);
+                    shared.elevated_foreground.store(false, Ordering::Relaxed);
+                    sink.resume();
+                    log::info(match was {
+                        GuardKind::Secure => "Защищённый рабочий стол закрыт: ввод возобновлён",
+                        _ => "Повышенное окно потеряло фокус: ввод возобновлён",
+                    });
+                }
+            }
+        }
+        if guard != GuardKind::None {
+            // Blocked: do not tick the engine and do not call SendInput.
+            next += ENGINE_TICK;
+            let after = Instant::now();
+            if next > after {
+                std::thread::sleep(next - after);
+            } else if after.saturating_duration_since(next) > Duration::from_millis(40) {
+                next = after;
+            }
+            continue;
+        }
+
+        let now = Instant::now();
+        let cfg = shared.cfg_arc();
+        let (mode, profile_id) = match shared.runtime.lock() {
+            Ok(rt) => (rt.mode, rt.active_profile.clone()),
+            Err(_) => (Mode::Paused, None),
+        };
+        let dev_state = shared
+            .dev_pad
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .and_then(|(st, until)| if now <= until { Some(st) } else { None });
+        let state = if matches!(mode, Mode::Paused | Mode::Passive) {
+            None
+        } else if dev_state.is_some() {
+            dev_state
+        } else {
+            match shared.live.lock() {
+                Ok(live) => {
+                    if live.connected && live.has_state {
+                        live.last_report.and_then(|t| {
+                            if now.saturating_duration_since(t) <= REPORT_FRESHNESS {
+                                Some(live.state)
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        None
+                    }
+                }
+                Err(_) => None,
+            }
+        };
+        let profile = if mode == Mode::Normal {
+            profile_id.as_deref().and_then(|id| cfg.find_profile(id)).cloned()
+        } else {
+            None
+        };
+        let ui_focused = shared.ui_focused();
+        // The tester move session pauses the profile layer for 15 s.
+        let tester_move = mode == Mode::Normal && shared.tester_move_active();
+        engine.tick_ex(
+            now,
+            state.as_ref(),
+            &cfg,
+            mode,
+            profile.as_ref(),
+            ui_focused,
+            TickFlags { tester_move },
+            &mut sink,
+        );
+
+        next += ENGINE_TICK;
+        let after = Instant::now();
+        if next > after {
+            std::thread::sleep(next - after);
+        } else if after.saturating_duration_since(next) > Duration::from_millis(40) {
+            next = after;
+        }
+    }
+    engine.stop(&mut sink);
+    log::info("Поток ввода остановлен");
+}

@@ -1,0 +1,5219 @@
+﻿/* ==========================================================================
+   DualSense Mouse v2 — web UI controller
+   Vanilla JS, no external dependencies. Talks only to same-origin /api/*.
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  /* ---------------------------------------------------------------------- *
+   *  Constants & fallbacks
+   * ---------------------------------------------------------------------- */
+  const TOKEN_KEY = 'dsm_token';
+  const MAX_PROFILES = 50;
+  const LIVE_STREAM_RETRY_MS = 700;
+  const SAVE_DEBOUNCE_MS = 350;
+  const FOCUS_HEARTBEAT_MS = 1500;
+  const LOGS_POLL_MS = 2000;
+  // Onboarding + HUD timing (ms)
+  const ONBOARDING_PROBE_MS = 900;
+  const ONBOARDING_HINT_MS = 3600;
+  const ONBOARDING_CHECK_MS = 1600;
+  const HUD_BOOT_MS = 1500;
+  const HUD_SHUTDOWN_MS = 700;
+  const HUD_IDLE_MS = 3500;
+  const FLIP_OUT_MS = 240;
+  const FLIP_IN_MS = 300;
+  // Return-to-step-1 transition: a literal reverse flip-over (mirrored axis
+  // relative to the forward flip), split into the outgoing and incoming halves.
+  const FLIP_BACK_OUT_MS = 200;
+  const FLIP_BACK_IN_MS = 260;
+  const PAD_SHAPES = ['neutral', 'dualsense', 'xbox'];
+
+  // Connection/onboarding state machine (UI side). Persisted stage lives in
+  // config.app.onboarding: not_started | step1 | step2 | done | dismissed.
+  // Step 1 is shown automatically whenever no valid gamepad data arrives;
+  // step 2 is the live-input check; "done" lets a reconnect return to the UI.
+  const ob = {
+    active: false,
+    probeDone: false,
+    probeTimer: null,
+    step: 0,
+    via: '',
+    online: false,
+    checking: false,
+    hintWarn: false,
+    hintTimer: null,
+    checkTimer: null,
+    enteredAt: 0,
+    baseline: null,
+    responded: false,
+    responseSummary: '',
+    bypassed: false,
+    flipping: false,
+    linkTimer: null,
+    flipTimer: null,
+    flipTimer2: null,
+    reverseTimer: null,
+  };
+
+  const FALLBACK_SOURCES = [
+    { id: 'cross', label: '× Крест', group: 'Кнопки', kind: 'button' },
+    { id: 'circle', label: '○ Круг', group: 'Кнопки', kind: 'button' },
+    { id: 'triangle', label: '△ Треугольник', group: 'Кнопки', kind: 'button' },
+    { id: 'square', label: '□ Квадрат', group: 'Кнопки', kind: 'button' },
+    { id: 'l1', label: 'L1', group: 'Курки', kind: 'button' },
+    { id: 'r1', label: 'R1', group: 'Курки', kind: 'button' },
+    { id: 'l2', label: 'L2', group: 'Триггеры', kind: 'trigger' },
+    { id: 'r2', label: 'R2', group: 'Триггеры', kind: 'trigger' },
+    { id: 'l3', label: 'L3', group: 'Стики', kind: 'button' },
+    { id: 'r3', label: 'R3', group: 'Стики', kind: 'button' },
+    { id: 'create', label: 'Create', group: 'Служебные', kind: 'button' },
+    { id: 'options', label: 'Options', group: 'Служебные', kind: 'button' },
+    { id: 'ps', label: 'PS', group: 'Служебные', kind: 'button' },
+    { id: 'mute', label: 'Mute', group: 'Служебные', kind: 'button' },
+    { id: 'touch_click', label: 'Клик тачпадом', group: 'Тачпад', kind: 'button' },
+    { id: 'dpad_up', label: 'D-pad ↑', group: 'D-pad', kind: 'button' },
+    { id: 'dpad_down', label: 'D-pad ↓', group: 'D-pad', kind: 'button' },
+    { id: 'dpad_left', label: 'D-pad ←', group: 'D-pad', kind: 'button' },
+    { id: 'dpad_right', label: 'D-pad →', group: 'D-pad', kind: 'button' },
+    { id: 'square+cross', label: '□ + ×', group: 'Слой □', kind: 'chord' },
+    { id: 'square+circle', label: '□ + ○', group: 'Слой □', kind: 'chord' },
+    { id: 'square+triangle', label: '□ + △', group: 'Слой □', kind: 'chord' },
+    { id: 'square+l1', label: '□ + L1', group: 'Слой □', kind: 'chord' },
+    { id: 'square+r1', label: '□ + R1', group: 'Слой □', kind: 'chord' },
+    { id: 'square+l2', label: '□ + L2', group: 'Слой □', kind: 'chord' },
+    { id: 'square+r2', label: '□ + R2', group: 'Слой □', kind: 'chord' },
+    { id: 'square+l3', label: '□ + L3', group: 'Слой □', kind: 'chord' },
+    { id: 'square+r3', label: '□ + R3', group: 'Слой □', kind: 'chord' },
+    { id: 'square+dpad_up', label: '□ + D-pad ↑', group: 'Слой □', kind: 'chord' },
+    { id: 'square+dpad_down', label: '□ + D-pad ↓', group: 'Слой □', kind: 'chord' },
+    { id: 'square+dpad_left', label: '□ + D-pad ←', group: 'Слой □', kind: 'chord' },
+    { id: 'square+dpad_right', label: '□ + D-pad →', group: 'Слой □', kind: 'chord' },
+    { id: 'square+create', label: '□ + Create', group: 'Слой □', kind: 'chord' },
+    { id: 'square+options', label: '□ + Options', group: 'Слой □', kind: 'chord' },
+    { id: 'square+ps', label: '□ + PS', group: 'Слой □', kind: 'chord' },
+    { id: 'square+mute', label: '□ + Mute', group: 'Слой □', kind: 'chord' },
+    { id: 'square+touch_click', label: '□ + клик тачпада', group: 'Слой □', kind: 'chord' },
+  ];
+
+  // Keyboard macro limits mirror src/model.rs.
+  const MAX_MACRO_STEPS = 32;
+  const MACRO_HOLD_MAX = 1000;
+  const MACRO_PAUSE_MAX = 2000;
+  const SQUARE_PARTNERS = ['cross', 'circle', 'triangle', 'l1', 'r1', 'l2', 'r2', 'l3', 'r3',
+    'dpad_up', 'dpad_down', 'dpad_left', 'dpad_right', 'create', 'options', 'ps', 'mute', 'touch_click'];
+
+  // DOOM control editor mirrors DOOM_CONTROLS / DOOM_ACTIONS / DOOM_LAYOUTS in src/model.rs.
+  const DOOM_CONTROLS = [
+    ['ls_up', 'Левый стик ↑', 'Левый стик'], ['ls_down', 'Левый стик ↓', 'Левый стик'],
+    ['ls_left', 'Левый стик ←', 'Левый стик'], ['ls_right', 'Левый стик →', 'Левый стик'],
+    ['rs_up', 'Правый стик ↑', 'Правый стик'], ['rs_down', 'Правый стик ↓', 'Правый стик'],
+    ['rs_left', 'Правый стик ←', 'Правый стик'], ['rs_right', 'Правый стик →', 'Правый стик'],
+    ['dpad_up', 'D-pad ↑', 'D-pad'], ['dpad_down', 'D-pad ↓', 'D-pad'],
+    ['dpad_left', 'D-pad ←', 'D-pad'], ['dpad_right', 'D-pad →', 'D-pad'],
+    ['cross', '× Крест', 'Лицевые кнопки'], ['circle', '○ Круг', 'Лицевые кнопки'],
+    ['triangle', '△ Треугольник', 'Лицевые кнопки'], ['square', '□ Квадрат', 'Лицевые кнопки'],
+    ['l1', 'L1', 'Плечи и курки'], ['r1', 'R1', 'Плечи и курки'],
+    ['l2', 'L2', 'Плечи и курки'], ['r2', 'R2', 'Плечи и курки'],
+    ['l3', 'L3', 'Стики'], ['r3', 'R3', 'Стики'],
+    ['create', 'Create', 'Служебные'], ['options', 'Options', 'Служебные'],
+    ['touch_click', 'Клик тачпада', 'Служебные'], ['ps', 'PS (удержание)', 'Служебные'],
+  ];
+  const DOOM_ACTIONS = [
+    ['none', 'Ничего'], ['forward', 'Идти вперёд'], ['backward', 'Идти назад'],
+    ['turn_left', 'Повернуть влево'], ['turn_right', 'Повернуть вправо'],
+    ['strafe_left', 'Стрейф влево'], ['strafe_right', 'Стрейф вправо'],
+    ['fire', 'Огонь (удержание)'], ['use', 'Использовать / открыть'], ['run', 'Бег'],
+    ['map', 'Карта (Tab)'], ['confirm', 'Подтвердить (Enter + Y)'],
+    ['cancel', 'Отмена / меню (Esc)'], ['accept_fire', 'Огонь + подтвердить (×)'],
+    ['close', 'Закрыть DOOM (удержание 1 с)'],
+  ];
+  const DOOM_LAYOUTS = [['classic', 'Классика'], ['modern', 'Современная']];
+  const DOOM_CLASSIC = {
+    ls_up: 'forward', ls_down: 'backward', ls_left: 'turn_left', ls_right: 'turn_right',
+    rs_up: 'none', rs_down: 'none', rs_left: 'strafe_left', rs_right: 'strafe_right',
+    dpad_up: 'forward', dpad_down: 'backward', dpad_left: 'turn_left', dpad_right: 'turn_right',
+    cross: 'accept_fire', circle: 'cancel', triangle: 'map', square: 'use',
+    l1: 'none', r1: 'run', l2: 'use', r2: 'fire', l3: 'none', r3: 'none',
+    create: 'confirm', options: 'cancel', touch_click: 'none', ps: 'close',
+  };
+  const DOOM_MODERN = {
+    ls_up: 'forward', ls_down: 'backward', ls_left: 'strafe_left', ls_right: 'strafe_right',
+    rs_up: 'none', rs_down: 'none', rs_left: 'turn_left', rs_right: 'turn_right',
+    dpad_up: 'forward', dpad_down: 'backward', dpad_left: 'strafe_left', dpad_right: 'strafe_right',
+    cross: 'confirm', circle: 'cancel', triangle: 'map', square: 'use',
+    l1: 'none', r1: 'run', l2: 'use', r2: 'fire', l3: 'run', r3: 'none',
+    create: 'confirm', options: 'cancel', touch_click: 'none', ps: 'close',
+  };
+
+  const FALLBACK_SYSTEM = [
+    { id: 'minimize_all', label: 'Свернуть все окна' },
+    { id: 'restore_all', label: 'Развернуть все окна' },
+    { id: 'close_window', label: 'Закрыть окно' },
+    { id: 'minimize_window', label: 'Свернуть окно' },
+    { id: 'task_view', label: 'Обзор задач' },
+    { id: 'screenshot', label: 'Скриншот области' },
+    { id: 'volume_up', label: 'Громкость +' },
+    { id: 'volume_down', label: 'Громкость −' },
+    { id: 'volume_mute', label: 'Выключить звук' },
+    { id: 'media_prev', label: 'Предыдущий трек' },
+    { id: 'media_next', label: 'Следующий трек' },
+    { id: 'media_play_pause', label: 'Воспроизведение / пауза' },
+    { id: 'desktop_prev', label: 'Предыдущий рабочий стол' },
+    { id: 'desktop_next', label: 'Следующий рабочий стол' },
+    { id: 'alt_enter', label: 'Alt+Enter' },
+  ];
+
+  const MODE_LABELS = {
+    normal: 'Обычный режим',
+    handoff: 'Игра: управление у игры',
+    paused: 'Пауза',
+    passive: 'Пассивный режим',
+    mismatch: 'Курсор вне фокуса',
+    doom: 'DOOM: управление с геймпада',
+  };
+
+  const SCREENS = {
+    gamepad: { title: 'Геймпад', subtitle: 'Схема управления и живой статус' },
+    profiles: { title: 'Профили', subtitle: 'Автопереключение по окну под курсором' },
+    recommendations: { title: 'Рекомендации', subtitle: 'Готовые раскладки и системные слоты' },
+    overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
+    system: { title: 'Система', subtitle: 'Файл настроек, ввод и безопасность' },
+    logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
+  };
+
+  const ACTION_TYPES = [
+    ['disabled', 'Отключено (Ничего)'],
+    ['key', 'Клавиша или сочетание'],
+    ['macro', 'Макрос (запись клавиш)'],
+    ['mouse', 'Кнопка мыши'],
+    ['launch', 'Запуск приложения или ссылки'],
+    ['system', 'Системное действие'],
+  ];
+
+  const KEY_GROUPS = [
+    ['Частые', [13, 27, 9, 32, 8, 46, 65, 67, 68, 69, 70, 81, 82, 83, 84, 86, 87, 88, 90]],
+    ['Цифры', [48, 49, 50, 51, 52, 53, 54, 55, 56, 57]],
+    ['Навигация', [37, 38, 39, 40, 36, 35, 33, 34, 45]],
+    ['F-клавиши', [112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123]],
+  ];
+
+  const VK_NAMES = {
+    8: 'Backspace', 9: 'Tab', 13: 'Enter', 16: 'Shift', 17: 'Ctrl', 18: 'Alt', 19: 'Pause', 20: 'CapsLock',
+    27: 'Esc', 32: 'Space', 33: 'PageUp', 34: 'PageDown', 35: 'End', 36: 'Home', 37: '←', 38: '↑', 39: '→',
+    40: '↓', 45: 'Insert', 46: 'Delete', 91: 'Win', 186: ';', 187: '=', 188: ',', 189: '-', 190: '.', 191: '/',
+    192: '`', 219: '[', 220: '\\', 221: ']', 222: "'",
+  };
+
+  const PAD_TAGS = {
+    l2: { prefix: 'L2' }, r2: { prefix: 'R2' }, l1: { prefix: 'L1' }, r1: { prefix: 'R1' },
+    l3: { prefix: 'L3' }, r3: { prefix: 'R3' },
+    dpad_up: {}, dpad_down: {}, dpad_left: {}, dpad_right: {},
+    triangle: {}, circle: {}, cross: {}, square: {},
+    touch_click: {}, create: {}, options: {}, ps: {}, mute: {},
+  };
+
+  const OV_DEFAULTS = {
+    visible: true, width: 36, opacity: 90, color_percent: 85, color: '#60A5FA', theme: 'auto',
+    breathing: true, x: null, y: null, monitor: null, hide_in_games: false,
+  };
+  const OV_MIN_WIDTH = 10;
+  const OV_PRESETS = [['#60A5FA', 'Голубой', 'Lightbar Blue'], ['#34D399', 'Мята', 'Mint'], ['#A78BFA', 'Фиолетовый', 'Violet']];
+
+  const KIND_LABELS = { normal: 'Обычный', browser: 'Браузер', game: 'Игра (handoff)' };
+  const KIND_HINTS = {
+    normal: 'Обычный профиль: выбирается автоматически, когда окно под курсором совпадает с его правилами.',
+    browser: 'Браузер: вкладки переключаются на слое □ — □ + D-pad ←/→ (Ctrl+Shift+Tab / Ctrl+Tab); голые D-pad ←/→ отключены, чтобы случайно не менять вкладки. Остальные готовые сочетания применяются по кнопке в «Рекомендациях».',
+    game: 'Игра (handoff): в игре эмуляция полностью выключается, DualSense остаётся доступен игре. Работают только системные слоты: L3+R3 и стрелки + свайпы.',
+  };
+
+  const ICON = {
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.1"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l9 15.5H3L12 4Z"/><path d="M12 10v4.5M12 17.2v.1"/></svg>',
+    danger: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.2 3.5h7.6l4.7 4.7v7.6l-4.7 4.7H8.2l-4.7-4.7V8.2l4.7-4.7Z"/><path d="M12 8v5M12 16v.1"/></svg>',
+    violet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5l-1.7-4.8L4.5 10l4.8-1.7L11 3.5Z"/><path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></svg>',
+    arrow: '<svg class="cc-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>',
+    move: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.6L4 8M4 5v3h3M4 13a8 8 0 0 0 14.6 4.6L20 16M20 19v-3h-3"/></svg>',
+  };
+
+  /* ---------------------------------------------------------------------- *
+   *  Global state
+   * ---------------------------------------------------------------------- */
+  const state = {
+    token: '',
+    sessionExpired: false,
+    booted: false,
+    bootError: null,
+    screen: 'gamepad',
+    version: '',
+    config: null,
+    save: { status: 'saved', at: null, path: '', default_path: '', error: null },
+    display: null,
+    recommendations: [],
+    catalog: { sources: [], system: [] },
+    logs: [],
+    logsError: null,
+    logFilter: 'all',
+    live: null,
+    liveError: false,
+    selectedSource: 'cross',
+    selectedProfileId: null,
+    profileSearch: '',
+    confirmDeleteId: null,
+    recBusyId: null,
+    profileBusy: false,
+    enabledBusy: false,
+    // DOOM secret mode
+    doomBusy: '',
+    doomActionError: '',
+    _doomPhase: undefined,
+    _doomSig: '',
+    // save engine
+    saving: false,
+    saveError: null,
+    saveErrorSeq: -1,
+    editSeq: 0,
+    ackedSeq: 0,
+    lastSyncedJSON: '',
+    saveTimer: null,
+    _cfgSeq: null,
+    _cfgSyncBusy: false,
+    // key capture
+    keyCapture: false,
+    captureError: '',
+    // macro recording (mutually exclusive with single-key capture)
+    macroRec: { active: false, source: null, keyDownAt: 0, lastKeyUpAt: 0, currentVk: 0, currentDown: false },
+    // retro splash
+    _splashLastPhase: undefined,
+    _splashActive: false,
+    _splashTimer: null,
+    // launch drafts
+    launchCustom: {},
+    launchDraftSrc: null,
+    // profile editor
+    editorPending: false,
+    inspectorPending: false,
+    // overlay
+    overlayMoveBusy: false,
+    testerMoveBusy: false,
+    // Windows autostart (HKCU Run) state reported by /api/bootstrap
+    autostart: { enabled: false, tray: true, command: '' },
+    autostartBusy: false,
+    // system / relocate
+    relocatePath: '',
+    relocateError: '',
+    relocateConfirm: false,
+    browseBusy: false,
+    relocateBusy: false,
+    trimBusy: false,
+    memory: null,
+    memoryAt: null,
+    // logs
+    logsTimer: null,
+    // timers & cache signatures
+    // live stream
+    liveTimer: null,
+    liveAbort: null,
+    _liveMode: 'idle', // idle | stream
+    _prevLinkReady: false,
+    _lastTransport: 'usb',
+    _skipHudOnce: true,
+    hudTimer: null,
+    hudTimer2: null,
+    focusTimer: null,
+    _liveSig: '',
+    _bannerSig: '',
+    _logsSig: '',
+    _pressedSig: '',
+    _gpSelSig: '',
+    _activeId: undefined,
+    _activeManual: undefined,
+    _activeProfileSig: '',
+    _profActiveSig: '',
+  };
+
+  let saveLoop = null;
+  const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+
+  /* ---------------------------------------------------------------------- *
+   *  Small utilities
+   * ---------------------------------------------------------------------- */
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;';
+    });
+  }
+  const escAttr = esc;
+  function clone(v) { try { return structuredClone(v); } catch (_) { return JSON.parse(JSON.stringify(v)); } }
+  function clamp(n, a, b) { n = Number(n); if (!isFinite(n)) return a; return Math.min(b, Math.max(a, n)); }
+  function clampInt(n, a, b) { return Math.round(clamp(n, a, b)); }
+  function setText(el, text) { if (el && el.textContent !== String(text)) el.textContent = String(text); }
+  function num(v, def) { const n = Number(v); return isFinite(n) ? n : def; }
+  function fmtNum(v, digits) { const n = Number(v); return (isFinite(n) ? n : 0).toFixed(digits).replace('.', ','); }
+  function prefersReducedMotion() { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { return false; } }
+  function plural(n, forms) {
+    const a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return forms[2];
+    if (b > 1 && b < 5) return forms[1];
+    if (b === 1) return forms[0];
+    return forms[2];
+  }
+  function shortTime(at) {
+    if (!at) return '';
+    const m = /^(\d{1,2}:\d{2})/.exec(String(at));
+    return m ? m[1] : '';
+  }
+  function clockNow() {
+    const d = new Date();
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function normalizeHex(color) {
+    const s = String(color || '').trim();
+    return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : '#60A5FA';
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (_) { /* fall through */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.className = 'sr-only';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (_) { return false; }
+  }
+
+  function makeToast(msg, kind, ms) {
+    const host = $('#toasts'); if (!host) return;
+    const el = document.createElement('div');
+    el.className = 'toast toast-' + (kind || 'info');
+    el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    const dot = document.createElement('span'); dot.className = 'toast-dot'; dot.setAttribute('aria-hidden', 'true');
+    const txt = document.createElement('span'); txt.textContent = String(msg);
+    el.appendChild(dot); el.appendChild(txt);
+    host.appendChild(el);
+    while (host.children.length > 4) host.removeChild(host.firstElementChild);
+    setTimeout(function () {
+      el.classList.add('is-leaving');
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 220);
+    }, ms || 4200);
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Catalog
+   * ---------------------------------------------------------------------- */
+  function mergeCatalog(cat) {
+    const inSrc = cat && Array.isArray(cat.sources) ? cat.sources : [];
+    const inSys = cat && Array.isArray(cat.system) ? cat.system : [];
+    const fbSrc = new Map(FALLBACK_SOURCES.map(function (s) { return [s.id, s]; }));
+    const src = []; const seen = new Set();
+    for (const s of inSrc) {
+      if (!s || !s.id || seen.has(s.id)) continue;
+      const fb = fbSrc.get(s.id) || {};
+      src.push({ id: String(s.id), label: s.label || fb.label || String(s.id), group: s.group || fb.group || 'Прочее', kind: s.kind || fb.kind || 'button' });
+      seen.add(s.id);
+    }
+    for (const s of FALLBACK_SOURCES) if (!seen.has(s.id)) { src.push(Object.assign({}, s)); seen.add(s.id); }
+    const fbSys = new Map(FALLBACK_SYSTEM.map(function (s) { return [s.id, s]; }));
+    const sys = []; const sysSeen = new Set();
+    for (const s of inSys) {
+      if (!s) continue;
+      const id = typeof s === 'string' ? s : s.id;
+      if (!id || sysSeen.has(id)) continue;
+      const fb = fbSys.get(id) || {};
+      const label = typeof s === 'string' ? (fb.label || s) : (s.label || fb.label || id);
+      sys.push({ id: String(id), label: String(label) });
+      sysSeen.add(id);
+    }
+    for (const s of FALLBACK_SYSTEM) if (!sysSeen.has(s.id)) { sys.push(Object.assign({}, s)); sysSeen.add(s.id); }
+    state.catalog = { sources: src, system: sys };
+  }
+  function sourcesList() { return (state.catalog && state.catalog.sources) || []; }
+  function systemList() { return (state.catalog && state.catalog.system) || []; }
+  function sourceMeta(id) {
+    const found = sourcesList().find(function (s) { return s.id === id; });
+    return found || { id: id, label: id, group: '', kind: 'button' };
+  }
+  function sourceLabel(id) {
+    const found = sourcesList().find(function (s) { return s.id === id; });
+    return found ? found.label : String(id);
+  }
+  function systemLabel(name) {
+    const found = systemList().find(function (s) { return s.id === name; });
+    return found ? found.label : String(name);
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Config helpers
+   * ---------------------------------------------------------------------- */
+  function profiles() { return (state.config && Array.isArray(state.config.profiles)) ? state.config.profiles : []; }
+  function profileById(id) { return profiles().find(function (p) { return p.id === id; }) || null; }
+  function activeProfile() {
+    const list = profiles();
+    const d = state.display;
+    if (!d) return list[0] || null;
+    return list.find(function (p) { return p.id === d.active_profile; }) || null;
+  }
+  function getBinding(profile, source) {
+    const a = profile && profile.bindings ? profile.bindings[source] : null;
+    return (a && typeof a === 'object' && a.type) ? a : { type: 'disabled' };
+  }
+  function setBinding(source, action) {
+    const p = activeProfile();
+    if (!p) return false;
+    if (!p.bindings || typeof p.bindings !== 'object') p.bindings = {};
+    p.bindings[source] = action;
+    return true;
+  }
+  function profileSig() {
+    return JSON.stringify(profiles().map(function (p) { return [p.id, p.name, p.enabled]; }));
+  }
+  function isPaused() { return !!(state.display && state.display.mode === 'paused'); }
+  function modeLabel(mode) { return MODE_LABELS[mode] || ('Режим: ' + mode); }
+
+  function padShape() {
+    const s = state.config && state.config.app && state.config.app.pad_shape;
+    return PAD_SHAPES.indexOf(s) >= 0 ? s : 'neutral';
+  }
+  function applyPadShape(refreshLive) {
+    const shape = padShape();
+    const wrap = $('#pad-wrap');
+    if (wrap && wrap.dataset.shape !== shape) wrap.dataset.shape = shape;
+    $$('#pad-shape-seg [data-pad-shape]').forEach(function (b) {
+      const on = b.dataset.padShape === shape;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    // Keep the selected highlight in sync on all skins (and Xbox aux zones).
+    $$('#pad-wrap [data-source]').forEach(function (el) {
+      el.classList.toggle('is-selected', el.dataset.source === state.selectedSource);
+    });
+    if (refreshLive !== false && state.live) updateLiveDom();
+  }
+
+  function parseRules(text) {
+    const out = []; const seen = new Set();
+    String(text || '').split(/\r?\n/).forEach(function (line) {
+      if (out.length >= 64) return;
+      const v = line.trim().toLowerCase();
+      if (v && !seen.has(v)) { seen.add(v); out.push(v); }
+    });
+    return out;
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Action descriptions
+   * ---------------------------------------------------------------------- */
+  function keyName(vk) {
+    vk = Number(vk) || 0;
+    if (vk >= 65 && vk <= 90) return String.fromCharCode(vk);
+    if (vk >= 48 && vk <= 57) return String.fromCharCode(vk);
+    if (vk >= 112 && vk <= 123) return 'F' + (vk - 111);
+    if (vk >= 96 && vk <= 105) return 'Num ' + (vk - 96);
+    return VK_NAMES[vk] || ('VK ' + vk);
+  }
+  function chordString(vk, mods) {
+    const order = [['ctrl', 'Ctrl'], ['shift', 'Shift'], ['alt', 'Alt'], ['win', 'Win']];
+    const list = Array.isArray(mods) ? mods : [];
+    const parts = [];
+    order.forEach(function (m) { if (list.indexOf(m[0]) >= 0) parts.push(m[1]); });
+    parts.push(keyName(vk));
+    return parts.join('+');
+  }
+  function mouseLabel(b) { return b === 'right' ? 'ПКМ' : b === 'middle' ? 'СКМ' : 'ЛКМ'; }
+  function basenameOf(t) {
+    if (!t) return '';
+    const s = String(t).replace(/[\\/]+$/, '');
+    const parts = s.split(/[\\/]/);
+    return parts[parts.length - 1] || s;
+  }
+  function launchTargetLabel(t) {
+    if (!t) return 'не задано';
+    if (t === 'telegram') return 'Telegram';
+    if (t === 'steam') return 'Steam';
+    return String(t);
+  }
+  function macroStepLabel(step) {
+    if (!step) return '';
+    return chordString(Number(step.vk) || 0, step.mods);
+  }
+  function macroSummary(a, maxSteps) {
+    const steps = Array.isArray(a && a.steps) ? a.steps : [];
+    if (!steps.length) return 'Макрос (пусто)';
+    const lim = maxSteps || 3;
+    const parts = steps.slice(0, lim).map(macroStepLabel);
+    if (steps.length > lim) parts.push('…');
+    return parts.join(' → ');
+  }
+  function describeAction(a) {
+    if (!a || !a.type || a.type === 'disabled') return 'Ничего';
+    switch (a.type) {
+      case 'key': return chordString(a.vk, a.mods);
+      case 'macro': {
+        const steps = Array.isArray(a.steps) ? a.steps : [];
+        if (!steps.length) return 'Макрос (пусто)';
+        return 'Макрос: ' + macroSummary(a, 3) + ' · ' + steps.length + ' ' + plural(steps.length, ['шаг', 'шага', 'шагов']);
+      }
+      case 'mouse': return mouseLabel(a.button) + (a.mode === 'hold' ? ' (удержание)' : ' (нажатие)');
+      case 'launch': return 'Запуск: ' + launchTargetLabel(a.target);
+      case 'system': return systemLabel(a.name);
+      default: return String(a.type);
+    }
+  }
+  function shortAction(a) {
+    if (!a || !a.type || a.type === 'disabled') return 'Ничего';
+    switch (a.type) {
+      case 'key': return chordString(a.vk, a.mods);
+      case 'macro': {
+        const steps = Array.isArray(a.steps) ? a.steps : [];
+        return steps.length ? ('Макрос · ' + steps.length + ' ' + plural(steps.length, ['шаг', 'шага', 'шагов'])) : 'Макрос (пусто)';
+      }
+      case 'mouse': return mouseLabel(a.button) + (a.mode === 'hold' ? ' удерж.' : '');
+      case 'launch':
+        if (a.target === 'telegram') return 'Telegram';
+        if (a.target === 'steam') return 'Steam';
+        return basenameOf(a.target) || 'не задано';
+      case 'system': return systemLabel(a.name);
+      default: return String(a.type);
+    }
+  }
+  function presetOf(action) {
+    const t = action && action.target;
+    if (t === 'telegram') return 'telegram';
+    if (t === 'steam') return 'steam';
+    return 'custom';
+  }
+  function keyOptionsHtml(vk) {
+    const known = new Set();
+    KEY_GROUPS.forEach(function (g) { g[1].forEach(function (k) { known.add(k); }); });
+    let html = '';
+    if (!vk) html += '<option value="" selected disabled>Выберите клавишу…</option>';
+    if (vk && !known.has(vk)) html += '<option value="' + vk + '" selected>' + esc(keyName(vk)) + ' (текущая)</option>';
+    KEY_GROUPS.forEach(function (g) {
+      html += '<optgroup label="' + escAttr(g[0]) + '">';
+      g[1].forEach(function (k) {
+        html += '<option value="' + k + '"' + (k === vk ? ' selected' : '') + '>' + esc(keyName(k)) + '</option>';
+      });
+      html += '</optgroup>';
+    });
+    return html;
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  API + session
+   * ---------------------------------------------------------------------- */
+  async function api(path, opts) {
+    opts = opts || {};
+    const method = opts.method || 'GET';
+    const headers = { 'X-DSM-Token': state.token || '' };
+    const init = { method: method, headers: headers, cache: 'no-store', credentials: 'omit' };
+    if (opts.keepalive) init.keepalive = true;
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
+    }
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch (_) {
+      const e = new Error('Нет связи с сервисом');
+      e.network = true;
+      throw e;
+    }
+    if (res.status === 401) {
+      sessionExpired();
+      const e = new Error('Сессия устарела');
+      e.unauthorized = true;
+      throw e;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (!res.ok) {
+      const e = new Error((data && data.error) || ('Ошибка сервиса (HTTP ' + res.status + ')'));
+      e.status = res.status; e.data = data;
+      throw e;
+    }
+    if (data && data.ok === false) {
+      const e = new Error(data.error || 'Операция не выполнена');
+      e.data = data; e.status = res.status;
+      throw e;
+    }
+    return data || {};
+  }
+
+  function stopAllTimers() {
+    stopLiveLoop();
+    clearTimeout(state.saveTimer); state.saveTimer = null;
+    stopLogPolling();
+    if (state.focusTimer) { clearInterval(state.focusTimer); state.focusTimer = null; }
+    if (state.keyCapture) stopCapture();
+    if (state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
+    stopOnboardingTimers();
+    cancelLinkFlow();
+    clearFlipClasses();
+    hideHudNow();
+  }
+  function sessionExpired() {
+    if (state.sessionExpired) return;
+    state.sessionExpired = true;
+    stopAllTimers();
+    hideBootOverlay();
+    const ov = $('#auth-overlay');
+    if (ov) ov.hidden = false;
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Save engine (debounce 350 ms, race-safe)
+   * ---------------------------------------------------------------------- */
+  function mergeSave(prev, incoming) {
+    const base = prev || {};
+    const inc = incoming || {};
+    return {
+      status: inc.status || base.status || 'saved',
+      at: inc.at !== undefined ? inc.at : (base.at != null ? base.at : null),
+      path: inc.path || base.path || '',
+      default_path: inc.default_path || base.default_path || '',
+      error: inc.error !== undefined ? inc.error : (base.error != null ? base.error : null),
+    };
+  }
+  function normalizeSave(inc, prev) { return mergeSave(prev, inc); }
+
+  function computeSaveState() {
+    if (state.saveError) {
+      return { kind: 'error', text: 'Ошибка сохранения', title: state.saveError + '. Нажмите, чтобы повторить.' };
+    }
+    const sv = state.save || {};
+    if (state.saving || state.editSeq !== state.ackedSeq || state.saveTimer) {
+      return { kind: 'saving', text: 'Сохранение…', title: 'Изменения записываются в файл настроек' };
+    }
+    if (sv.status === 'saving') return { kind: 'saving', text: 'Сохранение…', title: 'Сервис сохраняет настройки' };
+    if (sv.status === 'error') {
+      return { kind: 'error', text: 'Ошибка сохранения', title: (sv.error || 'Не удалось записать файл настроек') + '. Нажмите, чтобы повторить.' };
+    }
+    const at = shortTime(sv.at);
+    return {
+      kind: 'saved',
+      text: at ? ('Сохранено ' + at) : 'Сохранено',
+      title: sv.path ? ('Файл настроек: ' + sv.path) : 'Настройки сохранены',
+    };
+  }
+  function updateSavePill() {
+    const pill = $('#save-pill'); if (!pill) return;
+    const s = computeSaveState();
+    pill.dataset.state = s.kind;
+    setText($('#save-text'), s.text);
+    pill.title = s.title;
+  }
+
+  function kickSave(delay) {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(function () {
+      state.saveTimer = null;
+      if (!state.booted || state.sessionExpired) return;
+      if (!saveLoop) saveLoop = runSaveLoop().finally(function () { saveLoop = null; });
+    }, Math.max(0, delay || 0));
+  }
+  function scheduleSave() {
+    if (!state.booted || state.sessionExpired) return;
+    state.editSeq++;
+    state.saveError = null;
+    updateSavePill();
+    kickSave(SAVE_DEBOUNCE_MS);
+  }
+  function forceSave() {
+    if (!state.booted || state.sessionExpired) return;
+    state.saveError = null; state.saveErrorSeq = -1; state.lastSyncedJSON = '';
+    updateSavePill();
+    kickSave(0);
+  }
+  function flushSaveNow() {
+    clearTimeout(state.saveTimer); state.saveTimer = null;
+    if (!state.booted || state.sessionExpired || !state.config) return Promise.resolve();
+    if (!saveLoop) saveLoop = runSaveLoop().finally(function () { saveLoop = null; });
+    return saveLoop;
+  }
+  async function runSaveLoop() {
+    while (!state.sessionExpired && state.booted && state.config) {
+      const payload = JSON.stringify(state.config);
+      if (!state.saveError && payload === state.lastSyncedJSON) {
+        // Local edits cancelled each other out: nothing to send, mark them acknowledged.
+        state.ackedSeq = state.editSeq;
+        break;
+      }
+      if (state.saveError && state.saveErrorSeq === state.editSeq) break;
+      const seq = state.editSeq;
+      state.saving = true;
+      updateSavePill();
+      let resp;
+      try {
+        resp = await api('/api/config', { method: 'PUT', body: state.config });
+      } catch (err) {
+        state.saving = false;
+        if (err.unauthorized) { updateSavePill(); break; }
+        state.saveError = err.message || 'Не удалось сохранить настройки';
+        state.saveErrorSeq = state.editSeq;
+        updateSavePill();
+        makeToast('Не удалось сохранить настройки: ' + state.saveError, 'error', 6500);
+        break;
+      }
+      state.saving = false;
+      if (resp.save) state.save = mergeSave(state.save, resp.save);
+      if (typeof resp.cfg_seq === 'number') state._cfgSeq = resp.cfg_seq;
+      if (seq === state.editSeq) {
+        if (resp.config) {
+          state.config = resp.config;
+          state.lastSyncedJSON = JSON.stringify(resp.config);
+        } else {
+          state.lastSyncedJSON = payload;
+        }
+        state.ackedSeq = seq;
+        state.saveError = null;
+        if (resp.config) onServerConfigAdopted({ origin: 'save' });
+      }
+      updateSavePill();
+      await Promise.resolve();
+      if (seq === state.editSeq && state.editSeq === state.ackedSeq && !state.saveError) break;
+    }
+    updateSavePill();
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Focus heartbeat (/api/ui/focus)
+   * ---------------------------------------------------------------------- */
+  function sendFocus(focused) {
+    if (state.sessionExpired || !state.token) return;
+    try {
+      fetch('/api/ui/focus', {
+        method: 'POST',
+        keepalive: true,
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: { 'X-DSM-Token': state.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focused: !!focused }),
+      }).then(function (res) { if (res.status === 401) sessionExpired(); }).catch(function () {});
+    } catch (_) { /* ignore */ }
+  }
+  function startFocusHeartbeat() {
+    stopFocusHeartbeat(false);
+    if (state.sessionExpired || !state.token) return;
+    if (document.visibilityState === 'visible' && document.hasFocus()) {
+      sendFocus(true);
+      state.focusTimer = setInterval(function () {
+        if (state.sessionExpired) return;
+        if (document.visibilityState === 'visible' && document.hasFocus()) sendFocus(true);
+      }, FOCUS_HEARTBEAT_MS);
+    }
+  }
+  function stopFocusHeartbeat(sendFalse) {
+    if (state.focusTimer) { clearInterval(state.focusTimer); state.focusTimer = null; }
+    if (sendFalse) sendFocus(false);
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Theme
+   * ---------------------------------------------------------------------- */
+  function applyTheme() {
+    const pref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
+    const resolved = (pref === 'dark' || pref === 'light') ? pref : (darkMq.matches ? 'dark' : 'light');
+    if (document.documentElement.dataset.theme !== resolved) {
+      document.documentElement.dataset.theme = resolved;
+      // force SVG gradients using CSS variables to re-resolve is automatic; nothing else needed
+    }
+  }
+  function initThemeEarly() {
+    document.documentElement.dataset.theme = darkMq.matches ? 'dark' : 'light';
+  }
+  function onSystemThemeChange() {
+    const pref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
+    if (pref === 'auto') { applyTheme(); updateOverlayPreview(); }
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Header / connection / pause / banners
+   * ---------------------------------------------------------------------- */
+  function batteryStateLabel(b) {
+    if (!b || !b.state) return 'нет данных';
+    if (b.state === 'charging') return 'заряжается';
+    if (b.state === 'discharging') return 'разряжается';
+    if (b.state === 'charged') return 'заряжен';
+    return 'состояние неизвестно';
+  }
+  function batteryTooltip(b) {
+    if (!b) return 'Батарея';
+    return 'Батарея: ' + (typeof b.percent === 'number' ? b.percent + '%' : '—') + ' · ' + batteryStateLabel(b);
+  }
+
+  function updateConnectionHeader() {
+    const pill = $('#hdr-conn'); if (!pill) return;
+    const txt = $('#hdr-conn-text'), batt = $('#hdr-batt'), battText = $('#hdr-batt-text');
+    if (state.liveError) {
+      pill.dataset.state = 'offline';
+      setText(txt, 'Нет связи с сервисом');
+      setText(battText, '—');
+      if (batt) { batt.dataset.level = 'none'; batt.classList.remove('is-charging'); batt.style.setProperty('--lvl', '0%'); batt.title = 'Нет связи с сервисом'; }
+      pill.title = 'Сервис не отвечает на запросы живого статуса. Повторяем попытку каждую секунду.';
+      return;
+    }
+    const d = state.display;
+    if (!d) { pill.dataset.state = 'idle'; setText(txt, 'Ожидание данных…'); return; }
+    const conn = !!d.connected;
+    const tr = d.transport === 'bluetooth' ? 'Bluetooth' : d.transport === 'usb' ? 'USB' : '';
+    if (!conn) {
+      pill.dataset.state = 'off';
+      setText(txt, 'DualSense не найден');
+      pill.title = 'Геймпад не подключён. Подключите его по USB или Bluetooth.';
+    } else if (tr === 'Bluetooth') {
+      pill.dataset.state = 'bt';
+      setText(txt, 'DualSense · Bluetooth');
+      pill.title = (d.has_state && d.full_mode === false) ? 'Подключён по Bluetooth в простом режиме' : 'Подключён по Bluetooth';
+    } else {
+      pill.dataset.state = 'usb';
+      setText(txt, 'DualSense · ' + (tr || 'подключён'));
+      pill.title = 'Подключён по USB';
+    }
+    const b = d.battery;
+    if (batt && battText) {
+      if (b && typeof b.percent === 'number' && isFinite(b.percent)) {
+        const pct = clampInt(b.percent, 0, 100);
+        batt.dataset.level = pct <= 10 ? 'low' : pct <= 20 ? 'mid' : 'ok';
+        batt.style.setProperty('--lvl', pct + '%');
+        batt.classList.toggle('is-charging', b.state === 'charging');
+        const extra = b.state === 'charging' ? ' · зарядка' : b.state === 'charged' ? ' · заряжен' : '';
+        setText(battText, pct + '%' + extra);
+        batt.title = batteryTooltip(b);
+      } else {
+        batt.dataset.level = 'none';
+        batt.classList.remove('is-charging');
+        batt.style.setProperty('--lvl', '0%');
+        setText(battText, 'заряд —');
+        batt.title = (conn && tr === 'Bluetooth') ? 'В простом BT-режиме заряд не передаётся' : 'Заряд батареи неизвестен';
+      }
+    }
+  }
+
+  function updatePauseButton() {
+    const btn = $('#btn-pause'); if (!btn) return;
+    const paused = isPaused();
+    btn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    btn.disabled = !!state.enabledBusy || !state.booted;
+    setText($('#btn-pause-text'), paused ? 'Продолжить' : 'Пауза');
+    btn.title = paused ? 'Возобновить эмуляцию ввода' : 'Приостановить эмуляцию ввода (геймпад остаётся подключён)';
+  }
+
+  function updateHeader() {
+    updateConnectionHeader();
+    updatePauseButton();
+    const d = state.display || {};
+    setText($('#hdr-prof-name'), d.active_profile_name || d.active_profile || '—');
+    const mc = $('#hdr-prof-mode');
+    if (mc) {
+      mc.textContent = d.manual ? 'вручную' : 'авто';
+      mc.dataset.mode = d.manual ? 'manual' : 'auto';
+    }
+    const chip = $('#hdr-prof');
+    if (chip) chip.title = d.active_profile_name
+      ? ('Активный профиль: ' + d.active_profile_name + ' (' + (d.manual ? 'выбран вручную' : 'авто по окну') + ')')
+      : 'Активный профиль не выбран';
+    const path = (state.save && state.save.path) || '';
+    setText($('#hdr-path-text'), path || 'Путь не задан');
+    const pb = $('#hdr-path');
+    if (pb) {
+      pb.title = path ? (path + '\nНажмите, чтобы скопировать путь') : 'Путь к файлу настроек неизвестен';
+      pb.disabled = !path;
+    }
+    setText($('#hdr-version'), state.version ? 'v' + String(state.version).replace(/^v/i, '') : '');
+    updateSavePill();
+  }
+
+  function displayReasonText(d) {
+    if (!d) return '';
+    return String(d.reason || d.mode_reason || '').trim();
+  }
+  // Windows input-block explanations. A secure desktop / elevated window is a
+  // Windows limitation, not a failure: say what still works and what to do.
+  const INJECT_TEXT = {
+    secure_desktop: {
+      title: 'Защищённый рабочий стол Windows',
+      text: 'Открыт запрос UAC или экран блокировки: Windows изолирует ввод, поэтому геймпад сейчас не управляет курсором. Физическая мышь и клавиатура работают. Закройте запрос — управление вернётся само.',
+      recent: 'Только что был открыт запрос UAC или экран блокировки — Windows временно изолировала ввод. Сейчас ввод снова работает.',
+    },
+    elevated_foreground: {
+      title: 'Windows не пропускает ввод в это окно',
+      text: 'Активное окно запущено от имени администратора — Windows (UIPI) блокирует в него синтетический ввод. Настройки, оверлей и геймпад работают. Перейдите в обычное окно или запустите программу без прав администратора.',
+      recent: 'Только что активно было окно от имени администратора — Windows (UIPI) временно не пропускала ввод. Сейчас ввод снова работает.',
+    },
+    send_error: {
+      title: 'Ввод отклонён Windows',
+      text: 'SendInput не доставлен (код ошибки — в журнале). Обычно это окно с правами администратора или защита ввода; сервис не обходит ограничение и повторит попытку при следующем действии.',
+      recent: 'Только что Windows отклоняла синтетический ввод (UIPI или защита ввода). Сейчас ввод снова доставляется.',
+    },
+  };
+  function injectBlockInfo() {
+    const d = state.display || {};
+    let reason = d.inject_reason && d.inject_reason !== 'none' ? d.inject_reason : '';
+    if (!reason && d.inject_blocked === true) reason = 'send_error';
+    if (!reason && d.inject_recent && INJECT_TEXT[d.inject_recent.reason]) {
+      // The block already ended: explain briefly what happened.
+      return { active: false, recent: true, reason: d.inject_recent.reason };
+    }
+    return { active: !!reason, recent: false, reason: reason || '' };
+  }
+  function reasonForUipi() {
+    const info = injectBlockInfo();
+    const m = INJECT_TEXT[info.reason] || null;
+    return {
+      active: info.active,
+      recent: info.recent,
+      reason: info.reason,
+      title: m ? m.title : '',
+      text: m ? m.text : '',
+      recentText: m ? m.recent : '',
+    };
+  }
+
+  function bannerList() {
+    const list = [];
+    if (state.liveError) {
+      list.push({ id: 'offline', kind: 'danger', title: 'Нет связи с сервисом', text: 'Живой статус недоступен. Повторяем запрос каждую секунду…' });
+    }
+    const d = state.display;
+    if (!d) return list;
+    const mode = d.mode || 'normal';
+    const reason = displayReasonText(d);
+    if (d.dry_run) {
+      list.push({ id: 'dryrun', kind: 'warn', title: 'Проверка (dry-run)', text: 'Ввод не отправляется в Windows: не работают SendInput, запуск Telegram и запуск DOOM. Профили, индикация и оверлей доступны.' });
+    }
+    if (d.connected === false) {
+      list.push({ id: 'noconn', kind: 'warn', title: 'DualSense не найден', text: 'Подключите геймпад по USB или Bluetooth. Настройки доступны, ввод ждёт контроллер.' });
+    }
+    if (mode === 'paused') {
+      list.push({ id: 'paused', kind: 'warn', title: 'Ввод на паузе', text: 'Эмуляция мыши и клавиатуры приостановлена. Нажмите «Продолжить», чтобы вернуть управление.', action: 'resume' });
+    }
+    const ac = d.anti_cheat || {};
+    const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
+    if (mode === 'passive' || ac.passive || detected.length) {
+      list.push({
+        id: 'anticheat', kind: 'danger', title: 'Пассивный режим — обнаружен античит',
+        text: (detected.length ? 'Обнаружено: ' + detected.join(', ') + '. ' : '') + 'Ввод отпущен, оверлей скрыт. Режим отключится сам, когда античит перестанет работать; обхода нет.',
+      });
+    }
+    if (mode === 'handoff') {
+      list.push({ id: 'handoff', kind: 'violet', title: 'Игра: управление у игры (handoff)', text: 'Эмуляция выключена, DualSense остаётся доступен игре. Работают только системные слоты: L3+R3 и стрелки + свайпы.' });
+    }
+    if (mode === 'mismatch') {
+      const cur = d.cursor && d.cursor.exe ? d.cursor.exe : 'окно под курсором';
+      const fg = d.foreground && d.foreground.exe ? d.foreground.exe : 'другое окно';
+      list.push({
+        id: 'mismatch', kind: 'warn', title: 'Курсор над ' + cur + ', фокус в ' + fg,
+        text: 'Профильные бинды ждут активации окна. Работают только глобальные системные слоты (L3+R3, стрелки + свайпы).',
+      });
+    }
+    if (mode === 'doom') {
+      list.push({
+        id: 'doom', kind: 'info', title: 'DOOM: геймпад и мышь управляют игрой',
+        text: 'Левый стик / D-pad — идти, поворачивать и выбирать пункты меню; правый стик ←→ — стрейф; × — принять / огонь (в меню Enter и Y); ○ или Options — отмена / меню (Esc); □ или L2 — использовать; △ — карта; R2 — огонь; R1 — бег; удержание PS (1 с) — закрыть DOOM. Мышь: обзор, ЛКМ — огонь, ПКМ — использовать, колесо — смена оружия. Геймпад передаёт ввод в DOOM напрямую и работает, даже если окно игры не в фокусе; раскладка настраивается в «Система → DOOM».',
+      });
+    }
+    if (d.connected && d.has_state && d.transport === 'bluetooth' && d.full_mode === false) {
+      list.push({ id: 'simplebt', kind: 'info', title: 'Bluetooth: простой режим', text: 'Геймпад работает в базовом режиме: тачпад, свайпы и заряд батареи могут быть недоступны.' });
+    }
+    const uipi = reasonForUipi();
+    // In handoff/mismatch the system layer still works and is blocked by UIPI
+    // too, so only paused/passive hide the explanation.
+    const injectMuted = mode === 'paused' || mode === 'passive';
+    if (uipi.active && !injectMuted) {
+      list.push({ id: 'uipi', kind: 'warn', title: uipi.title, text: uipi.text });
+    } else if (uipi.recent && !injectMuted) {
+      list.push({ id: 'uipi-recent', kind: 'info', title: 'Ввод был временно заблокирован Windows', text: uipi.recentText });
+    }
+    return list;
+  }
+
+  function renderBanners() {
+    const host = $('#banners'); if (!host) return;
+    const list = bannerList();
+    const sig = JSON.stringify(list);
+    if (sig === state._bannerSig) return;
+    state._bannerSig = sig;
+    host.innerHTML = list.map(function (b) {
+      const icon = ICON[b.kind] || ICON.info;
+      const action = b.action === 'resume'
+        ? '<div class="banner-actions"><button type="button" class="btn btn-soft btn-sm" data-banner-action="resume">Продолжить</button></div>'
+        : '';
+      return '<div class="banner banner-' + b.kind + '" data-banner="' + escAttr(b.id) + '" role="status">' + icon +
+        '<div class="banner-body"><b>' + esc(b.title) + '</b><span>' + esc(b.text) + '</span></div>' + action + '</div>';
+    }).join('');
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  DOOM secret mode (display.doom)
+   * ---------------------------------------------------------------------- */
+  const DOOM_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2c.9 2.3 3.9 4.1 4.4 7.6.4 2.9-1.4 5.6-4.4 5.6s-4.8-2.3-4.4-5.2c.2-1.5 1-2.6 1.9-3.4.2 1 .8 1.7 1.5 2.1.1-2.3.6-4.6 1-6.7Z"/><path d="M8.2 19.6c.9.9 2.2 1.3 3.8 1.3s2.9-.4 3.8-1.3"/></svg>';
+  const DOOM_PHASE_LABELS = { idle: 'не активирован', ready: 'запускается', running: 'запущен', suspended: 'приостановлен', error: 'ошибка запуска' };
+
+  function doomInfo() {
+    const raw = (state.display && state.display.doom && typeof state.display.doom === 'object') ? state.display.doom : null;
+    const r = raw || {};
+    let phase = String(r.phase || '');
+    if (['idle', 'ready', 'running', 'suspended', 'error'].indexOf(phase) < 0) {
+      if (r.alive) phase = r.suspended ? 'suspended' : 'running';
+      else if (r.last_error) phase = 'error';
+      else phase = 'idle';
+    }
+    const saves = Array.isArray(r.saves)
+      ? r.saves.filter(function (s) { return typeof s === 'string' && s.trim() !== ''; })
+      : [];
+    const remRaw = Number(r.ready_remaining_ms);
+    const rem = isFinite(remRaw) ? Math.max(0, remRaw) : (phase === 'ready' ? 5000 : 0);
+    return {
+      phase: phase,
+      alive: !!r.alive || phase === 'running' || phase === 'suspended',
+      suspended: !!r.suspended || phase === 'suspended',
+      saves: saves,
+      ready_remaining_ms: rem,
+      last_error: r.last_error ? String(r.last_error) : null,
+    };
+  }
+  function doomStructuralSig(d) {
+    const raw = d && d.doom && typeof d.doom === 'object' ? d.doom : null;
+    if (!raw) return null;
+    const saves = Array.isArray(raw.saves) ? raw.saves : [];
+    return [raw.phase, !!raw.alive, !!raw.suspended, saves, raw.last_error || null];
+  }
+  function doomCountdownSec() { return Math.max(0, Math.ceil(doomInfo().ready_remaining_ms / 1000)); }
+  function doomSavesChips(saves) {
+    return saves.map(function (s) { return '<code class="doom-save">' + esc(s) + '</code>'; }).join(' ');
+  }
+  function doomBtn(act, label, cls, small) {
+    const busy = state.doomBusy;
+    const isLaunchAct = act === 'continue' || act === 'new' || act === 'launch' || act === 'retry';
+    let text = label;
+    if (busy === 'launch' && isLaunchAct) text = 'Запускаем…';
+    else if (busy === 'close' && act === 'close') text = 'Закрываем…';
+    return '<button type="button" class="btn ' + (cls || 'btn-soft') + (small ? ' btn-sm' : '') + '" data-doom-action="' + act + '"' + (busy ? ' disabled' : '') + '>' + text + '</button>';
+  }
+  function doomLaunchButtonsHtml(info, small, emptyLabel) {
+    if (info.saves.length) {
+      return doomBtn('continue', 'Продолжить с сохранения', 'btn-doom', small) + doomBtn('new', 'Новая игра', 'btn-soft', small);
+    }
+    return doomBtn('launch', emptyLabel || 'Запустить новую игру', 'btn-doom', small);
+  }
+
+  function doomBannerHtml() {
+    const info = doomInfo();
+    const phase = info.phase;
+    if (phase === 'idle') return '';
+    const actErr = state.doomActionError ? '<div class="doom-error" role="alert">' + esc(state.doomActionError) + '</div>' : '';
+    if (phase === 'ready') {
+      const sec = doomCountdownSec();
+      const savesLine = info.saves.length
+        ? '<div class="doom-saves-line">Найдено сохранение: ' + doomSavesChips(info.saves.slice(0, 1)) + (info.saves.length > 1 ? ' <span class="muted">и ещё ' + (info.saves.length - 1) + '</span>' : '') + ' — DOOM продолжит с последнего.</div>'
+        : '<div class="doom-saves-line muted">Сохранений нет — начнётся новая игра.</div>';
+      return '<div class="doom-banner is-ready" role="status">' +
+        '<span class="doom-emblem" aria-hidden="true">' + DOOM_ICON + '</span>' +
+        '<div class="doom-main">' +
+          '<div class="doom-title">DOOM запускается…</div>' +
+          '<div class="doom-text">Звучит ретро-заставка и 8-битная тема DOOM — окно игры откроется автоматически через <b class="doom-count' + (sec <= 2 ? ' is-urgent' : '') + '" data-doom-countdown>' + esc(sec + ' с') + '</b>.</div>' +
+          savesLine + actErr +
+          '<div class="doom-progress" aria-hidden="true"><span data-doom-progress></span></div>' +
+        '</div>' +
+        '<div class="doom-actions">' + doomLaunchButtonsHtml(info, true) + '</div>' +
+      '</div>';
+    }
+    if (phase === 'running' || phase === 'suspended') {
+      const title = info.suspended
+        ? 'DOOM свёрнут — отрисовка приостановлена'
+        : 'DOOM запущен: геймпад и мышь управляют игрой';
+      const savesLine = info.saves.length
+        ? '<div class="doom-saves-line">Сохранения: <b>' + info.saves.length + '</b> ' + doomSavesChips(info.saves.slice(0, 3)) + (info.saves.length > 3 ? ' <span class="muted">…</span>' : '') + '</div>'
+        : '';
+      return '<div class="doom-banner is-running' + (info.suspended ? ' is-suspended' : '') + '" role="status">' +
+        '<span class="doom-emblem" aria-hidden="true">' + DOOM_ICON + '</span>' +
+        '<div class="doom-main">' +
+          '<div class="doom-title">' + esc(title) + '</div>' +
+          '<div class="doom-text">Левый стик / D-pad — идти и выбирать; × — принять и огонь; ○ — отмена или меню (Esc); □ — использовать; R2 — огонь; мышь — обзор и ЛКМ/ПКМ. Полная раскладка настраивается в «Система → DOOM: управление».' + (info.suspended ? ' Разверните окно DOOM, чтобы продолжить игру.' : '') + '</div>' +
+          savesLine + actErr +
+        '</div>' +
+        '<div class="doom-actions">' + doomBtn('close', 'Закрыть DOOM', 'btn-danger-soft', true) + '</div>' +
+      '</div>';
+    }
+    const errText = info.last_error || 'Неизвестная ошибка запуска. Попробуйте ещё раз.';
+    return '<div class="doom-banner is-error" role="alert">' +
+      '<span class="doom-emblem" aria-hidden="true">' + ICON.warn + '</span>' +
+      '<div class="doom-main">' +
+        '<div class="doom-title">Не удалось запустить DOOM</div>' +
+        '<div class="doom-text">' + esc(errText) + ' <span class="muted">Сохранения не удалены.</span></div>' +
+        actErr +
+      '</div>' +
+      '<div class="doom-actions">' + doomBtn('retry', 'Повторить', 'btn-doom', true) + (info.saves.length ? doomBtn('new', 'Новая игра', 'btn-soft', true) : '') + '</div>' +
+    '</div>';
+  }
+
+  function renderDoomBanner() {
+    const host = $('#doom-banner'); if (!host) return;
+    const info = doomInfo();
+    const sig = JSON.stringify([info.phase, info.alive, info.suspended, info.saves, info.last_error, state.doomBusy, state.doomActionError]);
+    if (sig !== state._doomSig) {
+      state._doomSig = sig;
+      const html = doomBannerHtml();
+      host.innerHTML = html;
+      host.hidden = !html;
+    }
+    if (info.phase === 'ready' && !host.hidden) updateDoomCountdown();
+    syncRetroSplash(info);
+  }
+
+  // ---- Original retro boot splash (shown while phase === 'ready') --------
+  // An original "32-bit console boot" animation: a faceted prism assembles,
+  // the DUALSENSE MOUSE wordmark appears and a rail fills before DOOM opens.
+  // It does not copy any console BIOS logo, wordmark or sound.
+  function syncRetroSplash(info) {
+    const el = $('#retro-splash'); if (!el) return;
+    const phase = info && info.phase;
+    if (phase === 'ready') {
+      if (state._splashLastPhase !== 'ready') {
+        state._splashLastPhase = 'ready';
+        state._splashActive = true;
+        clearTimeout(state._splashTimer);
+        el.hidden = false;
+        el.classList.remove('is-leaving', 'is-play');
+        // Restart CSS animations.
+        void el.offsetWidth;
+        el.classList.add('is-play');
+        const rem = Math.max(600, Number(info.ready_remaining_ms) || 2700);
+        state._splashTimer = setTimeout(function () {
+          // Fallback: if the phase-change frame never arrives, fade out.
+          if (state._splashActive) {
+            state._splashActive = false;
+            el.classList.remove('is-play');
+            el.classList.add('is-leaving');
+            setTimeout(function () { if (!state._splashActive) { el.hidden = true; el.classList.remove('is-leaving'); } }, 240);
+          }
+        }, rem + 250);
+      }
+    } else {
+      if (state._splashLastPhase === 'ready' || state._splashActive) hideRetroSplash();
+      state._splashLastPhase = phase || 'idle';
+    }
+  }
+  function hideRetroSplash() {
+    state._splashActive = false;
+    clearTimeout(state._splashTimer); state._splashTimer = null;
+    const el = $('#retro-splash'); if (!el) return;
+    el.classList.remove('is-play');
+    el.classList.add('is-leaving');
+    setTimeout(function () {
+      if (!state._splashActive) {
+        el.hidden = true;
+        el.classList.remove('is-leaving');
+      }
+    }, 240);
+  }
+
+  function updateDoomCountdown() {
+    const info = doomInfo();
+    const ready = info.phase === 'ready';
+    const sec = Math.max(0, Math.ceil(info.ready_remaining_ms / 1000));
+    const urgent = ready && sec <= 2;
+    const counts = $$('[data-doom-countdown]');
+    if (counts.length) {
+      const text = (ready ? sec : 0) + ' с';
+      counts.forEach(function (el) {
+        setText(el, text);
+        if (el.classList.contains('is-urgent') !== urgent) el.classList.toggle('is-urgent', urgent);
+      });
+    }
+    const bars = $$('[data-doom-progress]');
+    if (bars.length) {
+      const pct = (ready ? clamp(info.ready_remaining_ms / 2700 * 100, 0, 100) : 0).toFixed(1) + '%';
+      bars.forEach(function (el) {
+        if (el.dataset.w !== pct) { el.dataset.w = pct; el.style.setProperty('--doom-left', pct); }
+      });
+    }
+  }
+
+  async function refreshAfterDoomAction() {
+    renderDoomBanner();
+    if (state.screen === 'system') updateSystemDynamicDom();
+    try { await loadBootstrap({ refresh: true }); } catch (err) { if (err.unauthorized) return; }
+    startLiveLoop();
+  }
+
+  async function doomLaunch(cont) {
+    if (state.doomBusy || state.sessionExpired) return;
+    state.doomBusy = 'launch';
+    state.doomActionError = '';
+    renderDoomBanner();
+    if (state.screen === 'system') updateSystemDynamicDom();
+    try {
+      await api('/api/doom/launch', { method: 'POST', body: { continue: !!cont } });
+      state.doomBusy = '';
+      makeToast(cont ? 'DOOM запускается: продолжаем с сохранения' : 'DOOM запускается: новая игра', 'info', 2800);
+      await refreshAfterDoomAction();
+    } catch (err) {
+      state.doomBusy = '';
+      if (err.unauthorized) return;
+      state.doomActionError = err.message || 'Не удалось запустить DOOM';
+      makeToast('Не удалось запустить DOOM: ' + state.doomActionError, 'error', 7000);
+    }
+    renderDoomBanner();
+    if (state.screen === 'system') updateSystemDynamicDom();
+  }
+
+  async function doomClose() {
+    if (state.doomBusy || state.sessionExpired) return;
+    state.doomBusy = 'close';
+    state.doomActionError = '';
+    renderDoomBanner();
+    if (state.screen === 'system') updateSystemDynamicDom();
+    try {
+      await api('/api/doom/close', { method: 'POST' });
+      state.doomBusy = '';
+      makeToast('Закрываем DOOM… Сохранения остаются', 'info', 2800);
+      await refreshAfterDoomAction();
+    } catch (err) {
+      state.doomBusy = '';
+      if (err.unauthorized) return;
+      state.doomActionError = err.message || 'Не удалось закрыть DOOM';
+      makeToast('Не удалось закрыть DOOM: ' + state.doomActionError, 'error', 7000);
+    }
+    renderDoomBanner();
+    if (state.screen === 'system') updateSystemDynamicDom();
+  }
+
+  function onDoomClick(e) {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-doom-action]') : null;
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.doomAction;
+    if (act === 'continue') doomLaunch(true);
+    else if (act === 'new' || act === 'launch') doomLaunch(false);
+    else if (act === 'retry') doomLaunch(doomInfo().saves.length > 0);
+    else if (act === 'close') doomClose();
+  }
+
+  function systemDoomBodyHtml() {
+    const info = doomInfo();
+    const phase = info.phase;
+    const saves = info.saves;
+    const actErr = state.doomActionError ? '<div class="doom-error" role="alert">' + esc(state.doomActionError) + '</div>' : '';
+    const pill = '<span class="doom-pill" data-phase="' + escAttr(phase) + '"><span class="doom-pill-dot" aria-hidden="true"></span>' + esc(DOOM_PHASE_LABELS[phase] || phase) + '</span>';
+    let main = '';
+    let actions = '';
+    if (phase === 'idle') {
+      main = '<div class="doom-status-line">' + pill + '</div>' +
+        '<p class="doom-text">' + (saves.length
+          ? 'DOOM сейчас не запущен. Можно продолжить с сохранения или начать новую игру.'
+          : 'DOOM сейчас не запущен. Нажмите «Запустить DOOM», чтобы начать новую игру.') + '</p>' +
+        actErr;
+      actions = doomLaunchButtonsHtml(info, false, 'Запустить DOOM');
+    } else if (phase === 'ready') {
+      const sec = doomCountdownSec();
+      main = '<div class="doom-status-line">' + pill +
+          '<span class="doom-text-inline">DOOM откроется автоматически через <b class="doom-count' + (sec <= 2 ? ' is-urgent' : '') + '" data-doom-countdown>' + esc(sec + ' с') + '</b>' + (saves.length ? ' (продолжит с последнего сохранения).' : ' (новая игра).') + '</span></div>' +
+        '<div class="doom-progress" aria-hidden="true"><span data-doom-progress></span></div>' + actErr;
+      actions = doomLaunchButtonsHtml(info, false, 'Запустить новую игру');
+    } else if (phase === 'running' || phase === 'suspended') {
+      main = '<div class="doom-status-line">' + pill +
+          '<span class="doom-text-inline">' + esc(info.suspended ? 'DOOM свёрнут — отрисовка приостановлена.' : 'DOOM запущен; геймпад и мышь работают напрямую.') + '</span></div>' +
+        '<p class="doom-text">' + (info.suspended
+          ? 'Разверните окно DOOM, чтобы продолжить игру: геймпад и мышь снова заработают сразу. Сохранения и настройки управления остаются на месте.'
+          : 'Играйте с геймпада или мыши: геймпад передаёт нажатия в DOOM напрямую и работает, даже если окно игры не в фокусе. Раскладка и чувствительность мыши настраиваются ниже. <b>Alt+Enter</b> или <b>F11</b> — во весь экран.') + '</p>' + actErr;
+      actions = doomBtn('close', 'Закрыть DOOM', 'btn-danger-soft', false);
+    } else {
+      main = '<div class="doom-status-line">' + pill + '<span class="doom-text-inline">Не удалось запустить DOOM.</span></div>' +
+        '<div class="field-error" role="alert">' + esc(info.last_error || 'Неизвестная ошибка запуска.') + '</div>' + actErr;
+      actions = doomBtn('retry', 'Повторить', 'btn-doom', false) + (saves.length ? doomBtn('new', 'Новая игра', 'btn-soft', false) : '') + (info.alive ? doomBtn('close', 'Закрыть DOOM', 'btn-danger-soft', false) : '');
+    }
+    const savesBlock = saves.length
+      ? '<div class="doom-saves"><span class="doom-saves-label">Сохранения (' + saves.length + '):</span>' + doomSavesChips(saves) + '</div>'
+      : '<div class="doom-saves is-empty"><span class="doom-saves-label">Сохранения:</span><span class="muted">пока нет — первый запуск начнёт новую игру</span></div>';
+    return '<div class="doom-sys">' +
+      '<div class="doom-sys-main">' + main + '</div>' +
+      '<div class="doom-sys-side">' + savesBlock +
+        '<div class="doom-actions">' + actions + '</div>' +
+        '<p class="hint">Пока DOOM запущен, профильные бинды, курсор и системные шорткаты DualSense Mouse отключены; геймпад и мышь управляют только DOOM. Сохранения лежат в <code class="inline-code">%APPDATA%\\DualSenseMouse\\doom\\saves</code> и при закрытии игры не удаляются.</p>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /* ---- DOOM control & mouse settings (config.doom) ---- */
+  function doomCfg() {
+    const raw = (state.config && state.config.doom && typeof state.config.doom === 'object') ? state.config.doom : {};
+    return Object.assign({
+      layout: 'classic', mouse_enabled: true, mouse_sensitivity: 1.0, mouse_invert_y: false,
+      discovered: false, bindings: Object.assign({}, DOOM_CLASSIC),
+    }, raw);
+  }
+  function doomMut() {
+    if (!state.config.doom || typeof state.config.doom !== 'object') {
+      state.config.doom = { layout: 'classic', mouse_enabled: true, mouse_sensitivity: 1.0, mouse_invert_y: false, discovered: false, bindings: Object.assign({}, DOOM_CLASSIC) };
+    }
+    const d = state.config.doom;
+    if (!d.bindings || typeof d.bindings !== 'object') d.bindings = Object.assign({}, DOOM_CLASSIC);
+    return d;
+  }
+  function doomLayoutBindings(name) { return Object.assign({}, name === 'modern' ? DOOM_MODERN : DOOM_CLASSIC); }
+  function doomBindingsFor(d) {
+    if (d.layout === 'classic') return Object.assign({}, DOOM_CLASSIC);
+    if (d.layout === 'modern') return Object.assign({}, DOOM_MODERN);
+    return Object.assign({}, DOOM_CLASSIC, d.bindings || {});
+  }
+  function doomDiscovered() {
+    const d = state.config && state.config.doom;
+    const info = doomInfo();
+    return !!(d && d.discovered) || info.phase !== 'idle';
+  }
+  function systemDoomControlsHtml() {
+    const d = doomCfg();
+    const bind = doomBindingsFor(d);
+    const layout = (d.layout === 'modern' || d.layout === 'custom') ? d.layout : 'classic';
+    const layoutSeg = DOOM_LAYOUTS.map(function (l) {
+      const on = layout === l[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-doom-layout="' + l[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + l[1] + '</button>';
+    }).join('') + (layout === 'custom' ? '<span class="doom-custom-badge" title="Раскладка изменена вручную">Своя</span>' : '');
+    let rows = '';
+    let lastGroup = '';
+    DOOM_CONTROLS.forEach(function (c) {
+      if (c[2] !== lastGroup) {
+        lastGroup = c[2];
+        rows += '<div class="doom-bind-group">' + esc(lastGroup) + '</div>';
+      }
+      const val = bind[c[0]] || 'none';
+      const opts = DOOM_ACTIONS.map(function (a) {
+        return '<option value="' + a[0] + '"' + (a[0] === val ? ' selected' : '') + '>' + esc(a[1]) + '</option>';
+      }).join('');
+      rows += '<label class="doom-bind-row"><span class="doom-bind-name">' + esc(c[1]) + '</span>' +
+        '<select class="select select-sm" data-doom-bind="' + escAttr(c[0]) + '" aria-label="' + escAttr('Действие в DOOM для ' + c[1]) + '">' + opts + '</select></label>';
+    });
+    const sens = clamp(num(d.mouse_sensitivity, 1.0), 0.25, 3.0);
+    const mouseOff = d.mouse_enabled === false;
+    return '<div class="doom-controls">' +
+      '<div class="doom-ctl-intro"><h3 class="doom-ctl-title">Управление геймпадом и мышью</h3>' +
+        '<p class="card-desc">Настройте, что делают кнопки и стики в DOOM, и как работает мышь. Геймпад передаёт нажатия в игру напрямую и работает, даже если окно DOOM не в фокусе. Мышь обрабатывается самим DOOM: <b>ЛКМ</b> — огонь, <b>ПКМ</b> — использовать, <b>колесо</b> — сменить оружие.</p></div>' +
+      '<div class="doom-ctl-grid">' +
+        '<div class="doom-ctl-col">' +
+          '<div class="doom-ctl-block"><span class="doom-ctl-label">Раскладка геймпада</span>' +
+            '<div class="doom-layout-row"><div class="seg" role="group" aria-label="Раскладка геймпада">' + layoutSeg + '</div>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-doom-reset-layout>Сбросить к пресету</button></div>' +
+            '<p class="hint">«Классика» — левый стик и D-pad идут и поворачивают, правый стик ←→ стрейфит, × — огонь и подтверждение. «Современная» — левый стик бегает и стрейфит, правый стик поворачивает, R2 — огонь, L2 — использовать. Любая правка в списке ниже переводит раскладку в «Свою».</p></div>' +
+          '<div class="doom-ctl-block"><span class="doom-ctl-label">Мышь в DOOM</span>' +
+            '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-doom-toggle="mouse_enabled"' + (!mouseOff ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Мышь работает в DOOM</b><small>В уровне курсор скрыт и удерживается в окне: мышь поворачивает, ЛКМ стреляет, ПКМ открывает двери и нажимает переключатели. В меню курсор свободен.</small></span></label>' +
+            '<div class="ov-row"><label class="ov-label" for="doom-mouse-sens">Чувствительность</label>' +
+              '<input type="range" id="doom-mouse-sens" min="0.25" max="3" step="0.05" value="' + sens.toFixed(2) + '" data-doom-range="mouse_sensitivity"' + (mouseOff ? ' disabled' : '') + '>' +
+              '<output class="ov-val" data-doom-out="mouse_sensitivity">' + sens.toFixed(2) + '×</output></div>' +
+            '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-doom-toggle="mouse_invert_y"' + (d.mouse_invert_y ? ' checked' : '') + (mouseOff ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Инвертировать обзор по Y</b><small>Движение мыши вверх — назад, вниз — вперёд.</small></span></label>' +
+            '<p class="hint">Применяется сразу, в том числе во время игры. Чувствительность 1,00× — стандартная чувствительность DOOM (5).</p></div>' +
+        '</div>' +
+        '<div class="doom-ctl-col"><div class="doom-ctl-block"><span class="doom-ctl-label">Кнопка геймпада → действие в DOOM</span>' +
+          '<div class="doom-bind-grid">' + rows + '</div>' +
+          '<p class="hint">У каждой кнопки одно действие; ненужные переведите в «Ничего». «Закрыть DOOM» срабатывает при удержании 1 секунду. Настройки применяются на лету и сохраняются автоматически.</p></div></div>' +
+      '</div>' +
+    '</div>';
+  }
+  function refreshDoomControlsDom() {
+    const dc = $('#sys-doom-controls'); if (!dc) return;
+    dc.dataset.sig = JSON.stringify(doomCfg());
+    dc.innerHTML = systemDoomControlsHtml();
+    syncRanges(dc);
+  }
+
+  function updateRecContext() {
+    const d = state.display || {};
+    const mode = d.mode || 'normal';
+    const exe = d.cursor && d.cursor.exe ? d.cursor.exe : '';
+    const fg = d.foreground && d.foreground.exe ? d.foreground.exe : '';
+    const profName = d.active_profile_name || d.active_profile || 'профиль не выбран';
+    setText($('#rec-context-title'), 'Рекомендации для текущего окна');
+    setText($('#rec-context-desc'),
+      'Активный профиль: ' + profName + (exe ? ' · курсор над ' + exe : '') + (fg ? ' · фокус в ' + fg : '') + ' · ' + modeLabel(mode) + '.');
+    const badge = $('#rec-mode-badge');
+    if (badge) { badge.dataset.mode = mode; setText($('#rec-mode-text'), modeLabel(mode)); }
+  }
+
+  function displaySig(d) {
+    if (!d) return 'null';
+    return JSON.stringify([
+      d.connected, d.transport, d.mode, d.reason, d.mode_reason, d.active_profile, d.active_profile_name, d.manual,
+      d.full_mode, d.has_state, d.battery, d.anti_cheat, d.cursor && d.cursor.exe, d.foreground && d.foreground.exe,
+      d.inject_blocked, d.dry_run, d.ui_focused, d.enabled,
+      d.inject_reason, d.inject_recent && d.inject_recent.reason,
+      doomStructuralSig(d),
+    ]);
+  }
+
+  function updateGamepadHeader() {
+    updateStickRoles();
+    const sel = $('#gp-profile-select'); if (!sel) return;
+    const list = profiles();
+    const d = state.display || {};
+    const active = activeProfile();
+    const activeId = active ? active.id : '';
+    const optSig = JSON.stringify(list.map(function (p) { return [p.id, p.name, p.enabled !== false]; })) + '|' + activeId + '|' + (d.active_profile || '');
+    if (optSig !== state._gpSelSig) {
+      state._gpSelSig = optSig;
+      const opts = [];
+      if (active) {
+        list.forEach(function (p) {
+          opts.push('<option value="' + escAttr(p.id) + '"' + (p.id === activeId ? ' selected' : '') + '>' + esc(p.name || p.id) + (p.enabled === false ? ' · выкл' : '') + '</option>');
+        });
+      } else if (list.length) {
+        opts.push('<option value="" selected disabled>' + esc(d.active_profile_name || d.active_profile || 'Профиль не выбран') + '</option>');
+        list.forEach(function (p) {
+          opts.push('<option value="' + escAttr(p.id) + '">' + esc(p.name || p.id) + (p.enabled === false ? ' · выкл' : '') + '</option>');
+        });
+      } else {
+        opts.push('<option value="" selected disabled>Нет профилей</option>');
+      }
+      sel.innerHTML = opts.join('');
+    }
+    sel.disabled = !!state.profileBusy || !list.length;
+    sel.title = active
+      ? ('Активный профиль: ' + (active.name || active.id) + (d.manual ? ' (выбран вручную)' : ' (авто по окну под курсором)'))
+      : 'Активный профиль не выбран';
+    const autoBtn = $('#gp-auto-btn');
+    if (autoBtn) {
+      const isAuto = !d.manual;
+      autoBtn.setAttribute('aria-pressed', isAuto ? 'true' : 'false');
+      autoBtn.disabled = !!state.profileBusy || !list.length;
+      autoBtn.title = isAuto ? 'Автовыбор профиля включён (по окну под курсором)' : 'Вернуть автоматический выбор профиля по окну';
+    }
+    const mode = d.mode || 'normal';
+    const badge = $('#gp-mode-badge');
+    if (badge) {
+      badge.dataset.mode = mode;
+      setText($('#gp-mode-text'), modeLabel(mode));
+      badge.title = displayReasonText(d) || modeLabel(mode);
+    }
+    const cur = d.cursor && d.cursor.exe ? d.cursor.exe : '—';
+    const fg = d.foreground && d.foreground.exe ? d.foreground.exe : '—';
+    setText($('#gp-context'), 'Курсор: ' + cur + ' · Фокус: ' + fg);
+  }
+
+  function updateProfilesActiveMarkers() {
+    if (state.screen !== 'profiles') return;
+    const d = state.display || {};
+    const sig = (d.active_profile || '') + '|' + (d.manual ? '1' : '0');
+    if (sig === state._profActiveSig) return;
+    renderProfilesList();
+  }
+
+  function syncDisplayUi(force) {
+    const d = state.display || {};
+    const di = doomInfo();
+    if (state._doomPhase !== di.phase) {
+      state._doomPhase = di.phase;
+      state.doomActionError = '';
+    }
+    updateHeader();
+    renderBanners();
+    renderDoomBanner();
+    updateGamepadHeader();
+    updateRecContext();
+    const wrap = $('#pad-wrap');
+    if (wrap) wrap.dataset.mode = d.mode || 'normal';
+    if (state.screen === 'system') updateSystemDynamicDom();
+    if (state.screen === 'overlay') updateOverlayPreview();
+    if (state.screen === 'profiles') updateProfilesActiveMarkers();
+    const pSig = profileSig();
+    const activeChanged = !!force || state._activeId !== d.active_profile || state._activeManual !== !!d.manual || state._activeProfileSig !== pSig;
+    if (activeChanged) {
+      state._activeId = d.active_profile;
+      state._activeManual = !!d.manual;
+      state._activeProfileSig = pSig;
+      renderPadTags();
+      renderPadExtra();
+      updateInspectorIfSafe();
+      renderRecMini();
+      if (state.screen === 'profiles') updateProfileEditorActiveSlot();
+    }
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Live stream (one NDJSON connection, ~60 Hz when values change)
+   * ---------------------------------------------------------------------- */
+  function normalizeLive(l) {
+    l = (l && typeof l === 'object') ? l : {};
+    function n(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
+    const touchIn = Array.isArray(l.touch) ? l.touch : [];
+    return {
+      lx: n(l.lx, 128), ly: n(l.ly, 128), rx: n(l.rx, 128), ry: n(l.ry, 128),
+      l2: n(l.l2, 0), r2: n(l.r2, 0),
+      pressed: Array.isArray(l.pressed) ? l.pressed.filter(function (x) { return typeof x === 'string'; }) : [],
+      touch: [0, 1].map(function (i) {
+        const t = touchIn[i] || {};
+        return { active: !!t.active, x: n(t.x, 0), y: n(t.y, 0) };
+      }),
+      full: l.full !== false,
+      has_state: !!l.has_state,
+    };
+  }
+
+  function isUsbReady(d, l) {
+    return !!(d && d.connected && d.has_state && d.full_mode && d.transport === 'usb' && l && l.full !== false && l.has_state);
+  }
+  function isBtReady(d, l) {
+    return !!(d && d.connected && d.has_state && d.transport === 'bluetooth' && l && l.has_state);
+  }
+
+  function stopLiveLoop() {
+    clearTimeout(state.liveTimer); state.liveTimer = null;
+    const ctrl = state.liveAbort;
+    state.liveAbort = null;
+    if (ctrl) { try { ctrl.abort(); } catch (_) { /* ignore */ } }
+    state._liveMode = 'idle';
+  }
+
+  function startLiveLoop() {
+    if (!state.booted || state.sessionExpired) return;
+    if (document.visibilityState !== 'visible') return;
+    openLiveStream();
+  }
+
+  function markLiveError() {
+    if (state.liveError) return;
+    state.liveError = true;
+    state._liveSig = '';
+    state.live = normalizeLive(null);
+    updateConnectionHeader();
+    renderBanners();
+    updateLiveDom();
+    if (state.screen === 'system') updateSystemDynamicDom();
+    if (state.screen === 'overlay') updateOverlayPreview();
+  }
+
+  // Adopt server-side config changes made outside this tab (e.g. the final X
+  // after dragging the native overlay, tray actions) so the web-UI's X field
+  // updates and a later local edit cannot overwrite them with stale values.
+  function syncOverlayPosFields() {
+    if (!state.config || !state.config.overlay) return;
+    const o = state.config.overlay;
+    const xf = $('#screen-overlay [data-ov-coord="x"]');
+    if (xf && document.activeElement !== xf) xf.value = o.x == null ? '' : String(o.x);
+    const mon = $('#screen-overlay [data-ov-monitor]');
+    if (mon) mon.textContent = overlayMonitorHint(overlayCfg());
+  }
+  function syncExternalConfig(srvSeq) {
+    if (state._cfgSyncBusy || state.sessionExpired) return;
+    state._cfgSyncBusy = true;
+    (async function () {
+      try {
+        const data = await api('/api/bootstrap');
+        if (state.sessionExpired) return;
+        const seq = data && data.display && typeof data.display.cfg_seq === 'number' ? data.display.cfg_seq : srvSeq;
+        const hasPending = state.editSeq !== state.ackedSeq || state.saving || !!state.saveTimer || !!state.saveError;
+        if (!hasPending) {
+          applyBootstrap(data, { initial: false });
+          if (seq != null) state._cfgSeq = seq;
+        } else if (data && data.config && data.config.overlay && state.config) {
+          if (!state.config.overlay || typeof state.config.overlay !== 'object') state.config.overlay = Object.assign({}, OV_DEFAULTS);
+          state.config.overlay.x = data.config.overlay.x == null ? null : data.config.overlay.x;
+          state.config.overlay.y = data.config.overlay.y == null ? null : data.config.overlay.y;
+          syncOverlayPosFields();
+          if (seq != null) state._cfgSeq = seq;
+        }
+      } catch (_) { /* live frames will retry */ }
+      state._cfgSyncBusy = false;
+      maybeSyncExternalConfig();
+    })();
+  }
+  function maybeSyncExternalConfig() {
+    const d = state.display;
+    const srv = d && typeof d.cfg_seq === 'number' ? d.cfg_seq : null;
+    if (srv == null) return;
+    if (state._cfgSeq == null) { state._cfgSeq = srv; return; }
+    if (srv === state._cfgSeq) return;
+    if (state.saving || state._cfgSyncBusy) return;
+    state._cfgSeq = srv;
+    syncExternalConfig(srv);
+  }
+
+  function applyLiveData(data) {
+    if (state.sessionExpired || !data) return;
+    state.liveError = false;
+    if (data.display) state.display = data.display;
+    if (data.save) { state.save = mergeSave(state.save, data.save); updateSavePill(); }
+    let recsChanged = false;
+    if (Array.isArray(data.recommendations)) {
+      const rs = JSON.stringify(data.recommendations);
+      if (rs !== state._recSig) {
+        state._recSig = rs;
+        state.recommendations = data.recommendations;
+        recsChanged = true;
+      }
+    }
+    state.live = normalizeLive(data.live);
+    const sig = displaySig(state.display);
+    if (sig !== state._liveSig) {
+      state._liveSig = sig;
+      syncDisplayUi(false);
+    }
+    if (recsChanged) {
+      updateRecContext();
+      renderRecMini();
+      if (state.screen === 'recommendations') renderRecList();
+    }
+    maybeSyncExternalConfig();
+    handleLiveTransitions();
+    updateDoomCountdown();
+    updateLiveDom();
+    onboardingOnLive();
+  }
+
+  function openLiveStream() {
+    if (!state.booted || state.sessionExpired || document.visibilityState !== 'visible') return;
+    stopLiveLoop();
+    const ctrl = new AbortController();
+    state.liveAbort = ctrl;
+    state._liveMode = 'stream';
+    state._skipHudOnce = true;
+    (async function () {
+      try {
+        const res = await fetch('/api/stream', {
+          headers: { 'X-DSM-Token': state.token || '' },
+          cache: 'no-store',
+          credentials: 'omit',
+          signal: ctrl.signal,
+        });
+        if (res.status === 401) { sessionExpired(); return; }
+        if (!res.ok || !res.body || !res.body.getReader) throw new Error('Поток недоступен');
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const chunk = await reader.read();
+          if (state.liveAbort !== ctrl) return;
+          if (chunk.done) break;
+          buf += dec.decode(chunk.value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (!line) continue;
+            let data;
+            try { data = JSON.parse(line); } catch (_) { continue; }
+            if (state.liveAbort !== ctrl) return;
+            applyLiveData(data);
+          }
+        }
+        if (state.liveAbort !== ctrl) return;
+        throw new Error('Поток завершён');
+      } catch (err) {
+        if (ctrl.signal.aborted || state.liveAbort !== ctrl) return;
+        state.liveAbort = null;
+        if (state.sessionExpired) return;
+        markLiveError();
+        if (document.visibilityState === 'visible' && state.booted) {
+          clearTimeout(state.liveTimer);
+          state.liveTimer = setTimeout(openLiveStream, LIVE_STREAM_RETRY_MS);
+        }
+      }
+    })();
+  }
+
+  function setMiniDot(el, vx, vy) {
+    if (!el) return;
+    const dx = clamp((vx - 128) / 127, -1, 1) * 18;
+    const dy = clamp((vy - 128) / 127, -1, 1) * 18;
+    const key = dx.toFixed(1) + ',' + dy.toFixed(1);
+    if (el.dataset.k !== key) {
+      el.dataset.k = key;
+      el.style.setProperty('--dx', dx.toFixed(1) + 'px');
+      el.style.setProperty('--dy', dy.toFixed(1) + 'px');
+    }
+  }
+  function updateTriggerBar(name, val, on) {
+    const pct = Math.round(clamp(val, 0, 255) / 255 * 100);
+    const fill = document.getElementById('live-' + name + '-fill');
+    const out = document.getElementById('live-' + name + '-val');
+    if (fill) {
+      fill.style.setProperty('--v', pct + '%');
+      if (fill.classList.contains('is-on') !== !!on) fill.classList.toggle('is-on', !!on);
+    }
+    setText(out, pct + '%');
+  }
+
+  function updateLiveDom() {
+    const l = state.live || { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [], touch: [], full: true };
+    const p = activeProfile();
+    const l2t = p ? clampInt(num(p.l2_threshold, 96), 1, 255) : 96;
+    const r2t = p ? clampInt(num(p.r2_threshold, 96), 1, 255) : 96;
+    const pressed = new Set(Array.isArray(l.pressed) ? l.pressed : []);
+    const l2on = (Number(l.l2) || 0) >= l2t;
+    const r2on = (Number(l.r2) || 0) >= r2t;
+    const shown = new Set(pressed);
+    if (l2on) shown.add('l2');
+    if (r2on) shown.add('r2');
+
+    $$('#pad-wrap .pad-zone').forEach(function (z) {
+      const src = z.dataset.source;
+      const on = src === 'l2' ? (l2on || pressed.has('l2')) : src === 'r2' ? (r2on || pressed.has('r2')) : pressed.has(src);
+      if (z.classList.contains('is-pressed') !== on) z.classList.toggle('is-pressed', on);
+    });
+
+    setMiniDot($('#live-lstick-dot'), num(l.lx, 128), num(l.ly, 128));
+    setMiniDot($('#live-rstick-dot'), num(l.rx, 128), num(l.ry, 128));
+    updateTriggerBar('l2', num(l.l2, 0), l2on);
+    updateTriggerBar('r2', num(l.r2, 0), r2on);
+
+    for (let i = 0; i < 2; i++) {
+      const el = document.getElementById('live-touch-' + i);
+      if (!el) continue;
+      const t = (l.touch && l.touch[i]) || { active: false, x: 0, y: 0 };
+      const active = !!t.active;
+      if (el.classList.contains('is-active') !== active) el.classList.toggle('is-active', active);
+      if (active) {
+        el.style.setProperty('--tx', (clamp(num(t.x, 0) / 1920, 0, 1) * 100).toFixed(1) + '%');
+        el.style.setProperty('--ty', (clamp(num(t.y, 0) / 1079, 0, 1) * 100).toFixed(1) + '%');
+      }
+    }
+
+    const names = Array.from(shown);
+    const sig = names.join('|');
+    if (sig !== state._pressedSig) {
+      state._pressedSig = sig;
+      const host = $('#live-pressed');
+      if (host) {
+        host.innerHTML = names.length
+          ? names.map(function (id) { return '<span class="pressed-chip">' + esc(sourceLabel(id)) + '</span>'; }).join('')
+          : '<span class="muted">—</span>';
+      }
+    }
+
+    const dot = $('#live-dot'), note = $('#live-note');
+    if (dot && note) {
+      let st = '', nt = '';
+      if (state.liveError) { st = 'is-off'; nt = 'нет связи с сервисом'; }
+      else if (!state.live) { st = ''; nt = 'ожидание данных'; }
+      else if (state.display && state.display.connected === false) { st = ''; nt = 'геймпад не найден'; }
+      else if (state.display && state.display.has_state === false) { st = ''; nt = 'ожидание первого отчёта'; }
+      else { st = 'is-live'; nt = (state._liveMode === 'stream' ? 'поток · до 60 Гц' : 'опрос 5 раз в секунду') + (l.full === false ? ' · простой режим' : ''); }
+      if (dot.dataset.state !== st) {
+        dot.classList.remove('is-live', 'is-off');
+        if (st) dot.classList.add(st);
+        dot.dataset.state = st;
+      }
+      setText(note, nt);
+    }
+  }
+
+  /* ====================================================================== *
+   *  ONBOARDING (step 1 connect -> step 2 live echo) + HUD perimeter
+   * ====================================================================== */
+  function onboardingStage() {
+    const s = state.config && state.config.app && state.config.app.onboarding;
+    return s || 'not_started';
+  }
+  function persistOnboardingStage(stage) {
+    if (!state.config) return;
+    if (!state.config.app) state.config.app = {};
+    if (state.config.app.onboarding === stage) return;
+    state.config.app.onboarding = stage;
+    scheduleSave();
+    flushSaveNow();
+  }
+  function obAnnounce(text) { setText($('#ob-live-status'), text || ''); }
+  function stopOnboardingTimers() {
+    clearTimeout(ob.probeTimer); ob.probeTimer = null;
+    clearTimeout(ob.hintTimer); ob.hintTimer = null;
+    clearTimeout(ob.checkTimer); ob.checkTimer = null;
+  }
+  function onboardingFinished() {
+    const s = onboardingStage();
+    return s === 'done' || s === 'dismissed';
+  }
+  function isLinkReady() {
+    return isUsbReady(state.display, state.live) || isBtReady(state.display, state.live);
+  }
+  function linkTransport() {
+    if (isUsbReady(state.display, state.live)) return 'usb';
+    if (isBtReady(state.display, state.live)) return 'bt';
+    return 'none';
+  }
+  function startOnboardingProbe() {
+    if (!state.booted || !state.config) return;
+    clearTimeout(ob.probeTimer);
+    ob.probeDone = false;
+    ob.probeTimer = setTimeout(function () {
+      ob.probeTimer = null;
+      finishOnboardingProbe();
+    }, ONBOARDING_PROBE_MS);
+  }
+  function finishOnboardingProbe() {
+    if (ob.probeDone) return;
+    if (ob.probeTimer) { clearTimeout(ob.probeTimer); ob.probeTimer = null; }
+    if (!state.live) state.live = normalizeLive(null);
+    const ready = isLinkReady();
+    const tr = linkTransport();
+    state._prevLinkReady = ready;
+    if (tr !== 'none') state._lastTransport = tr;
+    state._skipHudOnce = false;
+    ob.probeDone = true;
+    hideBootOverlay();
+    if (!state.booted || !state.config) return;
+    const d = state.display || {};
+    if (d.anti_cheat && d.anti_cheat.passive) return; // app remains visible with the passive banner
+    if (ready) {
+      // Connection is already present when the UI opens: no transition
+      // animation, just show the right surface immediately.
+      if (onboardingFinished()) return;
+      showVerifyStep2(tr, { instant: true });
+    } else {
+      // Step 1 is the automatic gate whenever no gamepad data arrives.
+      showConnectStep1({ instant: false });
+    }
+  }
+  function onboardingProbeNeedsCover() {
+    const d = state.display || {};
+    const passive = !!(d.anti_cheat && d.anti_cheat.passive);
+    return !passive;
+  }
+  function startObHintTimer() {
+    clearTimeout(ob.hintTimer);
+    ob.hintTimer = setTimeout(function () {
+      ob.hintTimer = null;
+      if (!ob.active || ob.step !== 1) return;
+      ob.checking = false;
+      ob.hintWarn = true;
+      renderOnboarding();
+    }, ONBOARDING_HINT_MS);
+  }
+  function focusObPrimary() {
+    const p = $('#ob-primary');
+    if (p && !p.disabled) {
+      try { p.focus({ preventScroll: true }); } catch (_) { try { p.focus(); } catch (__) {} }
+    }
+  }
+  function clearObSurfaceClasses(box) {
+    if (!box) return;
+    box.classList.remove('is-usb', 'is-bt', 'is-responded', 'is-checking', 'is-instant', 'is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in');
+  }
+  function clearFlipClasses() {
+    const box = $('#onboarding');
+    if (box) box.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in');
+    const app = $('#app');
+    if (app) app.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in', 'is-link-out');
+    ob.flipping = false;
+  }
+
+  function showConnectStep1(opts) {
+    opts = opts || {};
+    stopOnboardingTimers();
+    clearTimeout(ob.reverseTimer); ob.reverseTimer = null;
+    ob.active = true;
+    ob.step = 1;
+    ob.via = '';
+    ob.online = false;
+    ob.checking = false;
+    ob.hintWarn = false;
+    ob.responded = false;
+    ob.responseSummary = '';
+    ob.baseline = null;
+    ob.enteredAt = Date.now();
+    const box = $('#onboarding'), app = $('#app');
+    if (box) {
+      box.hidden = false;
+      clearObSurfaceClasses(box);
+      if (opts.instant) box.classList.add('is-instant');
+      if (opts.reverse) {
+        // Reverse flip-over: step 1 comes back from the opposite side of the
+        // forward flip, continuing the mirrored rotation back to rest.
+        void box.offsetWidth;
+        box.classList.add('is-flip-back-in');
+        ob.reverseTimer = setTimeout(function () {
+          ob.reverseTimer = null;
+          if (box) box.classList.remove('is-flip-back-in');
+        }, FLIP_BACK_IN_MS + 80);
+      }
+    }
+    if (app) { app.hidden = true; app.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in', 'is-link-out'); }
+    document.body.classList.add('is-onboarding');
+    renderOnboarding();
+    obAnnounce('Шаг 1 из 2. Подключение геймпада.');
+    if (!opts.noFocus) focusObPrimary();
+    startObHintTimer();
+  }
+
+  function showVerifyStep2(via, opts) {
+    opts = opts || {};
+    stopOnboardingTimers();
+    clearTimeout(ob.reverseTimer); ob.reverseTimer = null;
+    ob.active = true;
+    ob.step = 2;
+    ob.via = via === 'bt' ? 'bt' : 'usb';
+    ob.online = true;
+    ob.checking = false;
+    ob.hintWarn = false;
+    ob.responded = false;
+    ob.responseSummary = '';
+    ob.baseline = null;
+    ob.enteredAt = Date.now();
+    const box = $('#onboarding'), app = $('#app');
+    if (box) {
+      box.hidden = false;
+      clearObSurfaceClasses(box);
+      box.classList.add(ob.via === 'bt' ? 'is-bt' : 'is-usb');
+      if (opts.instant) box.classList.add('is-instant');
+    }
+    if (app) { app.hidden = true; app.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in', 'is-link-out'); }
+    document.body.classList.add('is-onboarding');
+    if (!onboardingFinished()) persistOnboardingStage('step2');
+    renderOnboarding();
+    obAnnounce((ob.via === 'bt' ? 'Bluetooth' : 'USB-C') + '. Шаг 2 из 2. Проверка отклика.');
+  }
+
+  function ensureAppSurface() {
+    stopOnboardingTimers();
+    clearTimeout(ob.reverseTimer); ob.reverseTimer = null;
+    ob.active = false;
+    ob.step = 0;
+    ob.via = '';
+    ob.online = false;
+    ob.checking = false;
+    ob.hintWarn = false;
+    ob.responded = false;
+    ob.baseline = null;
+    const box = $('#onboarding');
+    if (box) { box.hidden = true; clearObSurfaceClasses(box); }
+    const app = $('#app');
+    if (app) { app.hidden = false; app.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in', 'is-link-out'); }
+    document.body.classList.remove('is-onboarding');
+  }
+
+  function focusActiveNav() {
+    const active = $('#nav .nav-item.is-active');
+    if (active) { try { active.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }
+  }
+
+  function finishOnboarding() {
+    if (!ob.active) return;
+    persistOnboardingStage('done');
+    ensureAppSurface();
+    clearFlipClasses();
+    ob.bypassed = false;
+    go('gamepad', { keepScroll: true, initial: false });
+    obAnnounce('Геймпад готов. Открыты настройки.');
+    focusActiveNav();
+  }
+
+  // Temporary session bypass ("Настроить без геймпада" / "Пропустить"): lets
+  // the user look at settings while no gamepad is connected. The next
+  // connection event still runs the normal animation -> verify/app flow.
+  function bypassOnboarding() {
+    cancelLinkFlow();
+    clearHudTimers();
+    const hud = $('#hud-layer');
+    if (hud) hud.classList.remove('is-booting', 'is-shutting', 'is-idle', 'is-done', 'is-reduced');
+    clearFlipClasses();
+    ensureAppSurface();
+    ob.bypassed = true;
+    go('gamepad', { keepScroll: true, initial: false });
+    obAnnounce('');
+    focusActiveNav();
+  }
+  function setObStatus(stateName, text) {
+    const el = $('#ob-status');
+    if (el) el.dataset.state = stateName;
+    setText($('#ob-status-text'), text);
+  }
+  function renderOnboarding() {
+    if (!ob.active) return;
+    const box = $('#onboarding');
+    const kicker = $('#ob-kicker'), title = $('#ob-title'), lead = $('#ob-lead');
+    const hint = $('#ob-hint'), values = $('#ob-values'), primary = $('#ob-primary'), secondary = $('#ob-secondary');
+    const echo = $('#ob-echo'), echoTitle = $('#ob-echo-title'), echoText = $('#ob-echo-text'), echoChips = $('#ob-echo-chips');
+    if (!title || !primary || !secondary || !hint || !lead || !kicker) return;
+    const paused = isPaused();
+    if (ob.step === 1) {
+      if (echo) echo.hidden = true;
+      if (values) values.hidden = false;
+      secondary.hidden = false;
+      if (box) { box.classList.remove('is-usb', 'is-bt'); box.classList.toggle('is-checking', !!ob.checking); }
+      setText(kicker, 'ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ');
+      setText(title, 'Подключите DualSense кабелем USB-C');
+      setText(lead, 'Курсор, прокрутка, тачпад и шорткаты — без программ-посредников.');
+      let h;
+      if (ob.checking) h = 'Ищем DualSense…';
+      else if (ob.hintWarn) h = 'Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.';
+      else h = 'Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.';
+      setText(hint, h);
+      setText(primary, ob.checking ? 'Проверяем…' : (ob.hintWarn ? 'Проверить ещё раз' : 'Проверить подключение'));
+      primary.disabled = !!ob.checking;
+      setText(secondary, 'Настроить без геймпада');
+      setObStatus('wait', ob.checking ? 'Поиск геймпада…' : 'Ожидание геймпада');
+      return;
+    }
+
+    // Step 2: the real link is established; watch for live input.
+    const online = isLinkReady();
+    ob.online = online;
+    if (box) {
+      box.classList.remove('is-checking');
+      box.classList.toggle('is-usb', ob.via === 'usb');
+      box.classList.toggle('is-bt', ob.via === 'bt');
+      box.classList.toggle('is-responded', !!ob.responded);
+    }
+    if (values) values.hidden = true;
+    secondary.hidden = true;
+    if (echo) echo.hidden = false;
+    setText(kicker, 'ШАГ 2 ИЗ 2 · ПРОВЕРКА');
+    setText(title, ob.responded ? 'Отклик есть. Всё работает' : (online ? 'Геймпад на связи' : 'Связь потеряна'));
+    setText(lead, 'Проверим, что ввод действительно доходит с геймпада до интерфейса.');
+    let h;
+    if (!online) {
+      h = 'Подключите геймпад снова — проверка продолжится автоматически.';
+    } else if (paused) {
+      h = 'Ввод на паузе. Нажмите «Продолжить» в приложении или проверьте отклик после возобновления.';
+    } else if (ob.responded) {
+      h = 'Ввод приходит с геймпада. Можно переходить к настройке.';
+    } else if (ob.via === 'bt' && state.display && state.display.full_mode === false) {
+      h = 'Bluetooth, простой режим: доступны кнопки и стики. Тачпад и заряд — по кабелю.';
+    } else {
+      h = 'Нажмите × или сдвиньте любой стик — отклик появится здесь.';
+    }
+    setText(hint, h);
+    if (echoTitle && echoText) {
+      if (!online) { setText(echoTitle, 'Связь потеряна'); setText(echoText, 'Ждём восстановления подключения…'); }
+      else if (ob.responded) { setText(echoTitle, 'Отклик есть. Всё работает'); setText(echoText, 'Получено: ' + ob.responseSummary); }
+      else { setText(echoTitle, 'Ждём отклик…'); setText(echoText, 'Нажмите × или сдвиньте любой стик.'); }
+    }
+    if (echoChips) {
+      const chips = ob.responded ? ob.responseSummary.split(' · ').filter(Boolean) : [];
+      const sig = chips.join('|');
+      if (echoChips.dataset.sig !== sig) {
+        echoChips.dataset.sig = sig;
+        echoChips.innerHTML = chips.map(function (c) { return '<span class="ob-chip">' + esc(c) + '</span>'; }).join('');
+      }
+    }
+    setText(primary, 'Открыть настройки');
+    primary.disabled = !(online && ob.responded);
+    if (ob.via === 'bt') setObStatus(online ? 'bt' : 'off', online ? 'Bluetooth · связь установлена' : 'Bluetooth · отключён');
+    else setObStatus(online ? 'ok' : 'off', online ? 'USB-C · связь установлена' : 'USB-C · отключён');
+  }
+  function captureObBaseline(l) {
+    return {
+      lx: num(l.lx, 128), ly: num(l.ly, 128), rx: num(l.rx, 128), ry: num(l.ry, 128),
+      l2: num(l.l2, 0), r2: num(l.r2, 0),
+      pressed: Array.isArray(l.pressed) ? l.pressed.slice() : [],
+      touch: (l.touch || []).map(function (t) { return { active: !!(t && t.active), x: num(t && t.x, 0), y: num(t && t.y, 0) }; }),
+    };
+  }
+  function detectObResponse(l, b) {
+    if (!l || !b) return '';
+    const pressed = Array.isArray(l.pressed) ? l.pressed : [];
+    const baseSet = {};
+    (b.pressed || []).forEach(function (x) { baseSet[x] = true; });
+    const fresh = pressed.filter(function (x) { return !baseSet[x]; });
+    if (fresh.length) return fresh.slice(0, 3).map(sourceLabel).join(' · ');
+    if (Math.abs(num(l.lx, 128) - b.lx) >= 28 || Math.abs(num(l.ly, 128) - b.ly) >= 28) return 'Левый стик';
+    if (Math.abs(num(l.rx, 128) - b.rx) >= 28 || Math.abs(num(l.ry, 128) - b.ry) >= 28) return 'Правый стик';
+    if (Math.abs(num(l.l2, 0) - b.l2) >= 36) return 'L2 · ' + Math.round(num(l.l2, 0) / 255 * 100) + '%';
+    if (Math.abs(num(l.r2, 0) - b.r2) >= 36) return 'R2 · ' + Math.round(num(l.r2, 0) / 255 * 100) + '%';
+    const ta = (l.touch && l.touch[0]) || { active: false, x: 0, y: 0 };
+    const ba = (b.touch && b.touch[0]) || { active: false, x: 0, y: 0 };
+    if (!!ta.active !== !!ba.active) return 'Тачпад';
+    if (ta.active && (Math.abs(num(ta.x, 0) - ba.x) > 180 || Math.abs(num(ta.y, 0) - ba.y) > 110)) return 'Тачпад';
+    return '';
+  }
+  function onboardingOnLive() {
+    if (!ob.probeDone) {
+      if (isLinkReady()) finishOnboardingProbe();
+      return;
+    }
+    if (!ob.active) return;
+    const d = state.display || {};
+    if (d.anti_cheat && d.anti_cheat.passive) {
+      cancelLinkFlow();
+      clearHudTimers();
+      const hud = $('#hud-layer');
+      if (hud) hud.classList.remove('is-booting', 'is-shutting', 'is-idle', 'is-done', 'is-reduced');
+      clearFlipClasses();
+      ensureAppSurface();
+      return;
+    }
+    if (ob.step !== 2) return;
+    const online = isLinkReady();
+    if (!online) {
+      if (ob.online) {
+        ob.online = false;
+        ob.baseline = null;
+        renderOnboarding();
+      }
+      return;
+    }
+    if (!ob.online) {
+      ob.online = true;
+      ob.baseline = null;
+      renderOnboarding();
+    }
+    if (ob.flipping) return;
+    // Only count input while the tab/window actually has focus; otherwise the
+    // button press went to some other app. A fresh baseline is captured when
+    // focus returns, so hidden/unfocused input can never complete the step.
+    if (!document.hasFocus()) {
+      ob.baseline = null;
+      return;
+    }
+    if (!ob.baseline) {
+      ob.baseline = captureObBaseline(state.live);
+      return;
+    }
+    if (!ob.responded) {
+      const ev = detectObResponse(state.live, ob.baseline);
+      if (ev) {
+        ob.responded = true;
+        ob.responseSummary = ev;
+        renderOnboarding();
+        obAnnounce('Отклик есть. Всё работает. Можно открыть настройки.');
+      }
+    }
+  }
+  function onObPrimaryClick() {
+    if (!ob.active) return;
+    if (ob.step === 1) {
+      if (ob.checking) return;
+      ob.checking = true;
+      ob.hintWarn = false;
+      renderOnboarding();
+      clearTimeout(ob.checkTimer);
+      ob.checkTimer = setTimeout(function () {
+        ob.checkTimer = null;
+        if (!ob.active || ob.step !== 1) return;
+        ob.checking = false;
+        renderOnboarding();
+      }, ONBOARDING_CHECK_MS);
+      startObHintTimer();
+      return;
+    }
+    if (ob.step === 2 && ob.online && ob.responded && !ob.flipping) finishOnboarding();
+  }
+  function onObSecondaryClick() {
+    if (!ob.active) return;
+    if (ob.step === 1) bypassOnboarding();
+  }
+
+  function clearHudTimers() {
+    clearTimeout(state.hudTimer); state.hudTimer = null;
+    clearTimeout(state.hudTimer2); state.hudTimer2 = null;
+  }
+  function cancelLinkFlow() {
+    clearTimeout(ob.linkTimer); ob.linkTimer = null;
+    clearTimeout(ob.flipTimer); ob.flipTimer = null;
+    clearTimeout(ob.flipTimer2); ob.flipTimer2 = null;
+    ob.flipping = false;
+  }
+  function hideHudNow() {
+    clearHudTimers();
+    const hud = $('#hud-layer');
+    if (hud) hud.classList.remove('is-booting', 'is-idle', 'is-done', 'is-reduced', 'is-shutting');
+  }
+  function setHudTransport(transport) {
+    const tl = $('#hud-layer .hud-tag-tl');
+    if (tl) tl.innerHTML = transport === 'bt' ? 'BLUETOOTH <b>//</b> LINK' : 'USB-C <b>//</b> LINK';
+  }
+  function startHudBoot(transport) {
+    const hud = $('#hud-layer');
+    if (!hud) return;
+    clearHudTimers();
+    setHudTransport(transport);
+    hud.classList.remove('is-booting', 'is-idle', 'is-done', 'is-reduced', 'is-shutting');
+    void hud.offsetWidth;
+    hud.classList.add('is-booting');
+    state.hudTimer = setTimeout(function () {
+      state.hudTimer = null;
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) { hideHudNow(); return; }
+      hud.classList.remove('is-booting');
+      hud.classList.add('is-idle');
+      state.hudTimer2 = setTimeout(function () {
+        state.hudTimer2 = null;
+        hud.classList.remove('is-idle');
+        hud.classList.add('is-done');
+      }, HUD_IDLE_MS);
+    }, HUD_BOOT_MS);
+  }
+  function startHudShutdown(transport) {
+    const hud = $('#hud-layer');
+    if (!hud) return;
+    clearHudTimers();
+    setHudTransport(transport);
+    hud.classList.remove('is-booting', 'is-idle', 'is-done', 'is-reduced', 'is-shutting');
+    void hud.offsetWidth;
+    hud.classList.add('is-shutting');
+    state.hudTimer = setTimeout(function () {
+      state.hudTimer = null;
+      hud.classList.remove('is-shutting');
+    }, HUD_SHUTDOWN_MS + 40);
+  }
+
+  function applyLinkDestination(dest, transport) {
+    if (dest === 'app') {
+      ensureAppSurface();
+    } else {
+      showVerifyStep2(transport, { instant: false });
+    }
+  }
+
+  // Flip-over at 50% of the HUD boot: flip the current surface out, switch
+  // step 1 -> step 2 (or step 1 -> app for a returning user), flip back in.
+  function flipToLinkDestination(dest, transport) {
+    if (!ob.probeDone) return;
+    if (document.visibilityState !== 'visible' || !document.hasFocus() || prefersReducedMotion()) {
+      clearFlipClasses();
+      hideHudNow();
+      applyLinkDestination(dest, transport);
+      return;
+    }
+    const srcEl = ob.active ? $('#onboarding') : $('#app');
+    if (srcEl) {
+      srcEl.classList.remove('is-flip-in', 'is-flip-back-in', 'is-flip-back-out', 'is-link-out');
+      void srcEl.offsetWidth;
+      srcEl.classList.add('is-flip-out');
+    }
+    ob.flipping = true;
+    ob.flipTimer = setTimeout(function () {
+      ob.flipTimer = null;
+      if (srcEl) srcEl.classList.remove('is-flip-out');
+      applyLinkDestination(dest, transport);
+      const tgtEl = ob.active ? $('#onboarding') : $('#app');
+      if (tgtEl) {
+        tgtEl.classList.remove('is-flip-out');
+        void tgtEl.offsetWidth;
+        tgtEl.classList.add('is-flip-in');
+        ob.flipTimer2 = setTimeout(function () {
+          ob.flipTimer2 = null;
+          if (tgtEl) tgtEl.classList.remove('is-flip-in');
+          ob.flipping = false;
+        }, FLIP_IN_MS + 80);
+      } else {
+        ob.flipping = false;
+      }
+    }, FLIP_OUT_MS);
+  }
+
+  // Real link established (USB full report or Bluetooth report with state).
+  // Plays the Iron-Man-style HUD boot; at 50% of it the surface flips to the
+  // verify step (first run) or back to the main UI (onboarding already done).
+  function onLinkEstablished(transport) {
+    cancelLinkFlow();
+    clearFlipClasses();
+    clearTimeout(ob.reverseTimer); ob.reverseTimer = null;
+    ob.bypassed = false;
+    const dest = onboardingFinished() ? 'app' : 'verify';
+    const animate = document.visibilityState === 'visible' && document.hasFocus() && !prefersReducedMotion();
+    if (!animate) {
+      hideHudNow();
+      applyLinkDestination(dest, transport);
+      return;
+    }
+    startHudBoot(transport);
+    ob.linkTimer = setTimeout(function () {
+      ob.linkTimer = null;
+      flipToLinkDestination(dest, transport);
+    }, HUD_BOOT_MS / 2);
+  }
+
+  function transitionToStep1(animate) {
+    cancelLinkFlow();
+    ob.bypassed = false;
+    if (ob.active && ob.step === 1) return;
+    if (!animate) {
+      clearFlipClasses();
+      showConnectStep1({ instant: true, noFocus: true });
+      return;
+    }
+    if (ob.active && ob.step === 2) {
+      const box = $('#onboarding');
+      if (box) {
+        box.classList.remove('is-flip-in', 'is-flip-back-in');
+        void box.offsetWidth;
+        box.classList.add('is-flip-back-out');
+      }
+      ob.flipTimer = setTimeout(function () {
+        ob.flipTimer = null;
+        showConnectStep1({ instant: false, reverse: true, noFocus: true });
+      }, FLIP_BACK_OUT_MS);
+    } else if (!ob.active) {
+      const app = $('#app');
+      if (app) {
+        app.classList.remove('is-flip-in', 'is-flip-out', 'is-flip-back-in');
+        void app.offsetWidth;
+        app.classList.add('is-flip-back-out');
+      }
+      ob.flipTimer = setTimeout(function () {
+        ob.flipTimer = null;
+        showConnectStep1({ instant: false, reverse: true, noFocus: true });
+      }, FLIP_BACK_OUT_MS);
+    }
+  }
+
+  // Link lost: save the latest settings snapshot right away, play the reversed
+  // power-down of the HUD, and at 50% of it return to step 1 through a literal
+  // reverse flip-over (the opposite rotation direction of the boot flip).
+  function onLinkLost(transport) {
+    cancelLinkFlow();
+    clearFlipClasses();
+    // "Save the last settings snapshot": push pending edits via PUT and then
+    // ask the service to flush the config to disk immediately (no debounce).
+    try {
+      flushSaveNow().then(function () {
+        if (!state.sessionExpired) return api('/api/save/flush', { method: 'POST' });
+      }).catch(function () { /* save errors are already surfaced by the save loop */ });
+    } catch (_) { /* ignore */ }
+    const alreadyStep1 = ob.active && ob.step === 1;
+    const animate = document.visibilityState === 'visible' && document.hasFocus() && !prefersReducedMotion();
+    if (alreadyStep1) {
+      if (animate) startHudShutdown(transport); else hideHudNow();
+      return;
+    }
+    if (!animate) {
+      hideHudNow();
+      transitionToStep1(false);
+      return;
+    }
+    startHudShutdown(transport);
+    ob.linkTimer = setTimeout(function () {
+      ob.linkTimer = null;
+      transitionToStep1(true);
+    }, HUD_SHUTDOWN_MS / 2);
+  }
+
+  // Used after visibility/focus resume or stream reconnect: reflect the current
+  // link state without replaying a missed animation.
+  function applyLinkDestinationSilent(ready, transport) {
+    if (ready) {
+      if (ob.bypassed) { ob.bypassed = false; return; }
+      if (ob.active) {
+        if (ob.step === 1) applyLinkDestination(onboardingFinished() ? 'app' : 'verify', transport);
+        else if (ob.step === 2) { ob.via = transport === 'bt' ? 'bt' : 'usb'; renderOnboarding(); }
+      } else if (!onboardingFinished()) {
+        showVerifyStep2(transport, { instant: true });
+      }
+    } else {
+      if (ob.bypassed) return;
+      if (ob.active && ob.step === 1) return;
+      showConnectStep1({ instant: true, noFocus: true });
+    }
+  }
+
+  function handleLiveTransitions() {
+    const ready = isLinkReady();
+    const tr = linkTransport();
+    if (ready) state._lastTransport = tr;
+    if (!ob.probeDone) { state._prevLinkReady = ready; return; }
+    const passive = !!(state.display && state.display.anti_cheat && state.display.anti_cheat.passive);
+    if (state._skipHudOnce) {
+      state._skipHudOnce = false;
+      state._prevLinkReady = ready;
+      if (passive) {
+        cancelLinkFlow();
+        clearFlipClasses();
+        hideHudNow();
+        if (ob.active) ensureAppSurface();
+        return;
+      }
+      if (!ob.flipping) applyLinkDestinationSilent(ready, tr);
+      return;
+    }
+    const prev = !!state._prevLinkReady;
+    state._prevLinkReady = ready;
+    if (passive) {
+      cancelLinkFlow();
+      clearFlipClasses();
+      hideHudNow();
+      if (ob.active) ensureAppSurface();
+      return;
+    }
+    if (!prev && ready) onLinkEstablished(tr);
+    else if (prev && !ready) onLinkLost(state._lastTransport || 'usb');
+  }
+
+  /// Called on blur/hide: cancel any in-flight animation immediately (no sound
+  /// or motion outside the focused tab), reflect the actual link state without
+  /// animation, and let the next live frame resync silently.
+  function settleLinkVisuals() {
+    cancelLinkFlow();
+    clearFlipClasses();
+    hideHudNow();
+    if (ob.probeDone && !state.sessionExpired) {
+      state._skipHudOnce = true;
+      applyLinkDestinationSilent(isLinkReady(), linkTransport());
+    }
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Config adoption / bootstrap
+   * ---------------------------------------------------------------------- */
+  function isEditingProfileEditor() {
+    const host = $('#profile-editor');
+    const ae = document.activeElement;
+    return !!(host && ae && host.contains(ae) && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName));
+  }
+  function isEditingOverlay() {
+    const host = $('#screen-overlay');
+    const ae = document.activeElement;
+    if (!host || !ae || !host.contains(ae)) return false;
+    if (ae.tagName === 'TEXTAREA') return true;
+    if (ae.tagName === 'INPUT') return ['text', 'number', 'search', 'url', 'tel', 'email', 'password'].indexOf(ae.type) >= 0;
+    return false;
+  }
+  function isEditingSystemText() {
+    const host = $('#screen-system');
+    const ae = document.activeElement;
+    return !!(host && ae && host.contains(ae) && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName));
+  }
+
+  function syncRanges(root) {
+    $$('input[type="range"]', root || document).forEach(function (el) {
+      const min = num(el.min, 0), max = num(el.max, 100), v = num(el.value, min);
+      const pct = max > min ? ((v - min) / (max - min)) * 100 : 0;
+      el.style.setProperty('--fill', clamp(pct, 0, 100).toFixed(1) + '%');
+    });
+  }
+
+  function updateInspectorIfSafe() {
+    if (state.screen !== 'gamepad') return;
+    if (state.keyCapture) return;
+    const insp = $('#inspector');
+    const ae = document.activeElement;
+    if (insp && ae && insp.contains(ae) && ae !== document.body && /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(ae.tagName)) {
+      state.inspectorPending = true;
+      return;
+    }
+    state.inspectorPending = false;
+    renderInspector();
+  }
+
+  function onServerConfigAdopted() {
+    clearTimeout(state.saveTimer); state.saveTimer = null;
+    applyTheme();
+    applyPadShape();
+    updateHeader();
+    updateOverlayPreview();
+    if (state.screen === 'overlay' && !isEditingOverlay()) syncOverlayControls();
+    updateGamepadHeader();
+    renderPadTags();
+    renderPadExtra();
+    updateInspectorIfSafe();
+    renderRecMini();
+    if (state.screen === 'profiles') {
+      renderProfilesList();
+      if (!isEditingProfileEditor()) { state.editorPending = false; renderProfileEditor(); } else { state.editorPending = true; }
+    }
+    if (state.screen === 'system') {
+      if (!isEditingSystemText()) renderSystemScreen(); else updateSystemDynamicDom();
+    }
+  }
+
+  function adoptExternalConfig(cfg, saveInfo) {
+    if (!cfg) return;
+    clearTimeout(state.saveTimer); state.saveTimer = null;
+    state.config = cfg;
+    state.lastSyncedJSON = JSON.stringify(cfg);
+    state.editSeq++;
+    state.ackedSeq = state.editSeq;
+    state.saveError = null; state.saveErrorSeq = -1;
+    if (saveInfo && Object.keys(saveInfo).length) state.save = mergeSave(state.save, saveInfo);
+    onServerConfigAdopted({ origin: 'external' });
+    updateSavePill();
+  }
+
+  function refreshUiFromState() {
+    applyTheme();
+    applyPadShape(false);
+    updateHeader();
+    if (state.screen === 'gamepad') {
+      updateGamepadHeader(); renderPadTags(); renderPadExtra(); updateInspectorIfSafe(); renderRecMini();
+    } else if (state.screen === 'profiles') {
+      renderProfilesList();
+      if (!isEditingProfileEditor()) { state.editorPending = false; renderProfileEditor(); } else { state.editorPending = true; }
+    } else if (state.screen === 'recommendations') {
+      renderRecList();
+    } else if (state.screen === 'overlay') {
+      if (!isEditingOverlay()) syncOverlayControls(); else updateOverlayPreview();
+    } else if (state.screen === 'system') {
+      if (!isEditingSystemText()) renderSystemScreen(); else updateSystemDynamicDom();
+    } else if (state.screen === 'logs') {
+      renderLogs();
+    }
+    syncDisplayUi(true);
+    updateLiveDom();
+  }
+
+  function applyBootstrap(data, opts) {
+    opts = opts || {};
+    const initial = !!opts.initial;
+    if (!data || typeof data !== 'object') return;
+    const hasPending = state.editSeq !== state.ackedSeq || state.saving || !!state.saveTimer || !!state.saveError;
+    if (data.version) state.version = String(data.version);
+    mergeCatalog(data.catalog);
+
+    if (data.config && (initial || !hasPending || !state.config)) {
+      state.config = data.config;
+      state.lastSyncedJSON = JSON.stringify(data.config);
+      state.editSeq = 0; state.ackedSeq = 0;
+      state.saveError = null; state.saveErrorSeq = -1;
+      if (data.display && typeof data.display.cfg_seq === 'number') state._cfgSeq = data.display.cfg_seq;
+    }
+    if (data.save) {
+      if (initial || !hasPending) state.save = normalizeSave(data.save, state.save);
+      else state.save = mergeSave(state.save, { path: data.save.path, default_path: data.save.default_path });
+    }
+    if (data.autostart && typeof data.autostart === 'object') {
+      state.autostart = Object.assign({ enabled: false, tray: true, command: '' }, data.autostart);
+    }
+    if (data.display) state.display = data.display;
+    state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
+    state._recSig = JSON.stringify(state.recommendations);
+    if (Array.isArray(data.logs)) {
+      state.logs = data.logs;
+      state._logsSig = JSON.stringify(data.logs);
+    }
+    state.booted = true;
+    state.bootError = null;
+
+    if (initial) {
+      if (!state.selectedProfileId) {
+        state.selectedProfileId = (state.display && state.display.active_profile) || (profiles()[0] && profiles()[0].id) || null;
+      }
+      state.relocatePath = (state.save && state.save.path) || '';
+    }
+    ensureSelectedProfile();
+    state._gpSelSig = '';
+    state._liveSig = '';
+    state._bannerSig = '';
+    state._doomSig = '';
+    state._pressedSig = '';
+    state._activeId = undefined;
+    state._activeManual = undefined;
+    state._activeProfileSig = '';
+    state._profActiveSig = '';
+
+    if (initial) {
+      applyTheme();
+      updateHeader();
+    } else {
+      refreshUiFromState();
+    }
+  }
+
+  async function loadBootstrap(opts) {
+    opts = opts || {};
+    const data = await api('/api/bootstrap');
+    applyBootstrap(data, { initial: !opts.refresh });
+    return data;
+  }
+
+  function ensureSelectedProfile() {
+    const list = profiles();
+    if (!list.length) { state.selectedProfileId = null; return; }
+    if (!state.selectedProfileId || !list.some(function (p) { return p.id === state.selectedProfileId; })) {
+      const d = state.display || {};
+      const found = list.find(function (p) { return p.id === d.active_profile; });
+      state.selectedProfileId = (found || list[0]).id;
+    }
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Navigation
+   * ---------------------------------------------------------------------- */
+  function go(screen, opts) {
+    opts = opts || {};
+    if (!SCREENS[screen]) screen = 'gamepad';
+    if (state.keyCapture) cancelCapture();
+    state.screen = screen;
+    $$('#nav .nav-item').forEach(function (b) {
+      const on = b.dataset.nav === screen;
+      b.classList.toggle('is-active', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    $$('.screen').forEach(function (s) { s.classList.toggle('is-active', s.dataset.screen === screen); });
+    setText($('#hdr-title'), SCREENS[screen].title);
+    setText($('#hdr-subtitle'), SCREENS[screen].subtitle);
+    renderScreen(screen, opts);
+    manageLogPolling();
+    if (!opts.keepScroll) { try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) { window.scrollTo(0, 0); } }
+    if (state.booted) syncDisplayUi(true);
+    if (opts.scrollInspector) scrollToInspector();
+  }
+
+  function renderScreen(screen, opts) {
+    if (!state.booted || !state.config) return;
+    if (screen !== 'gamepad' && state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
+    if (screen === 'gamepad') {
+      applyPadShape(false);
+      updateGamepadHeader();
+      renderPadTags();
+      renderPadExtra();
+      renderInspector();
+      renderRecMini();
+      updateLiveDom();
+    } else if (screen === 'profiles') {
+      renderProfiles();
+    } else if (screen === 'recommendations') {
+      updateRecContext();
+      renderRecList();
+    } else if (screen === 'overlay') {
+      renderOverlayScreen();
+    } else if (screen === 'system') {
+      renderSystemScreen();
+    } else if (screen === 'logs') {
+      renderLogs();
+      fetchLogs(false);
+    }
+  }
+
+  function scrollToInspector() {
+    const insp = $('#inspector'); if (!insp) return;
+    try { insp.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' }); }
+    catch (_) { try { insp.scrollIntoView(); } catch (__) {} }
+  }
+
+  /* ====================================================================== *
+   *  GAMEPAD SCREEN
+   * ====================================================================== */
+  function renderPadTags() {
+    const host = $('#pad-tags'); if (!host) return;
+    const p = activeProfile();
+    const parts = [];
+    Object.keys(PAD_TAGS).forEach(function (src) {
+      const cfg = PAD_TAGS[src];
+      const action = getBinding(p, src);
+      const dis = action.type === 'disabled';
+      const title = sourceLabel(src) + ': ' + describeAction(action);
+      const cls = 'pad-tag' + (dis ? ' is-empty' : '') + (state.selectedSource === src ? ' is-selected' : '');
+      parts.push('<button type="button" class="' + cls + '" data-source="' + escAttr(src) + '" tabindex="-1" aria-hidden="true" title="' + escAttr(title) + '">' +
+        (cfg.prefix ? '<b>' + cfg.prefix + '</b>' : '') + '<span>' + esc(shortAction(action)) + '</span></button>');
+    });
+    host.innerHTML = parts.join('');
+    renderPadBaseStrip();
+  }
+
+  function renderPadBaseStrip() {
+    const host = $('#pad-base-strip'); if (!host) return;
+    const p = activeProfile(); if (!p) return;
+    const item = function (key, label) {
+      return '<span class="pbs-item"><b>' + esc(key) + '</b> ' + esc(label) + '</span>';
+    };
+    const parts = [];
+    parts.push(item('×', shortAction(getBinding(p, 'cross'))));
+    parts.push(item('○', shortAction(getBinding(p, 'circle'))));
+    parts.push(item('△', shortAction(getBinding(p, 'triangle'))));
+    const sq = getBinding(p, 'square');
+    parts.push('<span class="pbs-item"><b>□</b> ' + (sq.type === 'disabled' ? 'слой команд: <b>□ + кнопка</b>' : (esc(shortAction(sq)) + ' · слой команд')) + '</span>');
+    if (p.kind === 'browser') parts.push('<span class="pbs-item pbs-gesture"><b>□ + левый стик</b> — жесты в браузере</span>');
+    host.innerHTML = parts.join('');
+  }
+
+  function renderPadExtra() {
+    const host = $('#pad-extra'); if (!host) return;
+    const list = sourcesList().filter(function (s) { return !PAD_TAGS[s.id]; });
+    if (!list.length) { host.hidden = true; host.innerHTML = ''; return; }
+    host.hidden = false;
+    const p = activeProfile();
+    const chords = list.filter(function (s) { return s.id.indexOf('square+') === 0; });
+    const active = chords.filter(function (s) { return getBinding(p, s.id).type !== 'disabled'; });
+    const shown = active.slice(0, 6);
+    const parts = ['<span class="extra-label">Слой □</span>'];
+    if (!shown.length) {
+      parts.push('<button type="button" class="extra-chip is-empty' + (state.selectedSource === 'square' ? ' is-selected' : '') +
+        '" data-source="square" title="Слой □: удерживайте □ и нажмите кнопку — сработает её □-действие"><span class="extra-name">□ + кнопка</span><span class="extra-act">слой команд</span></button>');
+    } else {
+      shown.forEach(function (s) {
+        const action = getBinding(p, s.id);
+        const cls = 'extra-chip' + (state.selectedSource === s.id ? ' is-selected' : '');
+        parts.push('<button type="button" class="' + cls + '" data-source="' + escAttr(s.id) + '" title="' + escAttr(s.label + ': ' + describeAction(action)) + '">' +
+          '<span class="extra-name">' + esc(s.label) + '</span><span class="extra-act">' + esc(shortAction(action)) + '</span></button>');
+      });
+      if (active.length > shown.length) {
+        parts.push('<button type="button" class="extra-chip extra-more" data-source="square" title="Показать все комбинации слоя □"><span class="extra-name">Ещё ' + (active.length - shown.length) + '</span><span class="extra-act">все □</span></button>');
+      }
+      parts.push('<button type="button" class="extra-chip extra-more' + (state.selectedSource === 'square' ? ' is-selected' : '') + '" data-source="square" title="Настроить слой □"><span class="extra-name">Настроить □</span></button>');
+    }
+    host.innerHTML = parts.join('');
+  }
+
+  function changesChipsHtml(changes) {
+    if (!Array.isArray(changes) || !changes.length) return '';
+    return '<div class="rec-mini-changes">' + changes.map(function (c) {
+      const src = (c && (c.label || sourceLabel(c.source))) || '';
+      const from = (c && c.from) || 'Ничего';
+      const to = (c && c.to) || 'Ничего';
+      return '<span class="change-chip"><span class="cc-source">' + esc(src) + '</span><span class="cc-from">' + esc(from) + '</span>' + ICON.arrow +
+        '<span class="cc-to' + (to === 'Ничего' ? ' is-empty' : '') + '">' + esc(to) + '</span></span>';
+    }).join('') + '</div>';
+  }
+
+  function applyButtonHtml(rec, big) {
+    const busy = state.recBusyId === rec.id;
+    const disabled = busy || (state.recBusyId && state.recBusyId !== rec.id);
+    return '<button type="button" class="btn btn-primary' + (big ? '' : ' btn-sm') + '" data-apply-rec="' + escAttr(rec.id) + '"' + (disabled ? ' disabled' : '') + '>' + (busy ? 'Применяем…' : 'Применить') + '</button>';
+  }
+
+  function renderRecMini() {
+    const host = $('#rec-mini'); if (!host) return;
+    const recs = Array.isArray(state.recommendations) ? state.recommendations : [];
+    if (!recs.length) { host.hidden = true; host.innerHTML = ''; return; }
+    host.hidden = false;
+    host.innerHTML = '<div class="rec-mini-head">' + ICON.violet + '<span>Рекомендация для текущего окна</span></div>' +
+      recs.map(function (r) {
+        return '<div class="rec-mini-item"><div class="rec-mini-main">' +
+          '<p class="rec-mini-title">' + esc(r.title || 'Рекомендация') + '</p>' +
+          (r.description ? '<p class="rec-mini-desc">' + esc(r.description) + '</p>' : '') +
+          changesChipsHtml(r.changes) +
+          '</div><div class="rec-mini-action">' +
+          (r.applied ? '<span class="applied-badge">' + ICON.check + 'Применено</span>' : applyButtonHtml(r, false)) +
+          '</div></div>';
+      }).join('');
+  }
+
+  /* ---------- Selection ---------- */
+  function selectSource(src, opts) {
+    opts = opts || {};
+    if (!src) return;
+    if (state.keyCapture) stopCapture();
+    if (state.macroRec && state.macroRec.active && state.macroRec.source !== src) stopMacroRecording({ silent: true });
+    state.captureError = '';
+    state.launchDraftSrc = null;
+    if (state.selectedSource !== src) {
+      state.selectedSource = src;
+      state.inspectorPending = false;
+      renderInspector();
+    }
+    if (opts.scroll) scrollToInspector();
+  }
+  function syncPadSelection() {
+    $$('#pad-wrap .pad-zone').forEach(function (z) { z.classList.toggle('is-selected', z.dataset.source === state.selectedSource); });
+    $$('#pad-tags .pad-tag').forEach(function (t) { t.classList.toggle('is-selected', t.dataset.source === state.selectedSource); });
+    $$('#pad-extra .extra-chip').forEach(function (t) { t.classList.toggle('is-selected', t.dataset.source === state.selectedSource); });
+  }
+
+  /* ---------- Inspector ---------- */
+  function updateActionBadge(action) {
+    const badge = $('#insp-action-badge'); if (!badge) return;
+    badge.textContent = describeAction(action);
+    badge.dataset.type = (action && action.type) || 'disabled';
+  }
+  function updateResetBtn(action) {
+    const b = $('#inspector [data-insp="reset"]'); if (!b) return;
+    b.disabled = !activeProfile() || !action || action.type === 'disabled';
+  }
+  function refreshBindingDisplays() {
+    renderPadTags();
+    renderPadExtra();
+    const p = activeProfile();
+    const a = getBinding(p, state.selectedSource);
+    updateActionBadge(a);
+    updateResetBtn(a);
+  }
+
+  function keyBodyHtml(action) {
+    const vk = Number(action.vk) || 0;
+    const mods = Array.isArray(action.mods) ? action.mods : [];
+    const capturing = state.keyCapture;
+    const modBtns = [['ctrl', 'Ctrl'], ['shift', 'Shift'], ['alt', 'Alt'], ['win', 'Win']].map(function (m) {
+      return '<label class="mod-check"><input type="checkbox" data-insp-mod="' + m[0] + '"' + (mods.indexOf(m[0]) >= 0 ? ' checked' : '') + '><span>' + m[1] + '</span></label>';
+    }).join('');
+    return '' +
+      '<div class="insp-key-row">' +
+        '<button type="button" class="btn ' + (capturing ? 'btn-danger-soft' : 'btn-soft') + ' btn-sm" data-insp="capture">' + (capturing ? 'Слушаю…' : 'Нажать…') + '</button>' +
+        '<p class="hint">' + (capturing ? 'Нажмите клавишу или сочетание. <kbd>Esc</kbd> без модификаторов — отмена.' : 'Захват слушает клавиатуру, пока вы не нажмёте клавишу. Часть сочетаний перехватывает сам браузер (Ctrl+W, Alt+F4) — их можно собрать вручную ниже.') + '</p>' +
+      '</div>' +
+      (capturing ? '<div class="capture-box"><span class="capture-pulse" aria-hidden="true"></span><span>Слушаю клавиатуру… <kbd>Esc</kbd> — отменить захват</span><button type="button" class="btn btn-ghost btn-sm" data-insp="capture-cancel">Отмена</button></div>' : '') +
+      (state.captureError ? '<div class="field-error" role="alert">' + esc(state.captureError) + '</div>' : '') +
+      '<div class="insp-grid2">' +
+        '<label class="mini-field"><span>Частая клавиша</span><select class="select select-sm" data-insp="key-select">' + keyOptionsHtml(vk) + '</select></label>' +
+        '<div class="mini-field"><span>Клавиша сейчас</span><div class="readonly-pill"><span data-key-readout>' + esc(keyName(vk)) + '</span><span class="muted">VK <span data-key-vk>' + (vk || '—') + '</span></span></div></div>' +
+      '</div>' +
+      '<div class="mods-row" role="group" aria-label="Модификаторы">' + modBtns + '</div>' +
+      '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-insp="repeat"' + (action.repeat ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Повторять при удержании</b><small>Клавиша повторяется, пока вы держите кнопку геймпада.</small></span></label>';
+  }
+
+  function macroBodyHtml(action) {
+    const steps = Array.isArray(action.steps) ? action.steps : [];
+    const rec = !!(state.macroRec && state.macroRec.active && state.macroRec.source === state.selectedSource);
+    const modDefs = [['ctrl', 'Ctrl'], ['shift', 'Shift'], ['alt', 'Alt'], ['win', 'Win']];
+    const rows = steps.map(function (st, i) {
+      const hold = clampInt(num(st.hold_ms, 0), 0, MACRO_HOLD_MAX);
+      const pause = clampInt(num(st.pause_ms, 0), 0, MACRO_PAUSE_MAX);
+      const cur = rec && i === steps.length - 1;
+      return '<li class="macro-step' + (cur ? ' is-current' : '') + '">' +
+        '<span class="macro-idx" aria-hidden="true">' + (i + 1) + '</span>' +
+        '<span class="macro-combo" title="' + escAttr('Шаг ' + (i + 1) + ': ' + macroStepLabel(st)) + '">' + esc(macroStepLabel(st)) + (cur ? ' <em class="macro-live">●</em>' : '') + '</span>' +
+        '<label class="macro-num"><span>Удерж.</span><input type="number" class="input input-num input-num-xs" min="0" max="' + MACRO_HOLD_MAX + '" step="10" value="' + hold + '" data-insp="macro-hold" data-idx="' + i + '" aria-label="Удержание шага ' + (i + 1) + ', мс"><span>мс</span></label>' +
+        '<label class="macro-num"><span>Пауза</span><input type="number" class="input input-num input-num-xs" min="0" max="' + MACRO_PAUSE_MAX + '" step="10" value="' + pause + '" data-insp="macro-pause" data-idx="' + i + '" aria-label="Пауза после шага ' + (i + 1) + ', мс"><span>мс</span></label>' +
+        '<button type="button" class="btn btn-ghost btn-sm macro-del" data-insp="macro-del" data-idx="' + i + '" aria-label="Удалить шаг ' + (i + 1) + '" title="Удалить шаг">×</button></li>';
+    }).join('');
+    const bar = rec
+      ? '<span class="macro-rec" role="status"><span class="macro-rec-dot" aria-hidden="true"></span>● Запись…</span>' +
+        '<button type="button" class="btn btn-danger-soft btn-sm" data-insp="macro-stop">Остановить</button>'
+      : '<button type="button" class="btn btn-doom btn-sm" data-insp="macro-record">' + (steps.length ? 'Записать заново' : 'Записать') + '</button>' +
+        (steps.length ? '<button type="button" class="btn btn-ghost btn-sm" data-insp="macro-clear">Очистить</button>' : '');
+    const manual = !rec
+      ? '<details class="macro-manual"><summary>Добавить шаг вручную</summary>' +
+          '<div class="macro-add-row">' +
+            '<select class="select select-sm" data-insp="macro-add-key" aria-label="Клавиша нового шага">' + keyOptionsHtml(0) + '</select>' +
+            '<span class="macro-mods" role="group" aria-label="Модификаторы нового шага">' + modDefs.map(function (m) {
+              return '<label class="mod-check"><input type="checkbox" data-insp-add-mod="' + m[0] + '"><span>' + m[1] + '</span></label>';
+            }).join('') + '</span>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-insp="macro-add">Добавить шаг</button>' +
+          '</div>' +
+          '<p class="hint">Пригодится для сочетаний, которые браузер забирает себе (Ctrl+W, Alt+F4, Win+…): выберите клавишу и модификаторы. Удержание и паузу можно поправить в списке шагов.</p>' +
+        '</details>'
+      : '';
+    return '<div class="macro-box' + (rec ? ' is-recording' : '') + '" role="group" aria-label="Редактор макроса">' +
+      '<div class="macro-bar">' + bar + '<span class="macro-count" aria-live="polite">' + steps.length + ' / ' + MAX_MACRO_STEPS + '</span></div>' +
+      '<p class="hint">' + (rec
+        ? 'Нажимайте клавиши или сочетания — паузы между ними сохраняются. <kbd>Esc</kbd> без модификаторов — остановить запись. Клавиши не отправляются в Windows, запись идёт только здесь.'
+        : 'До ' + MAX_MACRO_STEPS + ' шагов; удержание шага ≤ ' + MACRO_HOLD_MAX + ' мс, пауза ≤ ' + MACRO_PAUSE_MAX + ' мс, весь макрос ≤ 10 с. В Windows шаги проигрываются по очереди по кнопке геймпада; клики и курсор остаются обычными действиями.') + '</p>' +
+      (state.captureError ? '<div class="field-error" role="alert">' + esc(state.captureError) + '</div>' : '') +
+      (steps.length ? '<ol class="macro-steps">' + rows + '</ol>' : '<div class="macro-empty">Пока пусто — нажмите «Записать» и введите последовательность клавиш.</div>') +
+      manual +
+      '<div class="macro-opts">' +
+        '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-insp="macro-repeat"' + (action.repeat ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Повторять при удержании</b><small>После паузы макрос запускается снова, пока кнопка геймпада зажата.</small></span></label>' +
+        '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-insp="macro-cancel"' + (action.cancel_on_release ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Останавливать при отпускании</b><small>Отпустили кнопку — макрос сразу прекращается, а нажатые им клавиши поднимаются. Для □-комбинаций действует всегда.</small></span></label>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function setMacroSteps(action, steps) {
+    action.steps = steps.slice(0, MAX_MACRO_STEPS).map(function (s) {
+      return { vk: Number(s.vk) || 0, mods: Array.isArray(s.mods) ? s.mods.slice() : [], hold_ms: clampInt(num(s.hold_ms, 0), 0, MACRO_HOLD_MAX), pause_ms: clampInt(num(s.pause_ms, 0), 0, MACRO_PAUSE_MAX) };
+    });
+  }
+  function stopMacroRecording(opts) {
+    if (!state.macroRec || !state.macroRec.active) return;
+    window.removeEventListener('keydown', onMacroKeyDown, true);
+    window.removeEventListener('keyup', onMacroKeyUp, true);
+    window.removeEventListener('blur', onMacroBlur);
+    state.macroRec.active = false;
+    state.macroRec.source = null;
+    state.macroRec.currentDown = false;
+    if (!opts || !opts.silent) renderActionBody();
+  }
+  function startMacroRecording() {
+    const p = activeProfile(); if (!p) return;
+    const src = state.selectedSource;
+    const a = getBinding(p, src);
+    if (!a || a.type !== 'macro') return;
+    if (state.keyCapture) stopCapture();
+    stopMacroRecording({ silent: true });
+    if ((a.steps || []).length >= MAX_MACRO_STEPS) {
+      makeToast('Лимит ' + MAX_MACRO_STEPS + ' шагов — запись недоступна', 'error', 3000);
+      return;
+    }
+    state.captureError = '';
+    state.macroRec = { active: true, source: src, keyDownAt: 0, lastKeyUpAt: 0, currentVk: 0, currentDown: false };
+    window.addEventListener('keydown', onMacroKeyDown, true);
+    window.addEventListener('keyup', onMacroKeyUp, true);
+    window.addEventListener('blur', onMacroBlur);
+    renderActionBody();
+    const btn = $('#inspector [data-insp="macro-stop"]');
+    if (btn) { try { btn.focus(); } catch (_) { /* ignore */ } }
+  }
+  function onMacroBlur() { stopMacroRecording(); }
+  function macroNow() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
+  const MACRO_MODIFIER_KEYS = ['Control', 'Shift', 'Alt', 'Meta', 'OS', 'AltGraph', 'CapsLock', 'Dead', 'Process'];
+  function onMacroKeyDown(e) {
+    const rec = state.macroRec;
+    if (!rec || !rec.active || rec.source !== state.selectedSource) return;
+    if (MACRO_MODIFIER_KEYS.indexOf(e.key) >= 0) { e.preventDefault(); e.stopPropagation(); return; }
+    e.preventDefault(); e.stopPropagation();
+    if (e.repeat) return;
+    const now = macroNow();
+    if ((e.key === 'Escape' || e.key === 'Esc') && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
+      stopMacroRecording();
+      return;
+    }
+    const p = activeProfile();
+    const a = p ? getBinding(p, rec.source) : null;
+    if (!a || a.type !== 'macro') { stopMacroRecording({ silent: true }); return; }
+    if (!Array.isArray(a.steps)) a.steps = [];
+    if (a.steps.length >= MAX_MACRO_STEPS) {
+      stopMacroRecording({ silent: true });
+      refreshBindingDisplays(); renderActionBody();
+      makeToast('Лимит ' + MAX_MACRO_STEPS + ' шагов — запись остановлена', 'info', 3200);
+      return;
+    }
+    const vk = keyToVk(e);
+    if (!vk) {
+      state.captureError = 'Эта клавиша не поддерживается. Используйте буквы, цифры, F1–F12, стрелки, Enter, Esc, Tab, Space, Backspace, Delete, Home, End, PageUp, PageDown или Insert.';
+      renderActionBody();
+      return;
+    }
+    const mods = [];
+    if (e.ctrlKey) mods.push('ctrl');
+    if (e.shiftKey) mods.push('shift');
+    if (e.altKey) mods.push('alt');
+    if (e.metaKey) mods.push('win');
+    // Pause between the previous key-up and this key-down belongs to the
+    // previous step (the engine waits pause_ms after a step).
+    if (a.steps.length && rec.lastKeyUpAt > 0) {
+      const gap = now - rec.lastKeyUpAt;
+      if (gap >= 50) {
+        const rounded = Math.min(MACRO_PAUSE_MAX, Math.max(0, Math.round(gap / 10) * 10));
+        a.steps[a.steps.length - 1].pause_ms = rounded;
+      }
+    }
+    a.steps.push({ vk: vk, mods: mods, hold_ms: 0, pause_ms: 0 });
+    rec.keyDownAt = now; rec.currentVk = vk; rec.currentDown = true; rec.lastKeyUpAt = 0;
+    state.captureError = '';
+    if (a.steps.length >= MAX_MACRO_STEPS) {
+      stopMacroRecording({ silent: true });
+      refreshBindingDisplays(); renderActionBody(); scheduleSave();
+      makeToast('Лимит ' + MAX_MACRO_STEPS + ' шагов — запись остановлена', 'info', 3200);
+      return;
+    }
+    renderActionBody(); refreshBindingDisplays(); scheduleSave();
+  }
+  function onMacroKeyUp(e) {
+    const rec = state.macroRec;
+    if (!rec || !rec.active || !rec.currentDown) return;
+    if (MACRO_MODIFIER_KEYS.indexOf(e.key) >= 0) return;
+    const vk = keyToVk(e);
+    if (vk !== rec.currentVk) return;
+    e.preventDefault(); e.stopPropagation();
+    rec.currentDown = false;
+    const now = macroNow();
+    const p = activeProfile();
+    const a = p ? getBinding(p, rec.source) : null;
+    if (a && a.type === 'macro' && Array.isArray(a.steps) && a.steps.length) {
+      const hold = now - rec.keyDownAt;
+      if (hold >= 120) a.steps[a.steps.length - 1].hold_ms = Math.min(MACRO_HOLD_MAX, Math.max(0, Math.round(hold / 10) * 10));
+    }
+    rec.lastKeyUpAt = now;
+    renderActionBody(); refreshBindingDisplays(); scheduleSave();
+  }
+
+  function mouseBodyHtml(action) {
+    const b = action.button || 'left';
+    const m = action.mode || 'hold';
+    const opt = function (v, l, cur) { return '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + l + '</option>'; };
+    return '<div class="insp-grid2">' +
+      '<label class="mini-field"><span>Кнопка</span><select class="select select-sm" data-insp="mouse-button">' + opt('left', 'Левая (ЛКМ)', b) + opt('right', 'Правая (ПКМ)', b) + opt('middle', 'Средняя (СКМ)', b) + '</select></label>' +
+      '<label class="mini-field"><span>Режим</span><select class="select select-sm" data-insp="mouse-mode">' + opt('hold', 'Удержание', m) + opt('tap', 'Одиночный клик', m) + '</select></label>' +
+      '</div><p class="hint">«Удержание» удобно для выделения и перетаскивания: кнопка мыши остаётся зажатой, пока зажата кнопка геймпада. «Одиночное нажатие» — короткий клик.</p>';
+  }
+
+  function launchBodyHtml(src, action) {
+    const actual = presetOf(action);
+    const inDraft = state.launchDraftSrc === src;
+    const preset = inDraft ? 'custom' : actual;
+    let value = '';
+    if (preset === 'custom') value = actual === 'custom' ? (action.target || '') : (state.launchCustom[src] || '');
+    const opt = function (v, l, cur) { return '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + l + '</option>'; };
+    return '<label class="mini-field"><span>Что запускать</span><select class="select" data-insp="launch-preset">' +
+        opt('telegram', 'Telegram', preset) + opt('steam', 'Steam', preset) + opt('custom', 'Своё…', preset) +
+      '</select></label>' +
+      '<div class="mini-field" data-launch-custom' + (preset === 'custom' ? '' : ' hidden') + '>' +
+        '<span>Ссылка или путь</span>' +
+        '<input type="text" class="input" data-insp="launch-target" value="' + escAttr(value) + '" placeholder="https://… или C:\\Путь\\app.exe" spellcheck="false" autocomplete="off">' +
+        '<p class="hint">HTTPS-ссылка или полный путь к .exe. Значение применится после подтверждения (Enter или уход из поля). Пустое поле вернёт Telegram.</p>' +
+      '</div>';
+  }
+
+  function systemBodyHtml(action) {
+    const cur = action.name || '';
+    const opts = systemList().map(function (s) {
+      return '<option value="' + escAttr(s.id) + '"' + (s.id === cur ? ' selected' : '') + '>' + esc(s.label) + '</option>';
+    }).join('');
+    return '<label class="mini-field"><span>Системное действие</span><select class="select" data-insp="system-name">' + opts + '</select></label>' +
+      '<p class="hint">Системные действия выполняются через SendInput и COM и не требуют драйверов. Win-сочетания со стрелками откладываются до отпускания стрелок.</p>';
+  }
+
+  function actionBodyInnerHtml(src, action, noProfile) {
+    if (noProfile) {
+      return '<div class="insp-note">Нет активного профиля: выберите профиль в шапке экрана или включите «Авто», чтобы редактировать назначения.</div>';
+    }
+    let type = action.type || 'disabled';
+    if (!ACTION_TYPES.some(function (t) { return t[0] === type; })) type = 'disabled';
+    let body = '';
+    if (type === 'key') body = keyBodyHtml(action);
+    else if (type === 'macro') body = macroBodyHtml(action);
+    else if (type === 'mouse') body = mouseBodyHtml(action);
+    else if (type === 'launch') body = launchBodyHtml(src, action);
+    else if (type === 'system') body = systemBodyHtml(action);
+    else body = '<div class="insp-note">Зона отключена и ничего не делает. Выберите тип действия, чтобы назначить её.</div>';
+    const typeOpts = ACTION_TYPES.map(function (t) {
+      return '<option value="' + t[0] + '"' + (t[0] === type ? ' selected' : '') + '>' + t[1] + '</option>';
+    }).join('');
+    return '<label class="mini-field"><span>Тип действия</span><select class="select" data-insp="type">' + typeOpts + '</select></label>' +
+      '<div class="action-body">' + body + '</div>';
+  }
+
+  function renderActionBody() {
+    const host = $('#insp-action-body'); if (!host) return;
+    const p = activeProfile();
+    const a = getBinding(p, state.selectedSource);
+    host.innerHTML = actionBodyInnerHtml(state.selectedSource, a, !p);
+    updateActionBadge(a);
+    updateResetBtn(a);
+    syncPadSelection();
+  }
+
+  function triggerHtml(profile, src) {
+    const isL = src === 'l2';
+    const val = clampInt(num(profile ? (isL ? profile.l2_threshold : profile.r2_threshold) : 96, 96), 8, 250);
+    return '<div class="insp-trigger">' +
+      '<div class="threshold-head"><label for="insp-threshold">Порог срабатывания ' + (isL ? 'L2' : 'R2') + '</label><span class="threshold-val" data-threshold-out>' + val + ' / 250</span></div>' +
+      '<input type="range" id="insp-threshold" min="8" max="250" step="1" value="' + val + '" data-insp="threshold" aria-label="Порог срабатывания триггера"' + (profile ? '' : ' disabled') + '>' +
+      '<div class="threshold-scale"><span>8 — лёгкое касание</span><span>250 — до упора</span></div>' +
+      '<p class="hint">Триггер считается нажатым, когда аналоговое значение достигает порога или превышает его (сравнение ≥; по умолчанию 96).</p>' +
+      '</div>';
+  }
+
+  function squareChordListHtml(p) {
+    return sourcesList().filter(function (s) { return s.id.indexOf('square+') === 0; }).map(function (s) {
+      const a = getBinding(p, s.id);
+      const dis = a.type === 'disabled';
+      return '<button type="button" class="combo-link' + (dis ? ' is-empty' : '') + '" data-goto-source="' + escAttr(s.id) + '" title="' + escAttr('Открыть «' + s.label + '»: ' + describeAction(a)) + '">' +
+        '<b>' + esc(s.label) + '</b><span>' + esc(shortAction(a)) + '</span></button>';
+    }).join('');
+  }
+  function squarePartnerBlockHtml(src, p) {
+    if (!p || src === 'square' || src.indexOf('square+') === 0) return '';
+    if (SQUARE_PARTNERS.indexOf(src) < 0) return '';
+    const chordId = 'square+' + src;
+    const a = getBinding(p, chordId);
+    const dis = a.type === 'disabled';
+    const label = sourceLabel(chordId) || ('□ + ' + sourceLabel(src));
+    return '<div class="insp-layer-block">' +
+      '<div class="insp-layer-head"><span class="insp-layer-tag">С □</span><b>' + esc(label) + '</b>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-goto-source="' + escAttr(chordId) + '">Настроить</button></div>' +
+      '<p class="hint">' + (dis
+        ? 'Для «' + esc(label) + '» действие не задано — при зажатом □ сработает обычное действие этой кнопки (' + esc(shortAction(getBinding(p, src))) + ').'
+        : 'При зажатом □ вместо обычного действия сработает: <b>' + esc(describeAction(a)) + '</b>') + '</p></div>';
+  }
+
+  function squareHelpHtml() {
+    const p = activeProfile();
+    const isBrowser = !!(p && p.kind === 'browser');
+    const links = squareChordListHtml(p);
+    const gestures = isBrowser
+      ? '<div class="insp-gestures"><b>Жесты: удерживайте □ и ведите левый стик</b>' +
+        '<ul>' +
+          '<li><b>←</b> — назад (Alt+←)</li>' +
+          '<li><b>→</b> — вперёд (Alt+→)</li>' +
+          '<li><b>→ ←</b> — вернуть закрытую вкладку (Ctrl+Shift+T)</li>' +
+          '<li><b>↓ →</b> — закрыть вкладку (Ctrl+W)</li>' +
+          '<li><b>↓ ↑</b> — обновить (F5)</li>' +
+          '<li><b>↑</b> — новая вкладка / Табло (Ctrl+T)</li>' +
+        '</ul>' +
+        '<small>Жест срабатывает при отпускании □; пока □ удерживается для жеста, курсор, прокрутка и кнопки-партнёры заморожены. В самой вкладке настроек жесты не выполняются.</small></div>'
+      : '';
+    return '<div class="insp-square-help"><b>□ — функциональная клавиша (слой команд)</b>' +
+      'Удерживайте □ и нажмите любую другую кнопку: если для неё задано действие «□ + кнопка», сработает оно, иначе — обычное действие этой кнопки. Сама по себе □ ничего не нажимает (если ей не назначено действие). За одно удержание □ можно нажать несколько □-комбинаций; в браузерных профилях □ + левый стик — жесты.' +
+      gestures +
+      '<div class="combo-links combo-links-all">' + links + '</div></div>';
+  }
+
+  function renderInspector() {
+    const host = $('#inspector-body'); if (!host) return;
+    const p = activeProfile();
+    const src = state.selectedSource;
+    const meta = sourceMeta(src);
+    const action = getBinding(p, src);
+    const isTrigger = src === 'l2' || src === 'r2';
+    const isSquare = src === 'square';
+    const chordPartner = src.indexOf('square+') === 0 ? src.slice(7) : null;
+    const profLine = p
+      ? 'Профиль: <b>' + esc(p.name || p.id) + '</b>'
+      : 'Нет активного профиля';
+    host.innerHTML =
+      '<div class="insp-head">' +
+        '<div><div class="eyebrow">Инспектор зоны</div>' +
+        '<h2 class="insp-title">' + esc(meta.label) + '</h2>' +
+        (chordPartner ? '<button type="button" class="link-btn insp-back" data-goto-source="' + escAttr(chordPartner) + '">← К кнопке ' + esc(sourceLabel(chordPartner)) + '</button>' : '') +
+        '<div class="insp-sub">' + profLine + ' <code class="code-chip">' + esc(src) + '</code></div></div>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-insp="reset"' + (action.type === 'disabled' || !p ? ' disabled' : '') + ' title="Сбросить кнопку (Ничего)">Сбросить</button>' +
+      '</div>' +
+      '<div class="insp-current"><span class="insp-current-label">Действие</span><span class="action-badge" id="insp-action-badge" data-type="' + escAttr(action.type || 'disabled') + '">' + esc(describeAction(action)) + '</span></div>' +
+      '<div id="insp-action-body">' + actionBodyInnerHtml(src, action, !p) + '</div>' +
+      squarePartnerBlockHtml(src, p) +
+      (isTrigger ? triggerHtml(p, src) : '') +
+      (isSquare ? squareHelpHtml() : '') +
+      '<p class="insp-foot">Изменения применяются сразу и автоматически сохраняются в файл настроек.</p>';
+    syncPadSelection();
+    syncRanges(host);
+  }
+
+  /* ---------- Key capture ---------- */
+  function keyToVk(e) {
+    const code = e.code || '';
+    if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3);
+    if (/^Digit[0-9]$/.test(code)) return code.charCodeAt(5);
+    if (/^Numpad[0-9]$/.test(code)) return code.charCodeAt(6);
+    if (/^F([1-9]|1[0-2])$/.test(code)) return 111 + Number(code.slice(1));
+    const named = {
+      Enter: 13, NumpadEnter: 13, Escape: 27, Esc: 27, Tab: 9, ' ': 32, Spacebar: 32, Backspace: 8, Delete: 46,
+      ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34, Insert: 45,
+    };
+    if (Object.prototype.hasOwnProperty.call(named, e.key)) return named[e.key];
+    return 0;
+  }
+  function startCapture() {
+    if (state.keyCapture || !activeProfile()) return;
+    if (state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
+    state.keyCapture = true;
+    state.captureError = '';
+    window.addEventListener('keydown', onCaptureKey, true);
+    document.addEventListener('pointerdown', onCapturePointer, true);
+    window.addEventListener('blur', onCaptureWindowBlur);
+    renderActionBody();
+    const btn = $('#inspector [data-insp="capture-cancel"]') || $('#inspector [data-insp="capture"]');
+    if (btn) { try { btn.focus(); } catch (_) {} }
+  }
+  function stopCapture() {
+    state.keyCapture = false;
+    window.removeEventListener('keydown', onCaptureKey, true);
+    document.removeEventListener('pointerdown', onCapturePointer, true);
+    window.removeEventListener('blur', onCaptureWindowBlur);
+  }
+  function cancelCapture() {
+    if (!state.keyCapture) return;
+    stopCapture();
+    state.captureError = '';
+    renderActionBody();
+  }
+  function onCapturePointer(e) {
+    if (!state.keyCapture) return;
+    const t = e.target && e.target.closest ? e.target.closest('[data-insp="capture"], [data-insp="capture-cancel"]') : null;
+    if (!t) cancelCapture();
+  }
+  function onCaptureWindowBlur() {
+    if (state.keyCapture) cancelCapture();
+  }
+  function onCaptureKey(e) {
+    if (!state.keyCapture) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    const k = e.key;
+    if (k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Meta' || k === 'OS' || k === 'AltGraph' || k === 'CapsLock' || k === 'Dead' || k === 'Process') return;
+    if (!e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && (k === 'Escape' || k === 'Esc')) { cancelCapture(); return; }
+    if (!k || k === 'Unidentified' || e.keyCode === 0) {
+      state.captureError = 'Пустое нажатие не записано. Нажмите обычную клавишу или сочетание.';
+      renderActionBody();
+      const btn = $('#inspector [data-insp="capture-cancel"]'); if (btn) { try { btn.focus(); } catch (_) {} }
+      return;
+    }
+    const vk = keyToVk(e);
+    if (!vk) {
+      state.captureError = 'Эта клавиша не поддерживается. Используйте буквы, цифры, F1–F12, стрелки, Enter, Esc, Tab, Space, Backspace, Delete, Home, End, PageUp, PageDown, Insert или выберите вручную ниже.';
+      renderActionBody();
+      const btn = $('#inspector [data-insp="capture-cancel"]'); if (btn) { try { btn.focus(); } catch (_) {} }
+      return;
+    }
+    const mods = [];
+    if (e.ctrlKey) mods.push('ctrl');
+    if (e.shiftKey) mods.push('shift');
+    if (e.altKey) mods.push('alt');
+    if (e.metaKey) mods.push('win');
+    const p = activeProfile(); if (!p) { cancelCapture(); return; }
+    const cur = getBinding(p, state.selectedSource);
+    const next = { type: 'key', vk: vk, mods: mods, repeat: !!cur.repeat };
+    stopCapture();
+    state.captureError = '';
+    setBinding(state.selectedSource, next);
+    renderActionBody();
+    refreshBindingDisplays();
+    scheduleSave();
+  }
+
+  /* ---------- Inspector event handlers ---------- */
+  function mutateKeyAction(patch) {
+    const p = activeProfile(); if (!p) return null;
+    const cur = clone(getBinding(p, state.selectedSource));
+    const base = cur.type === 'key' ? cur : { type: 'key', vk: 67, mods: ['ctrl'], repeat: false };
+    const next = Object.assign({}, base, patch, { type: 'key' });
+    setBinding(state.selectedSource, next);
+    refreshBindingDisplays();
+    scheduleSave();
+    return next;
+  }
+  function changeActionType(type) {
+    const p = activeProfile(); if (!p) return;
+    if (state.keyCapture) stopCapture();
+    if (state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
+    const src = state.selectedSource;
+    state.launchDraftSrc = null;
+    let a;
+    if (type === 'key') a = { type: 'key', vk: 67, mods: ['ctrl'], repeat: false };
+    else if (type === 'macro') a = { type: 'macro', steps: [], repeat: false, cancel_on_release: false };
+    else if (type === 'mouse') a = { type: 'mouse', button: 'left', mode: 'hold' };
+    else if (type === 'launch') a = { type: 'launch', target: 'telegram' };
+    else if (type === 'system') a = { type: 'system', name: (systemList()[0] && systemList()[0].id) || 'minimize_all' };
+    else a = { type: 'disabled' };
+    setBinding(src, a);
+    renderActionBody();
+    refreshBindingDisplays();
+    scheduleSave();
+  }
+  function resetBinding() {
+    const p = activeProfile(); if (!p) return;
+    if (state.keyCapture) stopCapture();
+    if (state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
+    state.captureError = '';
+    state.launchDraftSrc = null;
+    setBinding(state.selectedSource, { type: 'disabled' });
+    renderInspector();
+    refreshBindingDisplays();
+    scheduleSave();
+  }
+
+  function onInspectorClick(e) {
+    const btn = e.target.closest('[data-insp], [data-goto-source]');
+    if (!btn) return;
+    if (btn.dataset.gotoSource) { selectSource(btn.dataset.gotoSource, { scroll: false }); return; }
+    const act = btn.dataset.insp;
+    if (act === 'capture') { if (state.keyCapture) cancelCapture(); else startCapture(); }
+    else if (act === 'capture-cancel') cancelCapture();
+    else if (act === 'reset') resetBinding();
+    else if (act === 'macro-record') startMacroRecording();
+    else if (act === 'macro-stop') stopMacroRecording();
+    else if (act === 'macro-clear' || act === 'macro-del' || act === 'macro-add') {
+      const p = activeProfile(); if (!p) return;
+      const a = clone(getBinding(p, state.selectedSource));
+      if (a.type !== 'macro') return;
+      if (state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
+      const steps = Array.isArray(a.steps) ? a.steps.slice() : [];
+      if (act === 'macro-clear') { a.steps = []; state.captureError = ''; }
+      else if (act === 'macro-del') {
+        const idx = Number(btn.dataset.idx);
+        if (Number.isInteger(idx) && idx >= 0 && idx < steps.length) steps.splice(idx, 1);
+        a.steps = steps; state.captureError = '';
+      } else {
+        const sel = $('#inspector [data-insp="macro-add-key"]');
+        const vk = sel ? parseInt(sel.value, 10) : 0;
+        if (!vk) { state.captureError = 'Выберите клавишу для нового шага.'; renderActionBody(); return; }
+        if (steps.length >= MAX_MACRO_STEPS) { state.captureError = 'Лимит ' + MAX_MACRO_STEPS + ' шагов достигнут.'; renderActionBody(); return; }
+        const mods = [];
+        ['ctrl', 'shift', 'alt', 'win'].forEach(function (m) {
+          const cb = $('#inspector [data-insp-add-mod="' + m + '"]');
+          if (cb && cb.checked) mods.push(m);
+        });
+        steps.push({ vk: vk, mods: mods, hold_ms: 0, pause_ms: 0 });
+        a.steps = steps; state.captureError = '';
+      }
+      setMacroSteps(a, a.steps);
+      setBinding(state.selectedSource, a);
+      renderActionBody(); refreshBindingDisplays(); scheduleSave();
+    }
+  }
+
+  function onInspectorInput(e) {
+    const el = e.target;
+    if (el.matches && el.matches('[data-insp="threshold"]')) {
+      const p = activeProfile(); if (!p) return;
+      const v = clampInt(el.value, 8, 250);
+      if (state.selectedSource === 'l2') p.l2_threshold = v; else if (state.selectedSource === 'r2') p.r2_threshold = v; else return;
+      const out = $('#inspector [data-threshold-out]');
+      if (out) out.textContent = v + ' / 250';
+      el.style.setProperty('--fill', (((v - 8) / 242) * 100).toFixed(1) + '%');
+      updateLiveDom();
+      scheduleSave();
+    }
+  }
+
+  function onInspectorChange(e) {
+    const el = e.target;
+    if (!el || !el.matches) return;
+    const p = activeProfile(); if (!p) return;
+    if (el.matches('[data-insp="type"]')) { changeActionType(el.value); return; }
+    if (el.matches('[data-insp="macro-repeat"], [data-insp="macro-cancel"], [data-insp="macro-hold"], [data-insp="macro-pause"]')) {
+      const a = clone(getBinding(p, state.selectedSource));
+      if (a.type !== 'macro') return;
+      const steps = Array.isArray(a.steps) ? a.steps.map(function (s) { return Object.assign({}, s); }) : [];
+      if (el.matches('[data-insp="macro-repeat"]')) a.repeat = !!el.checked;
+      else if (el.matches('[data-insp="macro-cancel"]')) a.cancel_on_release = !!el.checked;
+      else {
+        const idx = Number(el.dataset.idx);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= steps.length) return;
+        if (el.matches('[data-insp="macro-hold"]')) {
+          const v = clampInt(el.value, 0, MACRO_HOLD_MAX);
+          steps[idx].hold_ms = v; el.value = String(v);
+        } else {
+          const v = clampInt(el.value, 0, MACRO_PAUSE_MAX);
+          steps[idx].pause_ms = v; el.value = String(v);
+        }
+      }
+      setMacroSteps(a, steps);
+      setBinding(state.selectedSource, a);
+      refreshBindingDisplays();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-insp="key-select"]')) {
+      const vk = parseInt(el.value, 10);
+      if (!vk) return;
+      mutateKeyAction({ vk: vk });
+      const ro = $('#inspector [data-key-readout]'); if (ro) ro.textContent = keyName(vk);
+      const rv = $('#inspector [data-key-vk]'); if (rv) rv.textContent = String(vk);
+      return;
+    }
+    if (el.matches('[data-insp-mod]')) {
+      const mods = [];
+      ['ctrl', 'shift', 'alt', 'win'].forEach(function (m) {
+        const cb = $('#inspector [data-insp-mod="' + m + '"]');
+        if (cb && cb.checked) mods.push(m);
+      });
+      mutateKeyAction({ mods: mods });
+      return;
+    }
+    if (el.matches('[data-insp="repeat"]')) { mutateKeyAction({ repeat: !!el.checked }); return; }
+    if (el.matches('[data-insp="mouse-button"]')) {
+      const cur = getBinding(p, state.selectedSource);
+      const next = { type: 'mouse', button: el.value, mode: cur.type === 'mouse' ? (cur.mode || 'hold') : 'hold' };
+      setBinding(state.selectedSource, next); refreshBindingDisplays(); scheduleSave();
+      return;
+    }
+    if (el.matches('[data-insp="mouse-mode"]')) {
+      const cur = getBinding(p, state.selectedSource);
+      const next = { type: 'mouse', button: cur.type === 'mouse' ? (cur.button || 'left') : 'left', mode: el.value };
+      setBinding(state.selectedSource, next); refreshBindingDisplays(); scheduleSave();
+      return;
+    }
+    if (el.matches('[data-insp="system-name"]')) {
+      setBinding(state.selectedSource, { type: 'system', name: el.value });
+      refreshBindingDisplays(); scheduleSave();
+      return;
+    }
+    if (el.matches('[data-insp="launch-preset"]')) {
+      const src = state.selectedSource;
+      const cur = getBinding(p, src);
+      const val = el.value;
+      if (val === 'custom') {
+        const remembered = state.launchCustom[src] || '';
+        if (remembered) {
+          state.launchDraftSrc = null;
+          setBinding(src, { type: 'launch', target: remembered });
+          renderActionBody(); refreshBindingDisplays(); scheduleSave();
+        } else {
+          state.launchDraftSrc = src;
+          renderActionBody();
+          const inp = $('#inspector [data-insp="launch-target"]');
+          if (inp) { try { inp.focus(); } catch (_) {} }
+        }
+        return;
+      }
+      if (cur.type === 'launch' && cur.target === val) return;
+      state.launchDraftSrc = null;
+      setBinding(src, { type: 'launch', target: val });
+      renderActionBody(); refreshBindingDisplays(); scheduleSave();
+      return;
+    }
+    if (el.matches('[data-insp="launch-target"]')) {
+      const src = state.selectedSource;
+      const v = String(el.value || '').trim();
+      if (!v) {
+        state.launchDraftSrc = null;
+        setBinding(src, { type: 'launch', target: 'telegram' });
+        renderActionBody(); refreshBindingDisplays(); scheduleSave();
+        return;
+      }
+      state.launchCustom[src] = v;
+      state.launchDraftSrc = null;
+      setBinding(src, { type: 'launch', target: v });
+      el.value = v;
+      renderActionBody(); refreshBindingDisplays(); scheduleSave();
+      return;
+    }
+  }
+
+  function onInspectorFocusOut(e) {
+    if (!state.inspectorPending || state.keyCapture) return;
+    const insp = $('#inspector');
+    const to = e.relatedTarget;
+    if (insp && to && insp.contains(to)) return;
+    if (insp && document.activeElement && insp.contains(document.activeElement) && document.activeElement !== document.body) return;
+    state.inspectorPending = false;
+    renderInspector();
+  }
+
+  /* ====================================================================== *
+   *  PROFILES SCREEN
+   * ====================================================================== */
+  function updateProfileSelectors() {
+    state._gpSelSig = '';
+    updateGamepadHeader();
+    if (state.display && state.config) {
+      const act = profileById(state.display.active_profile);
+      if (act) state.display.active_profile_name = act.name;
+    }
+    updateRecContext();
+    updateHeader();
+    if (state.screen !== 'profiles') updateInspectorIfSafe();
+    renderPadTags();
+    renderPadExtra();
+    renderRecMini();
+  }
+
+  function renderProfiles() {
+    if (!state.config) return;
+    ensureSelectedProfile();
+    const search = $('#prof-search');
+    if (search && search.value !== state.profileSearch) search.value = state.profileSearch;
+    const newBtn = $('#btn-new-profile');
+    if (newBtn) {
+      const full = profiles().length >= MAX_PROFILES;
+      newBtn.disabled = full;
+      newBtn.title = full ? ('Достигнут лимит ' + MAX_PROFILES + ' профилей') : 'Создать новый профиль';
+    }
+    renderProfilesList();
+    renderProfileEditor();
+  }
+
+  function renderProfilesList() {
+    const host = $('#prof-list'); if (!host) return;
+    const list = profiles();
+    const q = String(state.profileSearch || '').trim().toLowerCase();
+    const d = state.display || {};
+    const activeId = d.active_profile;
+    const filtered = list.filter(function (p) {
+      if (!q) return true;
+      const hay = [p.name, p.id].concat(Array.isArray(p.rules) ? p.rules : []);
+      return hay.some(function (v) { return String(v == null ? '' : v).toLowerCase().indexOf(q) >= 0; });
+    });
+    setText($('#prof-count'), q
+      ? ('Найдено ' + filtered.length + ' из ' + list.length + ' · лимит ' + MAX_PROFILES)
+      : (list.length + ' из ' + MAX_PROFILES + ' ' + plural(MAX_PROFILES, ['профиля', 'профилей', 'профилей'])));
+    if (!filtered.length) {
+      host.innerHTML = '<div class="empty-state">' + (list.length ? 'Ничего не найдено. Измените запрос или создайте новый профиль.' : 'Профилей пока нет — нажмите «Создать».') + '</div>';
+    } else {
+      host.innerHTML = filtered.map(function (p) {
+        const on = p.id === state.selectedProfileId;
+        const kind = p.kind || 'normal';
+        const rules = Array.isArray(p.rules) ? p.rules : [];
+        let sub;
+        if (rules.length) {
+          const head = rules.slice(0, 2).join(', ') + (rules.length > 2 ? '…' : '');
+          sub = rules.length + ' ' + plural(rules.length, ['правило', 'правила', 'правил']) + ' · ' + head;
+        } else {
+          sub = 'Без правил автопереключения';
+        }
+        const badges = [];
+        if (p.id === activeId) {
+          badges.push('<span class="prof-badge prof-badge-active">активный</span>');
+          if (d.manual) badges.push('<span class="prof-badge prof-badge-pin">вручную</span>');
+        }
+        if (p.enabled === false) badges.push('<span class="prof-badge prof-badge-off">выкл</span>');
+        return '<button type="button" class="prof-row' + (on ? ' is-selected' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '" data-profile-id="' + escAttr(p.id) + '">' +
+          '<span class="prof-dot' + (p.enabled === false ? ' is-off' : '') + '" data-kind="' + escAttr(kind) + '" aria-hidden="true"></span>' +
+          '<span class="prof-row-main"><span class="prof-row-name">' + esc(p.name || p.id) + '</span><span class="prof-row-sub">' + esc(sub) + '</span></span>' +
+          '<span class="prof-badges">' + badges.join('') + '</span></button>';
+      }).join('');
+    }
+    state._profActiveSig = (activeId || '') + '|' + (d.manual ? '1' : '0');
+  }
+
+  function activeButtonHtml(p) {
+    const d = state.display || {};
+    const dis = state.profileBusy ? ' disabled' : '';
+    if (d.active_profile === p.id && d.manual) {
+      return '<button type="button" class="btn btn-sm" disabled>' + ICON.check + 'Активен вручную</button>';
+    }
+    if (d.active_profile === p.id) {
+      return '<button type="button" class="btn btn-soft btn-sm" data-pe="activate" data-id="' + escAttr(p.id) + '"' + dis + ' title="Закрепить этот профиль вручную, чтобы автовыбор не переключал его">Закрепить вручную</button>';
+    }
+    return '<button type="button" class="btn btn-primary btn-sm" data-pe="activate" data-id="' + escAttr(p.id) + '"' + dis + '>Сделать активным</button>';
+  }
+
+  function updateProfileEditorActiveSlot() {
+    const slot = $('#pe-active-slot'); if (!slot) return;
+    const p = profileById(state.selectedProfileId); if (!p) return;
+    slot.innerHTML = activeButtonHtml(p);
+  }
+
+  function renderProfileEditor() {
+    const host = $('#profile-editor'); if (!host) return;
+    const p = profileById(state.selectedProfileId);
+    if (!p) {
+      host.innerHTML = '<div class="empty-state">' + (profiles().length ? 'Выберите профиль в списке слева, чтобы отредактировать его.' : 'Профилей пока нет. Нажмите «Создать», чтобы добавить первый.') + '</div>';
+      return;
+    }
+    const d = state.display || {};
+    const isActive = d.active_profile === p.id;
+    const kind = (p.kind === 'browser' || p.kind === 'game') ? p.kind : 'normal';
+    const sc = Object.assign({ mode: 'horizontal', h_speed: 12, v_speed: 9, deadzone: 0.15, curve: 1.6, invert_h: false, smooth: false, h_mode: 'native' }, p.scroll || {});
+    const rules = Array.isArray(p.rules) ? p.rules : [];
+    const canDelete = profiles().length > 1;
+    const atLimit = profiles().length >= MAX_PROFILES;
+    const srcList = sourcesList();
+    const confirming = state.confirmDeleteId === p.id;
+
+    const kindSeg = [['normal', 'Обычный'], ['browser', 'Браузер'], ['game', 'Игра (handoff)']].map(function (k) {
+      const on = kind === k[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-set-kind="' + k[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + k[1] + '</button>';
+    }).join('');
+    const modeSeg = [['horizontal', 'Горизонтальная'], ['vertical', 'Вертикальная'], ['both', 'Обе оси']].map(function (k) {
+      const on = sc.mode === k[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-scroll-mode-set="' + k[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + k[1] + '</button>';
+    }).join('');
+    const hMode = (sc.h_mode === 'ctrl_wheel' || sc.h_mode === 'shift_wheel') ? sc.h_mode : 'native';
+    const hModeOpts = [['native', 'Системная (HWHEEL)'], ['ctrl_wheel', 'Ctrl + колесо ↑↓'], ['shift_wheel', 'Shift + колесо ↑↓']].map(function (o) {
+      return '<option value="' + o[0] + '"' + (hMode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+    }).join('');
+    const rangeField = function (key, label, min, max, step, digits, unit) {
+      const v = clamp(num(sc[key], min), min, max);
+      return '<label class="mini-field"><span class="field-label-line"><span>' + label + '</span><output class="field-output" data-out="' + key + '">' + fmtNum(v, digits) + (unit ? ' ' + unit : '') + '</output></span>' +
+        '<input type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" data-scroll-range="' + key + '"></label>';
+    };
+    const bindRows = srcList.map(function (s) {
+      const a = getBinding(p, s.id);
+      const dis = a.type === 'disabled';
+      return '<div class="bind-row"><div class="bind-info"><span class="bind-name">' + esc(s.label) + '</span><span class="bind-act' + (dis ? ' is-empty' : '') + '" title="' + escAttr(describeAction(a)) + '">' + esc(describeAction(a)) + '</span></div>' +
+        '<button type="button" class="btn btn-soft btn-sm" data-edit-binding="' + escAttr(s.id) + '">Изменить</button></div>';
+    }).join('');
+
+    host.innerHTML =
+      '<div class="pe-head">' +
+        '<div class="pe-head-main"><div class="eyebrow">Редактор профиля</div>' +
+          '<h2 class="pe-title" data-pe-title>' + esc(p.name || p.id) + '</h2>' +
+          '<div class="pe-sub"><code class="code-chip">' + esc(p.id) + '</code>' +
+            '<span class="pe-kind-tag" data-kind="' + escAttr(kind) + '">' + esc(KIND_LABELS[kind]) + '</span>' +
+            (isActive ? '<span class="prof-badge prof-badge-active">активный</span>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="pe-actions">' +
+          '<span id="pe-active-slot">' + activeButtonHtml(p) + '</span>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-pe="duplicate"' + (atLimit ? ' disabled' : '') + ' title="' + (atLimit ? ('Достигнут лимит ' + MAX_PROFILES + ' профилей') : 'Дублировать профиль') + '">' + ICON.copy + 'Дублировать</button>' +
+          '<button type="button" class="btn btn-danger-soft btn-sm" data-pe="delete"' + (canDelete ? '' : ' disabled') + ' title="' + (canDelete ? 'Удалить профиль' : 'Нельзя удалить единственный профиль') + '">Удалить</button>' +
+        '</div>' +
+      '</div>' +
+      (confirming
+        ? '<div class="confirm-box" role="alertdialog" aria-label="Подтверждение удаления"><span>Удалить профиль «<b>' + esc(p.name || p.id) + '</b>»? Его назначения и правила будут потеряны.</span>' +
+          '<span class="confirm-actions"><button type="button" class="btn btn-danger btn-sm" data-pe="delete-confirm">Да, удалить</button><button type="button" class="btn btn-ghost btn-sm" data-pe="delete-cancel">Отмена</button></span></div>'
+        : '') +
+      '<div class="pe-section">' +
+        '<h3 class="pe-section-title">Основное</h3>' +
+        '<p class="pe-section-desc">Имя, тип и правила, по которым профиль включается автоматически.</p>' +
+        '<div class="form-grid">' +
+          '<label class="mini-field"><span>Название</span><input type="text" class="input" data-field="name" value="' + escAttr(p.name || '') + '" maxlength="64" autocomplete="off" spellcheck="false"></label>' +
+          '<div class="mini-field"><span>Тип профиля</span><div class="seg" role="group" aria-label="Тип профиля">' + kindSeg + '</div></div>' +
+          '<label class="switch-row span2"><span class="switch"><input type="checkbox" data-field="enabled"' + (p.enabled !== false ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b>Профиль включён</b><small>Выключенный профиль не выбирается автоматически, но остаётся доступен для ручного закрепления.</small></span></label>' +
+          '<label class="mini-field span2"><span class="field-label-line"><span>Правила автопереключения</span><span class="pe-rule-count" data-rules-count>' + rules.length + ' ' + plural(rules.length, ['правило', 'правила', 'правил']) + '</span></span>' +
+            '<textarea class="textarea" data-field="rules" rows="4" spellcheck="false" placeholder="chrome.exe&#10;C:\\Program Files\\App\\app.exe&#10;Microsoft.WindowsCalculator_8wekyb3d8bbwe!App">' + esc(rules.join('\n')) + '</textarea>' +
+            '<span class="hint">По одному правилу в строке: имя процесса (chrome.exe), полный путь или AUMID. Регистр не важен — правила сохраняются в нижнем регистре.</span>' +
+            '<span class="hint" data-kind-hint>' + esc(KIND_HINTS[kind] || KIND_HINTS.normal) + '</span>' +
+          '</label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pe-section">' +
+        '<h3 class="pe-section-title">Прокрутка стиком (не курсором)</h3>' +
+        '<p class="pe-section-desc">Второй стик прокручивает содержимое окна под курсором (какой именно — зависит от «Система → Ввод → Стик курсора»). В режиме «Обе оси» диагональное отклонение стика прокручивает по обеим осям одновременно: вертикаль — обычное колесо, горизонталь — выбранным ниже способом.</p>' +
+        '<div class="form-grid">' +
+          '<div class="mini-field"><span>Режим прокрутки</span><div class="seg" role="group" aria-label="Режим прокрутки">' + modeSeg + '</div></div>' +
+          '<label class="mini-field"><span>Горизонтальная прокрутка</span><select class="select" data-scroll-select="h_mode">' + hModeOpts + '</select>' +
+            '<span class="hint">' + (hMode === 'ctrl_wheel'
+              ? 'Ctrl + колесо: вправо = колесо вверх, влево = колесо вниз. В браузерах и Excel Ctrl+колесо обычно меняет масштаб — там лучше «Системная» или «Shift + колесо».'
+              : hMode === 'shift_wheel'
+                ? 'Shift + колесо: вправо = колесо вниз, влево = колесо вверх (штатная горизонтальная прокрутка браузеров и Excel).'
+                : 'Системное горизонтальное колесо (WM_MOUSEHWHEEL): работает в браузерах, Проводнике, Excel; некоторые приложения его игнорируют — тогда выберите Ctrl/Shift + колесо.') + '</span></label>' +
+          rangeField('h_speed', 'Горизонтальная скорость', 1, 40, 0.5, 1, 'зн/с') +
+          rangeField('v_speed', 'Вертикальная скорость', 1, 40, 0.5, 1, 'зн/с') +
+          rangeField('deadzone', 'Мёртвая зона', 0, 0.75, 0.01, 2, '') +
+          rangeField('curve', 'Кривая отклика', 1, 4, 0.05, 2, '') +
+        '</div>' +
+        '<div class="pe-toggle-grid">' +
+          '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-scroll-toggle="invert_h"' + (sc.invert_h ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b>Инвертировать горизонталь</b><small>Стик ←→ меняет направление горизонтальной прокрутки.</small></span></label>' +
+          '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-scroll-toggle="smooth"' + (sc.smooth ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b>Плавная прокрутка</b><small>Мелкие шаги колеса вместо рывков (в Telegram лучше выключить).</small></span></label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pe-section">' +
+        '<h3 class="pe-section-title">Кнопки и триггеры</h3>' +
+        '<p class="pe-section-desc">Нажмите «Изменить», чтобы открыть источник в инспекторе на вкладке «Геймпад». Порог L2/R2 и комбинации с □ настраиваются там же. Источников в каталоге: ' + srcList.length + '.</p>' +
+        '<div class="bind-grid">' + bindRows + '</div>' +
+      '</div>';
+    syncRanges(host);
+  }
+  function uniqueProfileId(base) {
+    const ids = new Set(profiles().map(function (p) { return p.id; }));
+    if (!ids.has(base)) return base;
+    let i = 2;
+    while (ids.has(base + '-' + i)) i++;
+    return base + '-' + i;
+  }
+  function defaultScroll() {
+    return { mode: 'horizontal', h_speed: 12, v_speed: 9, deadzone: 0.15, curve: 1.6, invert_h: false, smooth: false, h_mode: 'native' };
+  }
+
+  function newProfile() {
+    if (!state.config) return;
+    if (profiles().length >= MAX_PROFILES) { makeToast('Достигнут лимит ' + MAX_PROFILES + ' профилей', 'error', 3500); return; }
+    const id = uniqueProfileId('profile');
+    const p = {
+      id: id, name: 'Новый профиль', kind: 'normal', enabled: true, rules: [], bindings: {},
+      l2_threshold: 96, r2_threshold: 96, scroll: defaultScroll(),
+    };
+    state.config.profiles.push(p);
+    state.selectedProfileId = id;
+    state.confirmDeleteId = null;
+    state.profileSearch = '';
+    const search = $('#prof-search'); if (search) search.value = '';
+    renderProfiles();
+    updateProfileSelectors();
+    scheduleSave();
+    const nameInput = $('#profile-editor [data-field="name"]');
+    if (nameInput) { try { nameInput.focus(); nameInput.select(); } catch (_) {} }
+    makeToast('Профиль создан — назначьте имя, правила и кнопки', 'success', 3200);
+  }
+
+  function duplicateSelectedProfile() {
+    if (!state.config) return;
+    if (profiles().length >= MAX_PROFILES) { makeToast('Достигнут лимит ' + MAX_PROFILES + ' профилей', 'error', 3500); return; }
+    const list = state.config.profiles;
+    const idx = list.findIndex(function (p) { return p.id === state.selectedProfileId; });
+    if (idx < 0) return;
+    const src = list[idx];
+    const copy = clone(src);
+    copy.id = uniqueProfileId(String(src.id || 'profile') + '-copy');
+    const baseName = String(src.name || src.id || 'Профиль');
+    copy.name = (baseName + ' (копия)').slice(0, 64);
+    list.splice(idx + 1, 0, copy);
+    state.selectedProfileId = copy.id;
+    state.confirmDeleteId = null;
+    renderProfiles();
+    updateProfileSelectors();
+    scheduleSave();
+    makeToast('Профиль дублирован: «' + copy.name + '»', 'success', 3000);
+  }
+
+  async function deleteSelectedProfile() {
+    const list = profiles();
+    if (list.length <= 1) return;
+    const id = state.selectedProfileId;
+    const idx = list.findIndex(function (p) { return p.id === id; });
+    if (idx < 0) return;
+    const removedName = list[idx].name || list[idx].id;
+    list.splice(idx, 1);
+    state.confirmDeleteId = null;
+    const next = list[Math.min(idx, list.length - 1)];
+    state.selectedProfileId = next ? next.id : null;
+    state.editSeq++;
+    state.saveError = null;
+    renderProfilesList();
+    renderProfileEditor();
+    updateProfileSelectors();
+    renderPadTags(); renderPadExtra(); updateInspectorIfSafe();
+    updateSavePill();
+    await flushSaveNow();
+    try {
+      await loadBootstrap({ refresh: true });
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Профиль удалён, но обновить состояние не удалось: ' + err.message, 'error', 6000);
+    }
+    if (state.screen === 'profiles') renderProfiles();
+    makeToast('Профиль «' + removedName + '» удалён', 'success', 2800);
+  }
+
+  async function activateProfile(id) {
+    if (state.profileBusy || state.sessionExpired) return;
+    state.profileBusy = true;
+    updateGamepadHeader();
+    const slot = $('#pe-active-slot'); if (slot) { const p = profileById(state.selectedProfileId); if (p) slot.innerHTML = activeButtonHtml(p); }
+    try {
+      await flushSaveNow();
+      const targetId = id || null;
+      await api('/api/profile/active', { method: 'POST', body: { id: targetId } });
+      await loadBootstrap({ refresh: true });
+      const p = targetId ? profileById(targetId) : null;
+      makeToast(targetId ? ('Профиль «' + ((p && p.name) || targetId) + '» закреплён вручную') : 'Включён автоматический выбор профиля', 'success', 2600);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось сменить профиль: ' + err.message, 'error', 6000);
+    }
+    state.profileBusy = false;
+    state._gpSelSig = '';
+    updateGamepadHeader();
+    const slot2 = $('#pe-active-slot'); if (slot2) { const p = profileById(state.selectedProfileId); if (p) slot2.innerHTML = activeButtonHtml(p); }
+  }
+
+  function openBindingInInspector(src) {
+    if (!src) return;
+    if (state.keyCapture) stopCapture();
+    state.selectedSource = src;
+    state.captureError = '';
+    state.launchDraftSrc = null;
+    state.inspectorPending = false;
+    go('gamepad', { scrollInspector: true });
+    selectSource(src, { scroll: false });
+  }
+
+  /* ---------- Profiles event handlers ---------- */
+  function onProfileListClick(e) {
+    const row = e.target.closest('[data-profile-id]');
+    if (!row) return;
+    const id = row.dataset.profileId;
+    if (id === state.selectedProfileId) return;
+    state.selectedProfileId = id;
+    state.confirmDeleteId = null;
+    state.editorPending = false;
+    $$('#prof-list .prof-row').forEach(function (r) {
+      const on = r.dataset.profileId === id;
+      r.classList.toggle('is-selected', on);
+      r.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    renderProfileEditor();
+  }
+
+  function onProfileEditorClick(e) {
+    const btn = e.target.closest('[data-pe], [data-set-kind], [data-scroll-mode-set], [data-edit-binding]');
+    if (!btn) return;
+    const p = profileById(state.selectedProfileId);
+    if (!p) return;
+    if (btn.dataset.editBinding) { openBindingInInspector(btn.dataset.editBinding); return; }
+    if (btn.dataset.setKind) {
+      const k = btn.dataset.setKind;
+      if (p.kind !== k) {
+        p.kind = k;
+        const hint = $('#profile-editor [data-kind-hint]');
+        // re-render with new kind, keep focus on chosen kind button
+        renderProfileEditor();
+        renderProfilesList();
+        syncDisplayUi(false);
+        scheduleSave();
+        const again = $('#profile-editor [data-set-kind="' + k + '"]');
+        if (again) { try { again.focus(); } catch (_) {} }
+        void hint;
+      }
+      return;
+    }
+    if (btn.dataset.scrollModeSet) {
+      const k = btn.dataset.scrollModeSet;
+      const sc = p.scroll || (p.scroll = defaultScroll());
+      sc.mode = k;
+      $$('#profile-editor [data-scroll-mode-set]').forEach(function (b) {
+        const on = b.dataset.scrollModeSet === k;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      scheduleSave();
+      renderProfilesList();
+      return;
+    }
+    const act = btn.dataset.pe;
+    if (act === 'activate') {
+      activateProfile(btn.dataset.id || state.selectedProfileId);
+    } else if (act === 'duplicate') {
+      duplicateSelectedProfile();
+    } else if (act === 'delete') {
+      if (profiles().length <= 1) return;
+      state.confirmDeleteId = state.selectedProfileId;
+      renderProfileEditor();
+      const c = $('#profile-editor [data-pe="delete-cancel"]');
+      if (c) { try { c.focus(); } catch (_) {} }
+    } else if (act === 'delete-cancel') {
+      state.confirmDeleteId = null;
+      renderProfileEditor();
+      const d = $('#profile-editor [data-pe="delete"]');
+      if (d) { try { d.focus(); } catch (_) {} }
+    } else if (act === 'delete-confirm') {
+      deleteSelectedProfile();
+    }
+  }
+
+  function onProfileEditorInput(e) {
+    const el = e.target;
+    const p = profileById(state.selectedProfileId);
+    if (!p || !el.matches) return;
+    if (el.matches('[data-field="rules"]')) {
+      const n = parseRules(el.value).length;
+      const out = $('#profile-editor [data-rules-count]');
+      if (out) out.textContent = n + ' ' + plural(n, ['правило', 'правила', 'правил']);
+      return;
+    }
+    if (el.matches('[data-field="name"]')) {
+      const title = $('#profile-editor [data-pe-title]');
+      if (title) title.textContent = el.value.trim() || 'Без названия';
+      const row = $('#prof-list .prof-row[data-profile-id="' + cssEsc(p.id) + '"] .prof-row-name');
+      if (row) row.textContent = el.value.trim() || 'Без названия';
+      return;
+    }
+    if (el.matches('[data-scroll-range]')) {
+      const key = el.dataset.scrollRange;
+      const sc = p.scroll || (p.scroll = defaultScroll());
+      const v = Number(el.value);
+      if (!isFinite(v)) return;
+      sc[key] = v;
+      const digits = (key === 'h_speed' || key === 'v_speed') ? 1 : 2;
+      const unit = (key === 'h_speed' || key === 'v_speed') ? ' зн/с' : '';
+      const out = $('#profile-editor [data-out="' + key + '"]');
+      if (out) out.textContent = fmtNum(v, digits) + unit;
+      const min = num(el.min, 0), max = num(el.max, 100);
+      el.style.setProperty('--fill', (max > min ? clamp((v - min) / (max - min) * 100, 0, 100) : 0).toFixed(1) + '%');
+      scheduleSave();
+    }
+  }
+
+  function onProfileEditorChange(e) {
+    const el = e.target;
+    const p = profileById(state.selectedProfileId);
+    if (!p || !el.matches) return;
+    if (el.matches('[data-field="name"]')) {
+      let v = String(el.value || '').trim();
+      if (!v) { v = p.name || 'Профиль'; el.value = v; }
+      v = v.slice(0, 64);
+      el.value = v;
+      if (p.name !== v) {
+        p.name = v;
+        const title = $('#profile-editor [data-pe-title]'); if (title) title.textContent = v;
+        renderProfilesList();
+        updateProfileSelectors();
+        scheduleSave();
+      }
+      return;
+    }
+    if (el.matches('[data-field="enabled"]')) {
+      p.enabled = !!el.checked;
+      renderProfilesList();
+      updateProfileSelectors();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-field="rules"]')) {
+      const parsed = parseRules(el.value);
+      p.rules = parsed;
+      el.value = parsed.join('\n');
+      const out = $('#profile-editor [data-rules-count]');
+      if (out) out.textContent = parsed.length + ' ' + plural(parsed.length, ['правило', 'правила', 'правил']);
+      renderProfilesList();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-scroll-select]')) {
+      const sc = p.scroll || (p.scroll = defaultScroll());
+      const key = el.dataset.scrollSelect;
+      const v = el.value;
+      sc[key] = (key === 'h_mode' && (v === 'ctrl_wheel' || v === 'shift_wheel')) ? v : 'native';
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-scroll-toggle]')) {
+      const sc = p.scroll || (p.scroll = defaultScroll());
+      sc[el.dataset.scrollToggle] = !!el.checked;
+      scheduleSave();
+      return;
+    }
+  }
+
+  function onProfileEditorFocusOut(e) {
+    if (!state.editorPending) return;
+    const host = $('#profile-editor');
+    const to = e.relatedTarget;
+    if (host && to && host.contains(to)) return;
+    state.editorPending = false;
+    if (state.screen === 'profiles') renderProfileEditor();
+  }
+
+  function cssEsc(s) {
+    s = String(s);
+    if (window.CSS && CSS.escape) return CSS.escape(s);
+    return s.replace(/["\\]/g, '\\$&');
+  }
+
+  /* ====================================================================== *
+   *  RECOMMENDATIONS SCREEN
+   * ====================================================================== */
+  function renderRecList() {
+    const host = $('#rec-list'); if (!host) return;
+    updateRecContext();
+    const recs = Array.isArray(state.recommendations) ? state.recommendations : [];
+    if (!recs.length) {
+      host.innerHTML = '<div class="rec-empty">' + ICON.info + '<span>Для текущего окна и профиля готовых рекомендаций нет. Ниже — общие советы «Рекомендация от нас» и матрица слотов «стрелка + свайп».</span></div>';
+      return;
+    }
+    host.innerHTML = recs.map(function (r) {
+      const changes = Array.isArray(r.changes) ? r.changes : [];
+      const rows = changes.map(function (c) {
+        const srcLabel = (c && (c.label || sourceLabel(c.source))) || '';
+        const from = (c && c.from) || 'Ничего';
+        const to = (c && c.to) || 'Ничего';
+        return '<div class="rec-change"><span class="rc-source">' + esc(srcLabel) + '</span><span class="rc-from">' + esc(from) + '</span>' + ICON.arrow +
+          '<span class="rc-to' + (to === 'Ничего' ? ' is-empty' : '') + '">' + esc(to) + '</span></div>';
+      }).join('');
+      return '<article class="card rec-card' + (r.applied ? ' is-applied' : '') + '">' +
+        '<div class="rec-card-main">' +
+          '<h3 class="rec-card-title">' + esc(r.title || 'Рекомендация') + (r.applied ? '<span class="prof-badge prof-badge-active">применено</span>' : '') + '</h3>' +
+          (r.description ? '<p class="rec-card-desc">' + esc(r.description) + '</p>' : '') +
+          (rows ? '<div class="rec-changes">' + rows + '</div>' : '') +
+        '</div>' +
+        '<div class="rec-card-side">' + (r.applied ? '<span class="applied-badge">' + ICON.check + 'Применено</span>' : applyButtonHtml(r, true)) + '</div>' +
+      '</article>';
+    }).join('');
+  }
+
+  async function applyRecommendation(id) {
+    if (!id || state.recBusyId) return;
+    state.recBusyId = id;
+    renderRecList();
+    renderRecMini();
+    try {
+      const resp = await api('/api/recommendations/apply', { method: 'POST', body: { id: id } });
+      clearTimeout(state.saveTimer); state.saveTimer = null;
+      if (resp.config) adoptExternalConfig(resp.config, resp.save || {});
+      else if (resp.save) { state.save = mergeSave(state.save, resp.save); updateHeader(); }
+      makeToast('Рекомендация применена', 'success', 3000);
+      try { await loadBootstrap({ refresh: true }); }
+      catch (err) { if (!err.unauthorized) { /* keep local state */ } }
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось применить рекомендацию: ' + err.message, 'error', 6500);
+    }
+    state.recBusyId = null;
+    renderRecList();
+    renderRecMini();
+  }
+
+  /* ====================================================================== *
+   *  OVERLAY SCREEN
+   * ====================================================================== */
+  function overlayCfg() {
+    const raw = (state.config && state.config.overlay && typeof state.config.overlay === 'object') ? state.config.overlay : {};
+    return Object.assign({}, OV_DEFAULTS, raw);
+  }
+  function overlayMut() {
+    if (!state.config.overlay || typeof state.config.overlay !== 'object') state.config.overlay = Object.assign({}, OV_DEFAULTS);
+    return state.config.overlay;
+  }
+  function overlayMonitorHint(ov) {
+    const custom = ov.x != null;
+    if (!custom) return 'Монитор: основной — столб автоматически прижат к правому краю экрана и идёт от верха до низа рабочей области.';
+    return 'Позиция: X = ' + ov.x + ' px на мониторе под этой точкой; по вертикали столб всегда занимает всю высоту экрана.';
+  }
+
+  function overlayToggle(label, key, title, desc, checked) {
+    return '<label class="switch-row"><span class="switch"><input type="checkbox" data-ov-toggle="' + key + '"' + (checked ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+      '<span class="switch-copy"><b>' + title + '</b><small>' + desc + '</small></span></label>';
+  }
+
+  function testerCfg() {
+    const t = state.config && state.config.input_tester ? state.config.input_tester : {};
+    return Object.assign({ visible: false, opacity: 80, x: null, y: null }, t);
+  }
+  function testerMut() {
+    if (!state.config.input_tester || typeof state.config.input_tester !== 'object') {
+      state.config.input_tester = { visible: false, opacity: 80, x: null, y: null };
+    }
+    return state.config.input_tester;
+  }
+  function testerPosText(t) {
+    if (t.x == null || t.y == null) return 'Позиция: по умолчанию (левый верхний угол рабочей области).';
+    return 'Позиция: X = ' + t.x + ' px, Y = ' + t.y + ' px (сохраняется после перетаскивания).';
+  }
+
+  function renderOverlayScreen() {
+    const host = $('#screen-overlay'); if (!host || !state.config) return;
+    const ov = overlayCfg();
+    const hex = normalizeHex(ov.color);
+    const tst = testerCfg();
+    host.innerHTML =
+      '<div class="ov-layout">' +
+        '<div class="card ov-preview-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Живое превью</div><h2 class="card-title">Столб заряда</h2>' +
+            '<p class="card-desc">Реальный размер и цвета. Столб прижат к правому краю и занимает всю высоту экрана; фон имитирует тёмные и светлые обои.</p></div></div>' +
+          '<div class="ov-stage" id="ov-stage" data-theme="auto">' +
+            '<span class="ov-stage-label ov-stage-label-left">тёмные обои</span>' +
+            '<span class="ov-stage-label ov-stage-label-right">светлые обои</span>' +
+            '<div class="ov-capsule" id="ov-capsule" role="img" aria-label="Превью оверлея">' +
+              '<span class="ov-fill"></span>' +
+              '<span class="ov-content"><svg class="ov-bolt" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><path d="M6.2.5 1 6.8h3.2L3.6 11.5 9 5.1H5.7L6.2.5Z"/></svg><span id="ov-text"></span></span>' +
+            '</div>' +
+            '<span class="ov-off-note" id="ov-off-note" hidden>Оверлей скрыт</span>' +
+          '</div>' +
+          '<div class="ov-meta">' +
+            '<div class="ov-meta-item"><span>Толщина</span><b id="ov-size">—</b></div>' +
+            '<div class="ov-meta-item"><span>Высота</span><b id="ov-fmt">—</b></div>' +
+            '<div class="ov-meta-item"><span>Батарея</span><b id="ov-batt">—</b></div>' +
+          '</div>' +
+          '<p class="hint">Столб заполняется снизу вверх, как стакан с водой: при 50% залита нижняя половина, при 100% — весь столб. Процент (1–100%) всегда показывается внутри. Толщина 10–100 px; при ≤10% включается «дыхание».</p>' +
+        '</div>' +
+        '<div class="ov-settings">' +
+          '<div class="card">' +
+            '<h2 class="ov-section-title">Форма и цвет</h2>' +
+            '<div class="ov-row"><label class="ov-label" for="ov-width-range">Толщина</label>' +
+              '<input type="range" id="ov-width-range" min="10" max="100" step="1" value="' + clampInt(ov.width, OV_MIN_WIDTH, 100) + '" data-ov-range="width">' +
+              '<label class="ov-num"><input type="number" class="input input-num" min="10" max="100" step="1" value="' + clampInt(ov.width, OV_MIN_WIDTH, 100) + '" data-ov-num="width" aria-label="Толщина оверлея в пикселях"><span>px</span></label></div>' +
+            '<div class="ov-row"><label class="ov-label" for="ov-opacity-range">Прозрачность</label>' +
+              '<input type="range" id="ov-opacity-range" min="5" max="100" step="1" value="' + clampInt(ov.opacity, 5, 100) + '" data-ov-range="opacity">' +
+              '<span class="ov-val" data-ov-out="opacity">' + clampInt(ov.opacity, 5, 100) + ' %</span></div>' +
+            '<div class="ov-row"><label class="ov-label" for="ov-sat-range">Цвет</label>' +
+              '<input type="range" id="ov-sat-range" min="1" max="100" step="1" value="' + clampInt(ov.color_percent, 1, 100) + '" data-ov-range="color_percent">' +
+              '<span class="ov-val" data-ov-out="color_percent">' + clampInt(ov.color_percent, 1, 100) + ' %</span></div>' +
+            '<div class="ov-color-row"><label class="ov-label" for="ov-color-input">Оттенок</label>' +
+              '<input type="color" id="ov-color-input" value="' + escAttr(hex) + '" data-ov-color aria-label="Цвет оверлея">' +
+              '<span class="ov-hex" data-ov-hex>' + esc(hex) + '</span>' +
+              '<div class="ov-presets">' + OV_PRESETS.map(function (p) {
+                return '<button type="button" class="preset-btn" data-ov-preset="' + p[0] + '" data-color="' + p[0] + '" aria-pressed="' + (hex === p[0] ? 'true' : 'false') + '" title="' + escAttr(p[1] + ' · ' + p[2] + ' · ' + p[0]) + '"><span class="preset-swatch" aria-hidden="true"></span>' + p[1] + '</button>';
+              }).join('') + '</div></div>' +
+            '<p class="hint">Насыщенность 1% делает заливку серой, 100% — полностью выбранный цвет. Прозрачность задаёт альфу всего столба. Зарядка и ≤20% подсвечиваются тёплым янтарным, ≤10% без зарядки — красным.</p>' +
+            '<div class="ov-subhead"><span>Тема оверлея</span></div>' +
+            '<div class="ov-row"><span class="ov-label">Оформление</span>' +
+              '<div class="seg" role="group" aria-label="Тема оверлея">' + [['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(function (t) {
+                const on = (ov.theme || 'auto') === t[0];
+                return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-ov-theme="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+              }).join('') + '</div></div>' +
+          '</div>' +
+          '<div class="card">' +
+            '<h2 class="ov-section-title">Поведение</h2>' +
+            '<div class="toggle-list">' +
+              overlayToggle('visible', 'visible', 'Показать оверлей', 'Столб заряда виден поверх всех окон и не мешает кликам.', ov.visible !== false) +
+              overlayToggle('breathing', 'breathing', 'Дыхание при ≤10%', 'Медленно пульсировать, когда заряд опустился до 10% и ниже.', !!ov.breathing) +
+              overlayToggle('hide', 'hide_in_games', 'Скрывать в полноэкранных играх', 'Не показывать оверлей, когда активна полноэкранная игра.', !!ov.hide_in_games) +
+            '</div>' +
+          '</div>' +
+          '<div class="card">' +
+            '<h2 class="ov-section-title">Положение</h2>' +
+            '<p class="card-desc">Столб всегда идёт от верха до низа рабочей области монитора. Пустое поле X — правый край основного экрана. Кнопка ниже включает перетаскивание по горизонтали, в том числе на другой монитор.</p>' +
+            '<div class="ov-pos-grid ov-pos-grid-one">' +
+              '<label class="mini-field"><span>X, px</span><input type="number" class="input" step="1" data-ov-coord="x" value="' + (ov.x == null ? '' : escAttr(String(ov.x))) + '" placeholder="авто (правый край)"></label>' +
+            '</div>' +
+            '<p class="hint" data-ov-monitor>' + esc(overlayMonitorHint(ov)) + '</p>' +
+            '<div class="ov-pos-actions">' +
+              '<button type="button" class="btn btn-primary" id="btn-ov-move">' + ICON.move + '<span>' + (state.overlayMoveBusy ? 'Режим перемещения…' : 'Изменить положение') + '</span></button>' +
+              '<span class="hint">Включит перетаскивание столба мышью на 15 секунд (по горизонтали).</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="card" id="tester-card">' +
+            '<h2 class="ov-section-title">Окно тестера ввода</h2>' +
+            '<p class="card-desc">Небольшая полупрозрачная панель поверх всех окон (клики проходят сквозь неё, фокус не забирается): показывает, что вы нажали на геймпаде. Новые события появляются сверху, каждое держится 2,5 с и плавно гаснет; старые исчезают снизу. Скрывается в handoff, пассивном режиме и при запущенном DOOM.</p>' +
+            '<div class="toggle-list">' +
+              '<label class="switch-row"><span class="switch"><input type="checkbox" data-tester-toggle="visible"' + (tst.visible ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+                '<span class="switch-copy"><b>Показывать окно тестера ввода</b><small>Кнопки, □-хорды, системные сочетания и распознанные жесты — как индикатор проверки ввода.</small></span></label>' +
+            '</div>' +
+            '<div class="ov-row"><label class="ov-label" for="tester-opacity-range">Непрозрачность</label>' +
+              '<input type="range" id="tester-opacity-range" min="20" max="100" step="1" value="' + clampInt(tst.opacity, 20, 100) + '" data-tester-range="opacity">' +
+              '<span class="ov-val" data-tester-out="opacity">' + clampInt(tst.opacity, 20, 100) + ' %</span></div>' +
+            '<p class="hint">По умолчанию 80 %: панель читается на любом фоне, но не перекрывает содержимое под ней. Текст и события — на русском.</p>' +
+            '<div class="ov-subhead"><span>Положение окна</span></div>' +
+            '<p class="hint" id="tester-pos">' + esc(testerPosText(tst)) + '</p>' +
+            '<div class="ov-pos-actions">' +
+              '<button type="button" class="btn btn-primary" id="btn-tester-move">' + ICON.move + '<span>Переместить окно</span></button>' +
+              '<button type="button" class="btn btn-soft" id="btn-tester-reset"' + (tst.x == null && tst.y == null ? ' disabled' : '') + '>Сбросить позицию</button>' +
+            '</div>' +
+            '<p class="hint">Кнопка включает режим перемещения на 15 секунд: удерживайте <b>L1 + L2 + □ + ×</b> (не меньше 0,12 с) и ведите <b>левый стик</b>; отпустите любую из четырёх кнопок — окно зафиксируется. В это время обычные действия кнопок, курсор и жесты приостановлены, поэтому случайных Alt+Tab, Telegram или кликов нет.</p>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    syncOverlayControls();
+  }
+
+  function syncOverlayControls() {
+    const host = $('#screen-overlay'); if (!host || !state.config) return;
+    const ov = overlayCfg();
+    $$('[data-ov-range]', host).forEach(function (el) {
+      const k = el.dataset.ovRange;
+      el.value = String(clampInt(ov[k], num(el.min, 0), num(el.max, 100)));
+      syncRanges(el.parentNode);
+    });
+    const wn = $('[data-ov-num="width"]', host);
+    if (wn) wn.value = String(clampInt(ov.width, OV_MIN_WIDTH, 100));
+    $$('[data-ov-out]', host).forEach(function (el) {
+      const k = el.dataset.ovOut;
+      const b = k === 'opacity' ? [5, 100] : [1, 100];
+      el.textContent = clampInt(ov[k], b[0], b[1]) + ' %';
+    });
+    const hex = normalizeHex(ov.color);
+    const ci = $('[data-ov-color]', host); if (ci) ci.value = hex;
+    const hx = $('[data-ov-hex]', host); if (hx) hx.textContent = hex;
+    $$('[data-ov-preset]', host).forEach(function (b) {
+      const on = normalizeHex(b.dataset.ovPreset) === hex;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    $$('[data-ov-theme]', host).forEach(function (b) {
+      const on = b.dataset.ovTheme === (ov.theme || 'auto');
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    $$('[data-ov-toggle]', host).forEach(function (el) {
+      el.checked = !!ov[el.dataset.ovToggle];
+    });
+    $$('[data-ov-coord]', host).forEach(function (el) {
+      const v = ov[el.dataset.ovCoord];
+      el.value = v == null ? '' : String(v);
+    });
+    const mon = $('[data-ov-monitor]', host);
+    if (mon) mon.textContent = overlayMonitorHint(ov);
+    syncOverlayMoveBtn();
+    updateOverlayPreview();
+    syncTesterControls();
+  }
+
+  function syncTesterControls() {
+    const host = $('#screen-overlay'); if (!host || !state.config) return;
+    const t = testerCfg();
+    $$('[data-tester-range]', host).forEach(function (el) {
+      const v = clampInt(t.opacity, 20, 100);
+      el.value = String(v);
+      syncRanges(el.parentNode);
+    });
+    $$('[data-tester-toggle]', host).forEach(function (el) {
+      if (el.dataset.testerToggle === 'visible') el.checked = !!t.visible;
+    });
+    $$('[data-tester-out]', host).forEach(function (el) {
+      if (el.dataset.testerOut === 'opacity') el.textContent = clampInt(t.opacity, 20, 100) + ' %';
+    });
+    const pos = $('#tester-pos', host); if (pos) pos.textContent = testerPosText(t);
+    const reset = $('#btn-tester-reset', host);
+    if (reset) reset.disabled = !(t.x != null || t.y != null);
+  }
+
+  function syncOverlayMoveBtn() {
+    const b = $('#btn-ov-move'); if (!b) return;
+    b.disabled = !!state.overlayMoveBusy;
+    b.innerHTML = ICON.move + '<span>' + (state.overlayMoveBusy ? 'Режим перемещения…' : 'Изменить положение') + '</span>';
+  }
+
+  function updateOverlayPreview() {
+    const stage = $('#ov-stage'); if (!stage) return;
+    const ov = overlayCfg();
+    const d = state.display || {};
+    const b = d.battery;
+    const has = !!(b && typeof b.percent === 'number' && isFinite(b.percent));
+    const pct = has ? clampInt(b.percent, 1, 100) : null;
+    const w = clampInt(ov.width, OV_MIN_WIDTH, 100);
+    const op = clampInt(ov.opacity, 5, 100) / 100;
+    const sat = clampInt(ov.color_percent, 1, 100);
+    const hex = normalizeHex(ov.color);
+    const theme = (ov.theme === 'dark' || ov.theme === 'light') ? ov.theme : 'auto';
+    const cap = $('#ov-capsule');
+    stage.dataset.theme = theme;
+    stage.classList.toggle('is-off', ov.visible === false);
+    const note = $('#ov-off-note'); if (note) note.hidden = ov.visible !== false;
+    const charging = !!(b && b.state === 'charging');
+    if (cap) {
+      cap.style.setProperty('--ov-w', w + 'px');
+      cap.style.setProperty('--ov-color', hex);
+      cap.style.setProperty('--ov-sat', sat + '%');
+      cap.style.setProperty('--ov-op', op.toFixed(2));
+      cap.style.setProperty('--ov-pct', String(pct == null ? 0 : pct));
+      cap.classList.toggle('is-compact', w < 64);
+      cap.classList.toggle('is-charging', charging);
+      cap.classList.toggle('is-breathing', !!(pct != null && pct <= 10 && ov.breathing));
+      const text = pct == null ? '—' : (pct + '%');
+      setText($('#ov-text'), text);
+      cap.setAttribute('aria-label', ov.visible === false ? 'Оверлей скрыт' : ('Столб заряда: ' + (pct == null ? 'нет данных' : pct + ' %') + ', толщина ' + w + ' px, во всю высоту экрана'));
+    }
+    setText($('#ov-size'), w + ' px');
+    setText($('#ov-fmt'), 'Во весь экран');
+    let battText = 'нет данных';
+    if (pct != null) {
+      battText = pct + ' %';
+      if (charging) battText += ' · зарядка';
+      else if (b && b.state === 'charged') battText += ' · заряжен';
+      else if (b && b.state === 'discharging') battText += ' · разряд';
+    }
+    setText($('#ov-batt'), battText);
+  }
+
+  function onOverlayInput(e) {
+    const el = e.target;
+    if (!el || !el.matches || !state.config) return;
+    const ov = overlayMut();
+    if (el.matches('[data-ov-range]')) {
+      const k = el.dataset.ovRange;
+      const v = parseInt(el.value, 10);
+      if (!isFinite(v)) return;
+      if (k === 'width') { ov.width = clampInt(v, OV_MIN_WIDTH, 100); const wn = $('#screen-overlay [data-ov-num="width"]'); if (wn) wn.value = String(ov.width); }
+      else if (k === 'opacity') { ov.opacity = clampInt(v, 5, 100); const out = $('#screen-overlay [data-ov-out="opacity"]'); if (out) out.textContent = ov.opacity + ' %'; }
+      else if (k === 'color_percent') { ov.color_percent = clampInt(v, 1, 100); const out = $('#screen-overlay [data-ov-out="color_percent"]'); if (out) out.textContent = ov.color_percent + ' %'; }
+      else return;
+      const min = num(el.min, 0), max = num(el.max, 100);
+      el.style.setProperty('--fill', (max > min ? clamp((Number(el.value) - min) / (max - min) * 100, 0, 100) : 0).toFixed(1) + '%');
+      updateOverlayPreview();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-tester-range]')) {
+      const t = testerMut();
+      if (el.dataset.testerRange !== 'opacity') return;
+      const v = clampInt(parseInt(el.value, 10), 20, 100);
+      if (!isFinite(v)) return;
+      t.opacity = v;
+      const out = $('#screen-overlay [data-tester-out="opacity"]'); if (out) out.textContent = v + ' %';
+      const min = num(el.min, 0), max = num(el.max, 100);
+      el.style.setProperty('--fill', (max > min ? clamp((v - min) / (max - min) * 100, 0, 100) : 0).toFixed(1) + '%');
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-ov-color]')) {
+      const hex = normalizeHex(el.value);
+      ov.color = hex;
+      const hx = $('#screen-overlay [data-ov-hex]'); if (hx) hx.textContent = hex;
+      $$('#screen-overlay [data-ov-preset]').forEach(function (b) { b.setAttribute('aria-pressed', normalizeHex(b.dataset.ovPreset) === hex ? 'true' : 'false'); });
+      updateOverlayPreview();
+      scheduleSave();
+    }
+  }
+
+  function onOverlayChange(e) {
+    const el = e.target;
+    if (!el || !el.matches || !state.config) return;
+    const ov = overlayMut();
+    if (el.matches('[data-ov-num="width"]')) {
+      const raw = String(el.value || '').trim();
+      const v = parseInt(raw, 10);
+      if (!raw || !isFinite(v)) { el.value = String(clampInt(ov.width, OV_MIN_WIDTH, 100)); return; }
+      ov.width = clampInt(v, OV_MIN_WIDTH, 100);
+      el.value = String(ov.width);
+      const rg = $('#screen-overlay [data-ov-range="width"]');
+      if (rg) { rg.value = String(ov.width); syncRanges(rg.parentNode); }
+      updateOverlayPreview();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-tester-toggle]')) {
+      const t = testerMut();
+      if (el.dataset.testerToggle === 'visible') t.visible = !!el.checked;
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-ov-toggle]')) {
+      const k = el.dataset.ovToggle;
+      ov[k] = !!el.checked;
+      updateOverlayPreview();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-ov-coord]')) {
+      const k = el.dataset.ovCoord;
+      const raw = String(el.value || '').trim();
+      if (!raw) {
+        ov[k] = null;
+      } else {
+        const v = Number(raw);
+        if (!isFinite(v)) { el.value = ov[k] == null ? '' : String(ov[k]); return; }
+        ov[k] = Math.round(v);
+        el.value = String(ov[k]);
+      }
+      const mon = $('#screen-overlay [data-ov-monitor]');
+      if (mon) mon.textContent = overlayMonitorHint(ov);
+      scheduleSave();
+    }
+  }
+
+  function onOverlayClick(e) {
+    const preset = e.target.closest('[data-ov-preset]');
+    if (preset) {
+      const ov = overlayMut();
+      const hex = normalizeHex(preset.dataset.ovPreset);
+      ov.color = hex;
+      const ci = $('#ov-color-input'); if (ci) ci.value = hex;
+      const hx = $('#screen-overlay [data-ov-hex]'); if (hx) hx.textContent = hex;
+      $$('#screen-overlay [data-ov-preset]').forEach(function (b) { b.setAttribute('aria-pressed', b === preset ? 'true' : 'false'); });
+      updateOverlayPreview();
+      scheduleSave();
+      return;
+    }
+    const themeBtn = e.target.closest('[data-ov-theme]');
+    if (themeBtn) {
+      const ov = overlayMut();
+      const t = themeBtn.dataset.ovTheme;
+      ov.theme = (t === 'dark' || t === 'light') ? t : 'auto';
+      $$('#screen-overlay [data-ov-theme]').forEach(function (b) {
+        const on = b.dataset.ovTheme === ov.theme;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      updateOverlayPreview();
+      scheduleSave();
+      return;
+    }
+    if (e.target.closest('#btn-ov-move')) { moveOverlay(); return; }
+    if (e.target.closest('#btn-tester-move')) { moveTester(); return; }
+    if (e.target.closest('#btn-tester-reset')) { resetTesterPosition(); return; }
+  }
+
+  async function moveTester() {
+    if (state.testerMoveBusy || state.sessionExpired) return;
+    state.testerMoveBusy = true;
+    try {
+      const resp = await api('/api/tester/move', { method: 'POST' });
+      if (typeof resp.cfg_seq === 'number') state._cfgSeq = resp.cfg_seq;
+      const t = testerMut(); t.visible = true;
+      const sw = $('#screen-overlay [data-tester-toggle="visible"]'); if (sw) sw.checked = true;
+      makeToast('Режим перемещения на 15 с: удерживайте L1+L2+□+× и ведите левый стик; отпустите любую кнопку — окно зафиксируется', 'info', 8000);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось включить режим перемещения: ' + err.message, 'error', 6000);
+    }
+    state.testerMoveBusy = false;
+  }
+
+  function resetTesterPosition() {
+    const t = testerMut();
+    t.x = null; t.y = null;
+    syncTesterControls();
+    scheduleSave();
+    makeToast('Позиция окна тестера сброшена на значение по умолчанию', 'info', 3000);
+  }
+
+  async function moveOverlay() {
+    if (state.overlayMoveBusy || state.sessionExpired) return;
+    state.overlayMoveBusy = true;
+    syncOverlayMoveBtn();
+    try {
+      const resp = await api('/api/overlay/move', { method: 'POST' });
+      if (typeof resp.cfg_seq === 'number') state._cfgSeq = resp.cfg_seq;
+      makeToast('Перетащите столб мышью по горизонтали; отпустите кнопку, чтобы закрепить', 'info', 7000);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось включить режим перемещения: ' + err.message, 'error', 6000);
+    }
+    state.overlayMoveBusy = false;
+    syncOverlayMoveBtn();
+  }
+
+  /* ====================================================================== *
+   *  SYSTEM SCREEN
+   * ====================================================================== */
+  function fmtMb(v) {
+    if (v == null || !isFinite(Number(v))) return '—';
+    let mb = Number(v);
+    if (mb > 100000) mb = mb / 1048576;
+    return mb.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' МБ';
+  }
+  function kvRow(label, valueHtml, cls) {
+    return '<div class="kv"><span class="kv-label">' + label + '</span><span class="kv-val' + (cls ? ' ' + cls : '') + '">' + valueHtml + '</span></div>';
+  }
+  function systemConnectionHtml() {
+    const d = state.display || {};
+    const b = d.battery;
+    const connected = !!d.connected;
+    const tr = d.transport === 'bluetooth' ? 'Bluetooth' : d.transport === 'usb' ? 'USB' : '—';
+    let battText = '—';
+    if (connected || b) {
+      if (b && typeof b.percent === 'number' && isFinite(b.percent)) battText = Math.round(b.percent) + '% · ' + batteryStateLabel(b);
+      else battText = connected ? 'нет данных' : '—';
+    }
+    return '<div class="kv-list">' +
+      kvRow('Геймпад', '<span class="kv-dot" aria-hidden="true"></span>' + (connected ? 'DualSense подключён' : 'не найден'), connected ? 'is-ok' : 'is-warn') +
+      kvRow('Транспорт', connected ? esc(tr) : '—') +
+      kvRow('Режим HID', !connected ? '—' : (d.full_mode === false ? 'простой (BT simple)' : 'полный'), (connected && d.full_mode === false) ? 'is-warn' : '') +
+      kvRow('Батарея', esc(battText), (b && typeof b.percent === 'number' && b.percent <= 20) ? 'is-warn' : '') +
+      kvRow('Режим работы', esc(modeLabel(d.mode || 'normal'))) +
+      kvRow('Активный профиль', esc((d.active_profile_name || d.active_profile || '—') + (d.manual ? ' · вручную' : ' · авто'))) +
+      kvRow('Версия сервиса', esc(state.version ? 'v' + String(state.version).replace(/^v/i, '') : '—')) +
+      '</div>';
+  }
+  function securityStatusHtml() {
+    const d = state.display || {};
+    const ac = d.anti_cheat || {};
+    const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
+    const passive = !!ac.passive || d.mode === 'passive';
+    if (detected.length || passive) {
+      return '<div class="sec-status is-danger"><span class="status-dot" aria-hidden="true"></span><div><b>Обнаружен античит' + (detected.length ? ': ' + esc(detected.join(', ')) : '') + '</b>' +
+        '<small>Ввод отпущен, активен пассивный режим. Он отключится автоматически, когда античит перестанет работать. Обхода нет.</small></div></div>';
+    }
+    return '<div class="sec-status is-ok"><span class="status-dot" aria-hidden="true"></span><div><b>Античиты не обнаружены</b>' +
+      '<small>Проверяются EAC, BattlEye, Vanguard и FACEIT. При обнаружении сервис сразу переходит в пассивный режим и отпускает ввод.</small></div></div>';
+  }
+  function uipiHtml() {
+    const u = reasonForUipi();
+    if (u.active) {
+      return '<div class="callout callout-warn" id="sys-uipi">' + ICON.warn + '<div><b>' + esc(u.title) + '.</b> ' + esc(u.text) +
+        ' <b>Что делать:</b> перейдите в окно, запущенное без прав администратора; если программе права нужны — запустите DualSense Mouse от имени администратора (в окнах того же уровня ввод заработает, но не на экране UAC). Запрос UAC подтверждайте физической мышью или клавиатурой — после ответа управление вернётся само.</div></div>';
+    }
+    if (u.recent) {
+      return '<div class="callout callout-info" id="sys-uipi">' + ICON.info + '<div><b>Ввод недавно блокировался Windows.</b> ' + esc(u.recentText) + ' Ограничение действует только пока активно повышенное окно или открыт запрос UAC.</div></div>';
+    }
+    return '<div class="callout callout-muted" id="sys-uipi">' + ICON.info + '<div><b>Ограничение Windows (UIPI и UAC).</b> Windows не пропускает синтетический ввод в окна, запущенные от имени администратора, и на экран запроса UAC. Обычно это не мешает: браузеры, проводник и игры работают с обычными правами. Когда ограничение действует, над разделами появляется баннер с подсказкой, а здесь — активный статус. Сервис не обходит это ограничение.</div></div>';
+  }
+  function stickEchoText(mode) {
+    return mode === 'right'
+      ? 'Сейчас: курсор — правый стик · прокрутка — левый стик. Жесты в браузере: удерживайте □ и ведите левый стик.'
+      : 'Сейчас: курсор — левый стик · прокрутка — правый стик. Жесты в браузере: удерживайте □ и ведите левый стик.';
+  }
+  function stickModeFromConfig() {
+    const a = state.config && state.config.app;
+    return a && a.mouse_stick === 'right' ? 'right' : 'left';
+  }
+  function updateStickRoles() {
+    const right = stickModeFromConfig() === 'right';
+    setText($('#live-lstick-role'), right ? 'прокрутка' : 'курсор');
+    setText($('#live-rstick-role'), right ? 'курсор' : 'прокрутка');
+  }
+  function enabledHintText() {
+    const mode = (state.display && state.display.mode) || 'normal';
+    if (mode === 'paused') return 'Ввод приостановлен. Геймпад продолжает опрашиваться, настройки доступны.';
+    if (mode === 'passive') return 'Ввод удерживается пассивным режимом античита.';
+    return 'Эмуляция активна: геймпад управляет курсором и клавиатурой.';
+  }
+
+  function renderSystemScreen() {
+    const host = $('#screen-system'); if (!host || !state.config) return;
+    const app = Object.assign({ selection_source: 'cursor', log_level: 'info', keepalive_bt: true, prefer_bt: true, ui_theme: 'auto', mouse_stick: 'left', browser_gestures: true }, state.config.app || {});
+    const stickMode = app.mouse_stick === 'right' ? 'right' : 'left';
+    const au = Object.assign({ enabled: false, tray: true, command: '' }, state.autostart || {});
+    const sv = state.save || {};
+    const mem = state.memory;
+    const relocPath = state.relocatePath != null ? state.relocatePath : (sv.path || '');
+    const busyReloc = state.relocateBusy || state.browseBusy;
+    const themeSeg = [['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(function (t) {
+      const on = (app.ui_theme || 'auto') === t[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-app-theme="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+    }).join('');
+    const logOpts = [['error', 'Ошибки'], ['warn', 'Предупреждения'], ['info', 'Информация'], ['debug', 'Отладка']].map(function (o) {
+      return '<option value="' + o[0] + '"' + (app.log_level === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+    }).join('');
+    const memHint = state.memoryAt
+      ? ('Замер после выгрузки в ' + state.memoryAt + '. Working Set и Private — память процесса сервиса после трима.')
+      : 'Значения появятся после нажатия «Выгрузить UI из памяти». Закрытие вкладки тоже запускает выгрузку UI из памяти.';
+
+    host.innerHTML =
+      '<div class="sys-grid">' +
+
+        '<div class="card sys-card sys-span2">' +
+          '<div class="card-head"><div><div class="eyebrow">Настройки</div><h2 class="card-title">Файл настроек</h2>' +
+            '<p class="card-desc">Все изменения сохраняются автоматически. Здесь можно скопировать путь или перенести файл в другую папку.</p></div>' +
+            '<span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.2H18a2.5 2.5 0 0 1 2.5 2.5v7.8A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V7.5Z"/></svg></span></div>' +
+          '<div class="path-box"><span class="path-label">Текущий путь</span>' +
+            '<code class="path-code" id="sys-path">' + esc(sv.path || '—') + '</code>' +
+            '<div class="path-actions">' +
+              '<button type="button" class="btn btn-soft btn-sm" data-sys="copy-path"' + (sv.path ? '' : ' disabled') + '>' + ICON.copy + 'Копировать путь</button>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-sys="default-path"' + (sv.default_path ? '' : ' disabled') + ' title="Подставить путь по умолчанию в поле нового пути">По умолчанию</button>' +
+            '</div></div>' +
+          '<div class="relocate"><label class="mini-field" for="sys-relocate-input"><span>Новый путь</span>' +
+            '<div class="relocate-row">' +
+              '<input type="text" class="input" id="sys-relocate-input" data-sys="relocate-input" value="' + escAttr(relocPath) + '" placeholder="C:\\Папка\\для\\настроек" spellcheck="false" autocomplete="off"' + (busyReloc ? ' disabled' : '') + '>' +
+              '<button type="button" class="btn btn-soft" data-sys="browse"' + (busyReloc ? ' disabled' : '') + '>' + (state.browseBusy ? 'Ожидание диалога…' : 'Обзор…') + '</button>' +
+              '<button type="button" class="btn btn-primary" data-sys="relocate"' + (busyReloc ? ' disabled' : '') + '>' + (state.relocateBusy ? 'Перенос…' : 'Перенести…') + '</button>' +
+            '</div></label>' +
+            '<div class="field-error" id="sys-reloc-error" role="alert"' + (state.relocateError ? '' : ' hidden') + '>' + esc(state.relocateError || '') + '</div>' +
+            (state.relocateConfirm
+              ? '<div class="confirm-box" id="sys-reloc-confirm"><span>Перенести настройки в <code class="inline-code">' + esc(String(state.relocatePath || '').trim()) + '</code>? Текущий файл останется как резервная копия.</span>' +
+                '<span class="confirm-actions"><button type="button" class="btn btn-primary btn-sm" data-sys="relocate-confirm">Да, перенести</button><button type="button" class="btn btn-ghost btn-sm" data-sys="relocate-cancel">Отмена</button></span></div>'
+              : '') +
+            '<p class="hint">По умолчанию: <code class="inline-code">' + esc(sv.default_path || '—') + '</code>. «Обзор…» открывает системный диалог выбора папки (окно сервиса может появиться поверх браузера). Если папка недоступна для записи, путь не изменится.</p>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="card sys-card">' +
+          '<div class="card-head"><div><h2 class="card-title">Ввод</h2><p class="card-desc">Что эмулирует сервис, как выбирается профиль и как ведётся журнал.</p></div></div>' +
+          '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-enabled"' + (!isPaused() ? ' checked' : '') + (state.enabledBusy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b>Ввод включён</b><small id="sys-enabled-hint">' + esc(enabledHintText()) + '</small></span></label>' +
+          '<div class="form-grid">' +
+            '<label class="mini-field"><span>Профиль выбирается по</span><select class="select" data-app-select="selection_source">' +
+              '<option value="cursor"' + (app.selection_source === 'cursor' ? ' selected' : '') + '>Окно под курсором</option>' +
+              '<option value="foreground"' + (app.selection_source === 'foreground' ? ' selected' : '') + '>Активное окно</option></select>' +
+              '<span class="hint">По умолчанию — окно под курсором; если под курсором рабочий стол или панель задач, берётся активное окно.</span></label>' +
+            '<label class="mini-field"><span>Уровень журнала</span><select class="select" data-app-select="log_level">' + logOpts + '</select>' +
+              '<span class="hint">Debug полезен для диагностики, но пишет больше событий в файл.</span></label>' +
+            '<label class="mini-field sys-stick-field"><span>Стик курсора</span><select class="select" data-app-select="mouse_stick" id="sys-mouse-stick">' +
+              '<option value="left"' + (stickMode === 'left' ? ' selected' : '') + '>Левый стик (по умолчанию)</option>' +
+              '<option value="right"' + (stickMode === 'right' ? ' selected' : '') + '>Правый стик</option></select>' +
+              '<span class="hint" id="sys-stick-echo">' + esc(stickEchoText(stickMode)) + '</span></label>' +
+          '</div>' +
+          '<div class="toggle-list">' +
+            '<label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="keepalive_bt"' + (app.keepalive_bt ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Поддерживать соединение BT</b><small>Периодически отправлять пустые отчёты, чтобы Bluetooth-соединение не засыпало.</small></span></label>' +
+            '<label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="browser_gestures"' + (app.browser_gestures !== false ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Жесты в браузере: □ + левый стик</b><small>В браузерных профилях удержание □ и движение левого стика выполняют жесты как в Яндекс Браузере: ← назад, → вперёд, →← вернуть закрытую вкладку, ↓→ закрыть вкладку, ↓↑ обновить, ↑ новая вкладка (Табло). Пока □ удерживается, курсор и прокрутка заморожены; жест срабатывает при отпускании □.</small></span></label>' +
+          '</div>' +
+          '<p class="hint">USB-кабель всегда в приоритете: он даёт полный отчёт (тачпад, заряд) и мгновенное переключение. Bluetooth используется, когда кабель не подключён.</p>' +
+          '<div class="mini-field sys-theme-field"><span>Тема интерфейса</span><div class="seg" role="group" aria-label="Тема интерфейса">' + themeSeg + '</div></div>' +
+        '</div>' +
+
+        '<div class="card sys-card">' +
+          '<div class="card-head"><div><h2 class="card-title">Запуск с Windows</h2><p class="card-desc">Автозагрузка и тихий старт в системном трее. Хранится в <code class="inline-code">HKCU\\…\\Run</code> текущего пользователя; установщик MSI задаёт эти параметры при установке.</p></div></div>' +
+          '<div class="toggle-list">' +
+            '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-autostart"' + (au.enabled ? ' checked' : '') + (state.autostartBusy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Автозапуск при входе в Windows</b><small>Запускать DualSense Mouse автоматически после входа в систему.</small></span></label>' +
+            '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-tray-start"' + (au.tray ? ' checked' : '') + ((state.autostartBusy || !au.enabled) ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Запускать в трее (не открывать браузер)</b><small>При автозагрузке программа остаётся в трее без вкладки настроек (аргумент <code class="inline-code">--tray</code>). Ручной запуск по ярлыку по-прежнему открывает настройки.</small></span></label>' +
+          '</div>' +
+          '<p class="hint" id="sys-autostart-hint">' + esc(au.enabled ? ('Сейчас: «' + String(au.command || 'DualSenseMouse.exe').replace(/^"([^"]+)"(.*)$/, '$1$2') + '»' + (au.tray ? ' — при входе в Windows запуск сразу в трей.' : ' — при входе в Windows откроется браузер с настройками.')) : 'Автозапуск выключен.') + '</p>' +
+        '</div>' +
+
+        '<div class="card sys-card">' +
+          '<div class="card-head"><div><h2 class="card-title">Безопасность</h2><p class="card-desc">Пассивная защита от античитов и честные ограничения метода без драйверов.</p></div></div>' +
+          '<div id="sys-sec-status">' + securityStatusHtml() + '</div>' +
+          '<div class="callout callout-info">' + ICON.info + '<div><b>Без драйверов и инъекций.</b> Только SendInput и общее чтение HID: никаких DLL-инъекций, хуков клавиатуры и чтения памяти чужих процессов.</div></div>' +
+          uipiHtml() +
+          '<div class="callout callout-muted">' + ICON.info + '<div><b>Ограничение метода.</b> Физические L3/R3 и стрелки игра тоже видит — подавить их без драйвера нельзя. Поэтому L3+R3 и «стрелка + свайп» стоит использовать там, где стрелки не заняты.</div></div>' +
+        '</div>' +
+
+        '<div class="card sys-card">' +
+          '<div class="card-head"><div><h2 class="card-title">Память</h2><p class="card-desc">Сервис работает в фоне и освобождает ресурсы, когда вкладка закрыта или UI выгружен в трей.</p></div></div>' +
+          '<div class="stat-grid">' +
+            '<div class="stat"><span class="stat-label">Working Set</span><span class="stat-val">' + esc(fmtMb(mem && mem.working_set)) + '</span></div>' +
+            '<div class="stat"><span class="stat-label">Private</span><span class="stat-val">' + esc(fmtMb(mem && mem.private)) + '</span></div>' +
+          '</div>' +
+          '<p class="hint">' + esc(memHint) + '</p>' +
+          '<div class="ov-pos-actions"><button type="button" class="btn btn-soft" data-sys="trim"' + (state.trimBusy ? ' disabled' : '') + '>' + (state.trimBusy ? 'Выгружаем…' : 'Выгрузить UI из памяти') + '</button></div>' +
+        '</div>' +
+
+        '<div class="card sys-card sys-span2">' +
+          '<div class="card-head"><div><h2 class="card-title">Подключение</h2><p class="card-desc">Живое состояние DualSense, режим HID и версия сервиса.</p></div></div>' +
+          '<div id="sys-conn-body">' + systemConnectionHtml() + '</div>' +
+        '</div>' +
+
+        // The DOOM card is revealed only after the hidden secret has been
+        // found once (config.doom.discovered); before that the System screen
+        // gives no spoilers — only the vague hint on the Gamepad screen.
+        (doomDiscovered()
+          ? '<div class="card sys-card sys-span2 doom-card" id="sys-doom-card">' +
+              '<div class="card-head"><div><div class="eyebrow eyebrow-doom">Секрет раскрыт</div><h2 class="card-title">DOOM</h2>' +
+                '<p class="card-desc">Игра работает отдельным процессом; сохранения лежат в %APPDATA%\\DualSenseMouse\\doom\\saves.</p></div>' +
+                '<span class="doom-emblem doom-emblem-sm" aria-hidden="true">' + DOOM_ICON + '</span></div>' +
+              '<div id="sys-doom-body">' + systemDoomBodyHtml() + '</div>' +
+              '<div id="sys-doom-controls" data-sig="' + escAttr(JSON.stringify(doomCfg())) + '">' + systemDoomControlsHtml() + '</div>' +
+            '</div>'
+          : '') +
+      '</div>';
+    syncRanges(host);
+  }
+
+  function updateSystemDynamicDom() {
+    const conn = $('#sys-conn-body'); if (conn) conn.innerHTML = systemConnectionHtml();
+    const sec = $('#sys-sec-status'); if (sec) sec.innerHTML = securityStatusHtml();
+    const doomBody = $('#sys-doom-body'); if (doomBody) doomBody.innerHTML = systemDoomBodyHtml();
+    const dc = $('#sys-doom-controls');
+    if (dc) {
+      const sig = JSON.stringify(doomCfg());
+      if (dc.dataset.sig !== sig) {
+        dc.dataset.sig = sig;
+        dc.innerHTML = systemDoomControlsHtml();
+        syncRanges(dc);
+      }
+    }
+    const en = $('#sys-enabled');
+    if (en) { en.checked = !isPaused(); en.disabled = !!state.enabledBusy; }
+    const hint = $('#sys-enabled-hint'); if (hint) hint.textContent = enabledHintText();
+    const u = $('#sys-uipi'); if (u) u.outerHTML = uipiHtml();
+    $$('#screen-system [data-app-theme]').forEach(function (b) {
+      const pref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
+      const on = b.dataset.appTheme === pref;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  async function copyCurrentPath() {
+    const path = state.save && state.save.path;
+    if (!path) return;
+    const ok = await copyText(path);
+    makeToast(ok ? 'Путь к файлу настроек скопирован' : 'Не удалось скопировать путь — выделите его вручную', ok ? 'success' : 'error', 2800);
+  }
+
+  async function setEnabled(enabled) {
+    if (state.enabledBusy || state.sessionExpired) return;
+    state.enabledBusy = true;
+    updatePauseButton();
+    updateSystemDynamicDom();
+    try {
+      await api('/api/enabled', { method: 'POST', body: { enabled: !!enabled } });
+      await loadBootstrap({ refresh: true });
+      makeToast(enabled ? 'Ввод включён' : 'Ввод поставлен на паузу', enabled ? 'success' : 'info', 2400);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось переключить ввод: ' + err.message, 'error', 6000);
+    }
+    state.enabledBusy = false;
+    updatePauseButton();
+    updateSystemDynamicDom();
+  }
+
+  async function setAutostart(enabled, tray) {
+    if (state.autostartBusy || state.sessionExpired) return;
+    state.autostartBusy = true;
+    if (state.screen === 'system') renderSystemScreen();
+    try {
+      const resp = await api('/api/autostart', { method: 'POST', body: { enabled: !!enabled, tray: !!tray } });
+      if (resp && resp.ok === false) throw new Error(resp.error || 'не удалось изменить реестр');
+      if (resp && resp.autostart) state.autostart = Object.assign({ enabled: false, tray: true, command: '' }, resp.autostart);
+      const au = state.autostart;
+      makeToast(au.enabled
+        ? (au.tray ? 'Автозапуск включён: при входе в Windows — сразу в трей' : 'Автозапуск включён (при входе откроется браузер)')
+        : 'Автозапуск выключен', 'success', 3200);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось изменить автозапуск: ' + err.message, 'error', 6500);
+      try { await loadBootstrap({ refresh: true }); } catch (_) { /* ignore */ }
+    }
+    state.autostartBusy = false;
+    if (state.screen === 'system') renderSystemScreen();
+  }
+
+  async function browseConfigPath() {
+    if (state.browseBusy || state.relocateBusy || state.sessionExpired) return;
+    state.browseBusy = true;
+    state.relocateError = '';
+    state.relocateConfirm = false;
+    renderSystemScreen();
+    try {
+      const resp = await api('/api/config/browse', { method: 'POST' });
+      if (resp.path) {
+        state.relocatePath = resp.path;
+        const inp = $('#sys-relocate-input'); if (inp) inp.value = resp.path;
+      }
+    } catch (err) {
+      if (!err.unauthorized) state.relocateError = err.message || 'Не удалось открыть диалог выбора папки';
+    }
+    state.browseBusy = false;
+    if (state.screen === 'system') renderSystemScreen();
+  }
+
+  async function relocateConfig() {
+    if (state.relocateBusy || state.browseBusy || state.sessionExpired) return;
+    const path = String(state.relocatePath || '').trim();
+    if (!path) {
+      state.relocateError = 'Укажите путь к папке для файла настроек';
+      state.relocateConfirm = false;
+      renderSystemScreen();
+      return;
+    }
+    state.relocateBusy = true;
+    state.relocateError = '';
+    state.relocateConfirm = false;
+    renderSystemScreen();
+    try {
+      const resp = await api('/api/config/relocate', { method: 'POST', body: { path: path } });
+      clearTimeout(state.saveTimer); state.saveTimer = null;
+      if (resp.config) adoptExternalConfig(resp.config, resp.save || {});
+      else if (resp.save) { state.save = mergeSave(state.save, resp.save); updateHeader(); }
+      state.relocatePath = (state.save && state.save.path) || path;
+      state.relocateError = '';
+      makeToast('Настройки перенесены: ' + state.relocatePath, 'success', 4500);
+      try { await loadBootstrap({ refresh: true }); } catch (err) { if (!err.unauthorized) { /* keep local */ } }
+    } catch (err) {
+      if (!err.unauthorized) {
+        state.relocateError = err.message || 'Не удалось перенести настройки';
+        makeToast('Перенос не выполнен: ' + state.relocateError, 'error', 6000);
+      }
+    }
+    state.relocateBusy = false;
+    if (state.screen === 'system') renderSystemScreen();
+  }
+
+  async function trimMemory() {
+    if (state.trimBusy || state.sessionExpired) return;
+    state.trimBusy = true;
+    renderSystemScreen();
+    try {
+      const resp = await api('/api/trim', { method: 'POST' });
+      state.memory = resp.memory || null;
+      state.memoryAt = clockNow();
+      makeToast('Память освобождена', 'success', 2600);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось выгрузить UI из памяти: ' + err.message, 'error', 6000);
+    }
+    state.trimBusy = false;
+    if (state.screen === 'system') renderSystemScreen();
+  }
+
+  function onSystemClick(e) {
+    const doomLayoutBtn = e.target.closest('[data-doom-layout]');
+    if (doomLayoutBtn) {
+      if (!state.config) return;
+      const d = doomMut();
+      const name = doomLayoutBtn.dataset.doomLayout;
+      if (name === 'classic' || name === 'modern') {
+        d.layout = name;
+        d.bindings = doomLayoutBindings(name);
+        refreshDoomControlsDom();
+        scheduleSave();
+      }
+      return;
+    }
+    if (e.target.closest('[data-doom-reset-layout]')) {
+      if (!state.config) return;
+      const d = doomMut();
+      const base = d.layout === 'modern' ? 'modern' : 'classic';
+      d.layout = base;
+      d.bindings = doomLayoutBindings(base);
+      refreshDoomControlsDom();
+      scheduleSave();
+      return;
+    }
+    const themeBtn = e.target.closest('[data-app-theme]');
+    if (themeBtn) {
+      if (!state.config) return;
+      if (!state.config.app) state.config.app = {};
+      const t = themeBtn.dataset.appTheme;
+      state.config.app.ui_theme = (t === 'dark' || t === 'light') ? t : 'auto';
+      $$('#screen-system [data-app-theme]').forEach(function (b) {
+        const on = b.dataset.appTheme === state.config.app.ui_theme;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      applyTheme();
+      scheduleSave();
+      return;
+    }
+    const btn = e.target.closest('[data-sys]');
+    if (!btn) return;
+    const act = btn.dataset.sys;
+    if (act === 'copy-path') copyCurrentPath();
+    else if (act === 'default-path') {
+      const def = state.save && state.save.default_path;
+      if (!def) return;
+      state.relocatePath = def;
+      state.relocateError = '';
+      state.relocateConfirm = false;
+      renderSystemScreen();
+      const inp = $('#sys-relocate-input'); if (inp) { try { inp.focus(); inp.setSelectionRange(def.length, def.length); } catch (_) {} }
+    } else if (act === 'browse') browseConfigPath();
+    else if (act === 'relocate') {
+      const cur = String(state.relocatePath || '').trim();
+      const pathNow = String((state.save && state.save.path) || '').trim();
+      if (!cur) { state.relocateError = 'Укажите путь к папке для файла настроек'; renderSystemScreen(); return; }
+      if (cur.toLowerCase() === pathNow.toLowerCase()) { state.relocateError = 'Этот путь уже используется'; state.relocateConfirm = false; renderSystemScreen(); return; }
+      state.relocateError = '';
+      state.relocateConfirm = true;
+      renderSystemScreen();
+      const c = $('#screen-system [data-sys="relocate-confirm"]'); if (c) { try { c.focus(); } catch (_) {} }
+    } else if (act === 'relocate-confirm') relocateConfig();
+    else if (act === 'relocate-cancel') { state.relocateConfirm = false; renderSystemScreen(); }
+    else if (act === 'trim') trimMemory();
+  }
+
+  function onSystemInput(e) {
+    const el = e.target;
+    if (el && el.matches && el.matches('[data-doom-range="mouse_sensitivity"]')) {
+      if (!state.config) return;
+      const d = doomMut();
+      const v = clamp(parseFloat(el.value), 0.25, 3);
+      d.mouse_sensitivity = Math.round(v * 100) / 100;
+      const out = $('#screen-system [data-doom-out="mouse_sensitivity"]');
+      if (out) out.textContent = d.mouse_sensitivity.toFixed(2) + '×';
+      const dc = $('#sys-doom-controls'); if (dc) dc.dataset.sig = JSON.stringify(doomCfg());
+      scheduleSave();
+      return;
+    }
+    if (el && el.matches && el.matches('[data-sys="relocate-input"]')) {
+      state.relocatePath = el.value;
+      if (state.relocateError) {
+        state.relocateError = '';
+        const err = $('#sys-reloc-error'); if (err) { err.hidden = true; err.textContent = ''; }
+      }
+      if (state.relocateConfirm) {
+        state.relocateConfirm = false;
+        const box = $('#sys-reloc-confirm'); if (box && box.parentNode) box.parentNode.removeChild(box);
+      }
+    }
+  }
+
+  function onSystemChange(e) {
+    const el = e.target;
+    if (!el || !el.matches) return;
+    if (el.id === 'sys-enabled') { setEnabled(!!el.checked); return; }
+    if (el.id === 'sys-autostart' || el.id === 'sys-tray-start') {
+      const a0 = Object.assign({ enabled: false, tray: true }, state.autostart || {});
+      const enabled = el.id === 'sys-autostart' ? !!el.checked : !!a0.enabled;
+      const tray = el.id === 'sys-tray-start' ? !!el.checked : a0.tray !== false;
+      setAutostart(enabled, tray);
+      return;
+    }
+    if (!state.config) return;
+    if (el.matches('[data-doom-toggle]')) {
+      const d = doomMut();
+      d[el.dataset.doomToggle] = !!el.checked;
+      refreshDoomControlsDom();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-doom-bind]')) {
+      const d = doomMut();
+      const control = el.dataset.doomBind;
+      const merged = doomBindingsFor(d);
+      merged[control] = el.value;
+      d.bindings = merged;
+      d.layout = 'custom';
+      refreshDoomControlsDom();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-doom-range="mouse_sensitivity"]')) {
+      const d = doomMut();
+      d.mouse_sensitivity = Math.round(clamp(parseFloat(el.value), 0.25, 3) * 100) / 100;
+      const out = $('#screen-system [data-doom-out="mouse_sensitivity"]');
+      if (out) out.textContent = d.mouse_sensitivity.toFixed(2) + '×';
+      const dc = $('#sys-doom-controls'); if (dc) dc.dataset.sig = JSON.stringify(doomCfg());
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-app-select]')) {
+      if (!state.config.app) state.config.app = {};
+      state.config.app[el.dataset.appSelect] = el.value;
+      if (el.dataset.appSelect === 'mouse_stick') {
+        const echo = $('#sys-stick-echo');
+        if (echo) echo.textContent = stickEchoText(el.value === 'right' ? 'right' : 'left');
+        updateStickRoles();
+        updateGamepadHeader();
+      }
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-app-toggle]')) {
+      if (!state.config.app) state.config.app = {};
+      state.config.app[el.dataset.appToggle] = !!el.checked;
+      scheduleSave();
+    }
+  }
+
+  /* ====================================================================== *
+   *  LOGS SCREEN
+   * ====================================================================== */
+  function stopLogPolling() {
+    if (state.logsTimer) { clearInterval(state.logsTimer); state.logsTimer = null; }
+  }
+  function manageLogPolling() {
+    const need = state.screen === 'logs' && state.booted && !state.sessionExpired && document.visibilityState === 'visible';
+    if (need && !state.logsTimer) state.logsTimer = setInterval(function () { fetchLogs(false); }, LOGS_POLL_MS);
+    if (!need && state.logsTimer) stopLogPolling();
+  }
+  async function fetchLogs(manual) {
+    if (state.sessionExpired || !state.booted || state.screen !== 'logs') return;
+    const prevErr = state.logsError;
+    try {
+      const data = await api('/api/logs');
+      state.logsError = null;
+      const logs = Array.isArray(data.logs) ? data.logs : [];
+      const sig = JSON.stringify(logs);
+      if (manual || sig !== state._logsSig || prevErr) {
+        state._logsSig = sig;
+        state.logs = logs;
+        if (state.screen === 'logs') renderLogs();
+      }
+    } catch (err) {
+      if (err.unauthorized) return;
+      const msg = err.message || 'нет связи с сервисом';
+      if (state.logsError !== msg) {
+        state.logsError = msg;
+        if (state.screen === 'logs') renderLogs();
+      }
+    }
+  }
+  function renderLogs() {
+    const body = $('#logs-body'), status = $('#logs-status');
+    if (!body) return;
+    const all = Array.isArray(state.logs) ? state.logs : [];
+    const important = function (l) { return l && (l.level === 'warn' || l.level === 'error'); };
+    const list = state.logFilter === 'important' ? all.filter(important) : all;
+    $$('[data-log-filter]').forEach(function (b) {
+      const on = b.dataset.logFilter === state.logFilter;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (status) {
+      status.classList.toggle('is-error', !!state.logsError);
+      if (state.logsError) status.textContent = 'Не удалось обновить журнал: ' + state.logsError + '. Повторяем каждые 2 секунды.';
+      else if (!all.length) status.textContent = 'Журнал пуст — сервис ещё не записал событий.';
+      else status.textContent = 'Записей: ' + all.length + (state.logFilter === 'important' ? ' · показано ' + list.length : '') + ' · новые сверху · обновление каждые 2 с';
+    }
+    if (!list.length) {
+      body.innerHTML = '<div class="log-empty">' + (all.length ? 'Среди записей нет предупреждений и ошибок.' : 'Здесь появятся события сервиса: переключение профилей, режимы, ошибки сохранения и античит.') + '</div>';
+      return;
+    }
+    const rows = list.slice().reverse().map(function (l) {
+      const lv = l && l.level === 'error' ? 'error' : (l && l.level === 'warn' ? 'warn' : 'info');
+      const lvLabel = lv === 'error' ? 'ошибка' : lv === 'warn' ? 'предупр.' : 'инфо';
+      return '<tr class="log-row-' + lv + '"><td><span class="log-time">' + esc((l && l.time) || '—') + '</span></td>' +
+        '<td><span class="log-level log-level-' + lv + '">' + lvLabel + '</span></td>' +
+        '<td><span class="log-msg">' + esc((l && l.message) || '') + '</span></td></tr>';
+    }).join('');
+    body.innerHTML = '<div class="log-scroll"><table class="log-table"><thead><tr><th scope="col">Время</th><th scope="col">Уровень</th><th scope="col">Событие</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  /* ====================================================================== *
+   *  Token, boot, auth overlays
+   * ====================================================================== */
+  function readTokenFromHash() {
+    const hash = location.hash || '';
+    if (!hash || hash.length < 2) return '';
+    let token = '';
+    const raw = hash.slice(1);
+    raw.split('&').some(function (part) {
+      const eq = part.indexOf('=');
+      if (eq > 0 && part.slice(0, eq) === 't') {
+        const v = part.slice(eq + 1);
+        try { token = decodeURIComponent(v); } catch (_) { token = v; }
+        return true;
+      }
+      return false;
+    });
+    if (token) {
+      try { sessionStorage.setItem(TOKEN_KEY, token); } catch (_) { /* ignore */ }
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (_) { /* ignore */ }
+    }
+    return token;
+  }
+  function getStoredToken() {
+    try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
+  }
+  function showAuthOverlay() {
+    const ov = $('#auth-overlay'); if (ov) ov.hidden = false;
+    hideBootOverlay();
+  }
+  function showBootOverlay(mode, message) {
+    const ov = $('#boot-overlay'), card = $('#boot-card');
+    if (!ov) return;
+    ov.hidden = false;
+    if (card) card.classList.toggle('is-error', mode === 'error');
+    const title = $('#boot-title'), text = $('#boot-text'), retry = $('#boot-retry');
+    if (mode === 'error') {
+      const msg = String(message || 'Не удалось подключиться к DualSense Mouse').replace(/\s*[.!?…]+\s*$/, '');
+      setText(title, 'Сервис недоступен');
+      setText(text, msg + '. Убедитесь, что приложение запущено в трее, и повторите попытку.');
+      if (retry) retry.hidden = false;
+    } else {
+      setText(title, 'Подключение к сервису…');
+      setText(text, 'Загружаем настройки и состояние геймпада.');
+      if (retry) retry.hidden = true;
+    }
+  }
+  function hideBootOverlay() {
+    const ov = $('#boot-overlay'); if (ov) ov.hidden = true;
+  }
+
+  async function bootLoad(initial) {
+    try {
+      const data = await api('/api/bootstrap');
+      applyBootstrap(data, { initial: !!initial });
+      if (initial) {
+        go(state.screen, { initial: true, keepScroll: true });
+        startLiveLoop();
+        startOnboardingProbe();
+        if (onboardingProbeNeedsCover()) {
+          // Keep a neutral "checking" screen for the ~0.9 s probe so the main
+          // UI does not flash before the first-run onboarding decides.
+          showBootOverlay('loading');
+          setText($('#boot-title'), 'Проверяем геймпад…');
+          setText($('#boot-text'), 'Смотрим, подключён ли DualSense по USB или Bluetooth.');
+        } else {
+          hideBootOverlay();
+        }
+      } else {
+        hideBootOverlay();
+      }
+      return true;
+    } catch (err) {
+      if (err.unauthorized) return false;
+      if (initial) {
+        state.bootError = err.message || 'Сервис недоступен';
+        showBootOverlay('error', state.bootError);
+      }
+      return false;
+    }
+  }
+
+  async function init() {
+    wireStaticEvents();
+    mergeCatalog(null);
+    initThemeEarly();
+    const hashToken = readTokenFromHash();
+    state.token = hashToken || getStoredToken();
+    if (!state.token) { showAuthOverlay(); return; }
+    startFocusHeartbeat();
+    showBootOverlay('loading');
+    await bootLoad(true);
+  }
+
+  /* ====================================================================== *
+   *  Static event wiring
+   * ====================================================================== */
+  function wireStaticEvents() {
+    // Navigation
+    const nav = $('#nav');
+    if (nav) nav.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-nav]');
+      if (b) go(b.dataset.nav);
+    });
+
+    // Header
+    const savePill = $('#save-pill');
+    if (savePill) savePill.addEventListener('click', function () {
+      const s = computeSaveState();
+      if (s.kind === 'error') forceSave();
+    });
+    const pauseBtn = $('#btn-pause');
+    if (pauseBtn) pauseBtn.addEventListener('click', function () { setEnabled(isPaused()); });
+    const pathChip = $('#hdr-path');
+    if (pathChip) pathChip.addEventListener('click', function () { copyCurrentPath(); });
+
+    // Banners
+    const banners = $('#banners');
+    if (banners) banners.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-banner-action="resume"]');
+      if (b) setEnabled(true);
+    });
+
+    // DOOM actions (global banner + «Система» card)
+    const contentHost = $('#content');
+    if (contentHost) contentHost.addEventListener('click', onDoomClick);
+
+    // Gamepad header
+    const gpSel = $('#gp-profile-select');
+    if (gpSel) gpSel.addEventListener('change', function () {
+      if (gpSel.value) activateProfile(gpSel.value);
+      else { state._gpSelSig = ''; updateGamepadHeader(); }
+    });
+    const gpAuto = $('#gp-auto-btn');
+    if (gpAuto) gpAuto.addEventListener('click', function () { activateProfile(null); });
+
+    // Pad appearance (neutral / DualSense / Xbox)
+    const shapeSeg = $('#pad-shape-seg');
+    if (shapeSeg) shapeSeg.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-pad-shape]');
+      if (!b || !state.config) return;
+      const val = b.dataset.padShape;
+      if (PAD_SHAPES.indexOf(val) < 0) return;
+      if (!state.config.app) state.config.app = {};
+      if (state.config.app.pad_shape === val) return;
+      state.config.app.pad_shape = val;
+      applyPadShape();
+      scheduleSave();
+    });
+
+    // Onboarding controls
+    const obPrimary = $('#ob-primary');
+    if (obPrimary) obPrimary.addEventListener('click', onObPrimaryClick);
+    const obSecondary = $('#ob-secondary');
+    if (obSecondary) obSecondary.addEventListener('click', onObSecondaryClick);
+    const obSkip = $('#ob-skip');
+    if (obSkip) obSkip.addEventListener('click', bypassOnboarding);
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && ob.active && !state.keyCapture) {
+        e.preventDefault();
+        bypassOnboarding();
+      }
+    });
+
+    // Pad zones + tags (click + keyboard)
+    const padWrap = $('#pad-wrap');
+    if (padWrap) {
+      padWrap.addEventListener('click', function (e) {
+        const z = e.target.closest('[data-source]');
+        if (z && padWrap.contains(z)) selectSource(z.dataset.source);
+      });
+      padWrap.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+        const z = e.target.closest ? e.target.closest('.pad-zone') : null;
+        if (!z) return;
+        e.preventDefault();
+        selectSource(z.dataset.source);
+      });
+    }
+    const padExtra = $('#pad-extra');
+    if (padExtra) padExtra.addEventListener('click', function (e) {
+      const z = e.target.closest('[data-source]');
+      if (z) selectSource(z.dataset.source);
+    });
+
+    // Inspector
+    const insp = $('#inspector');
+    if (insp) {
+      insp.addEventListener('click', onInspectorClick);
+      insp.addEventListener('input', onInspectorInput);
+      insp.addEventListener('change', onInspectorChange);
+      insp.addEventListener('focusout', onInspectorFocusOut);
+    }
+
+    // Recommendations apply
+    ['#rec-list', '#rec-mini'].forEach(function (sel) {
+      const host = $(sel);
+      if (host) host.addEventListener('click', function (e) {
+        const b = e.target.closest('[data-apply-rec]');
+        if (b && !b.disabled) applyRecommendation(b.dataset.applyRec);
+      });
+    });
+
+    // Profiles
+    const profSearch = $('#prof-search');
+    if (profSearch) profSearch.addEventListener('input', function () {
+      state.profileSearch = profSearch.value;
+      renderProfilesList();
+    });
+    const newBtn = $('#btn-new-profile');
+    if (newBtn) newBtn.addEventListener('click', newProfile);
+    const profList = $('#prof-list');
+    if (profList) profList.addEventListener('click', onProfileListClick);
+    const profEditor = $('#profile-editor');
+    if (profEditor) {
+      profEditor.addEventListener('click', onProfileEditorClick);
+      profEditor.addEventListener('input', onProfileEditorInput);
+      profEditor.addEventListener('change', onProfileEditorChange);
+      profEditor.addEventListener('focusout', onProfileEditorFocusOut);
+    }
+
+    // Overlay
+    const ovHost = $('#screen-overlay');
+    if (ovHost) {
+      ovHost.addEventListener('click', onOverlayClick);
+      ovHost.addEventListener('input', onOverlayInput);
+      ovHost.addEventListener('change', onOverlayChange);
+    }
+
+    // System
+    const sysHost = $('#screen-system');
+    if (sysHost) {
+      sysHost.addEventListener('click', onSystemClick);
+      sysHost.addEventListener('input', onSystemInput);
+      sysHost.addEventListener('change', onSystemChange);
+    }
+
+    // Logs
+    const logsRefresh = $('#btn-logs-refresh');
+    if (logsRefresh) logsRefresh.addEventListener('click', function () { fetchLogs(true); });
+    const logsHost = $('#screen-logs');
+    if (logsHost) logsHost.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-log-filter]');
+      if (!b) return;
+      state.logFilter = b.dataset.logFilter === 'important' ? 'important' : 'all';
+      renderLogs();
+    });
+
+    // Boot retry
+    const bootRetry = $('#boot-retry');
+    if (bootRetry) bootRetry.addEventListener('click', function () {
+      startFocusHeartbeat();
+      showBootOverlay('loading');
+      bootLoad(true);
+    });
+
+    // Focus / visibility (heartbeat, live stream, logs, link animations)
+    window.addEventListener('focus', function () {
+      startFocusHeartbeat();
+      if (ob.probeDone && !state.sessionExpired) state._skipHudOnce = true;
+    });
+    window.addEventListener('blur', function () {
+      stopFocusHeartbeat(true);
+      if (ob.probeDone) settleLinkVisuals();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        stopFocusHeartbeat(true);
+        stopLiveLoop();
+        settleLinkVisuals();
+        manageLogPolling();
+      } else {
+        startFocusHeartbeat();
+        if (state.booted && !state.sessionExpired) {
+          startLiveLoop();
+          manageLogPolling();
+        }
+      }
+    });
+
+    if (darkMq.addEventListener) darkMq.addEventListener('change', onSystemThemeChange);
+    else if (darkMq.addListener) darkMq.addListener(onSystemThemeChange);
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Go
+   * ---------------------------------------------------------------------- */
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

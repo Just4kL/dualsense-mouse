@@ -1,0 +1,474 @@
+//! Shared runtime state between HID, watcher, engine, overlay, web-UI and main.
+
+use crate::dualsense::{Battery, ControllerState, Transport};
+use crate::log;
+use crate::model::ConfigV2;
+use crate::v2config;
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+
+/// Move session for the input-tester window (an explicit safe mode: while it
+/// lasts the profile layer is paused, so the L1+L2+□+× drag combo cannot fire
+/// Alt+Tab / Telegram / LMB before it is recognized).
+pub const TESTER_MOVE_SESSION: Duration = Duration::from_secs(15);
+/// Lifetime cap of the input-tester event ring (the overlay reads it at ~60 Hz).
+pub const INPUT_EVENT_RING: usize = 64;
+
+/// One raw input front shown by the input-tester overlay.
+#[derive(Clone, Debug)]
+pub struct InputEvent {
+    pub label: &'static str,
+    pub at: Instant,
+}
+
+/// Velocity of the input-tester window while the move combo is held.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TesterDrag {
+    pub active: bool,
+    pub vx: f32,
+    pub vy: f32,
+}
+
+/// A short-lived record of why synthetic input was blocked (UI explanation).
+#[derive(Clone, Debug)]
+pub struct InjectNotice {
+    pub reason: &'static str,
+    pub at: Instant,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TargetInfo {
+    pub pid: u32,
+    pub hwnd: isize,
+    pub exe: String,
+    pub path: String,
+    pub title: String,
+    pub fullscreen: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Handoff,
+    Paused,
+    Passive,
+    Mismatch,
+    /// Hidden DOOM process is running: DualSense Mouse does not inject
+    /// anything (including system shortcuts) until DOOM exits.
+    Doom,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Normal => "normal",
+            Mode::Handoff => "handoff",
+            Mode::Paused => "paused",
+            Mode::Passive => "passive",
+            Mode::Mismatch => "mismatch",
+            Mode::Doom => "doom",
+        }
+    }
+}
+
+/// State of the bundled DOOM (separate GPL process).
+#[derive(Clone, Debug, Default)]
+pub struct DoomRuntime {
+    /// "idle" | "ready" | "running" | "suspended" | "error"
+    pub phase: String,
+    pub ready_until: Option<Instant>,
+    pub launch_requested: bool,
+    pub continue_requested: bool,
+    pub close_requested: bool,
+    pub pid: Option<u32>,
+    pub hwnd: isize,
+    pub saves: Vec<String>,
+    pub last_error: Option<String>,
+    pub suspended: bool,
+}
+
+impl DoomRuntime {
+    pub fn is_alive(&self) -> bool {
+        self.phase == "running" || self.phase == "suspended"
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Runtime {
+    pub mode: Mode,
+    pub reason: String,
+    pub active_profile: Option<String>,
+    pub active_profile_name: String,
+    pub manual: bool,
+    pub cursor_target: Option<TargetInfo>,
+    pub foreground_target: Option<TargetInfo>,
+    /// Fullscreen/borderless heuristic flag for the current target.
+    pub target_is_game: bool,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Normal,
+            reason: "Ожидание окна".into(),
+            active_profile: Some("desktop".into()),
+            active_profile_name: "Рабочий стол".into(),
+            manual: false,
+            cursor_target: None,
+            foreground_target: None,
+            target_is_game: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveInput {
+    pub connected: bool,
+    pub has_state: bool,
+    pub state: ControllerState,
+    pub last_report: Option<Instant>,
+    pub transport: Transport,
+    pub battery: Option<Battery>,
+    pub full_mode: bool,
+    pub error: Option<String>,
+}
+
+impl Default for LiveInput {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            has_state: false,
+            state: ControllerState::default(),
+            last_report: None,
+            transport: Transport::Usb,
+            battery: None,
+            full_mode: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AntiCheatStatus {
+    pub detected: Vec<String>,
+    pub passive: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct MemoryInfo {
+    pub working_set: u64,
+    pub private: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct SaveState {
+    /// "saved" | "saving" | "error"
+    pub status: String,
+    pub at: Option<String>,
+    pub path: PathBuf,
+    pub error: Option<String>,
+    pub due: Option<Instant>,
+}
+
+impl SaveState {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            status: "saved".into(),
+            at: Some(crate::win::now_hms()),
+            path,
+            error: None,
+            due: None,
+        }
+    }
+}
+
+pub struct Shared {
+    pub cfg: RwLock<Arc<ConfigV2>>,
+    pub runtime: Mutex<Runtime>,
+    pub live: Mutex<LiveInput>,
+    pub save: Mutex<SaveState>,
+    pub running: AtomicBool,
+    pub enabled: AtomicBool,
+    pub dry_run: bool,
+    pub manual_profile: Mutex<Option<String>>,
+    pub ui_focus_until: Mutex<Option<Instant>>,
+    pub anti_cheat: Mutex<AntiCheatStatus>,
+    pub memory: Mutex<MemoryInfo>,
+    pub http_clients: AtomicUsize,
+    pub last_http_activity: Mutex<Option<Instant>>,
+    pub ui_cache_loaded: AtomicBool,
+    pub overlay_drag_until: Mutex<Option<Instant>>,
+    pub notice: Mutex<Option<String>>,
+    pub mock_anticheat: Mutex<Option<String>>,
+    pub doom: Mutex<DoomRuntime>,
+    /// Set while SendInput fails (typically UIPI: elevated foreground window).
+    pub inject_blocked: AtomicBool,
+    /// Last SendInput failure code (0 when none).
+    pub inject_error: AtomicU32,
+    /// Windows guard flags: secure desktop (UAC / lock screen) and elevated
+    /// foreground window currently block synthetic input.
+    pub secure_desktop: AtomicBool,
+    pub elevated_foreground: AtomicBool,
+    /// Whether this service process itself runs elevated.
+    pub self_elevated: AtomicBool,
+    /// Last time input was blocked, so the UI can explain a brief block even
+    /// after the user has already switched back to a normal window.
+    pub inject_notice: Mutex<Option<InjectNotice>>,
+    /// Recent input fronts for the optional native input-tester window.
+    pub input_events: Mutex<VecDeque<InputEvent>>,
+    /// Window drag velocity published by the engine during a move session.
+    pub tester_drag: Mutex<TesterDrag>,
+    /// End of the 15-second window-move session (None = not armed).
+    pub tester_move_until: Mutex<Option<Instant>>,
+    /// QA-only gamepad override (DSM_TEST_HOOKS=1, POST /api/dev/pad): the
+    /// engine reads this instead of the HID state while `until` is in the future.
+    pub dev_pad: Mutex<Option<(ControllerState, Instant)>>,
+    /// Gamepad → DOOM shared-memory channel (created by the DOOM manager
+    /// thread, written by WinSink::doom_state, read directly by doom.exe).
+    pub doom_link: Mutex<Option<Arc<crate::doom::DoomLink>>>,
+    /// Monotonic revision of the in-memory config. Incremented on every
+    /// replace_cfg (UI save, overlay drag, tray, recommendations) so the web UI
+    /// can notice external changes (e.g. the overlay's final X after a drag)
+    /// and refresh instead of overwriting them with stale local state.
+    pub cfg_seq: AtomicU64,
+}
+
+impl Shared {
+    pub fn new(cfg: ConfigV2, path: PathBuf, dry_run: bool, notice: Option<String>) -> Self {
+        Self {
+            cfg: RwLock::new(Arc::new(cfg.clamped())),
+            runtime: Mutex::new(Runtime::default()),
+            live: Mutex::new(LiveInput::default()),
+            save: Mutex::new(SaveState::new(path)),
+            running: AtomicBool::new(true),
+            enabled: AtomicBool::new(true),
+            dry_run,
+            manual_profile: Mutex::new(None),
+            ui_focus_until: Mutex::new(None),
+            anti_cheat: Mutex::new(AntiCheatStatus::default()),
+            memory: Mutex::new(MemoryInfo::default()),
+            http_clients: AtomicUsize::new(0),
+            last_http_activity: Mutex::new(None),
+            ui_cache_loaded: AtomicBool::new(false),
+            overlay_drag_until: Mutex::new(None),
+            notice: Mutex::new(notice),
+            mock_anticheat: Mutex::new(None),
+            doom: Mutex::new(DoomRuntime {
+                phase: "idle".into(),
+                ..DoomRuntime::default()
+            }),
+            inject_blocked: AtomicBool::new(false),
+            inject_error: AtomicU32::new(0),
+            secure_desktop: AtomicBool::new(false),
+            elevated_foreground: AtomicBool::new(false),
+            self_elevated: AtomicBool::new(false),
+            inject_notice: Mutex::new(None),
+            input_events: Mutex::new(VecDeque::new()),
+            tester_drag: Mutex::new(TesterDrag::default()),
+            tester_move_until: Mutex::new(None),
+            dev_pad: Mutex::new(None),
+            doom_link: Mutex::new(None),
+            cfg_seq: AtomicU64::new(0),
+        }
+    }
+
+    /// Record one input front for the input-tester overlay (drops the oldest
+    /// when the ring is full; the overlay keeps its own 2.5 s list).
+    pub fn push_input_event(&self, label: &'static str) {
+        if let Ok(mut q) = self.input_events.lock() {
+            q.push_back(InputEvent {
+                label,
+                at: Instant::now(),
+            });
+            while q.len() > INPUT_EVENT_RING {
+                q.pop_front();
+            }
+        }
+    }
+
+    /// Publish the tester window drag velocity (engine → tester thread).
+    pub fn set_tester_drag(&self, active: bool, vx: f32, vy: f32) {
+        if let Ok(mut g) = self.tester_drag.lock() {
+            g.active = active;
+            g.vx = if active { vx } else { 0.0 };
+            g.vy = if active { vy } else { 0.0 };
+        }
+    }
+
+    pub fn tester_drag_snapshot(&self) -> TesterDrag {
+        self.tester_drag.lock().map(|g| *g).unwrap_or_default()
+    }
+
+    /// Arm the 15-second move session for the input-tester window.
+    pub fn arm_tester_move(&self) {
+        if let Ok(mut g) = self.tester_move_until.lock() {
+            *g = Some(Instant::now() + TESTER_MOVE_SESSION);
+        }
+    }
+
+    pub fn tester_move_remaining(&self) -> Option<Duration> {
+        self.tester_move_until
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .filter(|d| !d.is_zero())
+    }
+
+    pub fn tester_move_active(&self) -> bool {
+        self.tester_move_remaining().is_some()
+    }
+
+    /// Remember why input was blocked and when (UI shows it briefly).
+    pub fn note_inject_notice(&self, reason: &'static str) {
+        if let Ok(mut n) = self.inject_notice.lock() {
+            *n = Some(InjectNotice {
+                reason,
+                at: Instant::now(),
+            });
+        }
+    }
+
+    /// True while the bundled DOOM process exists (running or suspended).
+    pub fn doom_alive(&self) -> bool {
+        self.doom.lock().map(|d| d.is_alive()).unwrap_or(false)
+    }
+
+    pub fn cfg_arc(&self) -> Arc<ConfigV2> {
+        self.cfg
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| Arc::new(ConfigV2::default()))
+    }
+
+    /// Replace config (clamped), apply immediately and schedule auto-save.
+    pub fn replace_cfg(&self, new_cfg: ConfigV2) -> ConfigV2 {
+        let clean = new_cfg.clamped();
+        if let Ok(mut g) = self.cfg.write() {
+            *g = Arc::new(clean.clone());
+        }
+        self.cfg_seq.fetch_add(1, Ordering::Relaxed);
+        self.mark_dirty();
+        clean
+    }
+
+    pub fn cfg_seq(&self) -> u64 {
+        self.cfg_seq.load(Ordering::Relaxed)
+    }
+
+    pub fn mark_dirty(&self) {
+        if let Ok(mut s) = self.save.lock() {
+            s.status = "saving".into();
+            s.error = None;
+            s.due = Some(Instant::now() + SAVE_DEBOUNCE);
+        }
+    }
+
+    /// Called from the main service loop; writes when the debounce elapsed.
+    pub fn maybe_save(&self) {
+        let due = self.save.lock().ok().and_then(|s| s.due);
+        let Some(due) = due else { return };
+        if Instant::now() < due {
+            return;
+        }
+        self.flush_save(false);
+    }
+
+    /// Immediate save (exit) or due save. On error keeps dirty and retries.
+    pub fn flush_save(&self, force: bool) {
+        let (path, due) = match self.save.lock() {
+            Ok(s) => (s.path.clone(), s.due),
+            Err(_) => return,
+        };
+        if !force && due.is_none() {
+            return;
+        }
+        let cfg = self.cfg_arc();
+        match v2config::save_settings_at(&path, &cfg) {
+            Ok(()) => {
+                if let Ok(mut s) = self.save.lock() {
+                    s.status = "saved".into();
+                    s.at = Some(crate::win::now_hms());
+                    s.error = None;
+                    s.due = None;
+                }
+            }
+            Err(e) => {
+                log::error(format!("Не удалось сохранить настройки: {e}"));
+                if let Ok(mut s) = self.save.lock() {
+                    s.status = "error".into();
+                    s.error = Some(e);
+                    s.due = Some(Instant::now() + Duration::from_secs(2));
+                }
+            }
+        }
+    }
+
+    pub fn set_save_path(&self, path: PathBuf) {
+        if let Ok(mut s) = self.save.lock() {
+            s.path = path;
+            s.status = "saved".into();
+            s.at = Some(crate::win::now_hms());
+            s.error = None;
+            s.due = None;
+        }
+    }
+
+    pub fn set_ui_focus(&self, focused: bool) {
+        if let Ok(mut g) = self.ui_focus_until.lock() {
+            *g = if focused {
+                Some(Instant::now() + Duration::from_millis(3200))
+            } else {
+                None
+            };
+        }
+    }
+
+    pub fn ui_focused(&self) -> bool {
+        self.ui_focus_until
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|t| Instant::now() < t)
+            .unwrap_or(false)
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    pub fn http_begin(&self) {
+        self.http_clients.fetch_add(1, Ordering::Relaxed);
+        self.touch_http();
+    }
+
+    pub fn http_end(&self) {
+        self.http_clients.fetch_sub(1, Ordering::Relaxed);
+        self.touch_http();
+    }
+
+    pub fn touch_http(&self) {
+        if let Ok(mut g) = self.last_http_activity.lock() {
+            *g = Some(Instant::now());
+        }
+    }
+
+    pub fn ui_active(&self) -> bool {
+        self.http_clients.load(Ordering::Relaxed) > 0
+    }
+
+    pub fn overlay_drag_active(&self) -> bool {
+        self.overlay_drag_until
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|t| Instant::now() < t)
+            .unwrap_or(false)
+    }
+}

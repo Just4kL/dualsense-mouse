@@ -1,0 +1,16 @@
+# Шаблон локальной конфигурации сборки (GNU-тулчейн Rust на Windows).
+# Скопируйте в .cargo/config.toml и при необходимости укажите полные пути
+# к MinGW-w64 UCRT (gcc/ar), если их нет в PATH:
+#   Copy-Item .cargo\config.toml.example .cargo\config.toml
+# На машине с MSVC Build Tools этот файл не нужен (удалите/не создавайте его).
+[build]
+target = "x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc.exe"
+# Статическая линковка runtime GCC: exe зависит только от системных DLL.
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+CC_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-gcc.exe"
+AR_x86_64_pc_windows_gnu = "ar.exe"

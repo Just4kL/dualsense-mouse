@@ -1,0 +1,1082 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <title>DualSense Mouse — панель управления</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" aria-label="Навигация и информация о сервисе">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M7.5 8h9a4 4 0 0 1 3.9 3.1l1.1 5.2A2.7 2.7 0 0 1 18.9 19.5c-1 0-1.8-.5-2.5-1.3L14.9 16.5H9.1L7.6 18.2c-.7.8-1.5 1.3-2.5 1.3a2.7 2.7 0 0 1-2.6-3.2l1.1-5.2A4 4 0 0 1 7.5 8Z"/>
+          <path d="M7.6 11.3v3.2M6 12.9h3.2"/>
+          <circle cx="15.4" cy="11.8" r=".8" fill="currentColor" stroke="none"/>
+          <circle cx="17.4" cy="13.9" r=".8" fill="currentColor" stroke="none"/>
+        </svg>
+      </span>
+      <span class="brand-copy">
+        <span class="brand-name">DualSense Mouse</span>
+        <span class="brand-sub">панель управления · v2</span>
+      </span>
+    </div>
+
+    <nav class="nav" id="nav" aria-label="Разделы">
+      <button type="button" class="nav-item is-active" data-nav="gamepad" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 8h9a4 4 0 0 1 3.9 3.1l1.1 5.2A2.7 2.7 0 0 1 18.9 19.5c-1 0-1.8-.5-2.5-1.3L14.9 16.5H9.1L7.6 18.2c-.7.8-1.5 1.3-2.5 1.3a2.7 2.7 0 0 1-2.6-3.2l1.1-5.2A4 4 0 0 1 7.5 8Z"/><path d="M7.6 11.3v3.2M6 12.9h3.2"/><circle cx="15.4" cy="11.8" r=".8" fill="currentColor" stroke="none"/><circle cx="17.4" cy="13.9" r=".8" fill="currentColor" stroke="none"/></svg>
+        <span>Геймпад</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="profiles">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8M17 7h3M4 12h2M11 12h9M4 17h10M19 17h1"/><circle cx="14.5" cy="7" r="2.2"/><circle cx="8.5" cy="12" r="2.2"/><circle cx="16.5" cy="17" r="2.2"/></svg>
+        <span>Профили</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="recommendations">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5l-1.7-4.8L4.5 10l4.8-1.7L11 3.5Z"/><path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></svg>
+        <span>Рекомендации</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="overlay">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="8" rx="4"/><path d="M6.5 12h6.5"/><path d="M18 5v2M19 6h-2M19 17v2M20 18h-2" opacity=".7"/></svg>
+        <span>Оверлей</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="system">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.2 14.6a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5v.2a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1h-.2a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5v-.2a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+        <span>Система</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="logs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 6.5h11.5M8.5 12h11.5M8.5 17.5h11.5"/><circle cx="4.2" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="4.2" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4.2" cy="17.5" r="1" fill="currentColor" stroke="none"/></svg>
+        <span>Журнал</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M5.6 5.6l2.1 2.1M3 12h3M5.6 18.4l2.1-2.1M12 18v3M18.4 18.4l-2.1-2.1M21 12h-3M18.4 5.6l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg>
+      <p>Приложение работает в трее; закройте вкладку, чтобы выгрузить UI из памяти.</p>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-row topbar-title-row">
+        <div class="page-heading">
+          <h1 id="hdr-title">Геймпад</h1>
+          <p id="hdr-subtitle">Схема управления и живой статус</p>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="save-pill" id="save-pill" data-state="saving" title="Статус сохранения настроек">
+            <span class="save-dot" aria-hidden="true"></span>
+            <span id="save-text">Загрузка…</span>
+          </button>
+          <button type="button" class="btn btn-pause" id="btn-pause" aria-pressed="false" title="Приостановить или возобновить эмуляцию ввода">
+            <svg class="ic-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6v12M15 6v12"/></svg>
+            <svg class="ic-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg>
+            <span id="btn-pause-text">Пауза</span>
+          </button>
+        </div>
+      </div>
+      <div class="topbar-row topbar-status-row">
+        <div class="conn-pill" id="hdr-conn" data-state="idle" title="Состояние геймпада">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="hdr-conn-text">Подключение…</span>
+          <span class="conn-sep" aria-hidden="true"></span>
+          <span class="batt" id="hdr-batt" data-level="none">
+            <span class="batt-shell" aria-hidden="true"><span class="batt-fill" id="hdr-batt-fill"></span></span>
+            <span id="hdr-batt-text">—</span>
+          </span>
+        </div>
+        <div class="prof-chip" id="hdr-prof" title="Активный профиль">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8M17 7h3M4 12h2M11 12h9M4 17h10M19 17h1"/><circle cx="14.5" cy="7" r="2.2"/><circle cx="8.5" cy="12" r="2.2"/><circle cx="16.5" cy="17" r="2.2"/></svg>
+          <span class="prof-chip-name" id="hdr-prof-name">—</span>
+          <span class="mode-chip" id="hdr-prof-mode" data-mode="auto">авто</span>
+        </div>
+        <button type="button" class="path-chip" id="hdr-path" title="Путь к файлу настроек">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.2H18a2.5 2.5 0 0 1 2.5 2.5v7.8A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V7.5Z"/></svg>
+          <span class="path-chip-text" id="hdr-path-text">…</span>
+        </button>
+        <span class="ver-chip" id="hdr-version"></span>
+      </div>
+    </header>
+
+    <main class="content" id="content">
+      <div id="doom-banner" hidden></div>
+      <div id="banners" class="banners" aria-live="polite"></div>
+
+      <!-- ============================== ГЕЙМПАД ============================== -->
+      <section class="screen is-active" id="screen-gamepad" data-screen="gamepad" aria-label="Геймпад">
+        <div class="gp-layout">
+          <div class="gp-main">
+            <div class="card pad-card">
+              <div class="pad-card-head">
+                <div class="pad-profile">
+                  <div class="select-wrap">
+                    <label class="sr-only" for="gp-profile-select">Активный профиль</label>
+                    <select id="gp-profile-select" class="select select-profile" title="Профиль, к которому применяются назначения"></select>
+                  </div>
+                  <button type="button" class="btn btn-soft btn-sm" id="gp-auto-btn" aria-pressed="true" title="Выбирать профиль автоматически по окну под курсором">Авто</button>
+                  <span class="mode-badge" id="gp-mode-badge" data-mode="normal"><span class="dot" aria-hidden="true"></span><span id="gp-mode-text">Обычный режим</span></span>
+                </div>
+                <div class="pad-head-right">
+                  <div class="seg seg-xs pad-shape-seg" id="pad-shape-seg" role="group" aria-label="Форма геймпада">
+                    <button type="button" class="seg-btn is-active" data-pad-shape="neutral" aria-pressed="true" title="Нейтральная форма — как у универсальных геймпадов">Нейтральная</button>
+                    <button type="button" class="seg-btn" data-pad-shape="dualsense" aria-pressed="false" title="Внешний вид DualSense">DualSense</button>
+                    <button type="button" class="seg-btn" data-pad-shape="xbox" aria-pressed="false" title="Внешний вид геймпада Xbox">Xbox</button>
+                  </div>
+                  <div class="pad-context" id="gp-context">Курсор: — · Фокус: —</div>
+                </div>
+              </div>
+
+              <div class="pad-scroll">
+              <div class="pad-wrap" id="pad-wrap" data-mode="normal" data-shape="neutral">
+                <div class="pad-art" id="pad-art">
+                <svg class="pad-svg pad-shape" data-shape="neutral" viewBox="0 0 680 460" role="group" aria-label="Схема геймпада DualSense. Зоны кликабельны с клавиатуры и мышью.">
+                  <defs>
+                    <linearGradient id="gBody" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" class="st-body-1"/>
+                      <stop offset="0.55" class="st-body-2"/>
+                      <stop offset="1" class="st-body-3"/>
+                    </linearGradient>
+                    <linearGradient id="gPlate" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" class="st-plate-1"/>
+                      <stop offset="1" class="st-plate-2"/>
+                    </linearGradient>
+                    <linearGradient id="gTrigger" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" class="st-trig-1"/>
+                      <stop offset="1" class="st-trig-2"/>
+                    </linearGradient>
+                    <linearGradient id="gBumper" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" class="st-bump-1"/>
+                      <stop offset="1" class="st-bump-2"/>
+                    </linearGradient>
+                    <radialGradient id="gStick" cx="0.38" cy="0.32" r="0.85">
+                      <stop offset="0" class="st-stick-1"/>
+                      <stop offset="0.62" class="st-stick-2"/>
+                      <stop offset="1" class="st-stick-3"/>
+                    </radialGradient>
+                    <linearGradient id="gTouch" x1="0" y1="0" x2="0.15" y2="1">
+                      <stop offset="0" class="st-touch-1"/>
+                      <stop offset="1" class="st-touch-2"/>
+                    </linearGradient>
+                    <linearGradient id="gFace" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" class="st-face-1"/>
+                      <stop offset="1" class="st-face-2"/>
+                    </linearGradient>
+                    <pattern id="pDots" width="9" height="9" patternUnits="userSpaceOnUse">
+                      <circle cx="1.6" cy="1.6" r="0.95" class="touch-dot"/>
+                    </pattern>
+                  </defs>
+
+                  <ellipse class="pad-shadow" cx="340" cy="446" rx="250" ry="10"/>
+
+                  <!-- L2 / R2 -->
+                  <g class="pad-zone" data-source="l2" tabindex="0" role="button" aria-label="L2 — выбрать зону">
+                    <path class="pad-trigger" d="M 62 126 C 52 80 70 36 110 28 C 148 22 170 50 172 92 L 170 134 Z"/>
+                    <path class="zone-outline" d="M 62 126 C 52 80 70 36 110 28 C 148 22 170 50 172 92 L 170 134 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="r2" tabindex="0" role="button" aria-label="R2 — выбрать зону">
+                    <path class="pad-trigger" d="M 618 126 C 628 80 610 36 570 28 C 532 22 510 50 508 92 L 510 134 Z"/>
+                    <path class="zone-outline" d="M 618 126 C 628 80 610 36 570 28 C 532 22 510 50 508 92 L 510 134 Z"/>
+                  </g>
+
+                  <!-- L1 / R1 -->
+                  <g class="pad-zone" data-source="l1" tabindex="0" role="button" aria-label="L1 — выбрать зону">
+                    <path class="pad-bumper" d="M 82 152 C 86 112 128 88 214 96 L 224 130 C 164 122 124 138 106 166 Z"/>
+                    <path class="zone-outline" d="M 82 152 C 86 112 128 88 214 96 L 224 130 C 164 122 124 138 106 166 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="r1" tabindex="0" role="button" aria-label="R1 — выбрать зону">
+                    <path class="pad-bumper" d="M 598 152 C 594 112 552 88 466 96 L 456 130 C 516 122 556 138 574 166 Z"/>
+                    <path class="zone-outline" d="M 598 152 C 594 112 552 88 466 96 L 456 130 C 516 122 556 138 574 166 Z"/>
+                  </g>
+
+                  <!-- Корпус -->
+                  <path class="pad-body" d="M 340 104 C 392 100 452 102 502 112 C 552 122 592 146 618 186 C 646 230 662 290 660 344 C 658 396 634 438 594 440 C 558 442 532 414 522 372 C 512 330 492 308 456 300 C 424 306 386 326 340 330 C 294 326 256 306 224 300 C 188 308 168 330 158 372 C 148 414 122 442 86 440 C 46 438 22 396 20 344 C 18 290 34 230 62 186 C 88 146 128 122 178 112 C 228 102 288 100 340 104 Z"/>
+                  <path class="pad-plate" d="M 340 114 C 384 112 424 118 454 134 C 488 152 506 188 504 228 C 502 270 484 300 452 314 C 420 328 380 334 340 334 C 300 334 260 328 228 314 C 196 300 178 270 176 228 C 174 188 192 152 226 134 C 256 118 296 112 340 114 Z"/>
+                  <path class="pad-sheen" d="M 190 122 C 236 110 290 108 340 110 C 390 108 444 110 490 122"/>
+
+                  <!-- Световые полосы -->
+                  <rect class="pad-lightbar" x="278" y="134" width="4" height="76" rx="2"/>
+                  <rect class="pad-lightbar" x="398" y="134" width="4" height="76" rx="2"/>
+
+                  <!-- Тачпад -->
+                  <g class="pad-zone" data-source="touch_click" tabindex="0" role="button" aria-label="Тачпад, клик — выбрать зону">
+                    <rect class="pad-touch" x="290" y="120" width="100" height="104" rx="14"/>
+                    <rect class="pad-touch-grid" x="299" y="129" width="82" height="86" rx="9" fill="url(#pDots)"/>
+                    <rect class="zone-outline" x="287" y="117" width="106" height="110" rx="17"/>
+                  </g>
+
+                  <!-- Create / Options -->
+                  <g class="pad-zone" data-source="create" tabindex="0" role="button" aria-label="Create — выбрать зону">
+                    <rect class="zone-hit" x="222" y="133" width="36" height="30" rx="12"/>
+                    <rect class="pad-pill" x="229" y="143" width="22" height="10" rx="5" transform="rotate(-20 240 148)"/>
+                    <rect class="zone-outline" x="224" y="133" width="32" height="30" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="options" tabindex="0" role="button" aria-label="Options — выбрать зону">
+                    <rect class="zone-hit" x="422" y="133" width="36" height="30" rx="12"/>
+                    <rect class="pad-pill" x="429" y="143" width="22" height="10" rx="5" transform="rotate(20 440 148)"/>
+                    <rect class="zone-outline" x="424" y="133" width="32" height="30" rx="12"/>
+                  </g>
+
+                  <!-- L3 / R3 -->
+                  <g class="pad-zone" data-source="l3" tabindex="0" role="button" aria-label="L3, нажатие левого стика — выбрать зону">
+                    <circle class="pad-well" cx="246" cy="300" r="40"/>
+                    <circle class="pad-stick" cx="246" cy="300" r="29"/>
+                    <circle class="pad-stick-inner" cx="246" cy="300" r="19"/>
+                    <path class="pad-stick-glint" d="M 230 297 A 17 17 0 0 1 243 283"/>
+                    <circle class="zone-outline" cx="246" cy="300" r="45"/>
+                  </g>
+                  <g class="pad-zone" data-source="r3" tabindex="0" role="button" aria-label="R3, нажатие правого стика — выбрать зону">
+                    <circle class="pad-well" cx="434" cy="300" r="40"/>
+                    <circle class="pad-stick" cx="434" cy="300" r="29"/>
+                    <circle class="pad-stick-inner" cx="434" cy="300" r="19"/>
+                    <path class="pad-stick-glint" d="M 418 297 A 17 17 0 0 1 431 283"/>
+                    <circle class="zone-outline" cx="434" cy="300" r="45"/>
+                  </g>
+
+                  <!-- D-pad -->
+                  <g class="pad-zone" data-source="dpad_up" tabindex="0" role="button" aria-label="D-pad вверх — выбрать зону">
+                    <rect class="pad-arm" x="153" y="158" width="30" height="44" rx="9"/>
+                    <path class="pad-chevron" d="M 161.5 176 L 168 169 L 174.5 176"/>
+                    <rect class="zone-outline" x="148" y="154" width="40" height="46" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_down" tabindex="0" role="button" aria-label="D-pad вниз — выбрать зону">
+                    <rect class="pad-arm" x="153" y="214" width="30" height="44" rx="9"/>
+                    <path class="pad-chevron" d="M 161.5 240 L 168 247 L 174.5 240"/>
+                    <rect class="zone-outline" x="148" y="208" width="40" height="48" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_left" tabindex="0" role="button" aria-label="D-pad влево — выбрать зону">
+                    <rect class="pad-arm" x="122" y="193" width="44" height="30" rx="9"/>
+                    <path class="pad-chevron" d="M 140 201.5 L 133 208 L 140 214.5"/>
+                    <rect class="zone-outline" x="118" y="188" width="46" height="40" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_right" tabindex="0" role="button" aria-label="D-pad вправо — выбрать зону">
+                    <rect class="pad-arm" x="170" y="193" width="44" height="30" rx="9"/>
+                    <path class="pad-chevron" d="M 196 201.5 L 203 208 L 196 214.5"/>
+                    <rect class="zone-outline" x="168" y="188" width="46" height="40" rx="12"/>
+                  </g>
+                  <rect class="pad-hub" x="152" y="192" width="32" height="32" rx="7"/>
+                  <circle class="pad-hub-dot" cx="168" cy="208" r="4"/>
+
+                  <!-- × ○ △ □ -->
+                  <g class="pad-zone" data-source="triangle" tabindex="0" role="button" aria-label="Треугольник — выбрать зону">
+                    <circle class="pad-face" cx="516" cy="164" r="17"/>
+                    <path class="face-glyph glyph-triangle" d="M 516 158.5 L 523.5 171.5 L 508.5 171.5 Z"/>
+                    <circle class="zone-outline" cx="516" cy="164" r="21"/>
+                  </g>
+                  <g class="pad-zone" data-source="circle" tabindex="0" role="button" aria-label="Круг — выбрать зону">
+                    <circle class="pad-face" cx="560" cy="208" r="17"/>
+                    <circle class="face-glyph glyph-circle" cx="560" cy="208" r="6.5"/>
+                    <circle class="zone-outline" cx="560" cy="208" r="21"/>
+                  </g>
+                  <g class="pad-zone" data-source="cross" tabindex="0" role="button" aria-label="Крест — выбрать зону">
+                    <circle class="pad-face" cx="516" cy="252" r="17"/>
+                    <path class="face-glyph glyph-cross" d="M 510.5 246.5 L 521.5 257.5 M 521.5 246.5 L 510.5 257.5"/>
+                    <circle class="zone-outline" cx="516" cy="252" r="21"/>
+                  </g>
+                  <g class="pad-zone" data-source="square" tabindex="0" role="button" aria-label="Квадрат — выбрать зону">
+                    <circle class="pad-face" cx="472" cy="208" r="17"/>
+                    <rect class="face-glyph glyph-square" x="465.8" y="201.8" width="12.4" height="12.4" rx="1.8"/>
+                    <circle class="zone-outline" cx="472" cy="208" r="21"/>
+                  </g>
+
+                  <!-- PS / Mute -->
+                  <g class="pad-zone" data-source="ps" tabindex="0" role="button" aria-label="PS — выбрать зону">
+                    <circle class="pad-sysbtn" cx="340" cy="246" r="12"/>
+                    <text class="pad-sysglyph" x="340" y="249.6" text-anchor="middle">PS</text>
+                    <circle class="zone-outline" cx="340" cy="246" r="16"/>
+                  </g>
+                  <g class="pad-zone" data-source="mute" tabindex="0" role="button" aria-label="Mute, выключение микрофона — выбрать зону">
+                    <rect class="zone-hit" x="320" y="278" width="40" height="24" rx="10"/>
+                    <rect class="pad-sysbtn" x="328" y="285.5" width="24" height="9" rx="4.5"/>
+                    <path class="pad-mic" d="M 338.3 287 v 3.2 a 1.7 1.7 0 0 0 3.4 0 V 287 Z M 336.7 289.4 a 4.1 4.1 0 0 0 8.2 0 M 340.7 293.4 v 1.6"/>
+                    <rect class="zone-outline" x="323.5" y="280.5" width="33" height="18" rx="8"/>
+                  </g>
+                </svg>
+                <svg class="pad-svg pad-shape" data-shape="dualsense" viewBox="0 0 680 460" role="group" aria-label="Схема DualSense в реалистичном внешнем виде. Зоны кликабельны с клавиатуры и мышью.">
+                  <defs>
+                    <linearGradient id="dsShell" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#FCFDFF"/><stop offset="0.48" stop-color="#EEF2F8"/><stop offset="1" stop-color="#CDD6E5"/>
+                    </linearGradient>
+                    <linearGradient id="dsBlack" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#2B3342"/><stop offset="0.45" stop-color="#171D28"/><stop offset="1" stop-color="#0B1017"/>
+                    </linearGradient>
+                    <linearGradient id="dsTrigger" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#FAFCFF"/><stop offset="1" stop-color="#C9D3E3"/>
+                    </linearGradient>
+                    <linearGradient id="dsBumper" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#D6DFED"/>
+                    </linearGradient>
+                    <radialGradient id="dsStick" cx="0.36" cy="0.3" r="0.85">
+                      <stop offset="0" stop-color="#4A5466"/><stop offset="0.55" stop-color="#252D3A"/><stop offset="1" stop-color="#0C1017"/>
+                    </radialGradient>
+                    <radialGradient id="dsStickInner" cx="0.4" cy="0.35" r="0.8">
+                      <stop offset="0" stop-color="#303A4B"/><stop offset="1" stop-color="#10151D"/>
+                    </radialGradient>
+                    <linearGradient id="dsTouch" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#293140"/><stop offset="1" stop-color="#111720"/>
+                    </linearGradient>
+                    <pattern id="dsDots" width="8" height="8" patternUnits="userSpaceOnUse">
+                      <circle cx="1.5" cy="1.5" r="0.8" fill="rgba(255,255,255,0.10)"/>
+                    </pattern>
+                  </defs>
+
+                  <ellipse class="ds-shadow" cx="340" cy="448" rx="250" ry="9"/>
+
+                  <g class="pad-zone" data-source="l2" tabindex="0" role="button" aria-label="L2 — выбрать зону">
+                    <path class="ds-trigger" d="M 62 126 C 52 80 70 36 110 28 C 148 22 170 50 172 92 L 170 134 Z"/>
+                    <path class="zone-outline" d="M 62 126 C 52 80 70 36 110 28 C 148 22 170 50 172 92 L 170 134 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="r2" tabindex="0" role="button" aria-label="R2 — выбрать зону">
+                    <path class="ds-trigger" d="M 618 126 C 628 80 610 36 570 28 C 532 22 510 50 508 92 L 510 134 Z"/>
+                    <path class="zone-outline" d="M 618 126 C 628 80 610 36 570 28 C 532 22 510 50 508 92 L 510 134 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="l1" tabindex="0" role="button" aria-label="L1 — выбрать зону">
+                    <path class="ds-bumper" d="M 82 152 C 86 112 128 88 214 96 L 224 130 C 164 122 124 138 106 166 Z"/>
+                    <path class="zone-outline" d="M 82 152 C 86 112 128 88 214 96 L 224 130 C 164 122 124 138 106 166 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="r1" tabindex="0" role="button" aria-label="R1 — выбрать зону">
+                    <path class="ds-bumper" d="M 598 152 C 594 112 552 88 466 96 L 456 130 C 516 122 556 138 574 166 Z"/>
+                    <path class="zone-outline" d="M 598 152 C 594 112 552 88 466 96 L 456 130 C 516 122 556 138 574 166 Z"/>
+                  </g>
+
+                  <path class="ds-body" d="M 340 104 C 392 100 452 102 502 112 C 552 122 592 146 618 186 C 646 230 662 290 660 344 C 658 396 634 438 594 440 C 558 442 532 414 522 372 C 512 330 492 308 456 300 C 424 306 386 326 340 330 C 294 326 256 306 224 300 C 188 308 168 330 158 372 C 148 414 122 442 86 440 C 46 438 22 396 20 344 C 18 290 34 230 62 186 C 88 146 128 122 178 112 C 228 102 288 100 340 104 Z"/>
+                  <path class="ds-sheen" d="M 150 132 C 212 114 276 110 340 110 C 404 110 468 114 530 132"/>
+                  <path class="ds-black" d="M 196 260 C 206 236 228 218 262 204 C 286 196 394 196 418 204 C 452 218 474 236 484 260 C 502 284 514 312 514 342 C 506 372 478 388 450 380 C 424 372 406 352 388 334 C 370 316 356 304 340 304 C 324 304 310 316 292 334 C 274 352 256 372 230 380 C 202 388 174 372 166 342 C 166 312 178 284 196 260 Z"/>
+                  <path class="ds-seam" d="M 196 260 C 222 240 260 228 340 228 C 420 228 458 240 484 260"/>
+
+                  <g class="pad-zone" data-source="touch_click" tabindex="0" role="button" aria-label="Тачпад, клик — выбрать зону">
+                    <rect class="ds-touch" x="290" y="120" width="100" height="104" rx="14"/>
+                    <rect class="ds-touch-pattern" x="299" y="129" width="82" height="86" rx="9" fill="url(#dsDots)"/>
+                    <rect class="ds-light-halo" x="272" y="128" width="12" height="84" rx="6"/>
+                    <rect class="ds-light-halo" x="396" y="128" width="12" height="84" rx="6"/>
+                    <rect class="ds-lightbar" x="276.5" y="132" width="3" height="76" rx="1.5"/>
+                    <rect class="ds-lightbar" x="400.5" y="132" width="3" height="76" rx="1.5"/>
+                    <rect class="zone-outline" x="287" y="117" width="106" height="110" rx="17"/>
+                  </g>
+
+                  <g class="pad-zone" data-source="create" tabindex="0" role="button" aria-label="Create — выбрать зону">
+                    <rect class="zone-hit" x="222" y="133" width="36" height="30" rx="12"/>
+                    <rect class="ds-pill" x="229" y="143" width="22" height="10" rx="5" transform="rotate(-20 240 148)"/>
+                    <rect class="ds-pill-dot" x="236.5" y="146.5" width="7" height="3" rx="1.5" transform="rotate(-20 240 148)"/>
+                    <rect class="zone-outline" x="224" y="133" width="32" height="30" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="options" tabindex="0" role="button" aria-label="Options — выбрать зону">
+                    <rect class="zone-hit" x="422" y="133" width="36" height="30" rx="12"/>
+                    <rect class="ds-pill" x="429" y="143" width="22" height="10" rx="5" transform="rotate(20 440 148)"/>
+                    <rect class="ds-pill-dot" x="436.5" y="146.5" width="7" height="3" rx="1.5" transform="rotate(20 440 148)"/>
+                    <rect class="zone-outline" x="424" y="133" width="32" height="30" rx="12"/>
+                  </g>
+
+                  <g class="pad-zone" data-source="l3" tabindex="0" role="button" aria-label="L3, нажатие левого стика — выбрать зону">
+                    <circle class="ds-well" cx="246" cy="300" r="40"/>
+                    <circle class="ds-stick-ring" cx="246" cy="300" r="33"/>
+                    <circle class="ds-stick" cx="246" cy="300" r="29"/>
+                    <circle class="ds-stick-inner" cx="246" cy="300" r="19"/>
+                    <path class="ds-stick-glint" d="M 230 297 A 17 17 0 0 1 243 283"/>
+                    <circle class="zone-outline" cx="246" cy="300" r="45"/>
+                  </g>
+                  <g class="pad-zone" data-source="r3" tabindex="0" role="button" aria-label="R3, нажатие правого стика — выбрать зону">
+                    <circle class="ds-well" cx="434" cy="300" r="40"/>
+                    <circle class="ds-stick-ring" cx="434" cy="300" r="33"/>
+                    <circle class="ds-stick" cx="434" cy="300" r="29"/>
+                    <circle class="ds-stick-inner" cx="434" cy="300" r="19"/>
+                    <path class="ds-stick-glint" d="M 418 297 A 17 17 0 0 1 431 283"/>
+                    <circle class="zone-outline" cx="434" cy="300" r="45"/>
+                  </g>
+
+                  <g class="ds-dpad" aria-hidden="true">
+                    <rect class="ds-dpad-hub" x="152" y="192" width="32" height="32" rx="9"/>
+                    <circle class="ds-dpad-dot" cx="168" cy="208" r="5"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_up" tabindex="0" role="button" aria-label="D-pad вверх — выбрать зону">
+                    <rect class="ds-dpad-arm" x="153" y="158" width="30" height="44" rx="10"/>
+                    <path class="ds-chevron" d="M 161.5 176 L 168 169 L 174.5 176"/>
+                    <rect class="zone-outline" x="148" y="154" width="40" height="46" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_down" tabindex="0" role="button" aria-label="D-pad вниз — выбрать зону">
+                    <rect class="ds-dpad-arm" x="153" y="214" width="30" height="44" rx="10"/>
+                    <path class="ds-chevron" d="M 161.5 240 L 168 247 L 174.5 240"/>
+                    <rect class="zone-outline" x="148" y="208" width="40" height="48" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_left" tabindex="0" role="button" aria-label="D-pad влево — выбрать зону">
+                    <rect class="ds-dpad-arm" x="122" y="193" width="44" height="30" rx="10"/>
+                    <path class="ds-chevron" d="M 140 201.5 L 133 208 L 140 214.5"/>
+                    <rect class="zone-outline" x="118" y="188" width="46" height="40" rx="12"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_right" tabindex="0" role="button" aria-label="D-pad вправо — выбрать зону">
+                    <rect class="ds-dpad-arm" x="170" y="193" width="44" height="30" rx="10"/>
+                    <path class="ds-chevron" d="M 196 201.5 L 203 208 L 196 214.5"/>
+                    <rect class="zone-outline" x="168" y="188" width="46" height="40" rx="12"/>
+                  </g>
+
+                  <g class="pad-zone" data-source="triangle" tabindex="0" role="button" aria-label="Треугольник — выбрать зону">
+                    <circle class="ds-face" cx="516" cy="164" r="17"/>
+                    <path class="ds-glyph" d="M 516 158.5 L 523.5 171.5 L 508.5 171.5 Z"/>
+                    <circle class="zone-outline" cx="516" cy="164" r="21"/>
+                  </g>
+                  <g class="pad-zone" data-source="circle" tabindex="0" role="button" aria-label="Круг — выбрать зону">
+                    <circle class="ds-face" cx="560" cy="208" r="17"/>
+                    <circle class="ds-glyph" cx="560" cy="208" r="6.5"/>
+                    <circle class="zone-outline" cx="560" cy="208" r="21"/>
+                  </g>
+                  <g class="pad-zone" data-source="cross" tabindex="0" role="button" aria-label="Крест — выбрать зону">
+                    <circle class="ds-face" cx="516" cy="252" r="17"/>
+                    <path class="ds-glyph" d="M 510.5 246.5 L 521.5 257.5 M 521.5 246.5 L 510.5 257.5"/>
+                    <circle class="zone-outline" cx="516" cy="252" r="21"/>
+                  </g>
+                  <g class="pad-zone" data-source="square" tabindex="0" role="button" aria-label="Квадрат — выбрать зону">
+                    <circle class="ds-face" cx="472" cy="208" r="17"/>
+                    <rect class="ds-glyph" x="465.8" y="201.8" width="12.4" height="12.4" rx="1.8"/>
+                    <circle class="zone-outline" cx="472" cy="208" r="21"/>
+                  </g>
+
+                  <g class="pad-zone" data-source="ps" tabindex="0" role="button" aria-label="PS — выбрать зону">
+                    <circle class="ds-sysbtn" cx="340" cy="246" r="13"/>
+                    <text class="ds-sysglyph" x="340" y="249.4" text-anchor="middle">PS</text>
+                    <circle class="zone-outline" cx="340" cy="246" r="17"/>
+                  </g>
+                  <g class="pad-zone" data-source="mute" tabindex="0" role="button" aria-label="Mute, выключение микрофона — выбрать зону">
+                    <rect class="zone-hit" x="320" y="278" width="40" height="24" rx="10"/>
+                    <rect class="ds-pill" x="328" y="285" width="24" height="10" rx="5"/>
+                    <path class="ds-mic" d="M 338.3 287.2 v 3.2 a 1.7 1.7 0 0 0 3.4 0 V 287.2 Z M 336.7 289.7 a 4.1 4.1 0 0 0 8.2 0 M 340.7 293.8 v 1.6"/>
+                    <rect class="zone-outline" x="323.5" y="280.5" width="33" height="18" rx="8"/>
+                  </g>
+                </svg>
+                <svg class="pad-svg pad-shape" data-shape="xbox" viewBox="0 0 680 460" role="group" aria-label="Схема геймпада Xbox. Зоны кликабельны с клавиатуры и мышью.">
+                  <defs>
+                    <linearGradient id="xbBody" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#3B4456"/><stop offset="0.42" stop-color="#222A38"/><stop offset="1" stop-color="#10151E"/>
+                    </linearGradient>
+                    <linearGradient id="xbTrigger" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#4A556A"/><stop offset="1" stop-color="#1E2634"/>
+                    </linearGradient>
+                    <linearGradient id="xbBumper" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#566278"/><stop offset="1" stop-color="#262F3E"/>
+                    </linearGradient>
+                    <radialGradient id="xbStick" cx="0.36" cy="0.3" r="0.85">
+                      <stop offset="0" stop-color="#566176"/><stop offset="0.55" stop-color="#29313F"/><stop offset="1" stop-color="#0C1017"/>
+                    </radialGradient>
+                    <radialGradient id="xbStickInner" cx="0.4" cy="0.35" r="0.8">
+                      <stop offset="0" stop-color="#333D4E"/><stop offset="1" stop-color="#11161F"/>
+                    </radialGradient>
+                    <radialGradient id="xbFace" cx="0.36" cy="0.3" r="0.85">
+                      <stop offset="0" stop-color="#3E485C"/><stop offset="1" stop-color="#161C27"/>
+                    </radialGradient>
+                  </defs>
+
+                  <ellipse class="xb-shadow" cx="340" cy="448" rx="248" ry="9"/>
+
+                  <g class="pad-zone" data-source="l2" tabindex="0" role="button" aria-label="L2 — выбрать зону">
+                    <path class="xb-trigger" d="M 92 132 C 78 102 86 68 112 50 C 132 36 158 46 172 68 L 190 120 Z"/>
+                    <path class="zone-outline" d="M 92 132 C 78 102 86 68 112 50 C 132 36 158 46 172 68 L 190 120 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="r2" tabindex="0" role="button" aria-label="R2 — выбрать зону">
+                    <path class="xb-trigger" d="M 588 132 C 602 102 594 68 568 50 C 548 36 522 46 508 68 L 490 120 Z"/>
+                    <path class="zone-outline" d="M 588 132 C 602 102 594 68 568 50 C 548 36 522 46 508 68 L 490 120 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="l1" tabindex="0" role="button" aria-label="L1 — выбрать зону">
+                    <path class="xb-bumper" d="M 112 150 C 112 128 140 114 186 114 C 204 114 214 124 214 138 L 198 154 C 172 146 144 148 124 158 Z"/>
+                    <path class="zone-outline" d="M 112 150 C 112 128 140 114 186 114 C 204 114 214 124 214 138 L 198 154 C 172 146 144 148 124 158 Z"/>
+                  </g>
+                  <g class="pad-zone" data-source="r1" tabindex="0" role="button" aria-label="R1 — выбрать зону">
+                    <path class="xb-bumper" d="M 568 150 C 568 128 540 114 494 114 C 476 114 466 124 466 138 L 482 154 C 508 146 536 148 556 158 Z"/>
+                    <path class="zone-outline" d="M 568 150 C 568 128 540 114 494 114 C 476 114 466 124 466 138 L 482 154 C 508 146 536 148 556 158 Z"/>
+                  </g>
+
+                  <path class="xb-body" d="M 340 110 C 390 104 448 104 500 112 C 552 120 596 144 624 190 C 652 236 666 296 662 344 C 658 392 632 426 594 424 C 556 422 530 392 516 350 C 504 318 482 300 452 294 C 420 288 388 300 340 326 C 292 300 260 288 228 294 C 198 300 176 318 164 350 C 150 392 124 422 86 424 C 48 426 22 392 18 344 C 14 296 28 236 56 190 C 84 144 128 120 180 112 C 232 104 290 104 340 110 Z"/>
+                  <path class="xb-sheen" d="M 166 134 C 224 118 282 114 340 114 C 398 114 456 118 514 134"/>
+                  <path class="xb-seam" d="M 196 332 C 238 310 292 300 340 326 C 388 300 442 310 484 332"/>
+
+                  <g class="pad-zone" data-source="l3" tabindex="0" role="button" aria-label="L3, нажатие левого стика — выбрать зону">
+                    <circle class="xb-well" cx="224" cy="226" r="38"/>
+                    <circle class="xb-stick-ring" cx="224" cy="226" r="32"/>
+                    <circle class="xb-stick" cx="224" cy="226" r="27"/>
+                    <circle class="xb-stick-inner" cx="224" cy="226" r="18"/>
+                    <path class="xb-stick-glint" d="M 209 223 A 16 16 0 0 1 221 210"/>
+                    <circle class="zone-outline" cx="224" cy="226" r="43"/>
+                  </g>
+                  <g class="pad-zone" data-source="r3" tabindex="0" role="button" aria-label="R3, нажатие правого стика — выбрать зону">
+                    <circle class="xb-well" cx="486" cy="306" r="38"/>
+                    <circle class="xb-stick-ring" cx="486" cy="306" r="32"/>
+                    <circle class="xb-stick" cx="486" cy="306" r="27"/>
+                    <circle class="xb-stick-inner" cx="486" cy="306" r="18"/>
+                    <path class="xb-stick-glint" d="M 471 303 A 16 16 0 0 1 483 290"/>
+                    <circle class="zone-outline" cx="486" cy="306" r="43"/>
+                  </g>
+
+                  <circle class="xb-dpad-base" cx="158" cy="308" r="48"/>
+                  <g class="pad-zone" data-source="dpad_up" tabindex="0" role="button" aria-label="D-pad вверх — выбрать зону">
+                    <rect class="xb-dpad-arm" x="143" y="270" width="30" height="42" rx="9"/>
+                    <path class="xb-chevron" d="M 151 292 L 158 284 L 165 292"/>
+                    <rect class="zone-outline" x="138" y="266" width="40" height="46" rx="11"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_down" tabindex="0" role="button" aria-label="D-pad вниз — выбрать зону">
+                    <rect class="xb-dpad-arm" x="143" y="304" width="30" height="42" rx="9"/>
+                    <path class="xb-chevron" d="M 151 324 L 158 332 L 165 324"/>
+                    <rect class="zone-outline" x="138" y="300" width="40" height="46" rx="11"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_left" tabindex="0" role="button" aria-label="D-pad влево — выбрать зону">
+                    <rect class="xb-dpad-arm" x="120" y="293" width="42" height="30" rx="9"/>
+                    <path class="xb-chevron" d="M 133 300.5 L 125 307.5 L 133 314.5"/>
+                    <rect class="zone-outline" x="116" y="288" width="46" height="40" rx="11"/>
+                  </g>
+                  <g class="pad-zone" data-source="dpad_right" tabindex="0" role="button" aria-label="D-pad вправо — выбрать зону">
+                    <rect class="xb-dpad-arm" x="154" y="293" width="42" height="30" rx="9"/>
+                    <path class="xb-chevron" d="M 183 300.5 L 191 307.5 L 183 314.5"/>
+                    <rect class="zone-outline" x="150" y="288" width="46" height="40" rx="11"/>
+                  </g>
+                  <circle class="xb-dpad-hub" cx="158" cy="308" r="10" aria-hidden="true"/>
+
+                  <g class="pad-zone" data-source="ps" tabindex="0" role="button" aria-label="PS — выбрать зону">
+                    <circle class="xb-guide" cx="340" cy="186" r="17"/>
+                    <path class="xb-guide-x" d="M 332 178 L 348 194 M 348 178 L 332 194"/>
+                    <circle class="zone-outline" cx="340" cy="186" r="21"/>
+                  </g>
+                  <g class="pad-zone" data-source="create" tabindex="0" role="button" aria-label="Create / View — выбрать зону">
+                    <rect class="zone-hit" x="274" y="214" width="36" height="30" rx="12"/>
+                    <rect class="xb-mini" x="281" y="224" width="22" height="11" rx="5.5"/>
+                    <rect class="xb-mini-dot" x="287" y="228" width="4" height="3" rx="1"/>
+                    <rect class="xb-mini-dot" x="293" y="228" width="4" height="3" rx="1"/>
+                    <rect class="zone-outline" x="276" y="216" width="32" height="26" rx="11"/>
+                  </g>
+                  <g class="pad-zone" data-source="options" tabindex="0" role="button" aria-label="Options / Menu — выбрать зону">
+                    <rect class="zone-hit" x="370" y="214" width="36" height="30" rx="12"/>
+                    <rect class="xb-mini" x="377" y="224" width="22" height="11" rx="5.5"/>
+                    <rect class="xb-mini-dot" x="382" y="227.5" width="12" height="1.8" rx="0.9"/>
+                    <rect class="xb-mini-dot" x="382" y="231" width="8" height="1.8" rx="0.9"/>
+                    <rect class="zone-outline" x="372" y="216" width="32" height="26" rx="11"/>
+                  </g>
+
+                  <g class="pad-zone" data-source="triangle" tabindex="0" role="button" aria-label="Треугольник / Y — выбрать зону">
+                    <circle class="xb-face" cx="510" cy="170" r="19"/>
+                    <text class="xb-glyph xb-y" x="510" y="176" text-anchor="middle">Y</text>
+                    <circle class="zone-outline" cx="510" cy="170" r="23"/>
+                  </g>
+                  <g class="pad-zone" data-source="circle" tabindex="0" role="button" aria-label="Круг / B — выбрать зону">
+                    <circle class="xb-face" cx="552" cy="212" r="19"/>
+                    <text class="xb-glyph xb-b" x="552" y="218" text-anchor="middle">B</text>
+                    <circle class="zone-outline" cx="552" cy="212" r="23"/>
+                  </g>
+                  <g class="pad-zone" data-source="cross" tabindex="0" role="button" aria-label="Крест / A — выбрать зону">
+                    <circle class="xb-face" cx="510" cy="254" r="19"/>
+                    <text class="xb-glyph xb-a" x="510" y="260" text-anchor="middle">A</text>
+                    <circle class="zone-outline" cx="510" cy="254" r="23"/>
+                  </g>
+                  <g class="pad-zone" data-source="square" tabindex="0" role="button" aria-label="Квадрат / X — выбрать зону">
+                    <circle class="xb-face" cx="468" cy="212" r="19"/>
+                    <text class="xb-glyph xb-x" x="468" y="218" text-anchor="middle">X</text>
+                    <circle class="zone-outline" cx="468" cy="212" r="23"/>
+                  </g>
+                </svg>
+                </div>
+                <div class="pad-tags" id="pad-tags" aria-hidden="true"></div>
+                <div class="pad-aux" id="pad-aux" aria-label="Дополнительные зоны DualSense">
+                  <button type="button" class="pad-zone pad-aux-btn" data-source="touch_click" aria-label="Тачпад, клик — выбрать зону"><span>Тачпад</span><b>клик</b></button>
+                  <button type="button" class="pad-zone pad-aux-btn" data-source="mute" aria-label="Микрофон — выбрать зону"><span>Микрофон</span></button>
+                </div>
+              </div>
+              </div>
+
+              <div class="pad-extra" id="pad-extra" hidden></div>
+
+              <div class="pad-base-strip" id="pad-base-strip" aria-label="Базовая раскладка кнопок">
+                <span class="pbs-item"><b>×</b> ЛКМ</span>
+                <span class="pbs-item"><b>○</b> ПКМ</span>
+                <span class="pbs-item"><b>△</b> Esc</span>
+                <span class="pbs-item"><b>□</b> слой команд: <b>□ + кнопка</b></span>
+              </div>
+              <div class="egg-hint" id="egg-hint" role="note">
+                <span class="egg-hint-dot" aria-hidden="true"></span>
+                <span>Здесь спрятан популярный секрет. Введите классический код с геймпада, пока открыты настройки, — и всё получится.</span>
+              </div>
+
+              <div class="live-strip" aria-label="Живые показатели геймпада">
+                <div class="live-head">
+                  <span class="live-dot" id="live-dot" aria-hidden="true"></span>
+                  <span class="live-title">Live</span>
+                  <span class="live-note" id="live-note">ожидание данных</span>
+                </div>
+                <div class="live-body">
+                  <div class="live-cell">
+                    <span class="live-cap">Стик курсора <em class="live-role" id="live-lstick-role">курсор</em></span>
+                    <div class="mini-stick" aria-hidden="true">
+                      <span class="mini-axis mini-axis-x"></span>
+                      <span class="mini-axis mini-axis-y"></span>
+                      <span class="mini-dot" id="live-lstick-dot"></span>
+                    </div>
+                  </div>
+                  <div class="live-cell">
+                    <span class="live-cap">Стик прокрутки <em class="live-role" id="live-rstick-role">прокрутка</em></span>
+                    <div class="mini-stick" aria-hidden="true">
+                      <span class="mini-axis mini-axis-x"></span>
+                      <span class="mini-axis mini-axis-y"></span>
+                      <span class="mini-dot" id="live-rstick-dot"></span>
+                    </div>
+                  </div>
+                  <div class="live-cell live-cell-trig">
+                    <span class="live-cap">Триггеры</span>
+                    <div class="mini-trig">
+                      <span class="mini-trig-name">L2</span>
+                      <span class="mini-bar"><span class="mini-bar-fill" id="live-l2-fill"></span></span>
+                      <span class="mini-trig-val" id="live-l2-val">0%</span>
+                    </div>
+                    <div class="mini-trig">
+                      <span class="mini-trig-name">R2</span>
+                      <span class="mini-bar"><span class="mini-bar-fill" id="live-r2-fill"></span></span>
+                      <span class="mini-trig-val" id="live-r2-val">0%</span>
+                    </div>
+                  </div>
+                  <div class="live-cell">
+                    <span class="live-cap">Тачпад</span>
+                    <div class="mini-touch" aria-hidden="true">
+                      <span class="mini-touch-dot" id="live-touch-0"></span>
+                      <span class="mini-touch-dot" id="live-touch-1"></span>
+                    </div>
+                  </div>
+                  <div class="live-cell live-cell-pressed">
+                    <span class="live-cap">Нажато</span>
+                    <div class="pressed-list" id="live-pressed"><span class="muted">—</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card rec-mini" id="rec-mini" hidden></div>
+          </div>
+
+          <aside class="card inspector" id="inspector" aria-label="Инспектор выбранной зоны">
+            <div id="inspector-body"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================== ПРОФИЛИ ============================== -->
+      <section class="screen" id="screen-profiles" data-screen="profiles" aria-label="Профили">
+        <div class="prof-layout">
+          <div class="card prof-list-card">
+            <div class="prof-toolbar">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+                <label class="sr-only" for="prof-search">Поиск профиля</label>
+                <input type="search" id="prof-search" class="input input-search" placeholder="Поиск профилей…" autocomplete="off" spellcheck="false">
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-new-profile">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span>Создать</span>
+              </button>
+            </div>
+            <div class="prof-list-meta"><span id="prof-count">—</span><span class="muted">Выбор профиля в списке открывает редактор справа</span></div>
+            <div class="prof-list" id="prof-list" role="listbox" aria-label="Список профилей"></div>
+          </div>
+          <div class="card prof-editor" id="profile-editor" aria-live="off"></div>
+        </div>
+      </section>
+
+      <!-- ============================== РЕКОМЕНДАЦИИ ============================== -->
+      <section class="screen" id="screen-recommendations" data-screen="recommendations" aria-label="Рекомендации">
+        <div class="rec-head card">
+          <div>
+            <div class="eyebrow">Текущий контекст</div>
+            <h2 class="card-title" id="rec-context-title">Рекомендации для текущего окна</h2>
+            <p class="card-desc" id="rec-context-desc">Здесь появятся подсказки для активного профиля и окна под курсором.</p>
+          </div>
+          <span class="mode-badge" id="rec-mode-badge" data-mode="normal"><span class="dot" aria-hidden="true"></span><span id="rec-mode-text">Обычный режим</span></span>
+        </div>
+        <div id="rec-list" class="rec-list"></div>
+
+        <div class="card rec-ours">
+          <div class="rec-ours-head">
+            <div>
+              <div class="eyebrow eyebrow-accent">Рекомендация от нас</div>
+              <h2 class="rec-ours-title">Как мы советуем настроить DualSense Mouse</h2>
+              <p class="card-desc">Раскладка собрана вокруг частых действий: курсор и клики — на стиках и лицевых кнопках, редкие системные слои — на стрелках и свайпах, которые почти не заняты в играх.</p>
+            </div>
+          </div>
+
+          <div class="rec-pillars">
+            <article class="pillar">
+              <h3>Базовый рабочий стол</h3>
+              <ul class="pillar-list">
+                <li><b>Стик курсора</b> (по умолчанию левый) — курсор, второй стик — прокрутка профиля (<b>←→</b> на рабочем столе), <b>тачпад</b> — ускоренный курсор. В «Система → Ввод» стиком курсора можно сделать правый стик.</li>
+                <li><b>×</b> — ЛКМ (удержание: выделение и перетаскивание), <b>○</b> — ПКМ (контекстное меню), <b>△</b> — отмена (Esc). В браузерных и других профилях раскладка может отличаться — она показана в инспекторе.</li>
+                <li><b>□</b> — функциональная клавиша (слой команд): сама по себе ничего не нажимает, если ей не назначено действие. Удерживайте <b>□</b> и нажмите любую кнопку: <b>□ + L1</b> — копировать (Ctrl+C), <b>□ + R1</b> — вставить (Ctrl+V), <b>□ + D-pad ↓</b> или <b>↑</b> — свернуть окно (Win+↓). Своё действие можно назначить на любую □-комбинацию, включая макрос; если для кнопки □-действие не задано, работает её обычное действие.</li>
+                <li><b>L1</b> — Alt+Tab, <b>L2</b> — Telegram, <b>R2</b> — Enter.</li>
+                <li><b>L3 + R3</b> (удержание) — Alt+Enter.</li>
+              </ul>
+            </article>
+            <article class="pillar">
+              <h3>Системный слой — всегда включён</h3>
+              <ul class="pillar-list">
+                <li><b>L3 + R3</b> (удержание ~150 мс) → <b>Alt+Enter</b> — окно/полный экран.</li>
+                <li><b>Arrow ↓ + свайп ↑↓</b> → <b>свернуть все окна</b>.</li>
+                <li><b>Arrow ↑ + свайп ↑↓</b> → <b>развернуть все окна</b>.</li>
+                <li>Слоты не переопределяются профилями и не требуют драйверов: срабатывают и в игре, и на рабочем столе.</li>
+              </ul>
+            </article>
+            <article class="pillar">
+              <h3>Браузер: вкладки и жесты</h3>
+              <ul class="pillar-list">
+                <li><b>□ + D-pad ← / →</b> = <b>Ctrl+Shift+Tab / Ctrl+Tab</b> — переключение вкладок; голые D-pad ←/→ отключены, чтобы случайно не менять вкладки. D-pad ↑/↓ — PageUp/PageDown, R1 — новая вкладка, Options — адресная строка, клик тачпада — вернуть закрытую вкладку.</li>
+                <li><b>Жесты как в Яндекс Браузере:</b> удерживайте <b>□</b> и ведите <b>левый стик</b>: ← назад, → вперёд, →← вернуть закрытую вкладку, ↓→ закрыть вкладку, ↓↑ обновить, ↑ новая вкладка (Табло). Жест срабатывает при отпускании □; курсор, прокрутка и кнопки-партнёры в это время заморожены.</li>
+                <li>Работает во всех браузерных профилях (Chrome, Edge, Firefox, Opera, Яндекс Браузер, Brave, Vivaldi) и отключается в «Система → Ввод». Пока вкладка настроек в фокусе, жесты не выполняются.</li>
+              </ul>
+            </article>
+            <article class="pillar">
+              <h3>Telegram: вертикальный скролл</h3>
+              <ul class="pillar-list">
+                <li>Стик прокрутки (по умолчанию правый) <b>↑↓</b> → вертикальное колесо полными шагами 120; горизонтальная ось отключена.</li>
+                <li>Telegram (Qt) игнорирует горизонтальное колесо в вертикальных списках, поэтому колесо идёт виджету <b>под курсором</b> — наведите его на список чатов или сообщений.</li>
+              </ul>
+            </article>
+            <article class="pillar">
+              <h3>Игры и Steam: handoff</h3>
+              <ul class="pillar-list">
+                <li>В игре эмуляция полностью выключена: <b>DualSense остаётся доступен игре</b>, работают только системные слоты (L3+R3, стрелки + свайпы).</li>
+                <li>При сворачивании или закрытии игры управление возвращается обычному профилю.</li>
+                <li>Если в Steam Input включена desktop-раскладка, возможен двойной ввод — отключите её для игр.</li>
+              </ul>
+            </article>
+            <article class="pillar">
+              <h3>Что мы не делаем</h3>
+              <ul class="pillar-list">
+                <li>Не ставим драйверы и не делаем DLL-инъекций, хуков клавиатуры и чтения памяти чужих процессов.</li>
+                <li>Не обходим античиты: при обнаружении EAC, BattlEye, Vanguard или FACEIT сервис переходит в пассивный режим.</li>
+                <li>Не занимаем редкими слоями WASD, Space, Shift, Ctrl, E, F, R, Q, Tab, Esc и Enter.</li>
+              </ul>
+            </article>
+          </div>
+
+          <div class="rec-table-block">
+            <div class="rec-table-head">
+              <div>
+                <h3>Стрелки + свайпы тачпада: 20 глобальных слотов</h3>
+                <p class="card-desc">Свайп распознаётся одним пальцем на отпускании. Пока зажата стрелка, курсор от тачпада и клики заморожены; Win-сочетания выполняются после отпускания стрелок.</p>
+              </div>
+              <div class="legend" aria-label="Обозначения">
+                <span class="legend-item"><span class="cell-tag tag-builtin">встроено</span></span>
+                <span class="legend-item"><span class="cell-tag tag-rec">рекомендуем</span></span>
+                <span class="legend-item"><span class="cell-tag tag-free">свободно</span></span>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="slot-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Стрелка</th>
+                    <th scope="col">свайп ←</th>
+                    <th scope="col">свайп →</th>
+                    <th scope="col">свайп ↓</th>
+                    <th scope="col">свайп ↑</th>
+                    <th scope="col">свайп ↑↓ (зигзаг)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Arrow ↑</th>
+                    <td><span class="slot slot-rec">пред. трек</span></td>
+                    <td><span class="slot slot-rec">след. трек</span></td>
+                    <td><span class="slot slot-rec">громкость −</span></td>
+                    <td><span class="slot slot-rec">громкость +</span></td>
+                    <td><span class="slot slot-builtin">Развернуть окна</span></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Arrow ↓</th>
+                    <td><span class="slot slot-rec">пред. вирт. стол</span></td>
+                    <td><span class="slot slot-rec">след. вирт. стол</span></td>
+                    <td><span class="slot slot-free">свободно</span></td>
+                    <td><span class="slot slot-rec">скриншот области <small>Win+Shift+S</small></span></td>
+                    <td><span class="slot slot-builtin">Свернуть все окна</span></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Arrow ←</th>
+                    <td><span class="slot slot-rec">пред. вирт. стол <small>вариант</small></span></td>
+                    <td><span class="slot slot-free">свободно</span></td>
+                    <td><span class="slot slot-free">свободно</span></td>
+                    <td><span class="slot slot-free">свободно</span></td>
+                    <td><span class="slot slot-rec">обзор задач <small>Win+Tab</small></span></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Arrow →</th>
+                    <td><span class="slot slot-free">свободно</span></td>
+                    <td><span class="slot slot-rec">след. вирт. стол <small>вариант</small></span></td>
+                    <td><span class="slot slot-free">свободно</span></td>
+                    <td><span class="slot slot-free">свободно</span></td>
+                    <td><span class="slot slot-free">свободно</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="callout callout-warn rec-warning">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l9 15.5H3L12 4Z"/><path d="M12 10v4.5M12 17.2v.1"/></svg>
+              <div><b>Физическая стрелка тоже уходит в активное окно.</b> DualSense остаётся обычным геймпадом для системы и игр: мы не ставим низкоуровневый хук и не подавляем стрелки. Используйте эти слоты там, где стрелки не заняты игровым управлением, — в играх с управлением на стрелках лучше от них отказаться. Два зигзага (свернуть/развернуть все окна) и L3+R3 активны всегда.</div>
+            </div>
+          </div>
+
+          <div class="rec-doom-card rec-egg-hint">
+            <span class="doom-emblem" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2c.9 2.3 3.9 4.1 4.4 7.6.4 2.9-1.4 5.6-4.4 5.6s-4.8-2.3-4.4-5.2c.2-1.5 1-2.6 1.9-3.4.2 1 .8 1.7 1.5 2.1.1-2.3.6-4.6 1-6.7Z"/><path d="M8.2 19.6c.9.9 2.2 1.3 3.8 1.3s2.9-.4 3.8-1.3"/></svg>
+            </span>
+            <div class="rec-doom-main">
+              <div class="eyebrow eyebrow-doom">Секрет</div>
+              <h3>Говорят, здесь спрятан популярный секрет</h3>
+              <p>Мы не будем его выдавать: никаких пунктов меню и явных подсказок. Он срабатывает с геймпада, пока открыты настройки DualSense Mouse, — попробуйте классический код, который знают все с детства.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== ОВЕРЛЕЙ ============================== -->
+      <section class="screen" id="screen-overlay" data-screen="overlay" aria-label="Оверлей"></section>
+
+      <!-- ============================== СИСТЕМА ============================== -->
+      <section class="screen" id="screen-system" data-screen="system" aria-label="Система"></section>
+
+      <!-- ============================== ЖУРНАЛ ============================== -->
+      <section class="screen" id="screen-logs" data-screen="logs" aria-label="Журнал">
+        <div class="card logs-card">
+          <div class="logs-head">
+            <div>
+              <h2 class="card-title">Журнал событий</h2>
+              <p class="card-desc">События сервиса без заголовков окон, путей и текста ввода. Обновляется каждые 2 секунды, пока вкладка открыта.</p>
+            </div>
+            <div class="logs-tools">
+              <div class="seg seg-sm" role="group" aria-label="Фильтр журнала">
+                <button type="button" class="seg-btn is-active" data-log-filter="all" aria-pressed="true">Все</button>
+                <button type="button" class="seg-btn" data-log-filter="important" aria-pressed="false">Важные</button>
+              </div>
+              <button type="button" class="btn btn-soft btn-sm" id="btn-logs-refresh">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.6L4 8M4 5v3h3M4 13a8 8 0 0 0 14.6 4.6L20 16M20 19v-3h-3"/></svg>
+                <span>Обновить</span>
+              </button>
+            </div>
+          </div>
+          <div id="logs-status" class="logs-status" role="status"></div>
+          <div id="logs-body" class="logs-body"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- ============================== HUD PERIMETER ============================== -->
+<div id="hud-layer" class="hud-layer" aria-hidden="true">
+  <span class="hud-corner hud-corner-tl"></span>
+  <span class="hud-corner hud-corner-tr"></span>
+  <span class="hud-corner hud-corner-bl"></span>
+  <span class="hud-corner hud-corner-br"></span>
+  <span class="hud-rail hud-rail-top"><i></i></span>
+  <span class="hud-rail hud-rail-bottom"><i></i></span>
+  <span class="hud-rail hud-rail-left"><i></i></span>
+  <span class="hud-rail hud-rail-right"><i></i></span>
+  <span class="hud-tag hud-tag-tl">USB-C <b>//</b> LINK</span>
+  <span class="hud-tag hud-tag-tr">LIVE <b>·</b> 60 Hz</span>
+  <span class="hud-tag hud-tag-bl">INPUT <b>//</b> ACTIVE</span>
+  <span class="hud-tag hud-tag-br">DSM <b>·</b> V2</span>
+</div>
+
+<!-- ============================== ONBOARDING ============================== -->
+<div id="onboarding" class="onboarding" hidden>
+  <header class="ob-top">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M7.5 8h9a4 4 0 0 1 3.9 3.1l1.1 5.2A2.7 2.7 0 0 1 18.9 19.5c-1 0-1.8-.5-2.5-1.3L14.9 16.5H9.1L7.6 18.2c-.7.8-1.5 1.3-2.5 1.3a2.7 2.7 0 0 1-2.6-3.2l1.1-5.2A4 4 0 0 1 7.5 8Z"/>
+          <path d="M7.6 11.3v3.2M6 12.9h3.2"/>
+          <circle cx="15.4" cy="11.8" r=".8" fill="currentColor" stroke="none"/>
+          <circle cx="17.4" cy="13.9" r=".8" fill="currentColor" stroke="none"/>
+        </svg>
+      </span>
+      <span class="brand-copy">
+        <span class="brand-name">DualSense Mouse</span>
+        <span class="brand-sub">панель управления · v2</span>
+      </span>
+    </div>
+    <button type="button" class="btn btn-ghost ob-skip" id="ob-skip">Пропустить</button>
+  </header>
+
+  <main class="ob-main">
+    <section class="ob-copy" aria-labelledby="ob-title">
+      <div class="ob-kicker" id="ob-kicker">ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ</div>
+      <h1 class="ob-title" id="ob-title">Подключите DualSense кабелем USB-C</h1>
+      <p class="ob-lead" id="ob-lead">Курсор, прокрутка, тачпад и шорткаты — без программ-посредников.</p>
+      <ul class="ob-values" id="ob-values">
+        <li>Курсор и клики</li>
+        <li>Прокрутка и тачпад</li>
+        <li>Автопрофили под окно</li>
+      </ul>
+      <p class="ob-hint" id="ob-hint">Вставьте кабель в геймпад и компьютер. Автопоиск уже идёт.</p>
+      <div class="ob-actions">
+        <button type="button" class="btn btn-primary ob-primary" id="ob-primary">Проверить подключение</button>
+        <button type="button" class="btn btn-ghost ob-secondary" id="ob-secondary">Настроить без геймпада</button>
+      </div>
+      <div class="ob-echo" id="ob-echo" hidden role="status" aria-live="polite">
+        <span class="ob-echo-dot" aria-hidden="true"></span>
+        <div class="ob-echo-copy">
+          <b id="ob-echo-title">Ждём отклик…</b>
+          <small id="ob-echo-text">Нажмите × или сдвиньте любой стик.</small>
+        </div>
+        <div class="ob-echo-chips" id="ob-echo-chips" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <section class="ob-art" aria-label="Иллюстрация подключения DualSense кабелем USB-C">
+      <div class="ob-art-glow" aria-hidden="true"></div>
+      <svg class="ob-svg" id="ob-svg" viewBox="0 0 560 430" aria-hidden="true">
+        <defs>
+          <linearGradient id="obShell" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#FCFDFF"/><stop offset="0.5" stop-color="#E9EEF6"/><stop offset="1" stop-color="#C6D0E1"/>
+          </linearGradient>
+          <linearGradient id="obDark" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#2A3242"/><stop offset="0.5" stop-color="#171D28"/><stop offset="1" stop-color="#0B1017"/>
+          </linearGradient>
+          <linearGradient id="obTrigger" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#FAFCFF"/><stop offset="1" stop-color="#C9D3E3"/>
+          </linearGradient>
+          <linearGradient id="obTouch" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#2B3343"/><stop offset="1" stop-color="#111720"/>
+          </linearGradient>
+          <radialGradient id="obStick" cx="0.36" cy="0.3" r="0.85">
+            <stop offset="0" stop-color="#4A5466"/><stop offset="0.55" stop-color="#252D3A"/><stop offset="1" stop-color="#0C1017"/>
+          </radialGradient>
+          <linearGradient id="obPlug" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#3D475A"/><stop offset="0.55" stop-color="#1B2230"/><stop offset="1" stop-color="#0C1119"/>
+          </linearGradient>
+          <linearGradient id="obTip" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#8F9BB0"/><stop offset="0.45" stop-color="#E3E9F3"/><stop offset="1" stop-color="#7C879A"/>
+          </linearGradient>
+        </defs>
+
+        <ellipse class="ob-shadow" cx="280" cy="406" rx="190" ry="9"/>
+
+        <path class="ob-bumper" d="M 108 164 C 106 144 126 130 164 126 L 186 130 L 182 160 C 160 154 136 156 118 166 Z"/>
+        <path class="ob-bumper" d="M 452 164 C 454 144 434 130 396 126 L 374 130 L 378 160 C 400 154 424 156 442 166 Z"/>
+        <path class="ob-trigger" d="M 96 170 C 86 144 94 118 118 106 C 136 96 156 104 166 122 L 178 158 Z"/>
+        <path class="ob-trigger" d="M 464 170 C 474 144 466 118 442 106 C 424 96 404 104 394 122 L 382 158 Z"/>
+
+        <path class="ob-pad-body" d="M 280 146 C 318 141 354 143 388 151 C 426 160 452 184 466 224 C 480 262 482 318 470 354 C 460 386 432 400 410 384 C 390 370 382 340 366 316 C 350 298 324 290 280 290 C 236 290 210 298 194 316 C 178 340 170 370 150 384 C 128 400 100 386 90 354 C 78 318 80 262 94 224 C 108 184 134 160 172 151 C 206 143 242 141 280 146 Z"/>
+        <path class="ob-sheen" d="M 122 190 C 152 166 194 154 238 151 C 256 150 266 149 280 149 C 294 149 304 150 322 151 C 366 154 408 166 438 190"/>
+
+        <path class="ob-center-black" d="M 216 206 C 228 190 246 182 262 180 C 272 178 288 178 298 180 C 314 182 332 190 344 206 C 358 222 366 246 368 274 C 366 300 352 322 330 330 C 308 338 292 328 280 314 C 274 306 268 302 280 302 C 292 302 286 306 280 314 C 268 328 252 338 230 330 C 208 322 194 300 192 274 C 194 246 202 222 216 206 Z"/>
+
+        <rect class="ob-touch" x="242" y="164" width="76" height="68" rx="13"/>
+        <path class="ob-touch-line" d="M 254 194 H 306 M 254 204 H 292"/>
+        <rect class="ob-lightbar" x="229" y="172" width="4" height="54" rx="2"/>
+        <rect class="ob-lightbar" x="327" y="172" width="4" height="54" rx="2"/>
+
+        <rect class="ob-pill" x="210" y="180" width="17" height="8" rx="4" transform="rotate(-22 218 184)"/>
+        <rect class="ob-pill" x="333" y="180" width="17" height="8" rx="4" transform="rotate(22 342 184)"/>
+
+        <circle class="ob-sysbtn" cx="280" cy="244" r="11"/>
+        <text class="ob-sysglyph" x="280" y="247.2" text-anchor="middle">PS</text>
+        <rect class="ob-mute" x="270" y="268" width="20" height="8" rx="4"/>
+
+        <circle class="ob-well" cx="212" cy="294" r="31"/>
+        <circle class="ob-stick" cx="212" cy="294" r="23"/>
+        <circle class="ob-stick-in" cx="212" cy="294" r="15"/>
+        <path class="ob-stick-glint" d="M 199 291 A 14 14 0 0 1 209 280"/>
+        <circle class="ob-well" cx="348" cy="294" r="31"/>
+        <circle class="ob-stick" cx="348" cy="294" r="23"/>
+        <circle class="ob-stick-in" cx="348" cy="294" r="15"/>
+        <path class="ob-stick-glint" d="M 335 291 A 14 14 0 0 1 345 280"/>
+
+        <g class="ob-dpad">
+          <rect class="ob-dpad-arm" x="156" y="222" width="18" height="28" rx="6"/>
+          <rect class="ob-dpad-arm" x="156" y="252" width="18" height="28" rx="6"/>
+          <rect class="ob-dpad-arm" x="138" y="240" width="28" height="18" rx="6"/>
+          <rect class="ob-dpad-arm" x="166" y="240" width="28" height="18" rx="6"/>
+          <circle class="ob-dpad-dot" cx="170" cy="250" r="4.2"/>
+        </g>
+
+        <circle class="ob-face" cx="398" cy="216" r="11"/>
+        <path class="ob-glyph" d="M 398 212.2 L 403 221.4 L 393 221.4 Z"/>
+        <circle class="ob-face" cx="430" cy="248" r="11"/>
+        <circle class="ob-glyph" cx="430" cy="248" r="4.2"/>
+        <circle class="ob-face" cx="398" cy="280" r="11"/>
+        <path class="ob-glyph" d="M 394.3 276.3 L 401.7 283.7 M 401.7 276.3 L 394.3 283.7"/>
+        <circle class="ob-face" cx="368" cy="248" r="11"/>
+        <rect class="ob-glyph" x="364.4" y="244.4" width="7.2" height="7.2" rx="1.2"/>
+
+        <rect class="ob-port" x="265" y="140" width="30" height="11" rx="5.5"/>
+        <rect class="ob-port-in" x="271" y="143.5" width="18" height="4" rx="2"/>
+
+        <g class="ob-cable-group" id="ob-cable-group">
+          <g class="ob-cable-hover">
+            <path class="ob-cable-outer" d="M 280 86 C 280 44 318 12 384 -10 C 414 -20 456 -26 506 -30"/>
+            <path class="ob-cable-hi" d="M 280 86 C 280 44 318 12 384 -10 C 414 -20 456 -26 506 -30"/>
+            <rect class="ob-plug-relief" x="271" y="78" width="18" height="24" rx="6"/>
+            <rect class="ob-plug-body" x="264" y="96" width="32" height="40" rx="10"/>
+            <rect class="ob-plug-shine" x="270" y="102" width="5" height="25" rx="2.5"/>
+            <circle class="ob-plug-led" cx="288" cy="110" r="2.2"/>
+            <rect class="ob-plug-tip" x="269" y="134" width="22" height="17" rx="6"/>
+            <path class="ob-plug-tip-line" d="M 274 139 H 286 M 274 145 H 286"/>
+          </g>
+        </g>
+        <circle class="ob-port-ring" cx="280" cy="148" r="18"/>
+      </svg>
+      <div class="ob-status" id="ob-status" data-state="wait">
+        <span class="ob-status-dot" aria-hidden="true"></span>
+        <span id="ob-status-text">USB-C · ожидание</span>
+      </div>
+    </section>
+  </main>
+  <p class="sr-only" id="ob-live-status" role="status" aria-live="polite"></p>
+</div>
+
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+<div id="auth-overlay" class="overlay-screen" hidden>
+  <div class="overlay-card" role="alertdialog" aria-modal="true" aria-labelledby="auth-title">
+    <span class="overlay-icon overlay-icon-danger" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/><path d="M12 14.5v2"/></svg>
+    </span>
+    <h2 id="auth-title">Сессия устарела</h2>
+    <p>Откройте настройки заново из меню иконки DualSense Mouse в трее — откроется новая вкладка с новым токеном.</p>
+    <p class="overlay-note">Эта вкладка больше не отправляет запросы к сервису.</p>
+  </div>
+</div>
+
+<div id="boot-overlay" class="overlay-screen" hidden>
+  <div class="overlay-card" id="boot-card" role="status">
+    <span class="overlay-spinner" aria-hidden="true"></span>
+    <span class="boot-err-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 15.5H3L12 4Z"/><path d="M12 10v4.5M12 17.2v.1"/></svg>
+    </span>
+    <h2 id="boot-title">Подключение к сервису…</h2>
+    <p id="boot-text">Загружаем настройки и состояние геймпада.</p>
+    <button type="button" class="btn btn-primary" id="boot-retry" hidden>Повторить</button>
+  </div>
+</div>
+
+<!-- Original retro boot splash shown while the DOOM launch phase is "ready".
+     Inspired by 32-bit console boot screens, but with its own geometric mark,
+     wordmark and synthesized chord — no console logos or original BIOS audio. -->
+<div id="retro-splash" class="retro-splash" hidden role="status" aria-live="polite" aria-label="Ретро-заставка перед запуском DOOM">
+  <div class="rs-scan" aria-hidden="true"></div>
+  <div class="rs-grid" aria-hidden="true"></div>
+  <div class="rs-stage" aria-hidden="true">
+    <span class="rs-ring rs-ring-a"></span>
+    <span class="rs-ring rs-ring-b"></span>
+    <span class="rs-shard rs-shard-a"></span>
+    <span class="rs-shard rs-shard-b"></span>
+    <span class="rs-shard rs-shard-c"></span>
+    <span class="rs-shard rs-shard-d"></span>
+    <div class="rs-prism">
+      <span class="rs-face rs-face-tl"></span>
+      <span class="rs-face rs-face-tr"></span>
+      <span class="rs-face rs-face-bl"></span>
+      <span class="rs-face rs-face-br"></span>
+      <span class="rs-core"></span>
+    </div>
+  </div>
+  <div class="rs-word" aria-hidden="true">
+    <span class="rs-mark">DUALSENSE MOUSE</span>
+    <span class="rs-sub">СИСТЕМА ВВОДА · 32 БИТ</span>
+  </div>
+  <div class="rs-rail" aria-hidden="true"><span></span></div>
+  <div class="rs-caption" aria-hidden="true">ЗАПУСК DOOM<span class="rs-dots">…</span></div>
+</div>
+</body>
+</html>

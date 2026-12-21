@@ -1,0 +1,6 @@
+/target
+/installer/.tools/
+/installer/obj/
+/.cargo/config.toml
+/doom/doomgeneric/build-mingw/
+/doom/doomgeneric/doom.exe

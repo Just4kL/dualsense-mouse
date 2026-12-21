@@ -1,0 +1,213 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DualSense Mouse — per-user MSI installer (WiX Toolset 3.14).
+
+  Standard install flow:
+    Welcome -> Install folder -> Launch options -> Ready -> Install -> Finish
+
+  Launch options (OptionsDlg):
+    [x] Автозапуск при входе в Windows   (property AUTOSTART, default 1)
+    [x] Запускать свёрнутым в трей       (property TRAYSTART, default 1)
+
+  Silent install:
+    msiexec /i DualSenseMouse-0.2.0-x64.msi /qn AUTOSTART=1 TRAYSTART=1
+  Uninstall:
+    msiexec /x DualSenseMouse-0.2.0-x64.msi /qn
+  User data in %LOCALAPPDATA%\DualSenseMouse (config.json, logs, saves) is never touched.
+-->
+<?ifndef ProductVersion ?>
+  <?define ProductVersion="0.2.0" ?>
+<?endif?>
+<?ifndef DistDir ?>
+  <?define DistDir="..\dist" ?>
+<?endif?>
+<?ifndef IconFile ?>
+  <?define IconFile="assets\dsm.ico" ?>
+<?endif?>
+
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="DualSense Mouse"
+           Language="1049"
+           Codepage="1251"
+           Version="$(var.ProductVersion)"
+           Manufacturer="DualSense Mouse"
+           UpgradeCode="8E4B7C2A-5D3F-4A6E-9C1B-2F7A0D6E4B91">
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             InstallPrivileges="limited"
+             Platform="x64"
+             Description="DualSense Mouse — DualSense как параллельная мышь и клавиатура"
+             Comments="Установка для текущего пользователя, без прав администратора." />
+    <MajorUpgrade DowngradeErrorMessage="Более новая версия DualSense Mouse уже установлена." AllowSameVersionUpgrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Application icon for Add/Remove Programs and shortcuts. -->
+    <Icon Id="DsmIcon.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="DsmIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="DualSense Mouse" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <!-- Launch options shown on the OptionsDlg step (defaults: both checked). -->
+    <Property Id="AUTOSTART" Value="1" />
+    <Property Id="TRAYSTART" Value="1" />
+    <!-- Arguments appended to the autostart command line: the tray flag when
+         the tray option is selected, otherwise the autostart no-op flag
+         (normal start with the browser). -->
+    <Property Id="RUNARGS" Value="--autostart" />
+    <SetProperty Id="RUNARGS" Value="--tray" Before="CostFinalize" Sequence="execute">TRAYSTART = 1</SetProperty>
+
+    <!-- Remember the chosen install folder so a later uninstall/repair removes
+         files from the real location even if the folder was changed at install. -->
+    <Property Id="INSTALLDIR">
+      <RegistrySearch Id="SavedInstallDir" Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="InstallDir" Type="raw" Win64="yes" />
+    </Property>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="DualSenseMouse">
+            <!-- Files + the installer's own key path (per-user, no HKLM/UAC). -->
+            <Component Id="AppFiles" Guid="6A1E6F4C-2F0B-4B7E-9D0A-1C2B3D4E5F60" Win64="yes">
+              <File Id="MainExe" Name="DualSenseMouse.exe" Source="$(var.DistDir)\DualSenseMouse.exe" KeyPath="no" />
+              <File Id="DoomExe" Name="doom.exe" Source="$(var.DistDir)\doom.exe" KeyPath="no" />
+              <File Id="DoomWad" Name="doom1.wad" Source="$(var.DistDir)\doom1.wad" KeyPath="no" />
+              <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+              <RemoveRegistryKey Root="HKCU" Key="Software\DualSenseMouse\Installer" Action="removeOnUninstall" />
+              <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLDIR" On="uninstall" />
+              <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+            </Component>
+
+            <Component Id="DesktopShortcut" Guid="6A1E6F4C-2F0B-4B7E-9D0A-1C2B3D4E5F61" Win64="yes">
+              <Shortcut Id="DesktopShortcut"
+                        Directory="DesktopFolder"
+                        Name="DualSense Mouse"
+                        Description="DualSense Mouse — настройки в браузере"
+                        WorkingDirectory="INSTALLDIR"
+                        Target="[#MainExe]"
+                        Icon="DsmIcon.ico" />
+              <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+            </Component>
+
+            <Component Id="StartMenuShortcut" Guid="6A1E6F4C-2F0B-4B7E-9D0A-1C2B3D4E5F62" Win64="yes">
+              <Shortcut Id="StartMenuShortcut"
+                        Directory="ProgramMenuFolder"
+                        Name="DualSense Mouse"
+                        Description="DualSense Mouse — настройки в браузере"
+                        WorkingDirectory="INSTALLDIR"
+                        Target="[#MainExe]"
+                        Icon="DsmIcon.ico" />
+              <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+            </Component>
+
+            <!-- Autostart entry: only installed when AUTOSTART=1 (checked box or
+                 silent property). The app itself can later toggle/rewrite it. -->
+            <Component Id="AutostartRun" Guid="6A1E6F4C-2F0B-4B7E-9D0A-1C2B3D4E5F63" Win64="yes">
+              <RegistryValue Root="HKCU"
+                             Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                             Name="DualSenseMouse"
+                             Type="string"
+                             Value="&quot;[INSTALLDIR]DualSenseMouse.exe&quot; [RUNARGS]"
+                             KeyPath="yes" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="DesktopFolder" />
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Feature Id="MainFeature" Title="DualSense Mouse" Level="1" Display="expand" AllowAdvertise="no">
+      <ComponentRef Id="AppFiles" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <!-- Hidden feature with a launch condition: level 0 means "do not install". -->
+    <Feature Id="AutostartFeature" Title="Автозапуск при входе в Windows" Level="1" Absent="allow" AllowAdvertise="no">
+      <Condition Level="0">NOT (AUTOSTART = 1)</Condition>
+      <ComponentRef Id="AutostartRun" />
+    </Feature>
+
+    <!-- After a normal interactive install with the tray option, start hidden
+         in the tray. Silent installs (/qn) never auto-launch. -->
+    <CustomAction Id="LaunchTray" FileKey="MainExe" ExeCommand="--tray" Execute="deferred" Impersonate="yes" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="LaunchTray" Before="InstallFinalize">NOT Installed AND NOT WIX_UPGRADE_DETECTED AND UILevel = 5 AND TRAYSTART = 1</Custom>
+    </InstallExecuteSequence>
+
+    <!-- =================================================================== -->
+    <!--  UI: WixUI_InstallDir flow + custom OptionsDlg with two checkboxes  -->
+    <!-- =================================================================== -->
+    <UI Id="DsmInstallUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+      <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <!-- Custom launch-options dialog (between folder selection and ready). -->
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="[ProductName] — параметры запуска">
+        <Control Id="Title" Type="Text" X="15" Y="8" Width="340" Height="16" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Параметры запуска" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="26" Width="370" Height="0" />
+        <Control Id="Description" Type="Text" X="25" Y="36" Width="320" Height="30" Transparent="yes" NoPrefix="yes" Text="Выберите, как DualSense Mouse будет запускаться. Эти параметры можно изменить позже в разделе «Система», карточка «Запуск с Windows»." />
+        <Control Id="AutostartCheck" Type="CheckBox" X="25" Y="76" Width="320" Height="18" Property="AUTOSTART" CheckBoxValue="1" Text="Автозапуск при входе в Windows" />
+        <Control Id="AutostartHint" Type="Text" X="43" Y="95" Width="300" Height="26" Transparent="yes" NoPrefix="yes" Text="Добавить программу в автозагрузку текущего пользователя (HKCU\...\Run)." />
+        <Control Id="TrayCheck" Type="CheckBox" X="25" Y="131" Width="320" Height="18" Property="TRAYSTART" CheckBoxValue="1" Text="Запускать свёрнутым в трей" />
+        <Control Id="TrayHint" Type="Text" X="43" Y="150" Width="300" Height="26" Transparent="yes" NoPrefix="yes" Text="При автозапуске программа останется в трее и не будет открывать браузер с настройками." />
+        <Control Id="Note" Type="Text" X="25" Y="190" Width="320" Height="30" Transparent="yes" NoPrefix="yes" Text="Установка выполняется только для текущего пользователя и не требует прав администратора. Настройки и сохранения DOOM при удалении не удаляются." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Назад" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Далее" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Отмена">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+
+      <Publish Dialog="BrowseDlg" Control="OK" Event="DoAction" Value="WixUIValidatePath" Order="3">1</Publish>
+      <Publish Dialog="BrowseDlg" Control="OK" Event="SpawnDialog" Value="InvalidDirDlg" Order="4"><![CDATA[NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+
+      <!-- Welcome -> Install folder (no license page). -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg">NOT Installed</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">Installed AND PATCH</Publish>
+
+      <!-- Install folder -> Options -> Ready. -->
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath" Order="2">NOT WIXUI_DONTVALIDATEPATH</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3"><![CDATA[NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="4">WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"</Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
+
+      <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg">1</Publish>
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1">NOT Installed</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="3">Installed AND PATCH</Publish>
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Product>
+</Wix>

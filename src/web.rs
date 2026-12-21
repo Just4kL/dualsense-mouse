@@ -1,0 +1,1423 @@
+//! Local HTTP server for the NuPhy-style web UI. Loopback only, random port,
+//! 256-bit bearer token (fragment URL -> X-DSM-Token header), Host/Origin
+//! checks, CSP, strict request limits. Static UI assets live on disk in the
+//! cache folder and are held in memory only while the UI is in use.
+
+use crate::log;
+use crate::memtrim;
+use crate::model::*;
+use crate::state::{MemoryInfo, Shared, TargetInfo};
+use crate::v2config;
+use crate::win;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const INDEX_HTML: &str = include_str!("ui/index.html");
+const STYLE_CSS: &str = include_str!("ui/style.css");
+const APP_JS: &str = include_str!("ui/app.js");
+
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+const IO_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[derive(Clone)]
+struct WebInfo {
+    port: u16,
+    token: String,
+}
+
+static WEB_INFO: OnceLock<WebInfo> = OnceLock::new();
+static UI_CACHE: OnceLock<Mutex<HashMap<&'static str, Arc<Vec<u8>>>>> = OnceLock::new();
+/// Dev/QA-only link override, active solely when DSM_TEST_HOOKS=1 is set in the
+/// environment before launch. Lets automated UI tests inject connection and
+/// live-input transitions without physically unplugging the controller.
+static DEV_LINK: OnceLock<Mutex<Option<Value>>> = OnceLock::new();
+
+fn dev_hooks_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("DSM_TEST_HOOKS").map(|v| v == "1").unwrap_or(false))
+}
+
+/// Streaming cadence for `/api/stream`: live input is written at ~60 Hz while
+/// it changes; the heavier display/save snapshot is refreshed at ~10 Hz. A
+/// heartbeat lets a closed tab be noticed quickly.
+const STREAM_TICK: Duration = Duration::from_millis(16);
+const STREAM_FULL_INTERVAL: Duration = Duration::from_millis(100);
+const STREAM_HEARTBEAT: Duration = Duration::from_millis(280);
+
+/// Drop in-memory copies of UI assets (called by the memory trimmer and when
+/// the last browser tab has gone). Files stay on disk and are re-read lazily.
+pub fn drop_ui_cache() {
+    if let Some(cache) = UI_CACHE.get() {
+        if let Ok(mut g) = cache.lock() {
+            g.clear();
+            g.shrink_to_fit();
+        }
+    }
+}
+
+fn embedded_asset(name: &str) -> Option<&'static str> {
+    match name {
+        "index.html" => Some(INDEX_HTML),
+        "style.css" => Some(STYLE_CSS),
+        "app.js" => Some(APP_JS),
+        _ => None,
+    }
+}
+
+fn asset(name: &'static str) -> Option<Arc<Vec<u8>>> {
+    let cache = UI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some(v) = g.get(name) {
+            return Some(v.clone());
+        }
+    }
+    let embedded = embedded_asset(name)?;
+    let dir = v2config::cache_dir().join("ui");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(name);
+    // Spill the asset to disk once and refresh it whenever the embedded UI
+    // changed. Comparing the bytes prevents a stale cache from an older build
+    // from being served forever just because its size was non-zero.
+    let same = std::fs::read(&path)
+        .map(|disk| disk == embedded.as_bytes())
+        .unwrap_or(false);
+    if !same {
+        let _ = std::fs::write(&path, embedded.as_bytes());
+    }
+    let bytes = std::fs::read(&path).unwrap_or_else(|_| embedded.as_bytes().to_vec());
+    let arc = Arc::new(bytes);
+    if let Ok(mut g) = cache.lock() {
+        g.insert(name, arc.clone());
+    }
+    Some(arc)
+}
+
+fn random_token() -> String {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    };
+    let mut buf = [0u8; 32];
+    let ok = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    } == 0;
+    if !ok {
+        // Extremely unlikely fallback; still unpredictable enough for loopback.
+        let t = Instant::now();
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = (t.elapsed().as_nanos() as u8).wrapping_mul((i as u8).wrapping_add(17)) ^ (std::process::id() as u8);
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn open_in_browser() {
+    match WEB_INFO.get() {
+        Some(info) => {
+            let url = format!("http://127.0.0.1:{}/#t={}", info.port, info.token);
+            if win::shell_open(&url) {
+                log::info("Веб-интерфейс открыт в браузере");
+            } else {
+                log::warn("Не удалось открыть браузер для веб-интерфейса");
+            }
+        }
+        None => log::warn("Веб-сервер ещё не запущен"),
+    }
+}
+
+/// Start the loopback HTTP server (non-blocking; spawns its own threads).
+pub fn start(shared: Arc<Shared>) -> Result<(), String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0u16)).map_err(|e| format!("Не удалось занять локальный порт: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let token = random_token();
+    let _ = WEB_INFO.set(WebInfo { port, token: token.clone() });
+    // Test hook: allows automated smoke tests to discover the ephemeral URL.
+    // Not documented for users; only honoured when the variable is explicitly set.
+    if let Ok(path) = std::env::var("DSM_TEST_URL_FILE") {
+        let _ = std::fs::write(
+            path,
+            format!("http://127.0.0.1:{port}/#t={token}\n"),
+        );
+    }
+    let sh = shared.clone();
+    std::thread::Builder::new()
+        .name("dsm-http".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            let mut conn_id = 0u64;
+            while sh.running.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _addr)) => {
+                        conn_id += 1;
+                        let sh2 = sh.clone();
+                        let tok2 = token.clone();
+                        let _ = std::thread::Builder::new()
+                            .name(format!("dsm-web{conn_id}"))
+                            .stack_size(192 * 1024)
+                            .spawn(move || {
+                                let _ = stream.set_nonblocking(false);
+                                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                                handle_conn(stream, sh2, port, tok2);
+                            });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(80)),
+                }
+            }
+            log::info("HTTP-сервер остановлен");
+        })
+        .map_err(|e| format!("Не удалось запустить поток HTTP-сервера: {e}"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// JSON builders
+// ---------------------------------------------------------------------------
+
+fn target_json(t: &Option<TargetInfo>) -> Value {
+    match t {
+        Some(t) => json!({
+            "exe": t.exe,
+            "title": t.title,
+            "pid": t.pid,
+        }),
+        None => Value::Null,
+    }
+}
+
+fn save_json(shared: &Shared) -> Value {
+    let s = shared.save.lock().ok();
+    match s.as_deref() {
+        Some(s) => json!({
+            "status": s.status,
+            "at": s.at,
+            "path": s.path.to_string_lossy(),
+            "default_path": v2config::default_config_path().to_string_lossy(),
+            "error": s.error,
+        }),
+        None => json!({
+            "status": "error", "at": null,
+            "path": v2config::default_config_path().to_string_lossy(),
+            "default_path": v2config::default_config_path().to_string_lossy(),
+            "error": "Состояние сохранения недоступно",
+        }),
+    }
+}
+
+fn memory_json(m: &MemoryInfo) -> Value {
+    json!({ "working_set": m.working_set, "private": m.private })
+}
+
+fn battery_json(shared: &Shared) -> (bool, Value, Value, bool, Value, bool) {
+    use crate::dualsense::{BatteryState, Transport};
+    let l = shared.live.lock().ok();
+    let Some(l) = l else {
+        return (false, Value::Null, json!("usb"), false, Value::Null, false);
+    };
+    let transport = match l.transport {
+        Transport::Bluetooth => "bluetooth",
+        Transport::Usb => "usb",
+    };
+    let battery = match l.battery {
+        Some(b) => {
+            let state = match b.state {
+                BatteryState::Charging => "charging",
+                BatteryState::Charged => "charged",
+                BatteryState::Discharging => "discharging",
+                BatteryState::Unknown => "unknown",
+            };
+            json!({ "percent": b.percent, "state": state })
+        }
+        None => Value::Null,
+    };
+    (l.connected, battery, json!(transport), l.full_mode, json!(l.error), l.has_state)
+}
+
+fn doom_json(shared: &Shared) -> Value {
+    let Some(d) = shared.doom.lock().ok() else {
+        return json!({"phase":"idle","alive":false,"suspended":false,"saves":[],"ready_remaining_ms":0,"last_error":null});
+    };
+    let now = Instant::now();
+    let remaining = d
+        .ready_until
+        .and_then(|u| u.checked_duration_since(now))
+        .map(|dur| dur.as_millis() as u64)
+        .unwrap_or(0);
+    json!({
+        "phase": d.phase,
+        "alive": d.is_alive(),
+        "suspended": d.suspended,
+        "saves": d.saves,
+        "ready_remaining_ms": if d.phase == "ready" { remaining } else { 0 },
+        "last_error": d.last_error,
+    })
+}
+
+fn display_json(shared: &Shared) -> Value {
+    let rt = shared.runtime.lock().ok().map(|r| r.clone()).unwrap_or_default();
+    let (connected, battery, transport, full_mode, error, has_state) = battery_json(shared);
+    let ac = shared.anti_cheat.lock().ok().map(|a| a.clone()).unwrap_or_default();
+    let memory = shared.memory.lock().ok().map(|m| *m).unwrap_or_default();
+    let secure_desktop = shared.secure_desktop.load(Ordering::Relaxed);
+    let elevated_foreground = shared.elevated_foreground.load(Ordering::Relaxed);
+    let send_failed = shared.inject_blocked.load(Ordering::Relaxed);
+    let inject_error = shared.inject_error.load(Ordering::Relaxed);
+    let inject_reason = if secure_desktop {
+        "secure_desktop"
+    } else if elevated_foreground {
+        "elevated_foreground"
+    } else if send_failed {
+        "send_error"
+    } else {
+        "none"
+    };
+    // A brief block is also reported just after it ended (e.g. the user
+    // switched away from an elevated window before the UI refreshed), so the
+    // UI can explain what happened instead of silently missing it.
+    let inject_recent = shared.inject_notice.lock().ok().and_then(|n| n.clone()).and_then(|n| {
+        let age_ms = n.at.elapsed().as_millis() as u64;
+        if age_ms <= 8000 && n.reason != inject_reason {
+            Some(json!({ "reason": n.reason, "age_ms": age_ms }))
+        } else {
+            None
+        }
+    });
+    json!({
+        "mode": rt.mode.as_str(),
+        "reason": rt.reason,
+        "active_profile": rt.active_profile,
+        "active_profile_name": rt.active_profile_name,
+        "manual": rt.manual,
+        "cursor": target_json(&rt.cursor_target),
+        "foreground": target_json(&rt.foreground_target),
+        "connected": connected,
+        "has_state": has_state,
+        "transport": transport,
+        "battery": battery,
+        "full_mode": full_mode,
+        "error": error,
+        "anti_cheat": { "passive": ac.passive, "detected": ac.detected },
+        "ui_focused": shared.ui_focused(),
+        "memory": memory_json(&memory),
+        "enabled": shared.enabled.load(Ordering::Relaxed),
+        "dry_run": shared.dry_run,
+        "stored_mode": rt.target_is_game,
+        "inject_blocked": secure_desktop || elevated_foreground || send_failed,
+        "secure_desktop": secure_desktop,
+        "elevated_foreground": elevated_foreground,
+        "send_failed": send_failed,
+        "inject_error": inject_error,
+        "inject_reason": inject_reason,
+        "inject_recent": inject_recent,
+        "self_elevated": shared.self_elevated.load(Ordering::Relaxed),
+        "tester_move_remaining_ms": shared.tester_move_remaining().map(|d| d.as_millis() as u64).unwrap_or(0),
+        "tester_drag_active": shared.tester_drag_snapshot().active,
+        "doom": doom_json(shared),
+        "cfg_seq": shared.cfg_seq(),
+    })
+}
+
+fn live_json(shared: &Shared) -> Value {
+    let l = shared.live.lock().ok();
+    let Some(l) = l else {
+        return Value::Null;
+    };
+    // Never show a stale held button after a disconnect or before the first
+    // report of a new connection: neutral sticks, no pressed buttons.
+    let st = if l.connected && l.has_state {
+        l.state
+    } else {
+        crate::dualsense::ControllerState {
+            lx: 128,
+            ly: 128,
+            rx: 128,
+            ry: 128,
+            ..crate::dualsense::ControllerState::default()
+        }
+    };
+    let mut pressed: Vec<&'static str> = Vec::new();
+    macro_rules! btn {
+        ($field:ident, $name:expr) => {
+            if st.$field {
+                pressed.push($name);
+            }
+        };
+    }
+    btn!(cross, "cross");
+    btn!(circle, "circle");
+    btn!(square, "square");
+    btn!(triangle, "triangle");
+    btn!(l1, "l1");
+    btn!(r1, "r1");
+    btn!(l3, "l3");
+    btn!(r3, "r3");
+    btn!(create, "create");
+    btn!(options, "options");
+    btn!(ps, "ps");
+    btn!(mute, "mute");
+    btn!(touchpad_click, "touch_click");
+    btn!(dpad_up, "dpad_up");
+    btn!(dpad_down, "dpad_down");
+    btn!(dpad_left, "dpad_left");
+    btn!(dpad_right, "dpad_right");
+    json!({
+        "lx": st.lx, "ly": st.ly, "rx": st.rx, "ry": st.ry,
+        "l2": st.l2, "r2": st.r2,
+        "pressed": pressed,
+        "touch": [
+            {"active": st.touch[0].active, "x": st.touch[0].x, "y": st.touch[0].y},
+            {"active": st.touch[1].active, "x": st.touch[1].x, "y": st.touch[1].y}
+        ],
+        "full": if l.connected && l.has_state { st.full } else { false },
+        "has_state": l.has_state,
+        "battery": if l.connected { l.battery.map(|b| json!({"percent": b.percent})) } else { None },
+    })
+}
+
+fn describe_action(a: &Action) -> String {
+    match a {
+        Action::Disabled => "Ничего".into(),
+        Action::Key { vk, mods, repeat } => {
+            let mut parts: Vec<String> = mods
+                .iter()
+                .map(|m| match m.as_str() {
+                    "ctrl" => "Ctrl".to_string(),
+                    "shift" => "Shift".to_string(),
+                    "alt" => "Alt".to_string(),
+                    "win" => "Win".to_string(),
+                    other => other.to_string(),
+                })
+                .collect();
+            parts.push(key_name(*vk));
+            let mut s = parts.join("+");
+            if *repeat {
+                s.push_str(" (повтор)");
+            }
+            s
+        }
+        Action::Mouse { button, mode } => {
+            let b = match button {
+                MouseButtonName::Left => "ЛКМ",
+                MouseButtonName::Right => "ПКМ",
+                MouseButtonName::Middle => "СКМ",
+            };
+            match mode {
+                MouseMode::Hold => format!("{b} (удержание)"),
+                MouseMode::Tap => format!("{b} (клик)"),
+            }
+        }
+        Action::Launch { target } => match target.as_str() {
+            "telegram" => "Запуск Telegram".into(),
+            "steam" => "Запуск Steam".into(),
+            t if t.starts_with("http://") || t.starts_with("https://") => "Открыть ссылку".into(),
+            _ => "Запуск приложения".into(),
+        },
+        Action::System { name } => system_label(name).to_string(),
+        Action::Macro { steps, .. } => {
+            let mut parts: Vec<String> = steps
+                .iter()
+                .take(3)
+                .map(|s| describe_action(&Action::Key { vk: s.vk, mods: s.mods.clone(), repeat: false }))
+                .collect();
+            if steps.len() > 3 {
+                parts.push("…".into());
+            }
+            format!("Макрос: {} ({} шаг.)", parts.join(" → "), steps.len())
+        }
+    }
+}
+
+fn key_name(vk: u16) -> String {
+    match vk {
+        0x08 => "Backspace".into(),
+        0x09 => "Tab".into(),
+        0x0D => "Enter".into(),
+        0x1B => "Esc".into(),
+        0x20 => "Space".into(),
+        0x21 => "PageUp".into(),
+        0x22 => "PageDown".into(),
+        0x23 => "End".into(),
+        0x24 => "Home".into(),
+        0x25 => "←".into(),
+        0x26 => "↑".into(),
+        0x27 => "→".into(),
+        0x28 => "↓".into(),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        0xAF => "Громкость +".into(),
+        0xAE => "Громкость −".into(),
+        0xAD => "Без звука".into(),
+        0xB0 => "Пред. трек".into(),
+        0xB1 => "След. трек".into(),
+        0xB3 => "Play/Pause".into(),
+        other => format!("VK 0x{other:02X}"),
+    }
+}
+
+fn scroll_mode_label(m: ScrollMode) -> &'static str {
+    match m {
+        ScrollMode::Horizontal => "Горизонтальная прокрутка",
+        ScrollMode::Vertical => "Вертикальная прокрутка",
+        ScrollMode::Both => "Прокрутка по обеим осям",
+    }
+}
+
+fn preset_changes(p: &Profile, preset: &crate::presets::ProfilePreset) -> Vec<Value> {
+    let mut changes = Vec::new();
+    for (source, want) in &preset.bindings {
+        let cur = p.binding(source);
+        if cur != *want {
+            changes.push(json!({
+                "source": source,
+                "label": crate::model::source_label(source),
+                "from": describe_action(&cur),
+                "to": describe_action(want),
+            }));
+        }
+    }
+    if p.scroll.mode != preset.scroll {
+        changes.push(json!({
+            "source": "scroll",
+            "label": "Стик прокрутки (второй стик)",
+            "from": scroll_mode_label(p.scroll.mode),
+            "to": scroll_mode_label(preset.scroll),
+        }));
+    }
+    changes
+}
+
+fn recommendations(shared: &Shared) -> Vec<Value> {
+    let cfg = shared.cfg_arc();
+    let rid = shared
+        .runtime
+        .lock()
+        .ok()
+        .and_then(|r| r.active_profile.clone())
+        .unwrap_or_else(|| cfg.desktop_profile().id.clone());
+    let Some(p) = cfg.find_profile(&rid) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if p.kind == ProfileKind::Game {
+        out.push(json!({
+            "id": "game_handoff",
+            "title": "Игровой режим активен",
+            "description": "Управление передано игре/Steam: курсор, колесо, клики и профильные кнопки отключены. Всегда работают только L3+R3 (Alt+Enter) и стрелки + свайпы тачпада (↓+↑↓ — свернуть все окна, ↑+↑↓ — развернуть).",
+            "changes": [],
+            "applied": true,
+            "profile": p.id,
+        }));
+        return out;
+    }
+    if let Some(preset) = crate::presets::preset_for(&p.id) {
+        let changes = preset_changes(p, &preset);
+        let applied = changes.is_empty();
+        out.push(json!({
+            "id": format!("preset:{}", p.id),
+            "title": preset.title,
+            "description": preset.description,
+            "changes": changes,
+            "applied": applied,
+            "profile": p.id,
+            "preset": true,
+        }));
+    }
+    out
+}
+
+fn catalog_json() -> Value {
+    let sources: Vec<Value> = SOURCE_CATALOG
+        .iter()
+        .map(|(id, label, group, kind)| json!({"id": id, "label": label, "group": group, "kind": kind}))
+        .collect();
+    let system: Vec<Value> = SYSTEM_NAMES
+        .iter()
+        .map(|(id, label)| json!({"id": id, "label": label}))
+        .collect();
+    json!({ "sources": sources, "system": system })
+}
+
+fn live_payload_json(shared: &Shared) -> Value {
+    let mut payload = json!({
+        "display": display_json(shared),
+        "live": live_json(shared),
+        "save": save_json(shared),
+        "recommendations": recommendations(shared),
+    });
+    apply_dev_link_override(&mut payload);
+    payload
+}
+
+/// QA-only: shallow-merge `display`/`live` fields from the in-memory override
+/// into a live payload. Compiled in always, but inert unless DSM_TEST_HOOKS=1.
+fn apply_dev_link_override(payload: &mut Value) {
+    if !dev_hooks_enabled() {
+        return;
+    }
+    let ov = DEV_LINK
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(ov) = ov else { return };
+    for section in ["display", "live"] {
+        let (Some(dst), Some(src)) = (
+            payload.get_mut(section).and_then(|v| v.as_object_mut()),
+            ov.get(section).and_then(|v| v.as_object()),
+        ) else {
+            continue;
+        };
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+/// Long-lived NDJSON stream of live snapshots for the web UI. One snapshot is
+/// written per ~16 ms frame when something changed (sticks, buttons, triggers,
+/// display flags, etc.), plus a heartbeat so a closed tab is detected quickly.
+/// Running it on one connection avoids opening a throwing-away HTTP thread per
+/// frame, which is what a fast polling loop would do.
+fn stream_live(stream: &mut TcpStream, shared: &Arc<Shared>) -> Result<(), (u16, String)> {
+    const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
+    stream
+        .write_all(HEAD.as_bytes())
+        .map_err(|e| (500, format!("Не удалось открыть поток: {e}")))?;
+    let _ = stream.flush();
+    let mut last: Option<Vec<u8>> = None;
+    let mut last_write: Option<Instant> = None;
+    let mut last_full: Option<Instant> = None;
+    while shared.running.load(Ordering::Relaxed) {
+        // Full payload (display + save + live) at ~10 Hz keeps the UI's mode,
+        // profile and battery data current; between those ticks only the tiny
+        // live-input object is serialized, which keeps stick/button tracking at
+        // display refresh rate with modest CPU cost.
+        let full_due = last_full
+            .map(|t| t.elapsed() >= STREAM_FULL_INTERVAL)
+            .unwrap_or(true);
+        let value = if full_due {
+            last_full = Some(Instant::now());
+            live_payload_json(shared)
+        } else {
+            let mut compact = json!({ "live": live_json(shared) });
+            apply_dev_link_override(&mut compact);
+            compact
+        };
+        let mut bytes = match serde_json::to_vec(&value) {
+            Ok(b) => b,
+            Err(_) => break,
+        };
+        bytes.push(b'\n');
+        let heartbeat_due = last_write
+            .map(|t| t.elapsed() >= STREAM_HEARTBEAT)
+            .unwrap_or(true);
+        if last.as_deref() != Some(bytes.as_slice()) || heartbeat_due {
+            if stream.write_all(&bytes).is_err() || stream.flush().is_err() {
+                break;
+            }
+            last = Some(bytes);
+            last_write = Some(Instant::now());
+        }
+        std::thread::sleep(STREAM_TICK);
+    }
+    Ok(())
+}
+
+fn bootstrap_json(shared: &Shared) -> Value {
+    let cfg = shared.cfg_arc();
+    let cfg_val = serde_json::to_value(&*cfg).unwrap_or(Value::Null);
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "config": cfg_val,
+        "save": save_json(shared),
+        "display": display_json(shared),
+        "recommendations": recommendations(shared),
+        "catalog": catalog_json(),
+        "autostart": autostart_json(&crate::win::autostart_query()),
+        "logs": log::entries(200),
+        "notice": shared.notice.lock().ok().and_then(|n| n.clone()),
+    })
+}
+
+fn autostart_json(info: &crate::win::AutostartInfo) -> Value {
+    json!({
+        "enabled": info.enabled,
+        // While autostart is off the tray option shows its default (checked):
+        // turning autostart on then starts hidden in the tray unless unchecked.
+        "tray": if info.enabled { info.tray } else { true },
+        "command": info.command,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Request handling
+// ---------------------------------------------------------------------------
+
+struct Request {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        _ => "Error",
+    }
+}
+
+fn send_response(stream: &mut TcpStream, status: u16, ctype: &str, body: &[u8], extra: &[(&str, &str)]) {
+    let mut head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n",
+        reason_phrase(status),
+        body.len()
+    );
+    for (k, v) in extra {
+        head.push_str(k);
+        head.push_str(": ");
+        head.push_str(v);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn send_json(stream: &mut TcpStream, status: u16, value: &Value) {
+    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{\"ok\":false,\"error\":\"json\"}".to_vec());
+    send_response(stream, status, "application/json; charset=utf-8", &body, &[]);
+}
+
+fn api_error(stream: &mut TcpStream, status: u16, msg: &str) {
+    send_json(stream, status, &json!({"ok": false, "error": msg}));
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            return Err((431, "Слишком большой заголовок запроса".into()));
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => return Err((400, "Пустой запрос".into())),
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(_) => return Err((408, "Таймаут запроса".into())),
+        }
+    }
+    let head = std::str::from_utf8(&buf[..header_end - 4]).map_err(|_| (400, "Некорректный заголовок".to_string()))?;
+    let mut lines = head.split("\r\n");
+    let first = lines.next().ok_or((400, "Нет строки запроса".to_string()))?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("").to_ascii_uppercase();
+    let target = parts.next().unwrap_or("");
+    if method.is_empty() || target.is_empty() {
+        return Err((400, "Некорректная строка запроса".into()));
+    }
+    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    if headers.contains_key("transfer-encoding") {
+        return Err((400, "Chunked-запросы не поддерживаются".into()));
+    }
+    let len: usize = headers
+        .get("content-length")
+        .map(|v| v.parse::<usize>().map_err(|_| (400, "Некорректный Content-Length".to_string())))
+        .transpose()?
+        .unwrap_or(0);
+    if len > MAX_BODY_BYTES {
+        return Err((413, "Слишком большое тело запроса".into()));
+    }
+    let mut body = buf[header_end..].to_vec();
+    while body.len() < len {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => body.extend_from_slice(&tmp[..n]),
+            Err(_) => return Err((408, "Таймаут чтения тела".into())),
+        }
+    }
+    if body.len() < len {
+        return Err((400, "Неполное тело запроса".into()));
+    }
+    body.truncate(len);
+    Ok(Request { method, path, headers, body })
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn parse_json<T: DeserializeOwned>(req: &Request) -> Result<T, (u16, String)> {
+    serde_json::from_slice::<T>(&req.body).map_err(|e| (400, format!("Некорректный JSON: {e}")))
+}
+
+fn handle_conn(mut stream: TcpStream, shared: Arc<Shared>, port: u16, token: String) {
+    shared.http_begin();
+    // Small streamed snapshots should not wait for Nagle on loopback.
+    let _ = stream.set_nodelay(true);
+    let result = handle_inner(&mut stream, &shared, port, &token);
+    if let Err((status, msg)) = result {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api_error(&mut stream, status, &msg)));
+    }
+    shared.http_end();
+}
+
+fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: &str) -> Result<(), (u16, String)> {
+    let req = read_request(stream)?;
+    // Host must be our loopback listener (anti DNS-rebinding).
+    let host = req.headers.get("host").map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let host_ok = host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}");
+    if !host_ok {
+        return Err((403, "Недопустимый Host".into()));
+    }
+    let cors_origin = format!("http://127.0.0.1:{port}");
+    let cors_local = format!("http://localhost:{port}");
+    if let Some(origin) = req.headers.get("origin") {
+        if origin != &cors_origin && origin != &cors_local {
+            return Err((403, "Недопустимый Origin".into()));
+        }
+    }
+
+    // ---- static files (no token; contain no secrets) ----
+    if !req.path.starts_with("/api/") {
+        if req.method != "GET" {
+            return Err((405, "Метод не поддерживается".into()));
+        }
+        let (name, ctype) = match req.path.as_str() {
+            "/" | "/index.html" => ("index.html", "text/html; charset=utf-8"),
+            "/style.css" => ("style.css", "text/css; charset=utf-8"),
+            "/app.js" => ("app.js", "application/javascript; charset=utf-8"),
+            "/favicon.ico" => {
+                send_response(stream, 204, "image/x-icon", &[], &[]);
+                return Ok(());
+            }
+            _ => return Err((404, "Не найдено".into())),
+        };
+        let Some(bytes) = asset(name) else {
+            return Err((404, "Не найдено".into()));
+        };
+        shared.ui_cache_loaded.store(true, Ordering::Relaxed);
+        let csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+        send_response(stream, 200, ctype, &bytes, &[("Content-Security-Policy", csp)]);
+        return Ok(());
+    }
+
+    // ---- API requires the bearer token ----
+    let supplied = req.headers.get("x-dsm-token").map(|s| s.as_bytes()).unwrap_or(b"");
+    if !constant_time_eq(supplied, token.as_bytes()) {
+        return Err((401, "Требуется токен доступа".into()));
+    }
+    shared.ui_cache_loaded.store(true, Ordering::Relaxed);
+
+    let method = req.method.as_str();
+    let path = req.path.as_str();
+    match (method, path) {
+        ("GET", "/api/bootstrap") => {
+            send_json(stream, 200, &bootstrap_json(shared));
+        }
+        ("GET", "/api/live") => {
+            send_json(stream, 200, &live_payload_json(shared));
+        }
+        ("GET", "/api/stream") => {
+            return stream_live(stream, shared);
+        }
+        ("POST", "/api/dev/link") => {
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            let body: Value = parse_json(&req)?;
+            let mut next: Option<Value> = None;
+            if !body.get("clear").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let mut ov = serde_json::Map::new();
+                if let Some(d) = body.get("display").and_then(|v| v.as_object()) {
+                    ov.insert("display".into(), Value::Object(d.clone()));
+                }
+                if let Some(l) = body.get("live").and_then(|v| v.as_object()) {
+                    ov.insert("live".into(), Value::Object(l.clone()));
+                }
+                if !ov.is_empty() {
+                    next = Some(Value::Object(ov));
+                }
+            }
+            if let Ok(mut g) = DEV_LINK.get_or_init(|| Mutex::new(None)).lock() {
+                *g = next;
+            }
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/dev/event") => {
+            // QA-only: push a synthetic input-tester row (tests the native
+            // overlay window without a gamepad in hand).
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            #[derive(serde::Deserialize)]
+            struct B {
+                label: String,
+            }
+            let b: B = parse_json(&req)?;
+            let label = b.label.chars().take(80).collect::<String>();
+            if !label.is_empty() {
+                shared.push_input_event(Box::leak(label.into_boxed_str()));
+            }
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/dev/pad") => {
+            // QA-only synthetic gamepad state for the real engine loop (TTL
+            // bounded): lets tests drive DOOM / profiles without physical input.
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            let b: Value = parse_json(&req)?;
+            if b.get("clear").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Ok(mut g) = shared.dev_pad.lock() {
+                    *g = None;
+                }
+                send_json(stream, 200, &json!({"ok": true, "cleared": true}));
+                return Ok(());
+            }
+            let num = |k: &str, d: u8| {
+                b.get(k).and_then(|v| v.as_u64()).map(|v| v.min(255) as u8).unwrap_or(d)
+            };
+            let flag = |k: &str| b.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+            let ttl = b
+                .get("ttl_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(400)
+                .clamp(20, 5000);
+            let st = crate::dualsense::ControllerState {
+                lx: num("lx", 128),
+                ly: num("ly", 128),
+                rx: num("rx", 128),
+                ry: num("ry", 128),
+                l2: num("l2", 0),
+                r2: num("r2", 0),
+                square: flag("square"),
+                cross: flag("cross"),
+                circle: flag("circle"),
+                triangle: flag("triangle"),
+                dpad_up: flag("dpad_up"),
+                dpad_right: flag("dpad_right"),
+                dpad_down: flag("dpad_down"),
+                dpad_left: flag("dpad_left"),
+                l1: flag("l1"),
+                r1: flag("r1"),
+                l2_digital: flag("l2_digital"),
+                r2_digital: flag("r2_digital"),
+                create: flag("create"),
+                options: flag("options"),
+                l3: flag("l3"),
+                r3: flag("r3"),
+                ps: flag("ps"),
+                touchpad_click: flag("touchpad_click"),
+                mute: flag("mute"),
+                touch: [crate::dualsense::TouchPoint::default(); 2],
+                battery: None,
+                transport: crate::dualsense::Transport::Usb,
+                counter: 0,
+                full: true,
+            };
+            if let Ok(mut g) = shared.dev_pad.lock() {
+                *g = Some((st, Instant::now() + Duration::from_millis(ttl)));
+            }
+            send_json(stream, 200, &json!({"ok": true, "ttl_ms": ttl}));
+        }
+        ("POST", "/api/dev/tester-drag") => {
+            // QA-only: publish a tester-window drag velocity (the window still
+            // requires an armed move session, exactly like the real engine).
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            #[derive(serde::Deserialize)]
+            struct B {
+                active: bool,
+                #[serde(default)]
+                vx: f32,
+                #[serde(default)]
+                vy: f32,
+            }
+            let b: B = parse_json(&req)?;
+            shared.set_tester_drag(b.active, b.vx, b.vy);
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("GET", "/api/logs") => {
+            send_json(stream, 200, &json!({ "logs": log::entries(200) }));
+        }
+        ("POST", "/api/ui/focus") => {
+            #[derive(serde::Deserialize)]
+            struct B { #[serde(default)] focused: bool }
+            let b: B = parse_json(&req)?;
+            shared.set_ui_focus(b.focused);
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("PUT", "/api/config") => {
+            let cfg: ConfigV2 = parse_json(&req)?;
+            // The limit is enforced explicitly here instead of silently
+            // truncating extra profiles inside ConfigV2::clamped().
+            let limit = crate::model::MAX_PROFILES;
+            if cfg.profiles.len() > limit {
+                return Err((
+                    400,
+                    format!(
+                        "Лимит профилей — {limit}. Сейчас в запросе {}; удалите лишние профили и повторите сохранение.",
+                        cfg.profiles.len()
+                    ),
+                ));
+            }
+            let clean = shared.replace_cfg(cfg);
+            log::set_level_str(&clean.app.log_level);
+            let v = json!({"ok": true, "config": clean, "save": save_json(shared), "cfg_seq": shared.cfg_seq()});
+            send_json(stream, 200, &v);
+        }
+        ("POST", "/api/enabled") => {
+            #[derive(serde::Deserialize)]
+            struct B { enabled: bool }
+            let b: B = parse_json(&req)?;
+            shared.enabled.store(b.enabled, Ordering::Relaxed);
+            log::info(if b.enabled { "Ввод включён (web-UI)" } else { "Ввод приостановлен (web-UI)" });
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/profile/active") => {
+            #[derive(serde::Deserialize)]
+            struct B { #[serde(default)] id: Option<String> }
+            let b: B = parse_json(&req)?;
+            let cfg = shared.cfg_arc();
+            let chosen = b.id.filter(|id| cfg.find_profile(id).is_some());
+            if let Ok(mut m) = shared.manual_profile.lock() {
+                *m = chosen.clone();
+            }
+            if let Some(id) = &chosen {
+                log::info(format!("Профиль выбран вручную: {id}"));
+            } else {
+                log::info("Профиль: автоматический режим");
+            }
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/recommendations/apply") => {
+            #[derive(serde::Deserialize)]
+            struct B { id: String }
+            let b: B = parse_json(&req)?;
+            let pid: Option<String> = if let Some(rest) = b.id.strip_prefix("preset:") {
+                Some(rest.to_string())
+            } else if b.id == "browser_tabs" {
+                // Backward-compatible id from older UI builds.
+                shared
+                    .runtime
+                    .lock()
+                    .ok()
+                    .and_then(|r| r.active_profile.clone())
+            } else {
+                None
+            };
+            let Some(pid) = pid else {
+                send_json(stream, 200, &json!({"ok": false, "error": "Неизвестная рекомендация"}));
+                return Ok(());
+            };
+            let mut cfg = (*shared.cfg_arc()).clone();
+            if crate::presets::apply_preset(&mut cfg, &pid) {
+                let clean = shared.replace_cfg(cfg);
+                log::info(format!("Применён готовый пресет профиля {pid}"));
+                send_json(stream, 200, &json!({"ok": true, "config": clean, "save": save_json(shared), "cfg_seq": shared.cfg_seq()}));
+            } else {
+                send_json(stream, 200, &json!({"ok": false, "error": "Для этого профиля нет готового пресета"}));
+            }
+        }
+        ("POST", "/api/overlay/move") => {
+            let mut cfg = (*shared.cfg_arc()).clone();
+            cfg.overlay.visible = true;
+            shared.replace_cfg(cfg);
+            if let Ok(mut g) = shared.overlay_drag_until.lock() {
+                *g = Some(Instant::now() + Duration::from_secs(15));
+            }
+            log::info("Режим перемещения оверлея включён на 15 секунд (web-UI)");
+            send_json(stream, 200, &json!({"ok": true, "cfg_seq": shared.cfg_seq()}));
+        }
+        ("POST", "/api/tester/move") => {
+            // Explicit 15 s move session: profile layer is paused, so the
+            // L1+L2+□+× hold cannot fire Alt+Tab / Telegram / LMB.
+            let mut cfg = (*shared.cfg_arc()).clone();
+            cfg.input_tester.visible = true;
+            shared.replace_cfg(cfg);
+            shared.arm_tester_move();
+            log::info("Режим перемещения окна тестера включён на 15 секунд (web-UI)");
+            send_json(stream, 200, &json!({
+                "ok": true,
+                "seconds": 15,
+                "cfg_seq": shared.cfg_seq(),
+            }));
+        }
+        ("GET", "/api/autostart") => {
+            send_json(stream, 200, &autostart_json(&crate::win::autostart_query()));
+        }
+        ("POST", "/api/autostart") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                enabled: bool,
+                #[serde(default = "default_true")]
+                tray: bool,
+            }
+            fn default_true() -> bool {
+                true
+            }
+            let b: B = parse_json(&req)?;
+            match crate::win::autostart_set(b.enabled, b.tray) {
+                Ok(info) => {
+                    log::info(format!(
+                        "Автозагрузка Windows: {} (трей: {})",
+                        if info.enabled { "включена" } else { "выключена" },
+                        if info.tray { "да" } else { "нет" }
+                    ));
+                    send_json(stream, 200, &json!({"ok": true, "autostart": autostart_json(&info)}));
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/trim") => {
+            let (_before, after) = memtrim::trim(shared, "кнопка «Выгрузить UI из памяти»");
+            send_json(stream, 200, &json!({"ok": true, "memory": memory_json(&after)}));
+        }
+        ("POST", "/api/save/flush") => {
+            // Called by the UI when the gamepad link drops: persist the latest
+            // settings snapshot to disk immediately, without the auto-save debounce.
+            shared.flush_save(true);
+            send_json(stream, 200, &json!({"ok": true, "save": save_json(shared)}));
+        }
+        ("POST", "/api/config/relocate") => {
+            #[derive(serde::Deserialize)]
+            struct B { path: String }
+            let b: B = parse_json(&req)?;
+            let cfg = (*shared.cfg_arc()).clone();
+            match v2config::relocate(&b.path, &cfg) {
+                Ok(new_path) => {
+                    shared.set_save_path(new_path.clone());
+                    let v = json!({
+                        "ok": true,
+                        "path": new_path.to_string_lossy(),
+                        "save": save_json(shared),
+                        "config": serde_json::to_value(&*shared.cfg_arc()).unwrap_or(Value::Null),
+                    });
+                    send_json(stream, 200, &v);
+                }
+                Err(e) => {
+                    send_json(stream, 200, &json!({"ok": false, "error": e}));
+                }
+            }
+        }
+        ("POST", "/api/config/browse") => match browse_for_folder() {
+            Ok(path) => send_json(stream, 200, &json!({"ok": true, "path": path})),
+            Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+        },
+        ("POST", "/api/doom/launch") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                #[serde(default, rename = "continue")]
+                cont: bool,
+            }
+            let b: B = parse_json(&req).unwrap_or(B { cont: false });
+            let passive = shared.anti_cheat.lock().map(|a| a.passive).unwrap_or(false);
+            if passive {
+                send_json(stream, 200, &json!({"ok": false, "error": "Пассивный режим (обнаружен античит): запуск DOOM недоступен"}));
+            } else if shared.dry_run {
+                send_json(stream, 200, &json!({"ok": false, "error": "Режим --dry-run: запуск DOOM отключён"}));
+            } else if crate::doom::find_doom_assets().is_none() {
+                send_json(stream, 200, &json!({"ok": false, "error": "Компонент DOOM не найден (doom.exe и DOOM1.WAD в папке рядом с программой)"}));
+            } else if shared.doom_alive() {
+                send_json(stream, 200, &json!({"ok": false, "error": "DOOM уже запущен"}));
+            } else {
+                let saves_available = !crate::doom::list_saves().is_empty();
+                // Manual launch also reveals the DOOM card/controls on the
+                // System screen (the secret stays hidden until first use).
+                let cur = shared.cfg_arc();
+                if !cur.doom.discovered {
+                    let mut next = (*cur).clone();
+                    next.doom.discovered = true;
+                    shared.replace_cfg(next);
+                }
+                if let Ok(mut d) = shared.doom.lock() {
+                    d.launch_requested = true;
+                    d.continue_requested = b.cont && saves_available;
+                    d.ready_until = None;
+                    d.last_error = None;
+                }
+                log::info(if b.cont && saves_available {
+                    "DOOM: запуск из веб-интерфейса — продолжить с сохранения"
+                } else {
+                    "DOOM: запуск из веб-интерфейса — новая игра"
+                });
+                send_json(stream, 200, &json!({"ok": true}));
+            }
+        }
+        ("POST", "/api/doom/close") => {
+            crate::doom::request_close(shared);
+            send_json(stream, 200, &json!({"ok": true}));
+        }
+        _ => return Err((404, "Неизвестный метод API".into())),
+    }
+    Ok(())
+}
+
+/// Native folder picker (SHBrowseForFolderW). Blocks the calling connection
+/// thread until the user chooses or cancels.
+fn browse_for_folder() -> Result<String, String> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree};
+    use windows_sys::Win32::UI::Shell::{SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW};
+    unsafe {
+        let _ = CoInitializeEx(std::ptr::null(), 0x2);
+        let title: Vec<u16> = "Выберите папку для config.json".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut display = [0u16; 260];
+        let bi = BROWSEINFOW {
+            hwndOwner: windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+            pidlRoot: std::ptr::null_mut(),
+            pszDisplayName: display.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: 0x1 | 0x40, // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+            lpfn: None,
+            lParam: 0,
+            iImage: 0,
+        };
+        let pidl = SHBrowseForFolderW(&bi);
+        if pidl.is_null() {
+            return Err("Выбор папки отменён".into());
+        }
+        let mut path = [0u16; 260];
+        let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr());
+        CoTaskMemFree(pidl as *const std::ffi::c_void);
+        if ok == 0 {
+            return Err("Не удалось получить путь к папке".into());
+        }
+        let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+        let s = String::from_utf16_lossy(&path[..len]);
+        if s.trim().is_empty() {
+            return Err("Пустая папка".into());
+        }
+        Ok(s)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Shared;
+
+    #[test]
+    fn token_is_64_hex_chars() {
+        let t = random_token();
+        assert_eq!(t.len(), 64);
+        assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(t, random_token());
+    }
+
+    #[test]
+    fn constant_time_eq_works() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"ab"));
+    }
+
+    #[test]
+    fn describe_actions_readable() {
+        assert_eq!(describe_action(&Action::key(0x43, &["ctrl"])), "Ctrl+C");
+        assert_eq!(describe_action(&Action::mouse(MouseButtonName::Left, MouseMode::Hold)), "ЛКМ (удержание)");
+        assert_eq!(describe_action(&Action::Disabled), "Ничего");
+        assert!(describe_action(&Action::launch("telegram")).contains("Telegram"));
+        assert_eq!(describe_action(&Action::system("minimize_all")), "Свернуть все окна (Win+D)");
+    }
+
+    #[test]
+    fn recommendations_offer_program_presets_for_existing_configs() {
+        // Simulate an old config: strip the preset slots / scroll mode from Chrome.
+        let mut cfg = ConfigV2::default();
+        {
+            let base = desktop_bindings();
+            let p = cfg.find_profile_mut("chrome").unwrap();
+            p.bindings = base;
+            p.scroll.mode = ScrollMode::Horizontal;
+        }
+        let shared = Shared::new(cfg, std::env::temp_dir().join("x.json"), false, None);
+        {
+            let mut rt = shared.runtime.lock().unwrap();
+            rt.active_profile = Some("chrome".into());
+        }
+        let recs = recommendations(&shared);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["id"], "preset:chrome");
+        assert_eq!(recs[0]["applied"], false);
+        assert!(recs[0]["changes"].as_array().unwrap().len() >= 4, "{}", recs[0]["changes"]);
+        // Apply the preset through the same helper the HTTP endpoint uses.
+        let mut next = (*shared.cfg_arc()).clone();
+        assert!(crate::presets::apply_preset(&mut next, "chrome"));
+        shared.replace_cfg(next);
+        let recs = recommendations(&shared);
+        assert_eq!(recs[0]["id"], "preset:chrome");
+        assert_eq!(recs[0]["applied"], true);
+        assert!(recs[0]["changes"].as_array().unwrap().is_empty());
+
+        {
+            let mut rt = shared.runtime.lock().unwrap();
+            rt.active_profile = Some("telegram".into());
+        }
+        let recs = recommendations(&shared);
+        assert_eq!(recs[0]["id"], "preset:telegram");
+        assert_eq!(recs[0]["applied"], true);
+        {
+            let mut rt = shared.runtime.lock().unwrap();
+            rt.active_profile = Some("desktop".into());
+        }
+        assert!(recommendations(&shared).is_empty());
+    }
+
+    #[test]
+    fn ui_cache_drops_without_losing_disk_files() {
+        drop_ui_cache();
+        let a = asset("style.css");
+        assert!(a.is_some());
+        drop_ui_cache();
+        let b = asset("style.css");
+        assert!(b.is_some());
+    }
+
+    #[test]
+    fn live_payload_reports_every_button_and_touch() {
+        use crate::dualsense::{Battery, BatteryState, ControllerState, TouchPoint};
+        let path = std::env::temp_dir().join(format!("dsm_live_test_{}.json", std::process::id()));
+        let shared = Shared::new(ConfigV2::default(), path, false, None);
+        {
+            let mut live = shared.live.lock().unwrap();
+            live.connected = true;
+            live.has_state = true;
+            live.state = ControllerState {
+                lx: 10,
+                ly: 20,
+                rx: 30,
+                ry: 40,
+                l2: 111,
+                r2: 222,
+                cross: true,
+                circle: true,
+                square: true,
+                triangle: true,
+                l1: true,
+                r1: true,
+                l3: true,
+                r3: true,
+                create: true,
+                options: true,
+                ps: true,
+                mute: true,
+                touchpad_click: true,
+                dpad_up: true,
+                dpad_down: true,
+                dpad_left: true,
+                dpad_right: true,
+                touch: [
+                    TouchPoint { active: true, id: 1, x: 960, y: 540 },
+                    TouchPoint::default(),
+                ],
+                full: true,
+                ..ControllerState::default()
+            };
+            live.battery = Some(Battery { percent: 42, state: BatteryState::Discharging });
+            live.full_mode = true;
+        }
+        let v = live_payload_json(&shared);
+        let pressed: Vec<&str> = v["live"]["pressed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        let expected = [
+            "cross", "circle", "square", "triangle", "l1", "r1", "l3", "r3",
+            "create", "options", "ps", "mute", "touch_click",
+            "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+        ];
+        assert_eq!(pressed.len(), expected.len(), "{pressed:?}");
+        for e in expected {
+            assert!(pressed.contains(&e), "missing {e}: {pressed:?}");
+        }
+        assert_eq!(v["live"]["lx"], 10);
+        assert_eq!(v["live"]["ly"], 20);
+        assert_eq!(v["live"]["rx"], 30);
+        assert_eq!(v["live"]["ry"], 40);
+        assert_eq!(v["live"]["l2"], 111);
+        assert_eq!(v["live"]["r2"], 222);
+        assert_eq!(v["live"]["touch"][0]["active"], true);
+        assert_eq!(v["live"]["touch"][0]["x"], 960);
+        assert_eq!(v["live"]["touch"][0]["y"], 540);
+        assert_eq!(v["display"]["connected"], true);
+        assert_eq!(v["display"]["transport"], "usb");
+        assert_eq!(v["display"]["battery"]["percent"], 42);
+        assert_eq!(v["display"]["battery"]["state"], "discharging");
+        assert_eq!(v["display"]["full_mode"], true);
+        assert_eq!(v["save"]["status"], "saved");
+    }
+
+    #[test]
+    fn save_status_visible_while_dirty_and_after_write() {
+        let dir = std::env::temp_dir().join(format!("dsm_save_live_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let shared = Shared::new(ConfigV2::default(), path.clone(), true, None);
+        let mut cfg = (*shared.cfg_arc()).clone();
+        cfg.overlay.width = 55;
+        shared.replace_cfg(cfg);
+        let v = live_payload_json(&shared);
+        assert_eq!(v["save"]["status"], "saving");
+        shared.flush_save(false);
+        let v = live_payload_json(&shared);
+        assert_eq!(v["save"]["status"], "saved");
+        assert!(v["save"]["at"].is_string(), "{}", v["save"]);
+        assert!(path.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
