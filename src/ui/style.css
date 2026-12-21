@@ -2140,3 +2140,23 @@ body.is-onboarding { overflow: hidden; }
   .retro-splash .rs-ring, .retro-splash .rs-shard, .retro-splash .rs-core { animation: none !important; }
   .retro-splash .rs-shard { opacity: 0.7; transform: none; }
 }
+
+/* Optional extensions card (System → Расширения) */
+.ext-empty { padding: 12px 14px; border-radius: 13px; border: 1px dashed var(--border-strong); background: var(--bg-soft); color: var(--text-2); font-size: 12.5px; line-height: 1.5; }
+.ext-empty code, .ext-desc code { font-family: var(--mono); font-size: 11.5px; }
+.ext-list { display: flex; flex-direction: column; gap: 10px; }
+.ext-item { padding: 13px 14px; border-radius: 14px; background: var(--bg-soft); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.ext-item.is-on { border-color: var(--green-bd); background: color-mix(in srgb, var(--green-bg) 42%, var(--bg-soft)); }
+.ext-item.is-error { border-color: var(--red-bd); }
+.ext-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ext-name-row b { font-size: 13.5px; color: var(--text); }
+.ext-ver { font: 600 11px/1 var(--mono); color: var(--muted); }
+.ext-badge { display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 999px; border: 1px solid var(--border); font: 700 10px/1 var(--font); letter-spacing: 0.04em; text-transform: uppercase; }
+.ext-badge-premium { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber-ink); }
+.ext-badge-error { background: var(--red-bg); border-color: var(--red-bd); color: var(--red-ink); }
+.ext-status { margin-left: auto; font: 600 11px/1 var(--mono); color: var(--muted); }
+.ext-status[data-status="running"], .ext-status[data-status="active"] { color: var(--green-ink); }
+.ext-status[data-status="error"], .ext-status[data-status="invalid"] { color: var(--red-ink); }
+.ext-desc { margin: 4px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.45; }
+.ext-item .switch-row { padding-top: 8px; border-top: 1px solid var(--border); }
+.ext-item .field-error { margin-top: 6px; }

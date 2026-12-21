@@ -78,6 +78,10 @@ const TESTER_STICK_SPEED: f64 = 1100.0;
 pub struct TickFlags {
     /// 15-second move session for the input-tester window is active.
     pub tester_move: bool,
+    /// An optional extension (e.g. Swipe-KeyPad) owns input: mute every
+    /// built-in profile/system layer/tester/secret code while the extension
+    /// receives the raw state through the extension bridge.
+    pub capture_input: bool,
 }
 
 // ---- DOOM secret code: gamepad → DOOM direct input (Mode::Doom) ----
@@ -641,6 +645,24 @@ impl Engine {
             // Leaving DOOM: release every key the bridge still holds.
             self.doom_input.release(sink, &cfg.doom);
             self.doom_active = false;
+        }
+        // ---- Extension capture (e.g. Swipe-KeyPad): mute all built-in layers ----
+        // Mirrors the DOOM branch: release everything once, clear profile/system
+        // state (including the secret code progress) and inject nothing while
+        // the extension owns input. Raw controller/touchpad data still reaches
+        // the extension through the host bridge in engine_worker.
+        if flags.capture_input {
+            if self.profile_live || self.sys_synced || self.active {
+                sink.release_all();
+            }
+            self.clear_profile_state();
+            self.clear_system_state();
+            self.last_tick = None;
+            self.arrows_now = [false; 4];
+            self.profile_live = false;
+            self.profile_id = None;
+            self.end_tester_drag(sink);
+            return;
         }
         let system_on = matches!(mode, Mode::Normal | Mode::Handoff | Mode::Mismatch);
         if !system_on {
@@ -4285,6 +4307,66 @@ mod tests {
         let ev = r.take();
         let out = last_doom(&ev);
         assert!(!out.active && out.held.is_empty(), "leaving DOOM must release keys: {out:?}");
+    }
+
+    #[test]
+    fn extension_capture_mutes_builtin_layers_and_relatches_cleanly() {
+        let cap_flags = TickFlags {
+            tester_move: false,
+            capture_input: true,
+        };
+        let mut r = Rig::new("desktop");
+        let mut st = neutral();
+        st.cross = true; // LMB hold
+        r.tick_at(4, &st);
+        assert_eq!(r.take(), vec![Ev::Mouse(MouseButtonName::Left, true)]);
+
+        // Entering capture while Cross + chord keys are held releases the mouse
+        // button once and then injects nothing at all.
+        let mut held = neutral();
+        held.cross = true;
+        held.square = true;
+        held.l1 = true;
+        held.l3 = true;
+        held.r3 = true;
+        held.dpad_up = true;
+        r.tick_flags(8, &held, cap_flags);
+        let ev = r.take();
+        assert_eq!(ev, vec![Ev::ReleaseAll], "capture must release held inputs once");
+
+        for t in (10..=400).step_by(10) {
+            r.tick_flags(t, &held, cap_flags);
+            let ev = r.take();
+            assert!(ev.is_empty(), "capture leaked events at {t} ms: {ev:?}");
+        }
+
+        // Leaving capture with keys still held only latches them: no chord, no
+        // L3+R3 system action and no release actions fire.
+        r.tick_flags(410, &held, TickFlags::default());
+        let ev = r.take();
+        assert!(
+            !ev.iter().any(|e| matches!(e, Ev::Key(..) | Ev::Mouse(..) | Ev::System(..) | Ev::Launch(..))),
+            "leaving capture must latch held buttons: {ev:?}"
+        );
+        r.tick_flags(420, &neutral(), TickFlags::default());
+        let ev = r.take();
+        assert!(
+            !ev.iter().any(|e| matches!(e, Ev::Key(..) | Ev::Mouse(..) | Ev::System(..) | Ev::Launch(..))),
+            "releases after capture must not emit actions: {ev:?}"
+        );
+
+        // A fresh press after capture works normally (Alt down is queued after
+        // the combo modifier delay, so tick through the combo window).
+        let mut st2 = neutral();
+        st2.l1 = true;
+        let mut ev = Vec::new();
+        r.tick_at(430, &st2);
+        ev.extend(r.take());
+        for ms in (432..=480).step_by(2) {
+            r.tick_at(ms, &st2);
+            ev.extend(r.take());
+        }
+        assert!(ev.contains(&Ev::Key(crate::inject2::VK_LMENU, true)), "profile must resume: {ev:?}");
     }
 
     #[test]

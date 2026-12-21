@@ -5,7 +5,7 @@ use crate::log;
 use crate::model::ConfigV2;
 use crate::v2config;
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -232,6 +232,18 @@ pub struct Shared {
     /// Gamepad → DOOM shared-memory channel (created by the DOOM manager
     /// thread, written by WinSink::doom_state, read directly by doom.exe).
     pub doom_link: Mutex<Option<Arc<crate::doom::DoomLink>>>,
+    /// Optional extensions: user enable map (`extensions.json`), status list
+    /// for UI, active host bridge and the capture flags published by the host.
+    pub ext_enabled: Mutex<BTreeMap<String, bool>>,
+    pub extensions: Mutex<Vec<crate::extensions::ExtensionInfo>>,
+    pub ext_link: Mutex<Option<Arc<crate::extensions::ExtLink>>>,
+    /// True while an enabled extension owns input (built-in profile/system
+    /// layers are muted, raw state still goes to the extension).
+    pub extension_capture: AtomicBool,
+    pub extension_overlay: AtomicBool,
+    /// Set by the engine when the extension is allowed to capture input
+    /// (enabled + Normal/Mismatch + no guard + no DOOM/tester move).
+    pub extension_capture_granted: AtomicBool,
     /// Monotonic revision of the in-memory config. Incremented on every
     /// replace_cfg (UI save, overlay drag, tray, recommendations) so the web UI
     /// can notice external changes (e.g. the overlay's final X after a drag)
@@ -274,6 +286,12 @@ impl Shared {
             tester_move_until: Mutex::new(None),
             dev_pad: Mutex::new(None),
             doom_link: Mutex::new(None),
+            ext_enabled: Mutex::new(BTreeMap::new()),
+            extensions: Mutex::new(Vec::new()),
+            ext_link: Mutex::new(None),
+            extension_capture: AtomicBool::new(false),
+            extension_overlay: AtomicBool::new(false),
+            extension_capture_granted: AtomicBool::new(false),
             cfg_seq: AtomicU64::new(0),
         }
     }

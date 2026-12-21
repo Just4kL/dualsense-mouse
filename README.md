@@ -20,13 +20,13 @@
 
 ```
 dist\
-  DualSenseMouse.exe   основное приложение (Rust, ~1.62 МБ)
+  DualSenseMouse.exe   основное приложение (Rust, ~1.80 МБ)
   doom.exe             скрытый DOOM, отдельный процесс (doomgeneric, GPL-2.0, ~0.46 МБ)
   doom1.wad            shareware DOOM v1.9 (4.2 МБ)
   DualSenseMouse-0.2.0-x64.msi   per-user установщик (собирается installer\build-msi.ps1)
 ```
 
-Итого дистрибутив приложения + DOOM ~6.1 МБ; MSI — ~2.8 МБ (сжатый CAB внутри).
+Итого дистрибутив приложения + DOOM ~6.3 МБ; MSI — ~2.8 МБ (сжатый CAB внутри).
 Установка без прав администратора: `DualSenseMouse-0.2.0-x64.msi` (см. «Установщик MSI»).
 
 Параметры командной строки:
@@ -752,6 +752,59 @@ Telegram Desktop (Qt) игнорирует горизонтальное коле
    остаются) и освобождает память; выход из приложения также закрывает DOOM.
    В пассивном режиме (античит) скрытый код не активируется.
 
+## Расширения (дополнения)
+
+Основная программа не содержит кода виртуальной клавиатуры или свайп-ввода.
+В `main` есть только загрузчик расширений `src/extensions.rs` и контракт
+`docs/EXTENSIONS.md`:
+
+- **Поиск и проверка:** папки в `DUALSENSE_MOUSE_EXTENSIONS`, `%LOCALAPPDATA%\DualSenseMouse\extensions`,
+  `<exe_dir>\extensions` (и `<cwd>\extensions` в debug). Манифест
+  `extension.json` (≤ 64 КБ) проверяется полностью: `schema = 1`, `api = 1`,
+  `id` = имя папки, `min_app`, `entry` — только `.exe` строго внутри папки
+  (никаких `..`, абсолютных путей, `CON`/`NUL`, выхода через канонизацию).
+  Битый манифест или отсутствующая папка не роняют программу: расширение
+  получает статус `invalid`/пропадает из списка, в журнал идёт предупреждение.
+- **Включение:** хранится отдельно в `<data_dir>\extensions.json`
+  (`{"enabled":{"swipe-keypad":true}}`), а не в `config.json` (schema v6 не
+  меняется). В «Система → Расширения» показывается список найденных
+  расширений, статус, бейдж «Премиум-расширение» и тумблер включения
+  (`GET /api/extensions`, `POST /api/extensions/toggle`). Пока расширение не
+  включено пользователем, его процесс не запускается. Основная программа
+  работает без расширений; если папку удалить (в том числе во время работы),
+  сервис не падает: хост останавливает процесс, снимает захват ввода и
+  продолжает обычную работу.
+- **Хост и канал:** поток `dsm-ext-host` запускает включённое расширение
+  отдельным процессом (`swipe-keypad.exe --shm … --data-dir …`) и публикует
+  сырое состояние DualSense (кнопки, стики, L2/R2, две точки тачпада
+  0..1919×0..1079) в общей памяти `Local\DualSenseMouse.Ext.<id>.v1`
+  (seqlock, 96 байт, ~500 Гц). Расширение через свой seqlock пишет
+  `capture_input`, `overlay_visible`, `heartbeat_ms`.
+- **Захват ввода:** при живом сердцебиении и разрешении хоста
+  (`Normal`/`Mismatch`, ввод включён, нет UIPI-guard, DOOM, Handoff, Passive,
+  tester-move) движок получает `TickFlags.capture_input` и один раз отпускает
+  всё: профильные бинды, □-слой, браузерные жесты, системные слоты, тестер и
+  секретный код отключены, пока расширение не отпустит захват. После снятия
+  захвата движок заново защёлкивает кнопки — без залипаний и ложных нажатий.
+  Падение/зависание процесса расширения или удаление папки снимает захват
+  (heartbeat старше 1 с игнорируется).
+- **Swipe-KeyPad** — отдельное премиум-расширение в ветке
+  **`feature/swipe-keypad`** (в `main` его кода, словарей и бинарников нет):
+  виртуальная клавиатура поверх всех окон (35 % прозрачности), вызов
+  удержанием □ при активном поле ввода, отмена △, повторный вызов ×/ЛКМ,
+  свайпы по тачпаду при удержании □, перебежки D-pad, курсор левым стиком,
+  подсказки слов и быстрые ответы. Сборка расширения и данные — в его ветке
+  и `extensions/swipe-keypad/README.md`.
+- **Про «тепловые карты Gboard»:** готовых конфигов/тепловых карт Gboard,
+  SwiftKey или Яндекс.Клавиатуры в открытом доступе нет — swipe-декодеры у них
+  проприетарные (HeliBoard прямо указывает, что glide typing возможен только
+  с закрытой библиотекой из GApps). В расширении используется собственная
+  статистическая модель (гауссова тепловая карта клавиш + HMM/beam по
+  словарю, идея в духе открытого `StatisticalGlideTypingClassifier` из
+  FlorisBoard, Apache-2.0) и частотные словари RU/EN из
+  `hermitdave/FrequencyWords` (MIT); подробности и лицензии — в ветке
+  `feature/swipe-keypad`.
+
 ## Память и производительность
 
 - В процессе нет egui/eframe/WebView/Electron: UI — внешний браузер. В фоне
@@ -793,7 +846,8 @@ src/
   audio.rs       синтез 2,6-секундного интро (оригинальный аккорд + 8-битная тема Doom), PlaySoundW
   memtrim.rs     GetProcessMemoryInfo, K32EmptyWorkingSet, авто-трим UI-кэша
   log.rs         уровни, ротация 5 файлов, кольцевой журнал для UI
-  state.rs       общее состояние потоков (включая input_events/tester_drag); win.rs — Win32, desktop/guard, autostart; dualsense.rs — HID
+  state.rs       общее состояние потоков (включая input_events/tester_drag, ext_enabled/extensions/ext_link); win.rs — Win32, desktop/guard, autostart; dualsense.rs — HID
+  extensions.rs  загрузчик необязательных расширений: манифест/валидация, extensions.json, хост процессов, seqlock-канал ExtLink, захват ввода
   ui/            index.html, style.css, app.js (embed через include_str!, без сборщика)
 installer/       DualSenseMouse.wxs, build-msi.ps1, assets\dsm.ico (WiX 3.14, per-user MSI)
 doom/            исходники doomgeneric, LICENSE, doom1.wad, README.md, Makefile.mingw
@@ -816,8 +870,8 @@ Copy-Item .cargo\config.toml.example .cargo\config.toml
 $mingw = (Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_*\mingw64\bin" | Select-Object -First 1).FullName
 $env:Path = "$mingw;$env:Path"
 
-cargo test                          # 115 модульных тестов
-cargo build --release               # target\x86_64-pc-windows-gnu\release\dualsense-mouse.exe (~1.62 МБ)
+cargo test                          # 122 модульных теста
+cargo build --release               # target\x86_64-pc-windows-gnu\release\dualsense-mouse.exe (~1.80 МБ)
 # диагностическая сборка с консолью:
 cargo build --release --features console
 # MSI-установщик (скачивает WiX 3.14 в installer\.tools при первом запуске):
@@ -851,7 +905,7 @@ mingw32-make -f Makefile.mingw
 
 ## Что проверено
 
-- 115 модульных тестов (`cargo test`): модель/валидация/миграция v1→v6/бэкапы,
+- 122 модульных теста (`cargo test`): модель/валидация/миграция v1→v6/бэкапы,
   парсер HID USB/BT (CRC, touchpad), движок (бинды всех кнопок, комбинации □,
   повторы, триггеры, кривые стиков, вертикальная прокрутка Telegram и сброс
   при реверсе, ускорение тачпада, свайпы и вся матрица системных действий,
@@ -974,7 +1028,7 @@ mingw32-make -f Makefile.mingw
     зум в браузерах/Excel меняется по режиму; живой прогон колеса на реальном
     рабочем столе с физическим стиком не выполнялся (нет ввода в тестовом
     окружении) — покрыто тестами и остаётся для ручной проверки;
-  - **MSI (`dist\DualSenseMouse-0.2.0-x64.msi`, 2 920 448 байт):** собран WiX
+  - **MSI (`dist\DualSenseMouse-0.2.0-x64.msi`, 2 965 504 байт):** собран WiX
     3.14 без предупреждений; таблицы проверены через WindowsInstaller COM
     (AUTOSTART=1, TRAYSTART=1, RUNARGS=`--autostart`, SetRUNARGS=`--tray`,
     `OptionsDlg` с чекбоксами, переходы Welcome→InstallDir→Options→VerifyReady,
@@ -1005,6 +1059,21 @@ mingw32-make -f Makefile.mingw
     `Arrow ← + ←` и `Arrow → + →` (как обещала таблица UI); мигрированный
     v1-конфиг сохраняется на диск; убран лишний фильтр UIPI-баннера в
     handoff/mismatch; `h_mode` и `input_tester` получили `serde(default)`.
+- **Загрузчик расширений (main, без Swipe-KeyPad):** unit-тесты
+  `valid_extension_id_rules`, `missing_extension_root_is_not_an_error`,
+  `manifest_validation_rejects_broken_and_traversal_entries` (битый JSON, чужой
+  `id`, `api`, `min_app`, отсутствующий exe, `..\\..\\cmd.exe`,
+  `C:\\Windows\\System32\\cmd.exe`, `sub/`, `CON.exe`), `discovery_tolerates_bad_folder_and_keeps_valid_ones`,
+  `ext_link_publishes_state_and_reads_control` (seqlock, кнопки, точки тачпада),
+  `enabled_state_roundtrip_and_corrupt_file`; движок —
+  `extension_capture_mutes_builtin_layers_and_relatches_cleanly` (в захвате
+  отпускается удерживаемое один раз, не срабатывают □-хорды, `L3+R3` и
+  системный слой, после снятия захвата кнопки защёлкиваются без ложных
+  нажатий, затем профиль снова работает). Живой прогон main-сборки в
+  QA-окружении: `GET /api/extensions` возвращает пустой список, в «Система →
+  Расширения» показывается «Расширения не установлены…», `POST
+  /api/extensions/toggle` для отсутствующего расширения возвращает
+  `ok:false`; консоль браузера без ошибок.
 - **DOOM: прямой канал геймпада и нативная мышь (живой тест):** после отчёта
   пользователя («Дум работает только от клавиатуры, геймпад и мышь не
   принимает») выяснилось, что прежний мост слал клавиши через `SendInput` и

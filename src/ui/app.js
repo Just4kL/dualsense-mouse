@@ -302,6 +302,10 @@
     // Windows autostart (HKCU Run) state reported by /api/bootstrap
     autostart: { enabled: false, tray: true, command: '' },
     autostartBusy: false,
+    // Optional extensions (discovered by the host; main branch has none built in)
+    extensions: [],
+    extBusyId: '',
+    _extSig: '',
     // system / relocate
     relocatePath: '',
     relocateError: '',
@@ -1431,6 +1435,132 @@
     syncRanges(dc);
   }
 
+  /* ---- Optional extensions (generic; the main branch ships none) ---- */
+  function extStatusText(e) {
+    switch (e && e.status) {
+      case 'active': return 'активно';
+      case 'running': return 'запущено';
+      case 'starting': return 'запускается…';
+      case 'disabled': return 'выключено';
+      case 'invalid': return 'некорректное расширение';
+      case 'error': return 'ошибка запуска';
+      default: return String((e && e.status) || 'неизвестно');
+    }
+  }
+  function systemExtensionsHtml() {
+    const list = Array.isArray(state.extensions) ? state.extensions : [];
+    if (!list.length) {
+      return '<div class="ext-empty"><b>Расширения не установлены.</b> Основная программа работает без них. Чтобы добавить расширение, поместите его папку (например, <code class="inline-code">swipe-keypad</code>) в <code class="inline-code">extensions</code> рядом с программой или в <code class="inline-code">%LOCALAPPDATA%\\DualSenseMouse\\extensions</code> — сервис подхватит её без перезапуска. Если папку удалить, программа продолжит работать.</div>';
+    }
+    return '<div class="ext-list">' + list.map(function (e) {
+      const id = String(e && e.id || '');
+      const busy = state.extBusyId === id;
+      const enabled = !!e.enabled;
+      const valid = !!e.valid;
+      const statusCls = valid ? (enabled ? 'is-on' : '') : 'is-bad';
+      const badges = (e.premium ? '<span class="ext-badge ext-badge-premium">Премиум-расширение</span>' : '') +
+        (!valid ? '<span class="ext-badge ext-badge-error">Ошибка</span>' : '');
+      const toggle = valid
+        ? '<label class="switch-row ext-toggle"><span class="switch"><input type="checkbox" data-ext-toggle="' + escAttr(id) + '"' + (enabled ? ' checked' : '') + (busy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b>' + (enabled ? 'Расширение включено' : 'Включить расширение') + '</b><small>' + (busy ? 'Применяем…' : (enabled ? 'Работает как отдельный процесс; ввод DualSense передаётся ему, а встроенные слои на время захвата отключаются.' : 'Премиум-дополнение не входит в основную поставку и включается только по вашему решению.')) + '</small></span></label>'
+        : '';
+      return '<div class="ext-item ' + statusCls + '">' +
+        '<div class="ext-head"><div class="ext-name-row"><b>' + esc(e.name || id) + '</b>' +
+          (e.version ? '<span class="ext-ver">v' + esc(e.version) + '</span>' : '') + badges +
+          '<span class="ext-status" data-status="' + escAttr(e.status || '') + '">' + esc(extStatusText(e)) + '</span></div>' +
+          '<code class="code-chip">' + esc(id) + '</code>' +
+          (e.description ? '<p class="ext-desc">' + esc(e.description) + '</p>' : '') +
+          (e.error ? '<div class="field-error" role="alert">' + esc(e.error) + '</div>' : '') +
+        '</div>' + toggle + '</div>';
+    }).join('') + '</div>';
+  }
+  function refreshExtensionsDom(force) {
+    const host = $('#sys-ext-body'); if (!host) return;
+    const sig = JSON.stringify([state.extensions, state.extBusyId]);
+    if (!force && host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+    host.innerHTML = systemExtensionsHtml();
+  }
+  async function toggleExtension(id, enabled) {
+    if (state.extBusyId || state.sessionExpired) return;
+    state.extBusyId = id;
+    refreshExtensionsDom(true);
+    try {
+      const resp = await api('/api/extensions/toggle', { method: 'POST', body: { id: id, enabled: !!enabled } });
+      if (Array.isArray(resp.extensions)) {
+        state.extensions = resp.extensions;
+        state._extSig = JSON.stringify(resp.extensions);
+      }
+      makeToast(enabled ? 'Расширение включается…' : 'Расширение выключено', enabled ? 'info' : 'success', 2800);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось переключить расширение: ' + err.message, 'error', 6500);
+      try { await loadBootstrap({ refresh: true }); } catch (_) { /* ignore */ }
+    }
+    state.extBusyId = '';
+    try { await loadBootstrap({ refresh: true }); } catch (_) { /* ignore */ }
+    refreshExtensionsDom(true);
+  }
+
+  /* ---- Optional extensions (generic add-on loader; core has none built in) ---- */
+  function extStatusLabel(e) {
+    switch (e && e.status) {
+      case 'disabled': return 'выключено';
+      case 'starting': return 'запускается…';
+      case 'running': return 'запущено';
+      case 'active': return 'активно';
+      case 'error': return 'ошибка запуска';
+      case 'invalid': return 'некорректное расширение';
+      default: return String((e && e.status) || 'неизвестно');
+    }
+  }
+  function systemExtensionsHtml() {
+    const list = Array.isArray(state.extensions) ? state.extensions : [];
+    if (!list.length) {
+      return '<div class="ext-empty">Расширения не установлены. Чтобы добавить, поместите папку расширения (например, <code>swipe-keypad</code>) в <code>extensions</code> рядом с программой или в <code>%LOCALAPPDATA%\\DualSenseMouse\\extensions</code>. Без расширений основная программа работает как обычно.</div>';
+    }
+    return '<div class="ext-list">' + list.map(function (e) {
+      const id = String(e.id || '');
+      const busy = state.extBusyId === id;
+      const premium = e.premium ? '<span class="ext-badge ext-badge-premium">Премиум-расширение</span>' : '';
+      const bad = !e.valid ? '<span class="ext-badge ext-badge-error">Ошибка</span>' : '';
+      const status = '<span class="ext-status" data-status="' + escAttr(String(e.status || '')) + '">' + esc(extStatusLabel(e)) + '</span>';
+      const head = '<div class="ext-head"><div class="ext-name-row"><b>' + esc(e.name || id) + '</b>' +
+        (e.version ? '<span class="ext-ver">v' + esc(e.version) + '</span>' : '') + premium + bad + status + '</div>' +
+        (e.description ? '<p class="ext-desc">' + esc(e.description) + '</p>' : '') +
+        (e.error ? '<div class="field-error" role="alert">' + esc(e.error) + '</div>' : '') + '</div>';
+      let toggle = '';
+      if (e.valid) {
+        toggle = '<label class="switch-row ext-toggle"><span class="switch"><input type="checkbox" data-ext-toggle="' + escAttr(id) + '"' +
+          (e.enabled ? ' checked' : '') + (busy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>' + (e.enabled ? 'Расширение включено' : 'Включить расширение') + '</b>' +
+          '<small>' + (e.enabled ? 'Сервис запускает его отдельным процессом; при удалении папки или остановке ввод вернётся к основной программе.' : 'Необязательное дополнение: включается на лету, не входит в основную поставку и не влияет на работу без него.') + '</small></span></label>';
+      }
+      return '<div class="ext-item' + (e.enabled && e.valid ? ' is-on' : '') + (e.valid ? '' : ' is-error') + '">' + head + toggle + '</div>';
+    }).join('') + '</div>';
+  }
+  function refreshExtensionsDom(force) {
+    const host = $('#sys-ext-body'); if (!host) return;
+    const sig = JSON.stringify([state.extensions, state.extBusyId]);
+    if (!force && host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+    host.innerHTML = systemExtensionsHtml();
+  }
+  async function toggleExtension(id, enabled) {
+    if (state.extBusyId || state.sessionExpired) return;
+    state.extBusyId = id;
+    refreshExtensionsDom(true);
+    try {
+      const resp = await api('/api/extensions/toggle', { method: 'POST', body: { id: id, enabled: !!enabled } });
+      if (Array.isArray(resp.extensions)) state.extensions = resp.extensions;
+      makeToast(enabled ? 'Расширение включено' : 'Расширение выключено', 'success', 2600);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось переключить расширение: ' + err.message, 'error', 6500);
+      try { await loadBootstrap({ refresh: true }); } catch (_) { /* keep current */ }
+    }
+    state.extBusyId = '';
+    refreshExtensionsDom(true);
+  }
+
   function updateRecContext() {
     const d = state.display || {};
     const mode = d.mode || 'normal';
@@ -1645,6 +1775,14 @@
     if (state.sessionExpired || !data) return;
     state.liveError = false;
     if (data.display) state.display = data.display;
+    if (data.display && Array.isArray(data.display.extensions)) {
+      const ej = JSON.stringify(data.display.extensions);
+      if (ej !== state._extSig) {
+        state._extSig = ej;
+        state.extensions = data.display.extensions;
+        if (state.screen === 'system') updateSystemDynamicDom();
+      }
+    }
     if (data.save) { state.save = mergeSave(state.save, data.save); updateSavePill(); }
     let recsChanged = false;
     if (Array.isArray(data.recommendations)) {
@@ -2573,6 +2711,11 @@
     }
     if (data.autostart && typeof data.autostart === 'object') {
       state.autostart = Object.assign({ enabled: false, tray: true, command: '' }, data.autostart);
+    }
+    if (Array.isArray(data.extensions)) {
+      state.extensions = data.extensions;
+      state._extSig = JSON.stringify(data.extensions);
+      state._extBodySig = '';
     }
     if (data.display) state.display = data.display;
     state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
@@ -4573,6 +4716,12 @@
               '<div id="sys-doom-controls" data-sig="' + escAttr(JSON.stringify(doomCfg())) + '">' + systemDoomControlsHtml() + '</div>' +
             '</div>'
           : '') +
+
+        '<div class="card sys-card sys-span2 ext-card" id="sys-ext-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Дополнения</div><h2 class="card-title">Расширения</h2>' +
+            '<p class="card-desc">Необязательные премиум-расширения подключаются папкой в <code>extensions</code> и включаются здесь. Основная программа работает и без них; если папку удалить, сервис продолжит работать.</p></div></div>' +
+          '<div id="sys-ext-body">' + systemExtensionsHtml() + '</div>' +
+        '</div>' +
       '</div>';
     syncRanges(host);
   }
@@ -4580,6 +4729,7 @@
   function updateSystemDynamicDom() {
     const conn = $('#sys-conn-body'); if (conn) conn.innerHTML = systemConnectionHtml();
     const sec = $('#sys-sec-status'); if (sec) sec.innerHTML = securityStatusHtml();
+    refreshExtensionsDom(false);
     const doomBody = $('#sys-doom-body'); if (doomBody) doomBody.innerHTML = systemDoomBodyHtml();
     const dc = $('#sys-doom-controls');
     if (dc) {
@@ -4809,6 +4959,10 @@
     const el = e.target;
     if (!el || !el.matches) return;
     if (el.id === 'sys-enabled') { setEnabled(!!el.checked); return; }
+    if (el.matches && el.matches('[data-ext-toggle]')) {
+      toggleExtension(el.dataset.extToggle, !!el.checked);
+      return;
+    }
     if (el.id === 'sys-autostart' || el.id === 'sys-tray-start') {
       const a0 = Object.assign({ enabled: false, tray: true }, state.autostart || {});
       const enabled = el.id === 'sys-autostart' ? !!el.checked : !!a0.enabled;
@@ -4817,6 +4971,10 @@
       return;
     }
     if (!state.config) return;
+    if (el.matches('[data-ext-toggle]')) {
+      toggleExtension(el.dataset.extToggle, !!el.checked);
+      return;
+    }
     if (el.matches('[data-doom-toggle]')) {
       const d = doomMut();
       d[el.dataset.doomToggle] = !!el.checked;

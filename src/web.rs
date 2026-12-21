@@ -328,6 +328,7 @@ fn display_json(shared: &Shared) -> Value {
         "tester_move_remaining_ms": shared.tester_move_remaining().map(|d| d.as_millis() as u64).unwrap_or(0),
         "tester_drag_active": shared.tester_drag_snapshot().active,
         "doom": doom_json(shared),
+        "extensions": crate::extensions::list_json(shared),
         "cfg_seq": shared.cfg_seq(),
     })
 }
@@ -652,6 +653,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "recommendations": recommendations(shared),
         "catalog": catalog_json(),
         "autostart": autostart_json(&crate::win::autostart_query()),
+        "extensions": crate::extensions::list_json(shared),
         "logs": log::entries(200),
         "notice": shared.notice.lock().ok().and_then(|n| n.clone()),
     })
@@ -930,6 +932,15 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 .and_then(|v| v.as_u64())
                 .unwrap_or(400)
                 .clamp(20, 5000);
+            let mut touch = [crate::dualsense::TouchPoint::default(); 2];
+            if let Some(arr) = b.get("touch").and_then(|v| v.as_array()) {
+                for (i, t) in arr.iter().take(2).enumerate() {
+                    touch[i].active = t.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                    touch[i].id = t.get("id").and_then(|v| v.as_u64()).unwrap_or(0).min(127) as u8;
+                    touch[i].x = t.get("x").and_then(|v| v.as_u64()).unwrap_or(0).min(1919) as u16;
+                    touch[i].y = t.get("y").and_then(|v| v.as_u64()).unwrap_or(0).min(1079) as u16;
+                }
+            }
             let st = crate::dualsense::ControllerState {
                 lx: num("lx", 128),
                 ly: num("ly", 128),
@@ -956,7 +967,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 ps: flag("ps"),
                 touchpad_click: flag("touchpad_click"),
                 mute: flag("mute"),
-                touch: [crate::dualsense::TouchPoint::default(); 2],
+                touch,
                 battery: None,
                 transport: crate::dualsense::Transport::Usb,
                 counter: 0,
@@ -1093,6 +1104,24 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         }
         ("GET", "/api/autostart") => {
             send_json(stream, 200, &autostart_json(&crate::win::autostart_query()));
+        }
+        ("GET", "/api/extensions") => {
+            send_json(stream, 200, &json!({"ok": true, "extensions": crate::extensions::list_json(shared)}));
+        }
+        ("POST", "/api/extensions/toggle") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                id: String,
+                enabled: bool,
+            }
+            let b: B = parse_json(&req)?;
+            match crate::extensions::set_enabled(shared, &b.id, b.enabled) {
+                Ok(list) => {
+                    let ext = serde_json::to_value(&list).unwrap_or_else(|_| json!([]));
+                    send_json(stream, 200, &json!({"ok": true, "extensions": ext}));
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
         }
         ("POST", "/api/autostart") => {
             #[derive(serde::Deserialize)]

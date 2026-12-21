@@ -15,6 +15,7 @@ mod audio;
 mod doom;
 mod dualsense;
 mod engine2;
+mod extensions;
 mod hid;
 mod inject2;
 mod log;
@@ -171,6 +172,9 @@ fn main() {
 
     let shared = Arc::new(Shared::new(cfg, config_path, cli.dry_run, warning));
     shared.enabled.store(!cli.paused, Ordering::Relaxed);
+    if let Ok(mut g) = shared.ext_enabled.lock() {
+        *g = extensions::load_enabled();
+    }
     if let Some(name) = cli.simulate_anticheat.clone() {
         if let Ok(mut m) = shared.mock_anticheat.lock() {
             *m = Some(name);
@@ -208,6 +212,10 @@ fn main() {
     {
         let sh = shared.clone();
         spawn_named(&mut threads, "dsm-doom", 256 * 1024, move || doom::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-ext-host", 256 * 1024, move || extensions::run(sh));
     }
     {
         let sh = shared.clone();
@@ -370,7 +378,12 @@ fn engine_worker(shared: Arc<Shared>) {
             }
         }
         if guard != GuardKind::None {
-            // Blocked: do not tick the engine and do not call SendInput.
+            // Blocked: do not tick the engine and do not call SendInput. Tell
+            // an optional extension that capture is not allowed right now.
+            shared.extension_capture_granted.store(false, Ordering::Relaxed);
+            if let Some(link) = shared.ext_link.lock().ok().and_then(|g| g.clone()) {
+                link.publish_input(None, extensions::IN_GUARD_BLOCKED);
+            }
             next += ENGINE_TICK;
             let after = Instant::now();
             if next > after {
@@ -393,10 +406,8 @@ fn engine_worker(shared: Arc<Shared>) {
             .ok()
             .and_then(|g| *g)
             .and_then(|(st, until)| if now <= until { Some(st) } else { None });
-        let state = if matches!(mode, Mode::Paused | Mode::Passive) {
-            None
-        } else if dev_state.is_some() {
-            dev_state
+        let raw_state = if let Some(st) = dev_state {
+            Some(st)
         } else {
             match shared.live.lock() {
                 Ok(live) => {
@@ -415,6 +426,11 @@ fn engine_worker(shared: Arc<Shared>) {
                 Err(_) => None,
             }
         };
+        let state = if matches!(mode, Mode::Paused | Mode::Passive) {
+            None
+        } else {
+            raw_state
+        };
         let profile = if mode == Mode::Normal {
             profile_id.as_deref().and_then(|id| cfg.find_profile(id)).cloned()
         } else {
@@ -423,6 +439,33 @@ fn engine_worker(shared: Arc<Shared>) {
         let ui_focused = shared.ui_focused();
         // The tester move session pauses the profile layer for 15 s.
         let tester_move = mode == Mode::Normal && shared.tester_move_active();
+
+        // ---- Optional extension bridge (raw state at 500 Hz) ----
+        let live_connected = shared.live.lock().map(|l| l.connected).unwrap_or(false);
+        let input_allowed = shared.enabled.load(Ordering::Relaxed)
+            && matches!(mode, Mode::Normal | Mode::Mismatch);
+        let capture_granted = input_allowed && raw_state.is_some() && !tester_move;
+        shared
+            .extension_capture_granted
+            .store(capture_granted, Ordering::Relaxed);
+        if let Some(link) = shared.ext_link.lock().ok().and_then(|g| g.clone()) {
+            let mut flags = 0u32;
+            if live_connected || raw_state.is_some() {
+                flags |= extensions::IN_CONNECTED;
+            }
+            if raw_state.map(|s| s.full).unwrap_or(false) {
+                flags |= extensions::IN_FULL;
+            }
+            if capture_granted {
+                flags |= extensions::IN_CAPTURE_GRANTED;
+            }
+            if input_allowed {
+                flags |= extensions::IN_INPUT_ALLOWED;
+            }
+            link.publish_input(raw_state.as_ref(), flags);
+        }
+        let capture_input = shared.extension_capture.load(Ordering::Relaxed);
+
         engine.tick_ex(
             now,
             state.as_ref(),
@@ -430,7 +473,10 @@ fn engine_worker(shared: Arc<Shared>) {
             mode,
             profile.as_ref(),
             ui_focused,
-            TickFlags { tester_move },
+            TickFlags {
+                tester_move,
+                capture_input,
+            },
             &mut sink,
         );
 

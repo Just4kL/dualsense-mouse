@@ -1,0 +1,1133 @@
+//! Optional extensions (add-ons) loader + host bridge.
+//!
+//! The core application does not contain any keyboard/swipe logic. It only:
+//! * discovers extension folders (`extension.json` + entry `.exe`),
+//! * validates manifests and keeps the user's enable/disable map in
+//!   `<data_dir>/extensions.json`,
+//! * runs enabled extension executables as separate child processes,
+//! * publishes the raw DualSense state at 500 Hz through a small seqlock
+//!   shared-memory block and honour a single `capture_input` flag that mutes
+//!   the built-in profile/system layers while the extension owns input,
+//! * tolerates missing/corrupt extensions and crashes: the core never panics
+//!   because of an extension and never requires one to work.
+//!
+//! The full contract is documented in `docs/EXTENSIONS.md`. Swipe-KeyPad is an
+//! optional premium extension living in its own branch (`feature/swipe-keypad`)
+//! and is absent from `main`.
+
+use crate::dualsense::ControllerState;
+use crate::log;
+use crate::state::Shared;
+use crate::v2config;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
+};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+
+pub const EXT_API: u32 = 1;
+pub const EXT_MAGIC: u32 = 0x5853_4D44; // "DSMX" little-endian
+pub const EXT_SHM_PREFIX: &str = "Local\\DualSenseMouse.Ext.";
+
+pub const IN_CONNECTED: u32 = 1 << 0;
+pub const IN_FULL: u32 = 1 << 1;
+pub const IN_GUARD_BLOCKED: u32 = 1 << 2;
+pub const IN_CAPTURE_GRANTED: u32 = 1 << 3;
+pub const IN_INPUT_ALLOWED: u32 = 1 << 4;
+
+pub const EXT_CAP_INPUT_RAW: &str = "input.raw";
+pub const EXT_CAP_INPUT_CAPTURE: &str = "input.capture";
+const KNOWN_CAPS: &[&str] = &[
+    EXT_CAP_INPUT_RAW,
+    EXT_CAP_INPUT_CAPTURE,
+    "overlay",
+    "uia.probe",
+    "text.inject",
+    "swipe",
+];
+
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_EXTENSION_FOLDERS: usize = 64;
+const HOST_TICK: Duration = Duration::from_millis(30);
+const RESCAN_EVERY: Duration = Duration::from_millis(350);
+const HEARTBEAT_STALE_MS: u32 = 1000;
+const SPAWN_RETRY: Duration = Duration::from_secs(3);
+
+// Button bitmasks in the extension input block.
+pub const BTN_SQUARE: u32 = 1 << 0;
+pub const BTN_CROSS: u32 = 1 << 1;
+pub const BTN_CIRCLE: u32 = 1 << 2;
+pub const BTN_TRIANGLE: u32 = 1 << 3;
+pub const BTN_DPAD_UP: u32 = 1 << 4;
+pub const BTN_DPAD_RIGHT: u32 = 1 << 5;
+pub const BTN_DPAD_DOWN: u32 = 1 << 6;
+pub const BTN_DPAD_LEFT: u32 = 1 << 7;
+pub const BTN_L1: u32 = 1 << 8;
+pub const BTN_R1: u32 = 1 << 9;
+pub const BTN_L2_DIGITAL: u32 = 1 << 10;
+pub const BTN_R2_DIGITAL: u32 = 1 << 11;
+pub const BTN_CREATE: u32 = 1 << 12;
+pub const BTN_OPTIONS: u32 = 1 << 13;
+pub const BTN_L3: u32 = 1 << 14;
+pub const BTN_R3: u32 = 1 << 15;
+pub const BTN_PS: u32 = 1 << 16;
+pub const BTN_TOUCH_CLICK: u32 = 1 << 17;
+pub const BTN_MUTE: u32 = 1 << 18;
+
+/// Shared-memory layout between the host (Rust) and an extension process.
+/// Both sides must keep this `#[repr(C)]` layout identical (96 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ExtShared {
+    // ---- host → extension input block (seqlock `in_seq`) ----
+    in_seq: i32,
+    in_magic: u32,
+    in_api: u32,
+    in_flags: u32,
+    tick_ms: u32,
+    frame_no: u32,
+    buttons: u32,
+    lx: u8,
+    ly: u8,
+    rx: u8,
+    ry: u8,
+    l2: u8,
+    r2: u8,
+    l2_digital: u8,
+    r2_digital: u8,
+    touch0_active: u8,
+    touch0_id: u8,
+    touch1_active: u8,
+    touch1_id: u8,
+    touch_x: [u16; 2],
+    touch_y: [u16; 2],
+    pad0: u32,
+    // ---- extension → host control block (seqlock `ctl_seq`) ----
+    ctl_seq: i32,
+    ctl_magic: u32,
+    ctl_api: u32,
+    capture_input: u32,
+    overlay_visible: u32,
+    heartbeat_ms: u32,
+    status_code: u32,
+    ctl_reserved: [u32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<ExtShared>() == 96);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExtControl {
+    pub capture_input: u32,
+    pub overlay_visible: u32,
+    pub heartbeat_ms: u32,
+    pub status_code: u32,
+}
+
+/// Host-side handle of one extension shared-memory block.
+pub struct ExtLink {
+    handle: HANDLE,
+    ptr: *mut ExtShared,
+    writer: Mutex<u32>,
+}
+
+unsafe impl Send for ExtLink {}
+unsafe impl Sync for ExtLink {}
+
+impl ExtLink {
+    pub fn shm_name(id: &str) -> String {
+        format!("{EXT_SHM_PREFIX}{id}.v1")
+    }
+
+    pub fn create(id: &str) -> Result<Arc<Self>, String> {
+        let name: Vec<u16> = Self::shm_name(id).encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let handle = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                std::mem::size_of::<ExtShared>() as u32,
+                name.as_ptr(),
+            );
+            if handle.is_null() {
+                return Err(format!("CreateFileMappingW: код {}", GetLastError()));
+            }
+            let view = MapViewOfFile(
+                handle,
+                FILE_MAP_ALL_ACCESS,
+                0,
+                0,
+                std::mem::size_of::<ExtShared>(),
+            );
+            let ptr = view.Value as *mut ExtShared;
+            if ptr.is_null() {
+                CloseHandle(handle);
+                return Err(format!("MapViewOfFile: код {}", GetLastError()));
+            }
+            let mut zero: ExtShared = std::mem::zeroed();
+            zero.in_magic = EXT_MAGIC;
+            zero.in_api = EXT_API;
+            zero.ctl_magic = EXT_MAGIC;
+            zero.ctl_api = EXT_API;
+            std::ptr::write_volatile(ptr, zero);
+            Ok(Arc::new(Self {
+                handle,
+                ptr,
+                writer: Mutex::new(0),
+            }))
+        }
+    }
+
+    /// Publish one raw input frame to the extension (called from the 500 Hz
+    /// engine loop). `flags` is a combination of `IN_*`.
+    pub fn publish_input(&self, st: Option<&ControllerState>, flags: u32) {
+        let Ok(mut frame) = self.writer.lock() else { return };
+        *frame = frame.wrapping_add(1);
+        let p = self.ptr;
+        let mut buttons = 0u32;
+        let mut lx = 128u8;
+        let mut ly = 128u8;
+        let mut rx = 128u8;
+        let mut ry = 128u8;
+        let mut l2 = 0u8;
+        let mut r2 = 0u8;
+        let mut l2d = 0u8;
+        let mut r2d = 0u8;
+        let mut touch = [(0u8, 0u8, 0u16, 0u16); 2];
+        if let Some(s) = st {
+            let bits = [
+                (BTN_SQUARE, s.square),
+                (BTN_CROSS, s.cross),
+                (BTN_CIRCLE, s.circle),
+                (BTN_TRIANGLE, s.triangle),
+                (BTN_DPAD_UP, s.dpad_up),
+                (BTN_DPAD_RIGHT, s.dpad_right),
+                (BTN_DPAD_DOWN, s.dpad_down),
+                (BTN_DPAD_LEFT, s.dpad_left),
+                (BTN_L1, s.l1),
+                (BTN_R1, s.r1),
+                (BTN_L2_DIGITAL, s.l2_digital),
+                (BTN_R2_DIGITAL, s.r2_digital),
+                (BTN_CREATE, s.create),
+                (BTN_OPTIONS, s.options),
+                (BTN_L3, s.l3),
+                (BTN_R3, s.r3),
+                (BTN_PS, s.ps),
+                (BTN_TOUCH_CLICK, s.touchpad_click),
+                (BTN_MUTE, s.mute),
+            ];
+            for (bit, on) in bits {
+                if on {
+                    buttons |= bit;
+                }
+            }
+            lx = s.lx;
+            ly = s.ly;
+            rx = s.rx;
+            ry = s.ry;
+            l2 = s.l2;
+            r2 = s.r2;
+            l2d = s.l2_digital as u8;
+            r2d = s.r2_digital as u8;
+            for (i, t) in s.touch.iter().enumerate() {
+                touch[i] = (t.active as u8, t.id, t.x, t.y);
+            }
+        }
+        unsafe {
+            let seq = &*(std::ptr::addr_of!((*p).in_seq) as *const AtomicI32);
+            let s = seq.fetch_add(1, Ordering::SeqCst);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).in_flags), flags);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).tick_ms), GetTickCount());
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).frame_no), *frame);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).buttons), buttons);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).lx), lx);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).ly), ly);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).rx), rx);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).ry), ry);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).l2), l2);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).r2), r2);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).l2_digital), l2d);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).r2_digital), r2d);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).touch0_active), touch[0].0);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).touch0_id), touch[0].1);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).touch1_active), touch[1].0);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).touch1_id), touch[1].1);
+            std::ptr::write_volatile(
+                std::ptr::addr_of_mut!((*p).touch_x),
+                [touch[0].2, touch[1].2],
+            );
+            std::ptr::write_volatile(
+                std::ptr::addr_of_mut!((*p).touch_y),
+                [touch[0].3, touch[1].3],
+            );
+            seq.store(s.wrapping_add(2), Ordering::SeqCst);
+        }
+    }
+
+    /// Read the extension's control block (capture flag / heartbeat). Returns
+    /// `None` while the extension is mid-write or the magic is invalid.
+    pub fn read_control(&self) -> Option<ExtControl> {
+        let p = self.ptr;
+        unsafe {
+            let seq = &*(std::ptr::addr_of!((*p).ctl_seq) as *const AtomicI32);
+            for _ in 0..8 {
+                let s1 = seq.load(Ordering::SeqCst);
+                if s1 & 1 != 0 {
+                    continue;
+                }
+                let magic = std::ptr::read_volatile(std::ptr::addr_of!((*p).ctl_magic));
+                let api = std::ptr::read_volatile(std::ptr::addr_of!((*p).ctl_api));
+                let c = ExtControl {
+                    capture_input: std::ptr::read_volatile(std::ptr::addr_of!((*p).capture_input)),
+                    overlay_visible: std::ptr::read_volatile(std::ptr::addr_of!((*p).overlay_visible)),
+                    heartbeat_ms: std::ptr::read_volatile(std::ptr::addr_of!((*p).heartbeat_ms)),
+                    status_code: std::ptr::read_volatile(std::ptr::addr_of!((*p).status_code)),
+                };
+                let s2 = seq.load(Ordering::SeqCst);
+                if s1 == s2 && magic == EXT_MAGIC && api == EXT_API {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    fn test_write_input_readback(&self) -> (u32, u32, u32, u8, u8, [[u16; 2]; 2]) {
+        let p = self.ptr;
+        unsafe {
+            let flags = std::ptr::read_volatile(std::ptr::addr_of!((*p).in_flags));
+            let buttons = std::ptr::read_volatile(std::ptr::addr_of!((*p).buttons));
+            let x = std::ptr::read_volatile(std::ptr::addr_of!((*p).touch_x));
+            let y = std::ptr::read_volatile(std::ptr::addr_of!((*p).touch_y));
+            let lx = std::ptr::read_volatile(std::ptr::addr_of!((*p).lx));
+            (flags, buttons, std::ptr::read_volatile(std::ptr::addr_of!((*p).frame_no)), lx, 0, [x, y])
+        }
+    }
+}
+
+impl Drop for ExtLink {
+    fn drop(&mut self) {
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr as *mut std::ffi::c_void,
+            });
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Manifest + discovery
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawManifest {
+    #[serde(default)]
+    schema: u32,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    api: u32,
+    #[serde(default)]
+    min_app: String,
+    #[serde(default)]
+    entry: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    premium: bool,
+    #[serde(default)]
+    capabilities: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExtensionPackage {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub premium: bool,
+    pub capabilities: Vec<String>,
+    pub folder: PathBuf,
+    pub entry: Option<PathBuf>,
+    pub valid: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExtensionInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub premium: bool,
+    pub installed: bool,
+    pub valid: bool,
+    pub enabled: bool,
+    pub running: bool,
+    pub status: String,
+    pub error: Option<String>,
+    pub capabilities: Vec<String>,
+}
+
+pub fn valid_extension_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 32 {
+        return false;
+    }
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = s.trim().split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let mut nums = [0u32; 3];
+    for (i, p) in parts.iter().enumerate() {
+        if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        nums[i] = p.parse().ok()?;
+    }
+    Some((nums[0], nums[1], nums[2]))
+}
+
+fn version_at_least(current: &str, min: &str) -> bool {
+    match (parse_version(current), parse_version(min)) {
+        (Some(c), Some(m)) => c >= m,
+        _ => false,
+    }
+}
+
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
+/// Validate one extension folder. Pure filesystem checks; never panics.
+pub fn validate_package(folder: &Path) -> ExtensionPackage {
+    let folder_name = folder
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let id = folder_name.clone();
+    let invalid = |reason: String| -> ExtensionPackage {
+        ExtensionPackage {
+            id: id.clone(),
+            name: id.clone(),
+            version: String::new(),
+            description: String::new(),
+            premium: false,
+            capabilities: Vec::new(),
+            folder: folder.to_path_buf(),
+            entry: None,
+            valid: false,
+            error: Some(reason),
+        }
+    };
+    if !valid_extension_id(&folder_name) {
+        return invalid("имя папки расширения должно быть a-z0-9- (2–32 символа)".into());
+    }
+    let manifest_path = folder.join("extension.json");
+    let meta = match fs::metadata(&manifest_path) {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => return invalid("extension.json не является файлом".into()),
+        Err(e) => return invalid(format!("нет extension.json ({e})")),
+    };
+    if meta.len() > MAX_MANIFEST_BYTES {
+        return invalid("extension.json больше 64 КБ".into());
+    }
+    let text = match fs::read_to_string(&manifest_path) {
+        Ok(t) => t,
+        Err(e) => return invalid(format!("extension.json не читается ({e})")),
+    };
+    let raw: RawManifest = match serde_json::from_str(&text) {
+        Ok(m) => m,
+        Err(e) => return invalid(format!("битый extension.json ({e})")),
+    };
+    if raw.schema != 1 {
+        return invalid(format!("неподдерживаемая версия схемы манифеста: {}", raw.schema));
+    }
+    if raw.id != folder_name {
+        return invalid(format!(
+            "id «{}» в манифесте не совпадает с именем папки «{folder_name}»",
+            raw.id
+        ));
+    }
+    if raw.api != EXT_API {
+        return invalid(format!("неподдерживаемый API расширения: {} (нужен {EXT_API})", raw.api));
+    }
+    if parse_version(&raw.version).is_none() {
+        return invalid("поле version должно быть вида 0.1.0".into());
+    }
+    if !raw.min_app.trim().is_empty()
+        && !version_at_least(env!("CARGO_PKG_VERSION"), &raw.min_app)
+    {
+        return invalid(format!(
+            "требуется DualSense Mouse ≥ {} (сейчас {})",
+            raw.min_app,
+            env!("CARGO_PKG_VERSION")
+        ));
+    }
+    let entry = raw.entry.trim();
+    if entry.is_empty()
+        || entry.len() > 64
+        || entry.contains('/')
+        || entry.contains('\\')
+        || entry.contains(':')
+        || entry.contains("..")
+        || !entry.to_ascii_lowercase().ends_with(".exe")
+        || is_reserved_device_name(entry)
+    {
+        return invalid("entry должен быть именем .exe внутри папки расширения".into());
+    }
+    let entry_path = folder.join(entry);
+    let entry_meta = match fs::metadata(&entry_path) {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => return invalid("entry не является файлом".into()),
+        Err(_) => return invalid(format!("не найден исполняемый файл расширения: {entry}")),
+    };
+    if entry_meta.len() == 0 {
+        return invalid("entry пустой".into());
+    }
+    let (Ok(root_canon), Ok(entry_canon)) = (fs::canonicalize(folder), fs::canonicalize(&entry_path))
+    else {
+        return invalid("не удалось проверить путь entry".into());
+    };
+    if !entry_canon.starts_with(&root_canon) || entry_canon == root_canon {
+        return invalid("entry указывает за пределы папки расширения".into());
+    }
+    let mut capabilities: Vec<String> = Vec::new();
+    for c in &raw.capabilities {
+        if KNOWN_CAPS.contains(&c.as_str()) && !capabilities.contains(c) {
+            capabilities.push(c.clone());
+        }
+    }
+    let name = {
+        let n = raw.name.trim();
+        if n.is_empty() { folder_name.clone() } else { n.chars().take(48).collect() }
+    };
+    let description: String = raw.description.trim().chars().take(240).collect();
+    let version = raw.version.trim().to_string();
+    ExtensionPackage {
+        id: id.clone(),
+        name,
+        version,
+        description,
+        premium: raw.premium,
+        capabilities,
+        folder: folder.to_path_buf(),
+        entry: Some(entry_canon),
+        valid: true,
+        error: None,
+    }
+}
+
+/// Extension roots in priority order: env override (`;` separated), user data
+/// dir, folder next to the exe, working directory (debug builds only).
+pub fn extension_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(v) = std::env::var("DUALSENSE_MOUSE_EXTENSIONS") {
+        for part in v.split(';') {
+            let p = part.trim();
+            if !p.is_empty() {
+                roots.push(PathBuf::from(p));
+            }
+        }
+    }
+    roots.push(v2config::data_dir().join("extensions"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.join("extensions"));
+        }
+    }
+    if cfg!(debug_assertions) {
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd.join("extensions"));
+        }
+    }
+    roots
+}
+
+/// Discover extensions under explicit roots (used by `discover_packages` and
+/// by unit tests, so tests never touch process-wide environment variables).
+pub fn discover_in_roots(roots: &[PathBuf]) -> Vec<ExtensionPackage> {
+    let mut out: Vec<ExtensionPackage> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut dirs_scanned = 0usize;
+    for root in roots {
+        let Ok(rd) = fs::read_dir(root) else { continue };
+        let mut folders: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        folders.sort();
+        for folder in folders {
+            if dirs_scanned >= MAX_EXTENSION_FOLDERS {
+                break;
+            }
+            let Some(name) = folder.file_name().and_then(|s| s.to_str()) else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            dirs_scanned += 1;
+            let key = name.to_string();
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.insert(key);
+            out.push(validate_package(&folder));
+        }
+    }
+    out
+}
+
+/// Discover extension folders without ever failing: missing roots are normal,
+/// malformed extensions are reported as invalid entries and skipped.
+pub fn discover_packages() -> Vec<ExtensionPackage> {
+    discover_in_roots(&extension_roots())
+}
+
+/// JSON-friendly list for `/api/extensions`, bootstrap and live display.
+pub fn list_json(shared: &Shared) -> serde_json::Value {
+    let list = shared.extensions.lock().map(|g| g.clone()).unwrap_or_default();
+    serde_json::to_value(list).unwrap_or_else(|_| serde_json::json!([]))
+}
+
+// ---------------------------------------------------------------------------
+// Enabled-state persistence (<data_dir>/extensions.json)
+// ---------------------------------------------------------------------------
+
+#[derive(Default, Serialize, Deserialize)]
+struct EnabledFile {
+    #[serde(default)]
+    enabled: BTreeMap<String, bool>,
+}
+
+pub fn enabled_path() -> PathBuf {
+    v2config::data_dir().join("extensions.json")
+}
+
+fn load_enabled_at(path: &Path) -> BTreeMap<String, bool> {
+    let Ok(text) = fs::read_to_string(path) else { return BTreeMap::new() };
+    match serde_json::from_str::<EnabledFile>(&text) {
+        Ok(f) => f
+            .enabled
+            .into_iter()
+            .filter(|(id, _)| valid_extension_id(id))
+            .collect(),
+        Err(e) => {
+            log::warn(format!(
+                "Расширения: не удалось прочитать {} ({e}); считается, что все выключены",
+                path.display()
+            ));
+            BTreeMap::new()
+        }
+    }
+}
+
+pub fn load_enabled() -> BTreeMap<String, bool> {
+    load_enabled_at(&enabled_path())
+}
+
+fn save_enabled_at(path: &Path, map: &BTreeMap<String, bool>) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку: {e}"))?;
+    let file = EnabledFile {
+        enabled: map.iter().filter(|(id, _)| valid_extension_id(id)).map(|(k, v)| (k.clone(), *v)).collect(),
+    };
+    let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+    let tmp = parent.join(format!(".extensions.tmp{}", std::process::id()));
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("не удалось записать extensions.json: {e}"))?;
+        f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+        f.write_all(b"\n").map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("не удалось заменить extensions.json: {e}")
+    })
+}
+
+pub fn save_enabled(map: &BTreeMap<String, bool>) -> Result<(), String> {
+    save_enabled_at(&enabled_path(), map)
+}
+
+/// Enable or disable an installed extension at runtime.
+pub fn set_enabled(shared: &Shared, id: &str, enabled: bool) -> Result<Vec<ExtensionInfo>, String> {
+    if !valid_extension_id(id) {
+        return Err("Некорректный идентификатор расширения".into());
+    }
+    let installed = discover_packages().iter().any(|p| p.id == id && p.valid);
+    if !installed {
+        return Err("Расширение не найдено: папка отсутствует или манифест некорректен".into());
+    }
+    let mut map = shared.ext_enabled.lock().map_err(|_| "Состояние расширений недоступно".to_string())?;
+    if enabled {
+        map.insert(id.to_string(), true);
+    } else {
+        map.remove(id);
+    }
+    save_enabled(&map)?;
+    log::info(format!(
+        "Расширение {id}: {}",
+        if enabled { "включено пользователем" } else { "выключено пользователем" }
+    ));
+    drop(map);
+    // Let the host notice quickly and report the fresh status.
+    std::thread::sleep(Duration::from_millis(140));
+    Ok(shared.extensions.lock().map(|g| g.clone()).unwrap_or_default())
+}
+
+// ---------------------------------------------------------------------------
+// Host thread: spawn/monitor extension processes, bridge capture flag
+// ---------------------------------------------------------------------------
+
+struct ChildRun {
+    child: Child,
+    #[allow(dead_code)]
+    link: Arc<ExtLink>,
+    #[allow(dead_code)]
+    entry: PathBuf,
+    #[allow(dead_code)]
+    started: Instant,
+}
+
+fn spawn_extension(pkg: &ExtensionPackage) -> Result<Child, String> {
+    let entry = pkg.entry.as_ref().ok_or_else(|| "нет entry".to_string())?;
+    let data_dir = v2config::data_dir();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    let mut cmd = Command::new(entry);
+    cmd.current_dir(&pkg.folder)
+        .arg("--shm")
+        .arg(ExtLink::shm_name(&pkg.id))
+        .arg("--api")
+        .arg(EXT_API.to_string())
+        .arg("--parent-pid")
+        .arg(std::process::id().to_string())
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--app-dir")
+        .arg(&exe_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn().map_err(|e| format!("не удалось запустить {}: {e}", entry.display()))
+}
+
+/// Background thread: discovers extensions, starts enabled ones, monitors
+/// heartbeats/crashes and maintains the `capture_input` gate.
+pub fn run(shared: Arc<Shared>) {
+    let mut children: HashMap<String, ChildRun> = HashMap::new();
+    let mut packages: Vec<ExtensionPackage> = Vec::new();
+    let mut last_scan = Instant::now() - RESCAN_EVERY;
+    let mut spawn_failures: HashMap<String, (Instant, String)> = HashMap::new();
+    let mut logged_invalid: HashSet<String> = HashSet::new();
+    let mut logged_missing: HashSet<String> = HashSet::new();
+    let mut logged_errors: HashSet<String> = HashSet::new();
+    let mut last_infos: Vec<ExtensionInfo> = Vec::new();
+    let mut last_capture = false;
+    let mut last_active_id: Option<String> = None;
+
+    loop {
+        let running = shared.running.load(Ordering::Relaxed);
+        if !running {
+            break;
+        }
+        if last_scan.elapsed() >= RESCAN_EVERY {
+            last_scan = Instant::now();
+            packages = discover_packages();
+            for p in &packages {
+                if !p.valid && logged_invalid.insert(p.id.clone()) {
+                    log::warn(format!(
+                        "Расширение {} пропущено: {}",
+                        p.id,
+                        p.error.as_deref().unwrap_or("некорректный манифест")
+                    ));
+                }
+            }
+        }
+        let enabled_map = shared.ext_enabled.lock().map(|g| g.clone()).unwrap_or_default();
+        let now = Instant::now();
+        let pkg_by_id: HashMap<String, &ExtensionPackage> =
+            packages.iter().map(|p| (p.id.clone(), p)).collect();
+
+        // Log enabled extensions whose folder has disappeared (never fatal).
+        for id in enabled_map.keys() {
+            if !pkg_by_id.contains_key(id) && logged_missing.insert(id.clone()) {
+                log::warn(format!(
+                    "Расширение {id} включено, но его папка не найдена — продолжаем без него"
+                ));
+            }
+        }
+
+        // Stop children that are no longer enabled/installed/valid.
+        let to_stop: Vec<String> = children
+            .keys()
+            .filter(|id| {
+                let desired = enabled_map.get(*id).copied().unwrap_or(false);
+                let valid = pkg_by_id.get(*id).map(|p| p.valid).unwrap_or(false);
+                !desired || !valid
+            })
+            .cloned()
+            .collect();
+        for id in to_stop {
+            if let Some(mut run) = children.remove(&id) {
+                let _ = run.child.kill();
+                let _ = run.child.wait();
+                log::info(format!("Расширение {id} остановлено"));
+            }
+        }
+
+        // Reap crashed/exited children.
+        let mut exited: Vec<(String, String)> = Vec::new();
+        for (id, child) in children.iter_mut() {
+            if let Ok(Some(st)) = child.child.try_wait() {
+                exited.push((id.clone(), st.to_string()));
+            }
+        }
+        for (id, st) in exited {
+            children.remove(&id);
+            if logged_errors.insert(format!("exit:{id}:{st}")) {
+                log::warn(format!("Процесс расширения {id} завершился ({st})"));
+            }
+        }
+
+        // Start enabled extensions that are valid and not running.
+        for pkg in &packages {
+            if !pkg.valid {
+                continue;
+            }
+            if !enabled_map.get(&pkg.id).copied().unwrap_or(false) {
+                continue;
+            }
+            if children.contains_key(&pkg.id) {
+                continue;
+            }
+            if let Some((at, _)) = spawn_failures.get(&pkg.id) {
+                if now.duration_since(*at) < SPAWN_RETRY {
+                    continue;
+                }
+            }
+            let Some(entry) = &pkg.entry else { continue };
+            if !entry.is_file() {
+                if logged_missing.insert(pkg.id.clone()) {
+                    log::warn(format!("Расширение {}: файл {} не найден", pkg.id, entry.display()));
+                }
+                continue;
+            }
+            match ExtLink::create(&pkg.id) {
+                Ok(link) => match spawn_extension(pkg) {
+                    Ok(child) => {
+                        spawn_failures.remove(&pkg.id);
+                        logged_errors.remove(&format!("spawn:{}", pkg.id));
+                        logged_missing.remove(&pkg.id);
+                        log::info(format!("Расширение {} запущено (PID {})", pkg.id, child.id()));
+                        children.insert(
+                            pkg.id.clone(),
+                            ChildRun {
+                                child,
+                                link,
+                                entry: entry.clone(),
+                                started: Instant::now(),
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        spawn_failures.insert(pkg.id.clone(), (now, e.clone()));
+                        if logged_errors.insert(format!("spawn:{}", pkg.id)) {
+                            log::warn(format!("Расширение {} не запущено: {e}", pkg.id));
+                        }
+                    }
+                },
+                Err(e) => {
+                    spawn_failures.insert(pkg.id.clone(), (now, e.clone()));
+                    if logged_errors.insert(format!("spawn:{}", pkg.id)) {
+                        log::warn(format!("Расширение {}: канал недоступен: {e}", pkg.id));
+                    }
+                }
+            }
+        }
+
+        // Pick the single active extension that provides input capture.
+        let active_id = packages
+            .iter()
+            .filter(|p| p.valid && children.contains_key(&p.id))
+            .find(|p| p.capabilities.iter().any(|c| c == EXT_CAP_INPUT_CAPTURE))
+            .map(|p| p.id.clone())
+            .filter(|id| enabled_map.get(id).copied().unwrap_or(false));
+        let active_link = active_id
+            .as_ref()
+            .and_then(|id| children.get(id))
+            .map(|c| c.link.clone());
+        if active_id != last_active_id {
+            if let Some(id) = &active_id {
+                log::info(format!("Активное расширение ввода: {id}"));
+            }
+            last_active_id = active_id.clone();
+        }
+
+        // Publish active link to the engine, read control/heartbeat.
+        let granted = shared.extension_capture_granted.load(Ordering::Relaxed);
+        let now_ms = unsafe { GetTickCount() };
+        let mut capture = false;
+        let mut overlay = false;
+        let active_ctl = active_link.as_ref().and_then(|l| l.read_control());
+        if let Some(ctl) = active_ctl {
+            let fresh = now_ms.wrapping_sub(ctl.heartbeat_ms) < HEARTBEAT_STALE_MS;
+            if fresh {
+                overlay = ctl.overlay_visible != 0;
+                capture = ctl.capture_input != 0 && granted;
+            }
+        }
+        if capture != last_capture {
+            log::info(format!(
+                "Расширение: захват ввода {}",
+                if capture { "включён" } else { "снят" }
+            ));
+            last_capture = capture;
+        }
+        shared.extension_capture.store(capture, Ordering::Relaxed);
+        shared.extension_overlay.store(overlay, Ordering::Relaxed);
+        if let Ok(mut slot) = shared.ext_link.lock() {
+            *slot = active_link;
+        }
+
+        // Rebuild info list for UI.
+        let mut infos: Vec<ExtensionInfo> = Vec::new();
+        for p in &packages {
+            let enabled = enabled_map.get(&p.id).copied().unwrap_or(false);
+            let is_running = children.contains_key(&p.id);
+            let (status, error) = if !p.valid {
+                ("invalid".to_string(), p.error.clone())
+            } else if !enabled {
+                ("disabled".to_string(), None)
+            } else if is_running {
+                if active_id.as_deref() == Some(p.id.as_str()) && capture {
+                    ("active".to_string(), None)
+                } else {
+                    ("running".to_string(), None)
+                }
+            } else if let Some((_, e)) = spawn_failures.get(&p.id) {
+                ("error".to_string(), Some(e.clone()))
+            } else {
+                ("starting".to_string(), None)
+            };
+            infos.push(ExtensionInfo {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                version: p.version.clone(),
+                description: p.description.clone(),
+                premium: p.premium,
+                installed: true,
+                valid: p.valid,
+                enabled,
+                running: is_running,
+                status,
+                error,
+                capabilities: p.capabilities.clone(),
+            });
+        }
+        if infos != last_infos {
+            if let Ok(mut slot) = shared.extensions.lock() {
+                *slot = infos.clone();
+            }
+            last_infos = infos;
+        }
+
+        std::thread::sleep(HOST_TICK);
+    }
+
+    // Shutdown: stop all extension processes and release the bridge.
+    for (id, mut run) in children.drain() {
+        let _ = run.child.kill();
+        let _ = run.child.wait();
+        log::info(format!("Расширение {id} остановлено при выходе"));
+    }
+    shared.extension_capture.store(false, Ordering::Relaxed);
+    shared.extension_overlay.store(false, Ordering::Relaxed);
+    shared.extension_capture_granted.store(false, Ordering::Relaxed);
+    if let Ok(mut slot) = shared.ext_link.lock() {
+        *slot = None;
+    }
+    log::info("Поток расширений остановлен");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dualsense::TouchPoint;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dsm_ext_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_ext(root: &Path, folder: &str, manifest: &str, entry: Option<&[u8]>) {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("extension.json"), manifest).unwrap();
+        if let Some(bytes) = entry {
+            fs::write(dir.join("dummy.exe"), bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn valid_extension_id_rules() {
+        assert!(valid_extension_id("swipe-keypad"));
+        assert!(valid_extension_id("ab"));
+        assert!(!valid_extension_id("a"));
+        assert!(!valid_extension_id("Swipe-Keypad"));
+        assert!(!valid_extension_id("swipe_keypad"));
+        assert!(!valid_extension_id("swipe keypad"));
+        assert!(!valid_extension_id("../evil"));
+        assert!(!valid_extension_id(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn missing_extension_root_is_not_an_error() {
+        let d = temp_dir("missing");
+        let root = d.join("extensions");
+        // Missing or empty root: no packages, no panic.
+        assert!(discover_in_roots(std::slice::from_ref(&root)).is_empty());
+        fs::create_dir_all(&root).unwrap();
+        assert!(discover_in_roots(std::slice::from_ref(&root)).is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn manifest_validation_rejects_broken_and_traversal_entries() {
+        let d = temp_dir("validate");
+        let root = d.join("extensions");
+        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":1,"min_app":"0.2.0","entry":"dummy.exe","description":"test","premium":true,"capabilities":["input.raw","input.capture","bogus"]}"#;
+        write_ext(&root, "swipe-keypad", good, Some(b"MZ"));
+        let p = validate_package(&root.join("swipe-keypad"));
+        assert!(p.valid, "{:?}", p.error);
+        assert_eq!(p.name, "Swipe-KeyPad");
+        assert_eq!(p.capabilities, vec!["input.raw".to_string(), "input.capture".to_string()]);
+        assert!(p.premium);
+
+        // Path traversal / absolute / non-exe entries must never become valid.
+        for entry in ["..\\..\\Windows\\System32\\cmd.exe", "C:\\Windows\\System32\\cmd.exe", "sub/dummy.exe", "dummy.txt", "CON.exe", ""] {
+            let id = "bad-entry";
+            let m = format!(r#"{{"schema":1,"id":"{id}","name":"Bad","version":"0.1.0","api":1,"entry":"{entry}"}}"#);
+            write_ext(&root, id, &m, Some(b"MZ"));
+            let p = validate_package(&root.join(id));
+            assert!(!p.valid, "entry {entry:?} must be rejected");
+            let _ = fs::remove_dir_all(root.join(id));
+        }
+        // Wrong id, wrong api, wrong schema, missing exe, broken JSON.
+        write_ext(&root, "id-mismatch", &good.replace("swipe-keypad", "other-id"), Some(b"MZ"));
+        assert!(!validate_package(&root.join("id-mismatch")).valid);
+        write_ext(&root, "wrong-api", &good.replace("\"api\":1", "\"api\":9").replace("swipe-keypad", "wrong-api"), Some(b"MZ"));
+        assert!(!validate_package(&root.join("wrong-api")).valid);
+        write_ext(&root, "no-entry", &good.replace("swipe-keypad", "no-entry"), None);
+        assert!(!validate_package(&root.join("no-entry")).valid);
+        write_ext(&root, "broken", "{not json", Some(b"MZ"));
+        assert!(!validate_package(&root.join("broken")).valid);
+        write_ext(&root, "future-app", &good.replace("swipe-keypad", "future-app").replace("0.2.0", "9.9.9"), Some(b"MZ"));
+        assert!(!validate_package(&root.join("future-app")).valid);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn discovery_tolerates_bad_folder_and_keeps_valid_ones() {
+        let d = temp_dir("discover");
+        let root = d.join("ext");
+        let good = r#"{"schema":1,"id":"good-ext","name":"Good","version":"0.1.0","api":1,"entry":"dummy.exe","capabilities":["input.capture"]}"#;
+        write_ext(&root, "good-ext", good, Some(b"MZ"));
+        write_ext(&root, "bad-ext", "{oops", Some(b"MZ"));
+        let pkgs = discover_in_roots(std::slice::from_ref(&root));
+        let good_pkg = pkgs.iter().find(|p| p.id == "good-ext").cloned();
+        let bad_pkg = pkgs.iter().find(|p| p.id == "bad-ext").cloned();
+        assert!(good_pkg.map(|p| p.valid).unwrap_or(false));
+        let bad = bad_pkg.expect("bad folder should be reported as invalid");
+        assert!(!bad.valid && bad.error.is_some());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ext_link_publishes_state_and_reads_control() {
+        let link = ExtLink::create("unit-test-ext").expect("mapping");
+        let mut st = ControllerState {
+            lx: 10,
+            ly: 20,
+            rx: 200,
+            ry: 220,
+            l2: 40,
+            r2: 210,
+            square: true,
+            cross: true,
+            dpad_up: true,
+            ..ControllerState::default()
+        };
+        st.touch[0] = TouchPoint { active: true, id: 7, x: 1234, y: 567 };
+        link.publish_input(Some(&st), IN_CONNECTED | IN_FULL | IN_CAPTURE_GRANTED);
+        let (flags, buttons, frame, lx, _ly, xy) = link.test_write_input_readback();
+        assert_eq!(flags, IN_CONNECTED | IN_FULL | IN_CAPTURE_GRANTED);
+        assert_eq!(buttons & (BTN_SQUARE | BTN_CROSS | BTN_DPAD_UP), BTN_SQUARE | BTN_CROSS | BTN_DPAD_UP);
+        assert_eq!(buttons & (BTN_CIRCLE | BTN_TRIANGLE), 0);
+        assert!(frame >= 1);
+        assert_eq!(lx, 10);
+        assert_eq!(xy[0][0], 1234);
+        assert_eq!(xy[1][0], 567);
+        // No control block written yet: heartbeat 0 is stale, capture is not granted by host code.
+        let ctl = link.read_control();
+        assert!(ctl.is_none() || ctl.unwrap().capture_input == 0);
+        drop(link);
+    }
+
+    #[test]
+    fn enabled_state_roundtrip_and_corrupt_file() {
+        let d = temp_dir("state");
+        let path = d.join("extensions.json");
+        let mut map = BTreeMap::new();
+        map.insert("swipe-keypad".to_string(), true);
+        map.insert("Bad ID!".to_string(), true);
+        save_enabled_at(&path, &map).unwrap();
+        let loaded = load_enabled_at(&path);
+        assert_eq!(loaded.get("swipe-keypad"), Some(&true));
+        assert!(!loaded.contains_key("Bad ID!"));
+        fs::write(&path, "{broken").unwrap();
+        assert!(load_enabled_at(&path).is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+}
