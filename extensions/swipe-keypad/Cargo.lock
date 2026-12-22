@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "dsm-reporter"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -77,8 +86,9 @@ dependencies = [
 
 [[package]]
 name = "swipe-keypad"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
+ "dsm-reporter",
  "serde",
  "serde_json",
  "windows-sys",

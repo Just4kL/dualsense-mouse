@@ -113,10 +113,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsm-reporter"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "dualsense-mouse"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "argon2",
+ "dsm-reporter",
  "hidapi",
  "serde",
  "serde_json",

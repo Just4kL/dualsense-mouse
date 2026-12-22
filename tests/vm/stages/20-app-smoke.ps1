@@ -1,0 +1,132 @@
+﻿Set-QaSuite 'vm-app-buttons'
+
+# Local mock GitHub Issues endpoint for the error-reporter smoke (offline VM).
+$mockPort = 47831
+$mockDir = Join-Path $testDir 'mock-reporter'
+New-Item -ItemType Directory -Force -Path $mockDir | Out-Null
+$script:mockReqFile = Join-Path $mockDir 'request.bin'
+Remove-Item -LiteralPath $script:mockReqFile -ErrorAction SilentlyContinue
+$script:mockJob = Start-Job -ArgumentList $mockPort, $script:mockReqFile -ScriptBlock {
+    param($Port, $Out)
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+    $listener.Start()
+    try {
+        $client = $listener.AcceptTcpClient()
+        $client.ReceiveTimeout = 8000
+        $stream = $client.GetStream()
+        $ms = New-Object System.IO.MemoryStream
+        $buf = New-Object byte[] 4096
+        $headerEnd = -1; $contentLen = 0
+        while ($true) {
+            $n = $stream.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $arr = $ms.ToArray()
+            if ($headerEnd -lt 0) {
+                $text = [Text.Encoding]::ASCII.GetString($arr)
+                $idx = $text.IndexOf("`r`n`r`n")
+                if ($idx -ge 0) {
+                    $headerEnd = $idx + 4
+                    if ($text -match '(?im)^Content-Length:\s*(\d+)') { $contentLen = [int]$Matches[1] }
+                }
+            }
+            if ($headerEnd -ge 0 -and $arr.Length -ge ($headerEnd + $contentLen)) { break }
+        }
+        [IO.File]::WriteAllBytes($Out, $ms.ToArray())
+        $body = '{"html_url":"http://127.0.0.1/mock/issues/1","number":1}'
+        $resp = "HTTP/1.1 201 Created`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+        $bytes = [Text.Encoding]::UTF8.GetBytes($resp)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $client.Close()
+    } catch {
+        [IO.File]::WriteAllText(($Out + '.err'), $_.Exception.Message)
+    } finally {
+        $listener.Stop()
+    }
+}
+Start-Sleep -Milliseconds 1000
+
+$appData = Join-Path $testDir 'appdata'
+$urlFile = Join-Path $testDir 'url.txt'
+Remove-Item -LiteralPath $urlFile -ErrorAction SilentlyContinue
+$env:DUALSENSE_MOUSE_DATA = $appData
+$env:DUALSENSE_MOUSE_EXTENSIONS = Join-Path $testDir 'extensions'
+$env:DSM_TEST_HOOKS = '1'
+$env:DSM_TEST_URL_FILE = $urlFile
+$env:DSM_REPORTER_ENDPOINT = "http://127.0.0.1:$mockPort/repos/Just4kL/dualsense-mouse/issues"
+$env:DSM_REPORTER_TOKEN = 'qa-secret-token'
+$app = Start-Process -FilePath $appExe -ArgumentList '--tray', '--no-shortcuts' -WorkingDirectory $installDir -PassThru
+$urlLine = ''
+for ($i = 0; $i -lt 100; $i++) {
+    Start-Sleep -Milliseconds 200
+    if (Test-Path -LiteralPath $urlFile) {
+        $urlLine = (Get-Content -LiteralPath $urlFile -Raw).Trim()
+        if ($urlLine) { break }
+    }
+}
+Assert 'app_started_http_url' ($urlLine -match '^http://127\.0\.0\.1:(\d+)/#t=([0-9a-f]{64})$') 'url with ephemeral token captured' 'severe'
+$appPort = 0; $appToken = ''
+if ($urlLine -match '^http://127\.0\.0\.1:(\d+)/#t=([0-9a-f]{64})$') { $appPort = [int]$Matches[1]; $appToken = $Matches[2] }
+$baseUrl = 'http://127.0.0.1:' + $appPort
+$headers = @{ 'X-DSM-Token' = $appToken }
+$boot = $null
+for ($i = 0; $i -lt 60; $i++) {
+    try { $boot = Invoke-Api 'GET' '/api/bootstrap'; if ($boot) { break } } catch { Start-Sleep -Milliseconds 250 }
+}
+Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
+if ($boot) {
+    Assert 'app_version_alpha5' ([string]$boot.version -eq '0.2.0-alpha.5') ("version=" + $boot.version) 'severe'
+    $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
+    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.1.2') '' 'severe'
+    Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true) '' 'severe'
+    Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false) '' 'moderate'
+    Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback) 'moderate'
+    Assert 'bootstrap_reports_status' ($null -ne $boot.reports -and $boot.reports.token_configured -eq $true) '' 'moderate'
+    try {
+        $cfg = $boot.config
+        $cfg.app.gamepad_feedback = 'off'
+        $cfg.app.auto_update = $false
+        [void](Invoke-Api 'PUT' '/api/config' $cfg)
+        $boot2 = Invoke-Api 'GET' '/api/bootstrap'
+        Assert 'gamepad_feedback_roundtrip_off' ([string]$boot2.config.app.gamepad_feedback -eq 'off') ("value=" + $boot2.config.app.gamepad_feedback) 'moderate'
+        $cfg = $boot2.config
+        $cfg.app.gamepad_feedback = 'auto'
+        [void](Invoke-Api 'PUT' '/api/config' $cfg)
+    } catch { Assert 'config_roundtrip_error' $false ($_.Exception.Message) 'moderate' }
+    try {
+        $live = Invoke-Api 'GET' '/api/live'
+        Assert 'live_payload_has_motion_field' ($live.live.PSObject.Properties.Name -contains 'motion') '' 'moderate'
+    } catch { Assert 'live_payload_has_motion_field' $false ($_.Exception.Message) 'moderate' }
+}
+
+# Pause/resume buttons via API (dry input already off in tray? enabled flag still toggles).
+try {
+    [void](Invoke-Api 'POST' '/api/enabled' @{ enabled = $false })
+    $paused = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/live'; if ($d.display.enabled -eq $false) { $d } else { $null } } 6
+    Assert 'pause_input_control' ($null -ne $paused) '' 'critical'
+    [void](Invoke-Api 'POST' '/api/enabled' @{ enabled = $true })
+    $resumed = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/live'; if ($d.display.enabled -eq $true) { $d } else { $null } } 6
+    Assert 'resume_input_control' ($null -ne $resumed) '' 'critical'
+} catch { Assert 'pause_resume_exception' $false ($_.Exception.Message) 'critical' }
+
+# Anti-cheat safety switch: latch and clear (clear hold is 10s + 3 scans).
+try {
+    [void](Invoke-Api 'POST' '/api/dev/anticheat' @{ name = 'EasyAntiCheat'; active = $true; source = 'qa' })
+    $acOn = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/live'; if ($d.display.anti_cheat.active -eq $true) { $d } else { $null } } 8
+    Assert 'anticheat_detected_latches' ($null -ne $acOn) '' 'severe'
+    [void](Invoke-Api 'POST' '/api/dev/anticheat' @{ active = $false })
+    $acOff = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/live'; if ($d.display.anti_cheat.active -eq $false) { $d } else { $null } } 25
+    Assert 'anticheat_clear_restores_input' ($null -ne $acOff) '' 'critical'
+} catch { Assert 'anticheat_smoke_exception' $false ($_.Exception.Message) 'critical' }
+
+# Watchdog: all critical threads must keep beating (critical hang if stale).
+Start-Sleep -Seconds 2
+try {
+    $rep = Invoke-Api 'GET' '/api/reports'
+    $w = $rep.watchdog
+    $ages = @($w.main_age_ms, $w.engine_age_ms, $w.hid_age_ms, $w.watcher_age_ms, $w.ext_host_age_ms)
+    $maxAge = ($ages | Measure-Object -Maximum).Maximum
+    Assert 'watchdog_threads_responsive' ($maxAge -lt 3000 -and $w.running -eq $true) ("max_age_ms=" + $maxAge) 'critical'
+    Assert 'app_process_alive_after_controls' (-not $app.HasExited) ("pid=" + $app.Id) 'critical'
+} catch { Assert 'watchdog_smoke_exception' $false ($_.Exception.Message) 'critical' }

@@ -1,6 +1,6 @@
 [package]
 name = "swipe-keypad"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 publish = false
 
@@ -17,6 +17,7 @@ path = "src/bin/gen_lexicon.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+dsm-reporter = { path = "../../crates/dsm-reporter" }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Memory",

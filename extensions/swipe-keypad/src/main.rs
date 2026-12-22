@@ -24,7 +24,10 @@ mod overlay;
 mod shm;
 mod uia;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
@@ -41,6 +44,7 @@ struct Args {
     parent_pid: Option<u32>,
     data_dir: Option<PathBuf>,
     app_dir: Option<PathBuf>,
+    app_version: String,
     probe_focus_ms: Option<u64>,
     version: bool,
 }
@@ -52,6 +56,7 @@ fn parse_args() -> Args {
         parent_pid: None,
         data_dir: None,
         app_dir: None,
+        app_version: "unknown".into(),
         probe_focus_ms: None,
         version: false,
     };
@@ -69,6 +74,11 @@ fn parse_args() -> Args {
             "--parent-pid" => a.parent_pid = next().and_then(|v| v.parse().ok()),
             "--data-dir" => a.data_dir = next().map(PathBuf::from),
             "--app-dir" => a.app_dir = next().map(PathBuf::from),
+            "--app-version" => {
+                if let Some(v) = next() {
+                    a.app_version = v.chars().take(48).collect();
+                }
+            }
             "--version" => a.version = true,
             "--probe-focus" => {
                 a.probe_focus_ms = Some(match argv.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
@@ -162,6 +172,67 @@ fn run_probe_diagnostic(ms: u64) -> i32 {
         std::thread::sleep(Duration::from_millis(40));
     }
     0
+}
+
+fn mono_ms() -> u64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn report_context(app: &app::App, app_version: &str) -> dsm_reporter::Context {
+    let mut fields = BTreeMap::new();
+    for (k, v) in app.reporter_fields() {
+        fields.insert(k.to_string(), v);
+    }
+    fields.insert("thread".into(), "swipe-keypad".into());
+    fields.insert(
+        "uptime_secs".into(),
+        (mono_ms() / 1000).to_string(),
+    );
+    dsm_reporter::Context {
+        app_version: app_version.to_string(),
+        module: "swipe-keypad".into(),
+        module_version: VERSION.to_string(),
+        snapshot: dsm_reporter::Snapshot { fields },
+        events: Vec::new(),
+    }
+}
+
+fn spawn_hang_watchdog(
+    heartbeat: Arc<AtomicU64>,
+    report_dir: PathBuf,
+) {
+    let _ = std::thread::Builder::new()
+        .name("swipe-watchdog".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut reported = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(1000));
+                let last = heartbeat.load(Ordering::Relaxed);
+                let age = mono_ms().saturating_sub(last);
+                if age > 8000 {
+                    if !reported {
+                        reported = true;
+                        let desc = format!(
+                            "Основной цикл расширения не подавал признаков жизни {:.1} с (порог 8.0 с); хост снимает захват ввода по таймауту heartbeat.",
+                            age as f64 / 1000.0
+                        );
+                        let report = dsm_reporter::context::report_from_current(
+                            dsm_reporter::ReportKind::Hang,
+                            dsm_reporter::Severity::Severe,
+                            "Зависание основного цикла Swipe-KeyPad",
+                            &desc,
+                        );
+                        let _ = dsm_reporter::enqueue_report(&report_dir, &report);
+                        eprintln!("swipe-keypad: обнаружено зависание основного цикла — отчёт в очереди");
+                    }
+                } else if age < 2000 {
+                    reported = false;
+                }
+            }
+        });
 }
 
 fn main() {
@@ -276,6 +347,18 @@ fn main() {
         "swipe-keypad {VERSION}: запущен, канал {shm_name}, ru={ru_n} en={en_n} слов, прозрачность {transparency}% (альфа {})",
         app.overlay.alpha()
     );
+    // Error reporting is process-local: the extension never calls the host
+    // directly, it only drops sanitized reports into <data_dir>\reports\pending
+    // (host drains and uploads them). Panic/native crash hooks use the same
+    // pre-serialized context slot.
+    let report_dir = args.data_dir.clone().unwrap_or_else(exe_dir);
+    dsm_reporter::context::init_process(&report_dir);
+    dsm_reporter::context::install_crash_hooks();
+    let initial_ctx = report_context(&app, &args.app_version);
+    dsm_reporter::context::set_context(&initial_ctx);
+    let heartbeat = Arc::new(AtomicU64::new(mono_ms()));
+    spawn_hang_watchdog(heartbeat.clone(), report_dir);
+    let mut last_ctx_update = Instant::now() - Duration::from_secs(1);
     // 1 ms timer resolution so the deadline-scheduled loop really runs at
     // 125–250 Hz instead of the default ~15.6 ms sleep granularity.
     unsafe {
@@ -284,6 +367,7 @@ fn main() {
     let mut last_parent_check = Instant::now();
     let mut next = Instant::now();
     loop {
+        heartbeat.store(mono_ms(), Ordering::Relaxed);
         if let Some(pid) = args.parent_pid {
             if last_parent_check.elapsed() >= Duration::from_millis(500) {
                 last_parent_check = Instant::now();
@@ -309,6 +393,11 @@ fn main() {
         app.tick(frame, now);
         let (capture, visible, status) = app.control();
         shm.write_control(capture, visible, status);
+        if last_ctx_update.elapsed() >= Duration::from_millis(250) {
+            last_ctx_update = Instant::now();
+            let ctx = report_context(&app, &args.app_version);
+            dsm_reporter::context::set_context(&ctx);
+        }
         let interval = if app.wants_fast_poll() {
             Duration::from_millis(4)
         } else {

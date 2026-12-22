@@ -727,6 +727,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "autostart": autostart_json(&crate::win::autostart_query()),
         "extensions": crate::extensions::list_json(shared),
         "updates": crate::updater::json(shared),
+        "reports": crate::reporter::status_json(shared),
         "logs": log::entries(200),
         "notice": shared.notice.lock().ok().and_then(|n| n.clone()),
     })
@@ -1202,6 +1203,21 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         }
         ("GET", "/api/logs") => {
             send_json(stream, 200, &json!({ "logs": log::entries(200) }));
+        }
+        ("GET", "/api/reports") => {
+            send_json(stream, 200, &crate::reporter::status_json(shared));
+        }
+        ("POST", "/api/dev/report") => {
+            // QA-only: enqueue a synthetic sanitized report and exercise the
+            // reporter queue/sender without crashing the running process.
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            let body: Value = parse_json(&req)?;
+            match crate::reporter::dev_enqueue(shared, &body) {
+                Ok(v) => send_json(stream, 200, &v),
+                Err(e) => return Err((500, e)),
+            }
         }
         ("POST", "/api/ui/focus") => {
             #[derive(serde::Deserialize)]

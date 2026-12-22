@@ -216,6 +216,26 @@ impl App {
         self.geo().name.as_str()
     }
 
+    /// Privacy-safe snapshot for the error reporter. Deliberately excludes
+    /// typed text, candidates, quick replies and any window/process details.
+    pub fn reporter_fields(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("active_extension", "swipe-keypad".into()),
+            ("extension_status", if self.active { "active" } else { "idle" }.into()),
+            ("layout", self.geo().name.clone()),
+            ("overlay_visible", (self.active as u8).to_string()),
+            ("stroke_active", (self.stroke.is_some() as u8).to_string()),
+            ("editable", (self.editable_now() as u8).to_string()),
+            ("probe_source", self.probe.source().to_string()),
+            ("capture_granted", (self.frame.capture_granted() as u8).to_string()),
+            ("input_allowed", (self.frame.input_allowed() as u8).to_string()),
+            ("connected", (self.frame.connected() as u8).to_string()),
+            ("full_mode", (self.frame.full() as u8).to_string()),
+            ("queue_len", self.pages.len().to_string()),
+            ("watchdog_state", "ok".into()),
+        ]
+    }
+
     /// (capture_input, overlay_visible, status_code) for the host control block.
     pub fn control(&self) -> (bool, bool, u32) {
         let mut status = 0u32;

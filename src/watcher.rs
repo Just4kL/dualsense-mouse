@@ -594,6 +594,7 @@ pub fn run(shared: Arc<Shared>) {
     let ac_clock = Instant::now();
 
     while shared.running.load(Ordering::Relaxed) {
+        crate::reporter::beat_watcher();
         if last_steam.elapsed() >= STEAM_RESCAN {
             steam = SteamGames::scan();
             last_steam = Instant::now();

@@ -1,0 +1,27 @@
+# QA-контур
+
+`run-qa.ps1` собирает результаты слоёв в `reports/qa-<время>/qa-report.{json,md}`.
+
+| Слой | Скрипт | Что проверяет |
+| --- | --- | --- |
+| `unit` | `suite-unit.ps1` | `cargo test` ядра/helper, `dsm-reporter`, Swipe-KeyPad (release) |
+| `artifacts` | `suite-artifacts.ps1` | наличие файлов `dist`, версии/размеры/SHA-256 манифеста, `SHA256SUMS.txt`, подписи релизных exe |
+| `web-ui` | `suite-web-ui.ps1` | запуск dist-exe в dry-run, `/api/bootstrap`, статика, конфиг, headless Edge DOM |
+| `buttons-smoke` | `suite-buttons-smoke.ps1` | пауза/возобновление ввода, профиль, античит-предохранитель, watchdog потоков |
+| `reporter-smoke` | `suite-reporter-smoke.ps1` | отправка отчёта в mock GitHub endpoint, заголовок/тело/редакция, дедупликация, очередь без токена |
+| `windows-vm` | `tests/vm/stage2.ps1` + `stages/` | чистая Windows 11: установка MSI, безопасность, PIN, обновления, reporter |
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1            # host-слои
+powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit  # быстро, без cargo
+powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm       # + офлайн VM (~12 мин)
+```
+
+Шкала багов: `low` (1), `average` (2), `moderate` (3), `severe` (4),
+`critical` (5, **need patch immediately** — блокировка курсора/ввода или
+зависание процесса, мешающее пользоваться ПК). Exit code `2`, если есть
+хотя бы один fail; критические перечисляются отдельно.
+
+Скрипты используют только PowerShell + `cargo` + Edge (headless) на хосте;
+Python нужен только для VM-стенда (`tests/vm/*.py`). Временные данные
+приложений создаются в `%TEMP%\dsm-qa-*` и удаляются в `finally`.

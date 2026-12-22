@@ -212,6 +212,7 @@ fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool) -> ReadEnd {
         if !shared.is_running() {
             return ReadEnd::Stopped;
         }
+        crate::reporter::beat_hid();
         if let Some(probe) = &usb_probe {
             if probe.found.load(Ordering::Relaxed) {
                 return ReadEnd::SwitchToUsb;
@@ -297,6 +298,7 @@ pub fn run(shared: Arc<Shared>) {
     let mut ever_opened = false;
 
     while shared.is_running() {
+        crate::reporter::beat_hid();
         if api.is_none() {
             match HidApi::new() {
                 Ok(a) => api = Some(a),

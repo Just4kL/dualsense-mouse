@@ -824,6 +824,8 @@ fn spawn_extension(pkg: &ExtensionPackage, shm_name: &str) -> Result<Child, Stri
         .arg(&data_dir)
         .arg("--app-dir")
         .arg(&exe_dir)
+        .arg("--app-version")
+        .arg(env!("CARGO_PKG_VERSION"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -855,6 +857,7 @@ pub fn run(shared: Arc<Shared>) {
         if !running {
             break;
         }
+        crate::reporter::beat_ext();
         if last_scan.elapsed() >= RESCAN_EVERY {
             last_scan = Instant::now();
             packages = discover_packages();

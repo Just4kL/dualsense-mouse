@@ -28,6 +28,7 @@ mod memtrim;
 mod model;
 mod overlay;
 mod presets;
+mod reporter;
 mod secure_pin;
 mod shortcut;
 mod state;
@@ -198,6 +199,9 @@ fn main() {
         log::warn("Включена симуляция античита для проверки safety switch");
     }
     memtrim::publish_memory(&shared);
+    // Crash/hang context slot, panic/SEH hooks and the background error-report
+    // sender/watchdog (queue stays local when no GitHub token is configured).
+    reporter::init(shared.clone(), v2config::data_dir());
 
     // Local web UI server first, so the tray and the startup browser can use it.
     if let Err(e) = web::start(shared.clone()) {
@@ -257,6 +261,7 @@ fn main() {
     // closes, periodic memory stats and shutdown checks.
     let mut last_mem_publish = Instant::now();
     while shared.running.load(Ordering::Relaxed) {
+        reporter::beat_main();
         shared.maybe_save();
         memtrim::maybe_auto_trim(&shared);
         if last_mem_publish.elapsed() >= Duration::from_secs(2) {
@@ -316,6 +321,7 @@ fn engine_worker(shared: Arc<Shared>) {
     let mut profile_cache: Option<(u64, Option<String>, Option<crate::model::Profile>)> = None;
 
     while shared.running.load(Ordering::Relaxed) {
+        reporter::beat_engine();
         let now = Instant::now();
 
         // ---- Windows input guard poll (~10 Hz, a bit faster while blocked) ----

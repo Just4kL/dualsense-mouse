@@ -8,7 +8,7 @@
 Swipe-KeyPad — опциональное встроенное расширение: исходники лежат в
 `extensions/swipe-keypad/`, готовая сборка — в `dist/extensions/swipe-keypad/`
 (рядом с `DualSenseMouse.exe`; в MSI и portable-архив не входит, но в GitHub
-Release публикуется отдельным ассетом `swipe-keypad-0.1.1.zip`). Оно
+Release публикуется отдельным ассетом `swipe-keypad-0.1.2.zip`). Оно
 **выключено по умолчанию** и не запускается без явного включения пользователем;
 ядро полностью работает и без него.
 
@@ -143,7 +143,7 @@ UI; реальной оплаты/биллинга в проекте нет, и 
 
 ## Канал данных (shared memory)
 
-Имя отображения: `Local\DualSenseMouse.Ext.<id>.<random8hex>.v1` (случайный nonce на каждый запуск; `CreateFileMappingW` отклоняет уже существующее имя), размер 96 байт. Расширение открывает канал с `FILE_MAP_READ|FILE_MAP_WRITE`. Хост
+Имя отображения: `Local\DualSenseMouse.Ext.<id>.<random8hex>.v1` (случайный nonce на каждый запуск; `CreateFileMappingW` отклоняет уже существующее имя), размер 96 байт. Расширение открывает канал с `FILE_MAP_READ|FILE_MAP_WRITE`. В командной строке хост также передаёт `--app-version <версия>` для отчётов об ошибках. Хост
 создаёт его через `CreateFileMappingW`, расширение открывает через
 `OpenFileMappingW`; все поля — `#[repr(C)]`, little-endian x64.
 
