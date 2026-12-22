@@ -8,14 +8,89 @@
 Стек: **Rust** (GUI-фреймворк внутри процесса отсутствует), Win32 API через
 `windows-sys`, `hidapi` (нативный Windows HID), `serde_json`, `zip` (безопасная
 распаковка обновлений), `argon2` + `zeroize` (верификатор PIN). UI открывается во
-внешнем браузере (Chrome/Edge); **Python не используется нигде** — ни в runtime, ни
-в сборке, ни в тестах, ни в DOOM-компоненте.
+внешнем браузере (Chrome/Edge); **Python не используется в runtime, сборке, unit-тестах
+и DOOM-компоненте** — единственное исключение — вспомогательные скрипты
+`tests/vm/*.py` для запуска изолированного VM-стенда на хосте (в поставку не входят).
 
-> **Текущая версия: `0.2.0-alpha.2`** (второй prerelease; расширение Swipe-KeyPad —
-> `0.1.0`, пакет драйвера — `1.0.0`). История: `docs/release-notes-0.2.0-alpha.2.md`,
-> `docs/release-notes-0.2.0-alpha.1.md`.
+> **Текущая версия: `0.2.0-alpha.3`** (третий prerelease; расширение Swipe-KeyPad —
+> `0.1.0`, пакет драйвера — `1.0.0`). История: `docs/release-notes-0.2.0-alpha.3.md`,
+> `docs/release-notes-0.2.0-alpha.2.md`, `docs/release-notes-0.2.0-alpha.1.md`.
 >
-> **Что нового в 0.2.0-alpha.2:**
+> **Что нового в 0.2.0-alpha.3:**
+> - **Фундамент платёжного слоя (только задел на будущее).** Платёжный
+>   провайдер, бэкенд, сервер активации/отзыва и UI покупки не подключены;
+>   существующие функции, включая Swipe-KeyPad, пока **не гейтятся** по лицензии
+>   и оплаты не требуют.
+> - **Ключ устройства (`src/device_key.rs`).** При первом использовании
+>   создаётся per-user неперемещаемый (non-exportable) RSA-2048 ключ CNG
+>   `DualSenseMouse.DeviceKey.v1`: сначала `Microsoft Platform Crypto Provider`
+>   (TPM, `backend = "tpm"`), при любой ошибке — fallback на `Microsoft Software
+>   Key Storage Provider` (`backend = "software"`, non-exportable ключ под
+>   защитой Windows/DPAPI). Приватный ключ никогда не покидает CNG; наружу
+>   экспортируется только публичный `BCRYPT_RSAPUBLIC_BLOB`. Отпечаток
+>   (`thumbprint`) — SHA-256 hex публичного блоба (64 hex-символа).
+>   `sign_challenge` подписывает домен `DSM-DEVICE-CHALLENGE-V1\0 || challenge`
+>   по RSA PKCS#1 v1.5 SHA-256 (256-байтовая подпись),
+>   `verify_challenge_signature` проверяет её по публичному ключу (так подпись
+>   сможет проверять будущий сервер); `device_info_json()` после проверки
+>   владения подписью возвращает `{schema, backend, public_key_hex, thumbprint,
+>   challenge_hex, challenge_signature_hex, possession_verified}`.
+> - **Офлайн-лицензии (`src/license.rs`).** Токен — JSON
+>   `{schema:1, license_id, subject, entitlements:[…], device_thumbprint,
+>   issued_at, expires_at?, nonce}` с отсоединённой подписью RSA-3072
+>   PSS/SHA-256 (salt 32, домен `DSM-ENTITLEMENT-TOKEN-V1\0`) **отдельным ключом
+>   лицензий** (не ключом обновлений; публичные константы
+>   `LICENSE_SIGNING_MODULUS_HEX` / `LICENSE_SIGNING_EXPONENT_HEX` в
+>   `src/license.rs`, приватный ключ — вне репозитория). Подпись проверяется
+>   **до** разбора JSON через обобщённую `secure_pin::verify_rsa_pss_signature`;
+>   затем проверяются схема, границы строк, до 32 entitlements вида
+>   `[a-z0-9_-]{1,64}`, привязка `device_thumbprint` к текущему ключу устройства
+>   (копия на другом ПК отклоняется), `issued_at` не более чем на 300 с в
+>   будущем и `expires_at` (если задан) больше текущего времени. Хранение —
+>   `<data_dir>\licenses\license.json` + `license.sig` (атомарная запись после
+>   проверки; невалидный токен не трогает установленную лицензию). API:
+>   `verify_token`, `install_license`, `load_installed`, `installed_license_json`,
+>   `has_entitlement` (пока нигде не применяется).
+> - **Новые команды `dsm-security.exe`** (кроме
+>   `authorize-update --data-dir <dir>`):
+>   - `device-info --out <file>` — JSON ключа устройства с доказательством
+>     владения;
+>   - `sign-challenge --challenge-hex <hex> --out <file>` — 256-байтовая подпись
+>     challenge (hex 1…1024 байта) неперемещаемым ключом;
+>   - `verify-license --data-dir <dir> --out <file>` — проверка установленной
+>     лицензии; exit `0` (валидна) / `1` (невалидна) / `2` (ошибка); JSON
+>     `{schema, valid, device_backend, device_thumbprint, license|error}`;
+>   - `selftest --data-dir <dir> --out <file>` — самопроверка PIN (создание,
+>     проверка, неверный PIN, подмена шифротекста), ключа устройства и подписи
+>     challenge (включая отклонение чужого challenge); строки `PASS`/`FAIL` и
+>     `RESULT PASS`; exit `0` / `2`.
+> - **`secure_pin.rs`:** проверка RSA-PSS вынесена в общую
+>   `verify_rsa_pss_signature(modulus_hex, exponent_hex, domain, payload, signature)`
+>   (плюс `sha256_hex`, `sha256_domain`); проверка подписи манифеста обновлений
+>   использует ту же функцию.
+> - **Скрипты лицензий:** `scripts\new-license-signing-key.ps1` (отдельный
+>   RSA-3072 ключ лицензий вне репозитория, по умолчанию
+>   `%LOCALAPPDATA%\DualSenseMouse\release-signing\license-signing-key.xml`,
+>   переопределение `DSM_LICENSE_SIGNING_KEY` / `-KeyPath`) и
+>   `scripts\sign-license-token.ps1 -TokenPath <json> -SigPath <sig> [-SigningKeyPath <xml>]`
+>   (отсоединённая подпись токена; в продакшене подпись делает сервер).
+> - **Тестирование безопасности в изолированной VM.** В репозиторий добавлен
+>   переиспользуемый стенд `tests/vm/` (`stage1.ps1`, `stage2.ps1`,
+>   `build_app_media.py`, `run_app_vm.py`, лог последнего прогона
+>   `last-run-serial.txt`): чистая Windows 11 Enterprise Evaluation 24H2
+>   (build 26100), QEMU + WHPX, офлайн (`-nic none`), **без TPM**
+>   (`tpm_present=False`) — поэтому проверен fallback `software`. Сценарий
+>   ставит подписанный MSI alpha.3, гоняет `selftest`, `device-info`,
+>   `sign-challenge`, проверяет лицензии (валидная, чужое устройство, истёкшая,
+>   подмена токена и подписи), запускает приложение с `DSM_TEST_HOOKS=1`,
+>   проверяет `/api/bootstrap` (версия alpha.3, Swipe-KeyPad найден и выключен,
+>   `pin_required=true`, `pin_configured=false`), реальное нативное окно PIN
+>   (создание PIN `4821`, ввод, неверный PIN оставляет окно открытым, верный —
+>   продолжает), отсутствие открытого PIN/KDF-маркеров в `pin.dat` и fail-closed
+>   при подмене подписи helper или его удалении. Итог последнего прогона:
+>   **`FINAL RESULT: PASS`** (`tests/vm/last-run-serial.txt`).
+>
+> **Сохранено из 0.2.0-alpha.2** (подробности — `docs/release-notes-0.2.0-alpha.2.md`):
 > - **Защищённые автообновления.** Релиз обязан содержать `update-manifest.json`
 >   **и** отсоединённую подпись `update-manifest.json.sig` (RSA-3072 PSS/SHA-256,
 >   salt 32, домен `DSM-UPDATE-MANIFEST-V1\0`). Подпись проверяется закреплённым
@@ -107,18 +182,33 @@
 >   потери оставшейся части движения/колеса. Возможности 0.2.0-alpha.1 (два
 >   режима UI, античиты, драйвер, расширения) сохранены.
 >
-> **Честные ограничения PIN-гейта и обновлений** (подробнее — `docs/UPDATES.md` и
-> `docs/release-notes-0.2.0-alpha.2.md`): 4-значный PIN — это всего 10 000
-> комбинаций; Argon2id + DPAPI + блокировка попыток + подписи заметно повышают
-> планку, но локальный атакующий с исполнением кода того же пользователя,
-> патчингом памяти процесса или кейлоггером по-прежнему может атаковать
-> user-mode приложение. `SetWindowDisplayAffinity` лишь затрудняет захват экрана
-> (best effort), но не защищает от низкоуровневых хуков; TPM, Windows Hello и
-> защищённый рабочий стол (secure desktop) не используются. Удаление
-> `security\pin.dat` возвращает приложение к первичной настройке PIN (но не
-> отменяет проверку подписей пакетов). Для будущих платежей источником истины
-> должны быть серверная проверка, WebAuthn, Windows Hello или аттестация через
-> TPM, а локальный PIN — только гейт обновлений/UX.
+> **Честные ограничения платёжного фундамента, PIN-гейта и обновлений**
+> (подробнее — `docs/UPDATES.md`, `docs/release-notes-0.2.0-alpha.3.md` и
+> `docs/release-notes-0.2.0-alpha.2.md`):
+> - **Оплата пока не подключена:** нет платёжного провайдера, бэкенда, сервера
+>   активации/отзыва и UI покупки; локальная лицензия — только офлайн-кэш, а
+>   источником истины в продакшене должен быть сервер. `has_entitlement` пока
+>   нигде не вызывается: Swipe-KeyPad и другие функции **не гейтятся** и оплаты
+>   не требуют (бейдж «Премиум-расширение» — только маркер). Онлайн-активации и
+>   отзыва лицензий нет.
+> - **Ключ устройства:** при отсутствии/недоступности TPM используется fallback
+>   на `Microsoft Software Key Storage Provider` (non-exportable ключ под
+>   защитой Windows/DPAPI); путь TPM в VM не проверялся, т.к. в VM не было TPM
+>   (код предпочитает TPM). Windows Hello и WebAuthn не реализованы.
+> - **Приватный ключ лицензий** для продакшена должен переехать на сервер и
+>   быть надёжно сохранён в резервной копии; его потеря/компрометация ломает
+>   выдачу/проверку лицензий (как и ключ обновлений).
+> - **4-значный PIN — это всего 10 000 комбинаций;** Argon2id + DPAPI +
+>   блокировка попыток + подписи заметно повышают планку, но локальный
+>   атакующий с исполнением кода того же пользователя, патчингом памяти
+>   процесса, кейлоггером или malware по-прежнему может атаковать user-mode
+>   приложение. `SetWindowDisplayAffinity` лишь затрудняет захват экрана
+>   (best effort), но не защищает от низкоуровневых хуков; TPM-аттестация,
+>   Windows Hello и защищённый рабочий стол (secure desktop) не используются.
+>   Удаление `security\pin.dat` возвращает приложение к первичной настройке PIN
+>   (но не отменяет проверку подписей пакетов). Для будущих платежей источником
+>   истины должны быть серверная проверка, WebAuthn, Windows Hello или
+>   аттестация через TPM, а локальный PIN — только гейт обновлений/UX.
 
 ![Веб-UI DualSense Mouse v2](docs/webui.png)
 
@@ -132,27 +222,27 @@
 dist\
   DualSenseMouse.exe   основное приложение (Rust, ~2.25 МБ)
   DualSenseMouse.exe.sig   отсоединённая подпись RSA-3072 PSS/SHA-256 (домен DSM-APP-EXECUTABLE-V1)
-  dsm-security.exe     отдельный модуль безопасности: защищённое окно PIN (~0.4 МБ)
+  dsm-security.exe     отдельный модуль безопасности: защищённое окно PIN, ключ устройства и проверка лицензий (~0.44 МБ; 460 800 байт)
   dsm-security.sig     его подпись RSA-3072 PSS/SHA-256 (домен DSM-SECURITY-MODULE-V1)
   doom.exe             скрытый DOOM, отдельный процесс (doomgeneric, GPL-2.0, ~0.46 МБ)
   doom1.wad            shareware DOOM v1.9 (4.0 МБ)
-  DualSenseMouse-0.2.0-alpha.2-x64.msi   per-user установщик (~3.3 МБ; собирается installer\build-msi.ps1)
-  DualSenseMouse-0.2.0-alpha.2-win64.zip portable-сборка (~2.9 МБ: exe + helper + подписи + DOOM и лицензии)
+  DualSenseMouse-0.2.0-alpha.3-x64.msi   per-user установщик (3 375 104 байта, ~3.2 МиБ; собирается installer\build-msi.ps1)
+  DualSenseMouse-0.2.0-alpha.3-win64.zip portable-сборка (3 109 841 байт, ~3.0 МБ: exe + helper + подписи + DOOM и лицензии)
   extensions\swipe-keypad\   опциональное расширение Swipe-KeyPad 0.1.0: swipe-keypad.exe, extension.json, model.json, lexicon.bin (~1,25 МБ; выключено по умолчанию; в MSI и portable-zip не входит)
-  update-manifest.json, update-manifest.json.sig   подписанный манифест обновлений и его подпись
+  update-manifest.json, update-manifest.json.sig   подписанный манифест обновлений и его подпись (генерируются при сборке релиза)
   swipe-keypad-0.1.0.zip, dsmvmouse-1.0.0.zip   модульные zip-ассеты обновлений
   SHA256SUMS.txt       контрольные суммы ассетов релиза (включая update-manifest.json.sig)
 ```
 
 Итого дистрибутив приложения + модуль безопасности + DOOM ~7.0 МБ (portable-zip
-`DualSenseMouse-0.2.0-alpha.2-win64.zip`, ~2.9 МБ); MSI — ~3.3 МБ
-(`DualSenseMouse-0.2.0-alpha.2-x64.msi`, 3 346 432 байта на сборке до финальной
-правки PIN-гранта; сжатый CAB внутри). Расширение Swipe-KeyPad лежит отдельно в
+`DualSenseMouse-0.2.0-alpha.3-win64.zip`, 3 109 841 байт, ~3.0 МБ); MSI —
+`DualSenseMouse-0.2.0-alpha.3-x64.msi`, 3 375 104 байта (~3.2 МиБ; сжатый CAB
+внутри). Расширение Swipe-KeyPad лежит отдельно в
 `dist\extensions\swipe-keypad` (~1,25 МБ) и в MSI/portable-zip не входит (в
 GitHub Release публикуется отдельным ассетом `swipe-keypad-0.1.0.zip`);
 `dist\update-manifest.json` (+ `.sig`), модульные zip и `dist\SHA256SUMS.txt` —
 артефакты модульных обновлений (см. `docs/UPDATES.md`).
-Установка без прав администратора: `DualSenseMouse-0.2.0-alpha.2-x64.msi` (см. «Установщик MSI»).
+Установка без прав администратора: `DualSenseMouse-0.2.0-alpha.3-x64.msi` (см. «Установщик MSI»).
 
 Параметры командной строки:
 
@@ -638,9 +728,8 @@ Telegram Desktop (Qt) игнорирует горизонтальное коле
 `installer\DualSenseMouse.wxs` + `installer\build-msi.ps1` (WiX Toolset 3.14:
 `candle`/`light` скачиваются в `installer\.tools` при первой сборке, ~41 МБ,
 кэшируются; достаточно .NET Framework 4.x, который уже есть в Windows 10/11).
-Артефакт: `dist\DualSenseMouse-0.2.0-alpha.2-x64.msi` (~3.3 МБ; 3 346 432 байта
-на сборке до финальной правки PIN-гранта; ProductVersion в ARP — `0.2.0`, полная
-версия с `-alpha.2` — в имени файла).
+Артефакт: `dist\DualSenseMouse-0.2.0-alpha.3-x64.msi` (3 375 104 байта, ~3.2 МиБ;
+ProductVersion в ARP — `0.2.0`, полная версия с `-alpha.3` — в имени файла).
 
 - **Per-user, без прав администратора:** `InstallScope="perUser"`,
   `InstallPrivileges="limited"`, `Platform="x64"`, каталог по умолчанию
@@ -680,8 +769,8 @@ Telegram Desktop (Qt) игнорирует горизонтальное коле
   поэтому uninstall/repair работают и для изменённой папки.
 - **Тихая установка/удаление:**
   ```powershell
-  msiexec /i dist\DualSenseMouse-0.2.0-alpha.2-x64.msi /qn AUTOSTART=1 TRAYSTART=1
-  msiexec /i dist\DualSenseMouse-0.2.0-alpha.2-x64.msi /qn AUTOSTART=0 TRAYSTART=0 INSTALLDIR="D:\Apps\DualSenseMouse"
+  msiexec /i dist\DualSenseMouse-0.2.0-alpha.3-x64.msi /qn AUTOSTART=1 TRAYSTART=1
+  msiexec /i dist\DualSenseMouse-0.2.0-alpha.3-x64.msi /qn AUTOSTART=0 TRAYSTART=0 INSTALLDIR="D:\Apps\DualSenseMouse"
   msiexec /x {ProductCode} /qn      # ProductCode — из «Установка и удаление программ»
   ```
 - **Сборка MSI:** `powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1`
@@ -706,7 +795,9 @@ Telegram Desktop (Qt) игнорирует горизонтальное коле
   конфигом (последние 5). Рядом в `<data_dir>`: `security\pin.dat` (DPAPI-защищённый
   верификатор PIN, см. «Безопасность»), `updates\` (загруженные и проверенные
   пакеты обновлений, staging и `dsm-update-helper.exe`), `modules.json` (версия
-  установленного драйвера), `extensions.json` и `extensions\` (расширения).
+  установленного драйвера), `extensions.json` и `extensions\` (расширения),
+  `licenses\license.json` + `license.sig` (установленная офлайн-лицензия;
+  фундамент alpha.3, пока не применяется — см. `docs/UPDATES.md`).
 - Автосохранение: debounce 350 мс после любого изменения, затем временный файл в
   той же папке → `sync_all` → атомарная замена. В web-UI виден путь и статус
   «Сохранено ЧЧ:ММ:СС» / «Сохранение…» / ошибка с причиной. При ошибке старые
@@ -1041,7 +1132,10 @@ Telegram Desktop (Qt) игнорирует горизонтальное коле
   расширений, статус, бейдж «Премиум-расширение» и тумблер включения
   (`GET /api/extensions`, `POST /api/extensions/toggle`). Пока расширение не
   включено пользователем, его процесс не запускается; Swipe-KeyPad из коробки
-  выключен. Основная программа работает без расширений; если папку удалить (в
+  выключен. Бейдж «Премиум-расширение» (`premium: true`) — пока только маркер:
+  оплата не подключена, и Swipe-KeyPad **не гейтится** лицензией (фундамент
+  лицензий в 0.2.0-alpha.3 — см. `docs/UPDATES.md`). Основная программа
+  работает без расширений; если папку удалить (в
   том числе во время работы), сервис не падает: хост останавливает процесс,
   снимает захват ввода и продолжает обычную работу.
 - **Хост и канал:** поток `dsm-ext-host` запускает включённое расширение
@@ -1149,6 +1243,36 @@ Telegram Desktop (Qt) игнорирует горизонтальное коле
   `POST /api/updates/check`, `POST /api/updates/install`), настройки и
   ограничения — в `docs/UPDATES.md`.
 
+## Платёжный слой: ключ устройства и лицензии (фундамент 0.2.0-alpha.3)
+
+В alpha.3 добавлен только **фундамент** будущих платных функций; сейчас он
+ничего не гейтит и не влияет на обновления или работу приложения:
+
+- **Ключ устройства** (`src/device_key.rs`, CNG): per-user non-exportable
+  RSA-2048 `DualSenseMouse.DeviceKey.v1`; сначала TPM (`Microsoft Platform
+  Crypto Provider`, `backend = "tpm"`), при недоступности — `Microsoft Software
+  Key Storage Provider` (`backend = "software"`, защита Windows/DPAPI).
+  Приватный ключ не покидает CNG; `dsm-security.exe device-info --out <file>`
+  отдаёт публичный ключ, thumbprint (SHA-256 hex, 64 символа) и подпись
+  случайного challenge (домен `DSM-DEVICE-CHALLENGE-V1\0`, RSA PKCS#1 v1.5
+  SHA-256, 256 байт); `sign-challenge --challenge-hex <hex> --out <file>`
+  подписывает внешний challenge.
+- **Офлайн-лицензии** (`src/license.rs`): JSON-токен с `entitlements` и
+  привязкой `device_thumbprint` + отсоединённая подпись RSA-3072 PSS/SHA-256
+  (salt 32, домен `DSM-ENTITLEMENT-TOKEN-V1\0`) отдельным ключом лицензий.
+  Подпись проверяется до разбора JSON; чужое устройство, истёкший срок,
+  подмена токена/подписи отклоняются. Файлы — `<data_dir>\licenses\license.json`
+  и `license.sig`; `dsm-security.exe verify-license --data-dir <dir> --out <file>`
+  возвращает JSON и код 0/1/2. `has_entitlement` в коде есть, но пока не
+  используется.
+- **Ограничения:** платёжного провайдера, сервера, онлайн-активации/отзыва и UI
+  покупки нет; локальная лицензия — только офлайн-кэш; Swipe-KeyPad не гейтится
+  и оплаты не требует; ключ лицензий для продакшена должен жить на сервере;
+  fallback CNG при отсутствии TPM — software KSP (путь TPM в VM не проверялся).
+  Полное описание, контракт будущего сервера и команды — в `docs/UPDATES.md`
+  (раздел «Платёжный слой: ключ устройства и лицензии (фундамент
+  0.2.0-alpha.3)») и `docs/release-notes-0.2.0-alpha.3.md`.
+
 ## Память и производительность
 
 - В процессе нет egui/eframe/WebView/Electron: UI — внешний браузер. В фоне
@@ -1177,7 +1301,7 @@ rust-toolchain.toml        # stable-x86_64-pc-windows-gnu
 .cargo/config.toml.example # шаблон MinGW-w64 UCRT gcc/ar и +crt-static (локальный .cargo/config.toml не коммитится)
 src/
   main.rs        запуск, CLI (--tray/--autostart/--apply-update — перехват помощника самообновления до single-instance/логирования/UI), потоки (HID, движок, watcher, оверлей, тестер, трей, DOOM, расширения, обновления, HTTP)
-  bin/dsm_security.rs  отдельный бинарник dsm-security.exe: `authorize-update --data-dir <path>`, подключает secure_pin.rs через #[path]
+  bin/dsm_security.rs  отдельный бинарник dsm-security.exe: `authorize-update --data-dir <path>` (окно PIN), `device-info --out <file>`, `sign-challenge --challenge-hex <hex> --out <file>`, `verify-license --data-dir <dir> --out <file>` (exit 0/1/2), `selftest --data-dir <dir> --out <file>` (exit 0/2); подключает secure_pin.rs, device_key.rs и license.rs через #[path]
   model.rs       схема v7: Profile (>=20, лимит 50), Action (+ Macro), ScrollSettings (h_mode), InputTester, DoomSettings, AppSettings (ui_mode, mouse_driver, anticheat_action, auto_update, update_channel)
   v2config.rs    загрузка/миграция v1→v7, атомарное сохранение, бэкапы, перенос пути
   engine2.rs     движок: бинды, 18 □-хорд, макросы, триггеры, свайпы, системный слой, жесты, тестер-сессия, секретный код, DoomInput (shared-memory вывод)
@@ -1194,7 +1318,9 @@ src/
   log.rs         уровни, ротация 5 файлов, кольцевой журнал для UI
   state.rs       общее состояние потоков (включая input_events/tester_drag, ext_enabled/extensions/ext_link); win.rs — Win32, desktop/guard, autostart; dualsense.rs — HID
   extensions.rs  загрузчик необязательных расширений: манифест/валидация, extensions.json, хост процессов, seqlock-канал ExtLink, захват ввода
-  secure_pin.rs  модуль безопасности (компилируется и в main, и в dsm-security.exe): закреплённый публичный ключ RSA-3072, проверка подписей манифеста/бинарников, PIN-верификатор Argon2id+DPAPI+блокировка попыток в security\pin.dat, нативное защищённое окно PIN (ES_NUMBER|ES_PASSWORD, WDA_EXCLUDEFROMCAPTURE)
+  secure_pin.rs  модуль безопасности (компилируется и в main, и в dsm-security.exe): закреплённый публичный ключ RSA-3072, обобщённая проверка RSA-PSS `verify_rsa_pss_signature(modulus_hex, exponent_hex, domain, payload, signature)` (её используют подписи манифеста/бинарников и лицензий), `sha256_hex`/`sha256_domain`, PIN-верификатор Argon2id+DPAPI+блокировка попыток в security\pin.dat, нативное защищённое окно PIN (ES_NUMBER|ES_PASSWORD, WDA_EXCLUDEFROMCAPTURE), команды helper и `selftest`
+  device_key.rs  ключ устройства для будущих платных функций: per-user non-exportable RSA-2048 CNG-ключ `DualSenseMouse.DeviceKey.v1` (сначала Microsoft Platform Crypto Provider/TPM → `backend = "tpm"`, при любой ошибке fallback на Microsoft Software Key Storage Provider → `backend = "software"`), экспорт только публичного `BCRYPT_RSAPUBLIC_BLOB`, thumbprint = SHA-256 hex (64 символа), подпись challenge по RSA PKCS#1 v1.5 SHA-256 с доменом `DSM-DEVICE-CHALLENGE-V1\0` (256 байт), `verify_challenge_signature`, `device_info_json()` (schema/backend/public_key_hex/thumbprint/challenge_hex/challenge_signature_hex/possession_verified), `sign_challenge_hex`
+  license.rs     офлайн-лицензии для будущих платных функций (пока не enforced): JSON-токен `{schema:1, license_id, subject, entitlements[], device_thumbprint, issued_at, expires_at?, nonce}` + отсоединённая подпись RSA-3072 PSS/SHA-256 (salt 32, домен `DSM-ENTITLEMENT-TOKEN-V1\0`) отдельным ключом лицензий; закреплённые публичные константы `LICENSE_SIGNING_MODULUS_HEX`/`LICENSE_SIGNING_EXPONENT_HEX`; проверка подписи до разбора JSON, привязка к устройству, срок действия (issued_at ≤ now+300 с, expires_at > now), до 32 entitlements `[a-z0-9_-]{1,64}`; API `verify_token`, `install_license`, `load_installed`, `has_entitlement` (не используется), `installed_license_json`; хранение `<data_dir>\licenses\license.json` + `license.sig`
   updater.rs     модульные автообновления (поток dsm-updater): GitHub Releases, обязательные update-manifest.json + .sig, проверка размера/SHA-256, скан Windows Defender, распаковка zip на Rust (extract_zip_flat), PIN-гейт до загрузки, автоустановка установленных модулей (app → swipe-keypad → hid-driver), установка app через dsm-update-helper.exe (--apply-update) и msiexec, расширения, драйвера через elevated pnputil, modules.json
   ui/            index.html, style.css, app.js (embed через include_str!, без сборщика)
 extensions/swipe-keypad/   исходники встроенного опционального расширения Swipe-KeyPad 0.1.0 (отдельный Cargo-крейт, data/, build.ps1, README.md)
@@ -1208,8 +1334,10 @@ scripts/new-update-signing-key.ps1   создание выделенного к�
 scripts/signing-common.ps1   общие функции подписи/проверки (RSA-3072 PSS/SHA-256, домен + \0, разрешение пути ключа: -SigningKeyPath / DSM_UPDATE_SIGNING_KEY / путь по умолчанию)
 scripts/sign-release-binaries.ps1   подпись dist/DualSenseMouse.exe → DualSenseMouse.exe.sig и dist/dsm-security.exe → dsm-security.sig (запускать до сборки MSI/portable zip)
 scripts/build-update-manifest.ps1   проверка подписей бинарников, упаковка dist/swipe-keypad-<ver>.zip и dist/dsmvmouse-<ver>.zip, проверка MSI, dist/update-manifest.json + update-manifest.json.sig, dist/SHA256SUMS.txt (включая .sig)
-docs/screenshot.png, docs/PLAN-v2.md, docs/EXTENSIONS.md, docs/SWIPE-KEYPAD.md, docs/UPDATES.md, docs/release-notes-0.2.0-alpha.2.md, docs/release-notes-0.2.0-alpha.1.md
-tests: встроенные модульные (cargo test)
+scripts/new-license-signing-key.ps1   создание отдельного ключа подписи лицензий RSA-3072 вне репозитория (по умолчанию %LOCALAPPDATA%\DualSenseMouse\release-signing\license-signing-key.xml; -KeyPath / DSM_LICENSE_SIGNING_KEY), вывод публичных констант для src/license.rs
+scripts/sign-license-token.ps1   отсоединённая подпись токена лицензии (RSA-3072 PSS/SHA-256, домен DSM-ENTITLEMENT-TOKEN-V1\0): -TokenPath <json> -SigPath <sig> [-SigningKeyPath <xml>]; в продакшене подписывает сервер, локально/в VM — только тестовым ключом вне репозитория
+docs/screenshot.png, docs/PLAN-v2.md, docs/EXTENSIONS.md, docs/SWIPE-KEYPAD.md, docs/UPDATES.md, docs/release-notes-0.2.0-alpha.3.md, docs/release-notes-0.2.0-alpha.2.md, docs/release-notes-0.2.0-alpha.1.md
+tests: встроенные модульные (cargo test); tests/vm/ — переиспользуемый VM-стенд (stage1.ps1, stage2.ps1, build_app_media.py, run_app_vm.py, README.md, last-run-serial.txt)
 ```
 
 На этой машине нет MSVC Build Tools, поэтому используется GNU-тулчейн Rust
@@ -1218,7 +1346,9 @@ tests: встроенные модульные (cargo test)
 `.cargo/config.toml` (этот локальный файл в `.gitignore`) и добавьте
 `mingw64\bin` в `PATH` либо впишите полные пути к `gcc`/`ar` в `linker` и
 `[env]`. При наличии MSVC Build Tools GNU-тулчейн и этот конфиг не нужны.
-Python не требуется.
+Python не требуется для сборки и работы приложения; он нужен только для запуска
+VM-стенда `tests/vm/` (`build_app_media.py`, `run_app_vm.py`; см.
+`tests/vm/README.md`).
 
 ```powershell
 # один раз: шаблон локальной конфигурации и MinGW-w64 UCRT в PATH
@@ -1226,7 +1356,7 @@ Copy-Item .cargo\config.toml.example .cargo\config.toml
 $mingw = (Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_*\mingw64\bin" | Select-Object -First 1).FullName
 $env:Path = "$mingw;$env:Path"
 
-cargo test                          # модульные тесты (main; secure_pin helper-харнесс — см. docs/UPDATES.md)
+cargo test                          # модульные тесты (main; secure_pin helper-харнесс — см. docs/UPDATES.md; VM-стенд — tests/vm/)
 cargo build --release               # target\x86_64-pc-windows-gnu\release\dualsense-mouse.exe (~2.25 МБ) и dsm-security.exe (~0.4 МБ)
 # диагностическая сборка с консолью:
 cargo build --release --features console
@@ -1241,9 +1371,12 @@ exe, иначе `build-update-manifest.ps1` откажется собирать 
 2. скопировать `target\x86_64-pc-windows-gnu\release\dualsense-mouse.exe` в
    `dist\DualSenseMouse.exe` и `...\dsm-security.exe` в `dist\dsm-security.exe`;
    (при необходимости пересобрать `doom.exe`);
-3. один раз создать ключ подписи вне репозитория:
+3. один раз создать ключ подписи обновлений вне репозитория:
    `powershell -ExecutionPolicy Bypass -File scripts\new-update-signing-key.ps1`
-   (ключ и его резервная копия — критичны; см. `docs/UPDATES.md`);
+   (ключ и его резервная копия — критичны; см. `docs/UPDATES.md`). Для
+   лицензий (будущие платные функции и VM-стенд) нужен отдельный ключ:
+   `powershell -ExecutionPolicy Bypass -File scripts\new-license-signing-key.ps1`
+   — в подпись обновлений он не входит и в релиз не упаковывается;
 4. подписать бинарники: `scripts\sign-release-binaries.ps1` (появляются
    `dist\DualSenseMouse.exe.sig` и `dist\dsm-security.sig`);
 5. `extensions\swipe-keypad\build.ps1` — тесты (18), сборка и копирование
@@ -1267,8 +1400,8 @@ exe, иначе `build-update-manifest.ps1` откажется собирать 
 
 Версии берутся из `Cargo.toml`, `extension.json` и `DriverVer` в INF, записи
 changelog — из `release\update-changelog.json`; подробности, публикация
-(`gh release create v0.2.0-alpha.2 --prerelease ...`) и управление ключом — в
-`docs/UPDATES.md`.
+(`gh release create v0.2.0-alpha.3 --prerelease ... --notes-file docs\release-notes-0.2.0-alpha.3.md`)
+и управление ключом — в `docs/UPDATES.md`.
 
 DOOM-компонент собирается отдельно (тоже без Python, MinGW gcc + mingw32-make):
 
@@ -1287,8 +1420,8 @@ mingw32-make -f Makefile.mingw
 
 Компоновка `dist`: `DualSenseMouse.exe`, `DualSenseMouse.exe.sig`,
 `dsm-security.exe`, `dsm-security.sig`, `doom.exe`, `doom1.wad`,
-`DualSenseMouse-0.2.0-alpha.2-x64.msi` (собирается `installer\build-msi.ps1`;
-`.wixpdb` остаётся в `installer\obj`), `DualSenseMouse-0.2.0-alpha.2-win64.zip`
+`DualSenseMouse-0.2.0-alpha.3-x64.msi` (собирается `installer\build-msi.ps1`;
+`.wixpdb` остаётся в `installer\obj`), `DualSenseMouse-0.2.0-alpha.3-win64.zip`
 (portable-сборка: exe + helper + подписи + DOOM и его лицензии),
 `extensions\swipe-keypad\` (готовая сборка опционального расширения 0.1.0),
 `update-manifest.json`, `update-manifest.json.sig`, `SHA256SUMS.txt`,
@@ -1477,8 +1610,52 @@ mingw32-make -f Makefile.mingw
   `POST /api/extensions/toggle` для отсутствующего расширения возвращает
   `ok:false`; консоль браузера без ошибок. В расширении Swipe-KeyPad —
   18 модульных тестов (`cargo test --release` в `extensions/swipe-keypad`).
-- **Модульные обновления и PIN-гейт (0.2.0-alpha.2):** на момент релиза
-  `cargo test` основной программы — 157 passed, 0 failed, 4 ignored; отдельный
+- **Платёжный фундамент и VM-тесты безопасности (0.2.0-alpha.3):**
+  - Переиспользуемый VM-стенд `tests/vm/` (`stage1.ps1`, `stage2.ps1`,
+    `build_app_media.py`, `run_app_vm.py`, `README.md`) прогоняет релизную
+    сборку в чистой Windows 11 Enterprise Evaluation 24H2 (build 26100) под
+    QEMU + WHPX, полностью офлайн (`-nic none`), **без TPM**
+    (`tpm_present=False`, `tpm_ready=False`). Последний прогон —
+    **`FINAL RESULT: PASS`**, полный лог: `tests/vm/last-run-serial.txt`.
+  - Что подтверждено в VM: тихая установка подписанного
+    `DualSenseMouse-0.2.0-alpha.3-x64.msi` (exit 0; `DualSenseMouse.exe`,
+    `DualSenseMouse.exe.sig`, `dsm-security.exe`, `dsm-security.sig`, `doom.exe`,
+    `doom1.wad`); `dsm-security.exe selftest` (PIN enroll/verify/неверный
+    PIN/подмена шифротекста; ключ устройства `backend=software`, thumbprint
+    64 hex; подпись challenge проверяется, чужой challenge отклоняется;
+    `RESULT PASS`); `device-info` (`possession_verified=true`, backend
+    `software` — сработал fallback на `Microsoft Software Key Storage
+    Provider`); `sign-challenge` (256-байтовая подпись); `verify-license` —
+    валидный токен с двумя entitlements (`swipe-keypad`, `future-feature`)
+    проходит, а токен чужого устройства, истёкший, с подменённым токеном или
+    подписью — отклоняется (токены подписывались тестовым ключом лицензий,
+    положенным в изолированный офлайн-бандл; в репозиторий ключ не входит).
+  - Приложение, установленное из MSI, запущено с `DSM_TEST_HOOKS=1`: проверены
+    `/api/bootstrap` (версия `0.2.0-alpha.3`, Swipe-KeyPad найден, `valid=true`,
+    `enabled=false`, версия `0.1.0`; `pin_required=true`,
+    `pin_configured=false`), реальное нативное окно PIN (создание PIN `4821` с
+    подтверждением, затем ввод; неверный PIN `0000` оставляет окно открытым,
+    верный — продолжает и приводит к попытке загрузки, которая в офлайн-VM
+    ожидаемо падает), `pin.dat` с магией `DSMPSEC1` без открытого PIN и
+    маркеров `argon2id`/`verifier`, а также fail-closed при подмене подписи
+    helper (окно PIN не появляется, установка — `error`) и при отсутствии
+    `dsm-security.exe`.
+  - Ограничения стенда: VM запускается на хосте скриптами на Python
+    (`build_app_media.py`, `run_app_vm.py`; `pycdlib`/`Pillow` в
+    `%LOCALAPPDATA%\Temp\opencode\vm\pylibs`), требует QEMU и ISO Windows 11
+    24H2 в `%LOCALAPPDATA%\Temp\opencode\vm`, готовый MSI в `dist\`
+    (`DualSenseMouse-<version>-x64.msi`) и ключ лицензий вне репозитория
+    (`%LOCALAPPDATA%\DualSenseMouse\release-signing\license-signing-key.xml`).
+    Путь TPM в VM не проверялся (в VM нет TPM); реальная загрузка обновлений,
+    Windows Defender, цикл `dsm-update-helper.exe` → `msiexec /passive` и UAC
+    для `pnputil` в этот прогон не входят. Новые счётчики `cargo test` на
+    хосте для alpha.3 не заявляются: добавлены unit-тесты валидации лицензий
+    (`thumbprint_validation`,
+    `claims_validation_rejects_expired_and_foreign_device`), а чувствительные
+    к безопасности интеграционные проверки выполнены в VM.
+- **Модульные обновления и PIN-гейт (0.2.0-alpha.2; историческая запись):** на
+  момент релиза alpha.2 `cargo test` основной программы — 157 passed, 0 failed,
+  4 ignored; отдельный
   helper-харнесс для `secure_pin` — 6 тестов (7-й, `release_artifacts_signatures_verify`,
   помечен `#[ignore]` и вручную проверяет подписи реальных артефактов в `dist\`).
   Покрыто unit-тестами: `secure_pin` — формат PIN (ровно 4 ASCII-цифры),
@@ -1500,13 +1677,17 @@ mingw32-make -f Makefile.mingw
   отклоняются; пакет расширения проходит `validate_package`). Подписи реальных
   артефактов `DualSenseMouse.exe.sig`, `dsm-security.sig`,
   `update-manifest.json.sig` проверяются скриптами подписи/сборки манифеста и
-  ignored-тестом `release_artifacts_signatures_verify`. Интерактивные шаги
-  (живое нативное окно PIN, ответы Windows Defender, цикл
+  ignored-тестом `release_artifacts_signatures_verify`. На момент alpha.2
+  интерактивные шаги (живое нативное окно PIN, ответы Windows Defender, цикл
   `dsm-update-helper.exe` → `msiexec /passive` → перезапуск, UAC для `pnputil`)
-  автотестами не воспроизводятся и требуют ручной проверки на рабочем столе.
+  автотестами не воспроизводились; в alpha.3 нативное окно PIN, подмена helper
+  и проверки лицензий охвачены VM-стендом `tests/vm/` (см. выше), а ответы
+  Windows Defender, цикл самообновления через `msiexec /passive` и UAC для
+  `pnputil` по-прежнему требуют отдельной ручной проверки на рабочем столе.
   Для проверки UI без публикации релиза — dev-хук `POST /api/dev/updates`
   (только `DSM_TEST_HOOKS=1`; синтетический релиз подавляет автоустановку).
-- **Версия 0.2.0-alpha.1 (драйвер мыши, античиты, режимы UI):** `anticheat`
+- **Версия 0.2.0-alpha.1 (драйвер мыши, античиты, режимы UI; историческая
+  запись):** `anticheat`
   (встроенные правила: 10 подтверждённых семейств + кандидат, матчинг
   процессов/служб/префиксов/драйверов, обычные процессы Steam/Chrome не
   срабатывают, гистерезис снятия ≥3 чистых сканов и 10 с, ошибка сканера не
@@ -1751,10 +1932,22 @@ mingw32-make -f Makefile.mingw
   10 000 комбинаций; локальный атакующий с правами того же пользователя
   (патчинг памяти, кейлоггер) может атаковать user-mode приложение;
   `SetWindowDisplayAffinity` — best effort против захвата экрана, не против
-  низкоуровневых хуков; TPM/Windows Hello/secure desktop не задействованы;
-  удаление `security\pin.dat` сбрасывает PIN к первичной настройке (подписи
-  пакетов всё равно проверяются); для будущих платежей нужна серверная
-  проверка/WebAuthn/Windows Hello/аттестация TPM.
+  низкоуровневых хуков; TPM-аттестация/Windows Hello/secure desktop не
+  задействованы; удаление `security\pin.dat` сбрасывает PIN к первичной
+  настройке (подписи пакетов всё равно проверяются). Для будущих платежей
+  нужна серверная проверка/WebAuthn/Windows Hello/аттестация TPM.
+- **Платёжный слой (0.2.0-alpha.3) — только фундамент, оплата не подключена:**
+  нет платёжного провайдера, бэкенда, сервера активации/отзыва и UI покупки;
+  `has_entitlement` нигде не вызывается, Swipe-KeyPad и другие функции не
+  гейтятся и оплаты не требуют. Локальная лицензия — только офлайн-кэш;
+  источником истины должен быть сервер. Приватный ключ лицензий для
+  продакшена должен находиться на сервере и быть сохранён в резервной копии
+  (потеря/компрометация ломает выдачу и проверку лицензий). Ключ устройства в
+  CNG: при недоступном TPM используется software-KSP fallback (non-exportable
+  ключ под защитой Windows/DPAPI); путь TPM в VM не проверялся, т.к. VM была
+  без TPM (код предпочитает TPM). Windows Hello/WebAuthn не реализованы;
+  локальный malware/патчинг памяти/кейлоггеры того же пользователя остаются
+  вне защиты user-mode проверок, а 4-значный PIN — это 10 000 комбинаций.
 - **Telegram:** колесо скроллит область под курсором; вне списка прокрутки нет.
 - **DOOM:** без звука; при сворачивании останавливается отрисовка, процесс
   продолжает обслуживать сообщения (отзывчивое восстановление), игровое время

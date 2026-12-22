@@ -9,7 +9,13 @@
 сейчас один — GitHub Releases репозитория `Just4kL/dualsense-mouse`; GitVerse
 показан в списке источников как «ещё не подключён» (см. последний раздел).
 
-Начиная с **0.2.0-alpha.2** апдейтер работает так:
+Начиная с **0.2.0-alpha.3** в репозитории также появился фундамент платёжного
+слоя — ключ устройства и офлайн-лицензии (см. раздел «Платёжный слой: ключ
+устройства и лицензии (фундамент 0.2.0-alpha.3)» ниже). На обновления он пока не
+влияет и функции не гейтит.
+
+Начиная с **0.2.0-alpha.2** (в 0.2.0-alpha.3 логика обновлений не менялась)
+апдейтер работает так:
 
 - релиз принимается только при наличии **и** `update-manifest.json`, **и**
   отсоединённой подписи `update-manifest.json.sig`; подпись (RSA-3072
@@ -49,7 +55,7 @@
 - переключатель канала **«Стабильные» / «Пре-релизы»** (в продвинутом режиме);
   смена канала сохраняет настройку и сразу запускает проверку;
 - по строке на модуль: название, установленная и доступная версии
-  (`v0.2.0-alpha.1 >>> v0.2.0-alpha.2`, «не установлен >>> v0.1.0»), размер
+  (`v0.2.0-alpha.2 >>> v0.2.0-alpha.3`, «не установлен >>> v0.1.0»), размер
   файла, статус (`актуально`, `доступно обновление`, `не установлен`,
   `установка…`, `готово`, `ошибка`, `нет данных`), этап/пояснение/ошибка, список
   изменений (версия, дата, заметки) и кнопка **«Установить»** / **«Обновить»**.
@@ -159,7 +165,7 @@ Windows Defender…», «Проверка пакета и установка…�
      спросится снова.
 4. **Загрузка и проверка файла.** Папка модуля —
    `<data_dir>\updates\<id>-<version>\` (обычно
-   `%LOCALAPPDATA%\DualSenseMouse\updates\app-0.2.0-alpha.2`). Если файл уже есть
+   `%LOCALAPPDATA%\DualSenseMouse\updates\app-0.2.0-alpha.3`). Если файл уже есть
    и совпадает по размеру и SHA-256 с манифестом, он переиспользуется (после
    PIN-подтверждения). Иначе этап «Скачивание <asset>…», WinHTTP качает в
    `<asset>.part` (только HTTPS, редиректы только HTTPS→HTTPS, ответ ограничен
@@ -194,19 +200,19 @@ Windows Defender…», «Проверка пакета и установка…�
 
 Релиз без файла **`update-manifest.json`** или без **`update-manifest.json.sig`**
 источником обновлений не считается. Манифест (schema 1) выглядит так (пример для
-0.2.0-alpha.2; `sha256`/`size` — фактические на момент релиза):
+0.2.0-alpha.3; `sha256`/`size` — фактические на момент релиза):
 
 ```json
 {
   "schema": 1,
   "modules": {
     "app": {
-      "version": "0.2.0-alpha.2",
-      "asset": "DualSenseMouse-0.2.0-alpha.2-x64.msi",
+      "version": "0.2.0-alpha.3",
+      "asset": "DualSenseMouse-0.2.0-alpha.3-x64.msi",
       "sha256": "<64 hex>",
-      "size": 3346432,
+      "size": 3375104,
       "changelog": [
-        { "version": "0.2.0-alpha.2", "date": "2026-12-22", "notes": ["…"] }
+        { "version": "0.2.0-alpha.3", "date": "2026-12-22", "notes": ["…"] }
       ]
     },
     "swipe-keypad": {
@@ -234,7 +240,7 @@ Windows Defender…», «Проверка пакета и установка…�
 
 Поля модуля: `version`, `asset`, `sha256`, `size`, `changelog`
 (`[{version, date, notes: […]}]`); у `swipe-keypad` дополнительно `min_app`.
-Текущий сгенерированный манифест содержит версии `0.2.0-alpha.2` / `0.1.0` /
+Текущий сгенерированный манифест содержит версии `0.2.0-alpha.3` / `0.1.0` /
 `1.0.0`.
 
 **Подпись манифеста.** Это отсоединённый файл `update-manifest.json.sig` длиной
@@ -319,6 +325,14 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
   `DualSenseMouse.exe.sig`, `dsm-security.exe`, `dsm-security.sig` (всего 6
   payload-файлов); portable zip тоже должен содержать оба exe, обе подписи и
   DOOM с лицензиями.
+- **Отдельный ключ лицензий** (не участвует в подписи обновлений):
+  `scripts\new-license-signing-key.ps1` создаёт RSA-3072 ключ для токенов
+  платных возможностей (по умолчанию
+  `%LOCALAPPDATA%\DualSenseMouse\release-signing\license-signing-key.xml`,
+  переопределение `DSM_LICENSE_SIGNING_KEY` / `-KeyPath`), публичная часть
+  зашита в `src/license.rs`. `scripts\sign-license-token.ps1` подписывает токен
+  доменом `DSM-ENTITLEMENT-TOKEN-V1\0`. Подробности — в разделе «Платёжный
+  слой: ключ устройства и лицензии (фундамент 0.2.0-alpha.3)».
 
 ### Сборка манифеста
 
@@ -361,6 +375,8 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
 
    # один раз (ключ хранится вне репозитория!):
    powershell -ExecutionPolicy Bypass -File scripts\new-update-signing-key.ps1
+   # отдельный ключ лицензий (для будущих платных функций и VM-стенда; в релиз не входит):
+   powershell -ExecutionPolicy Bypass -File scripts\new-license-signing-key.ps1
 
    powershell -ExecutionPolicy Bypass -File scripts\sign-release-binaries.ps1
    powershell -ExecutionPolicy Bypass -File extensions\swipe-keypad\build.ps1
@@ -369,7 +385,7 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
 
    # portable zip: DualSenseMouse.exe, DualSenseMouse.exe.sig, dsm-security.exe,
    # dsm-security.sig, doom.exe, doom1.wad, doom\LICENSE, doom\README.md
-   # (собрать dist\DualSenseMouse-0.2.0-alpha.2-win64.zip)
+   # (собрать dist\DualSenseMouse-0.2.0-alpha.3-win64.zip)
 
    # повторно — чтобы SHA256SUMS.txt включил portable zip (манифест и .sig
    # переподписываются; загружать нужно последние версии файлов):
@@ -389,21 +405,33 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
    `cargo test --bin dualsense-mouse -- --ignored release_artifacts_signatures_verify`
    — он проверяет подписи `DualSenseMouse.exe.sig`, `dsm-security.sig` и
    `update-manifest.json.sig` в `dist\` тем же закреплённым ключом.
+   Ключевые проверки безопасности релизной сборки выполняются в изолированной
+   VM: стенд `tests\vm\` (`python tests\vm\build_app_media.py` →
+   `python tests\vm\run_app_vm.py`) ставит подписанный MSI в чистую Windows 11
+   Enterprise Evaluation 24H2 (QEMU + WHPX, офлайн `-nic none`, без TPM),
+   гоняет `dsm-security.exe selftest` / `device-info` / `sign-challenge` /
+   `verify-license`, реальное нативное окно PIN, подмену подписи helper и его
+   отсутствие. Последний прогон alpha.3 — **`FINAL RESULT: PASS`**
+   (`tests\vm\last-run-serial.txt`). Для стенда нужны Python с
+   `pycdlib`/`Pillow` (в `%LOCALAPPDATA%\Temp\opencode\vm\pylibs`), QEMU и ISO
+   Windows 11 24H2 в `%LOCALAPPDATA%\Temp\opencode\vm`, MSI в `dist\` и
+   локальный ключ лицензий вне репозитория (подробности —
+   `tests\vm\README.md`).
 4. **Публикация.** Создайте GitHub Release с тегом, равным версии приложения
-   (например, `v0.2.0-alpha.2`), и загрузите **все** ассеты: манифест, его
+   (например, `v0.2.0-alpha.3`), и загрузите **все** ассеты: манифест, его
    подпись, MSI, оба модульных zip, portable zip и `SHA256SUMS.txt`.
    Alpha/beta-релизы помечайте `--prerelease` (их видят только пользователи
    канала «Пре-релизы»; канал «Стабильные» их пропускает). Пример:
    ```powershell
-   gh release create v0.2.0-alpha.2 `
+   gh release create v0.2.0-alpha.3 `
      dist\update-manifest.json `
      dist\update-manifest.json.sig `
-     dist\DualSenseMouse-0.2.0-alpha.2-x64.msi `
+     dist\DualSenseMouse-0.2.0-alpha.3-x64.msi `
      dist\swipe-keypad-0.1.0.zip `
      dist\dsmvmouse-1.0.0.zip `
-     dist\DualSenseMouse-0.2.0-alpha.2-win64.zip `
+     dist\DualSenseMouse-0.2.0-alpha.3-win64.zip `
      dist\SHA256SUMS.txt `
-     --title "0.2.0-alpha.2" --notes-file docs\release-notes-0.2.0-alpha.2.md --prerelease
+     --title "0.2.0-alpha.3" --notes-file docs\release-notes-0.2.0-alpha.3.md --prerelease
    ```
    Черновики (draft) апдейтер пропускает. Публиковать нужно все ассеты из
    манифеста: без какого-либо файла или при расхождении размера/SHA-256 релиз
@@ -446,7 +474,7 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
 отражает наличие `<data_dir>\security\pin.dat` (используется только для
 подсказки в UI; все решения принимаются по заново читаемой и проверяемой
 записи). `busy_stage` содержит текущий этап установки, например «Подтверждение
-PIN-кода…», «Скачивание DualSenseMouse-0.2.0-alpha.2-x64.msi…», «Проверка
+PIN-кода…», «Скачивание DualSenseMouse-0.2.0-alpha.3-x64.msi…», «Проверка
 Windows Defender…», «Проверка пакета и установка…».
 
 Элемент `modules`: `id`, `title`, `kind` (`app`/`extension`/`driver`),
@@ -456,7 +484,7 @@ Windows Defender…», «Проверка пакета и установка…�
 
 ## Настройки, безопасность, модель угроз и ограничения
 
-Настройки лежат в `config.json` (schema v7; сама схема в alpha.2 не менялась):
+Настройки лежат в `config.json` (schema v7; в alpha.2 и alpha.3 схема не менялась):
 
 - `app.auto_update` (`bool`, по умолчанию `true`) — автоматическая проверка при
   запуске (~3 с) и раз в 6 ч **и** автоматическая установка обновлений уже
@@ -557,9 +585,11 @@ Windows Defender…», «Проверка пакета и установка…�
 - **`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` — защита от захвата
   экрана (best effort).** Старые версии Windows могут её игнорировать; от
   низкоуровневых хуков/драйверов и сторонних инструментов она не защищает.
-- **Нет TPM, Windows Hello и secure desktop.** Окно PIN — обычное topmost-окно
-  рабочего стола пользователя, а не изолированный рабочий стол; это осознанное
-  упрощение.
+- **Windows Hello и secure desktop не используются.** Окно PIN — обычное
+  topmost-окно рабочего стола пользователя, а не изолированный рабочий стол;
+  это осознанное упрощение. TPM в alpha.3 задействуется только как
+  предпочтительное хранилище ключа устройства (CNG), но не для аттестации или
+  PIN; при недоступном TPM используется software-KSP fallback.
 - **Удаление `<data_dir>\security\pin.dat`** (или повреждение записи) возвращает
   приложение к первичной настройке PIN: локальный пользователь может создать
   новый PIN. Это не позволяет обойти подписи манифеста/бинарников и не даёт
@@ -593,9 +623,12 @@ Windows Defender…», «Проверка пакета и установка…�
   (`available: false`).
 - **Нет отката версий из UI** (только переустановка вручную) и нет установки
   нескольких версий рядом.
-- **Будущие платежи:** локальный PIN — только гейт обновлений/UX. Для платежей
-  источником истины должны быть серверная проверка, WebAuthn, Windows Hello или
-  аттестация через TPM, а не локальный 4-значный PIN.
+- **Будущие платежи:** фундамент добавлен в 0.2.0-alpha.3 (ключ устройства CNG
+  и офлайн-лицензии, см. следующий раздел), но платёжный провайдер, сервер,
+  онлайн-активация/отзыв и UI не реализованы, а функции не гейтятся. Локальный
+  PIN — только гейт обновлений/UX; для платежей источником истины должны быть
+  серверная проверка, WebAuthn, Windows Hello или аттестация через TPM, а не
+  локальный 4-значный PIN.
 
 ## Установка по модулям
 
@@ -672,6 +705,236 @@ Windows Defender…», «Проверка пакета и установка…�
 3. При успехе версия модуля записывается в `<data_dir>\modules.json`;
    приложение автоматически переподключает устройство. При ошибке в UI
    показывается текст ошибки (UAC/код `pnputil`/таймаут).
+
+## Платёжный слой: ключ устройства и лицензии (фундамент 0.2.0-alpha.3)
+
+В `0.2.0-alpha.3` добавлен **фундамент** для будущих платных функций. Сейчас он
+ничего не гейтит и не влияет на обновления, PIN-гейт или работу приложения:
+
+- платёжного провайдера, бэкенда, сервера активации/отзыва и UI покупки **нет**;
+- онлайн-активации и отзыва лицензий **нет**;
+- `has_entitlement()` в коде есть, но **нигде не вызывается**: Swipe-KeyPad и
+  остальные функции не требуют лицензии/оплаты (бейдж «Премиум-расширение» —
+  только маркер);
+- локальная лицензия — только офлайн-кэш; источником истины в продакшене должен
+  быть сервер.
+
+Компоненты:
+
+| Компонент | Назначение |
+| --- | --- |
+| `src/device_key.rs` | per-user ключ устройства в Windows CNG (TPM → software fallback), подпись/проверка challenge |
+| `src/license.rs` | формат и офлайн-проверка лицензионного токена, установка/загрузка из `<data_dir>\licenses\` |
+| `src/secure_pin.rs` | обобщённая `verify_rsa_pss_signature` (общая для обновлений и лицензий), `sha256_hex`, `sha256_domain`; команды `dsm-security.exe` |
+| `src/bin/dsm_security.rs` → `dsm-security.exe` | подписанный helper: `authorize-update`, `device-info`, `sign-challenge`, `verify-license`, `selftest` |
+| `scripts\new-license-signing-key.ps1` | отдельный ключ подписи лицензий RSA-3072 вне репозитория |
+| `scripts\sign-license-token.ps1` | отсоединённая подпись токена (для локальных/VM-тестов; в продакшене — на сервере) |
+
+### Ключ устройства (CNG)
+
+- Создаётся один раз на пользователя (per-user) при первом обращении:
+  RSA-2048, имя `DualSenseMouse.DeviceKey.v1`.
+- Провайдер выбирается так: сначала `Microsoft Platform Crypto Provider`
+  (TPM-backed, `backend = "tpm"`); при **любой** ошибке (нет TPM, провайдер
+  недоступен, ключ не создаётся/не открывается/не экспортируется) — fallback на
+  `Microsoft Software Key Storage Provider` (`backend = "software"`,
+  non-exportable ключ под защитой Windows/DPAPI).
+- Приватный ключ **никогда не покидает CNG**: `NCryptOpenKey` /
+  `NCryptCreatePersistedKey` / `NCryptSignHash`; наружу экспортируется только
+  публичный `BCRYPT_RSAPUBLIC_BLOB` (`NCryptExportKey`).
+- `thumbprint` — SHA-256 hex публичного блоба (64 hex-символа), стабилен для
+  пары пользователь/ключ.
+- `sign_challenge(challenge)` подписывает `DSM-DEVICE-CHALLENGE-V1\0 || challenge`
+  алгоритмом RSA PKCS#1 v1.5 + SHA-256 (`NCryptSignHash` с
+  `NCRYPT_PAD_PKCS1_FLAG`, `SHA256`); подпись — 256 байт.
+- `verify_challenge_signature(public_blob, challenge, signature)` проверяет
+  подпись по публичному блобу (`BCryptVerifySignature`, PKCS#1) — это референсная
+  проверка того, что будет делать будущий сервер.
+- `device_info_json()` создаёт случайный 32-байтовый challenge
+  (`BCryptGenRandom`), подписывает его, сам проверяет подпись и возвращает JSON:
+
+  ```json
+  {
+    "schema": 1,
+    "backend": "tpm",
+    "public_key_hex": "<hex BCRYPT_RSAPUBLIC_BLOB>",
+    "thumbprint": "<64 hex>",
+    "challenge_hex": "<hex случайных 32 байт>",
+    "challenge_signature_hex": "<hex 256-байтовой подписи>",
+    "possession_verified": true
+  }
+  ```
+
+- `sign_challenge_hex(challenge_hex)` (CLI `sign-challenge`) принимает hex
+  challenge длиной 1…1024 байта и возвращает сырые 256 байт подписи.
+
+### Лицензионные токены
+
+- **Ключ подписи лицензий — отдельный** от ключа подписи обновлений
+  (`UPDATE_SIGNING_*`). Это RSA-3072; публичные константы
+  `LICENSE_SIGNING_MODULUS_HEX` и `LICENSE_SIGNING_EXPONENT_HEX` зашиты в
+  `src/license.rs`, приватный ключ в репозиторий не входит.
+  `scripts\new-license-signing-key.ps1` создаёт ключ (по умолчанию
+  `%LOCALAPPDATA%\DualSenseMouse\release-signing\license-signing-key.xml`;
+  `-KeyPath` / `DSM_LICENSE_SIGNING_KEY`) и печатает публичные константы для
+  `src/license.rs`. При ротации ключа нужно обновить константы в
+  `src/license.rs` и пересобрать приложение: старые сборки принимают только
+  закреплённый в них ключ. В продакшене приватный ключ должен находиться только
+  на сервере и иметь резервную копию.
+- **Токен** — JSON (schema 1):
+
+  ```json
+  {
+    "schema": 1,
+    "license_id": "lic_...",
+    "subject": "buyer-...",
+    "entitlements": ["swipe-keypad"],
+    "device_thumbprint": "<64 hex из device-info>",
+    "issued_at": 1797930000,
+    "expires_at": 1800000000,
+    "nonce": "..."
+  }
+  ```
+
+  Поля: `schema` (обязательно `1`), `license_id` (непустая строка ≤ 128),
+  `subject` (непустая строка ≤ 200 без управляющих символов), `entitlements`
+  (от 1 до 32 строк, каждая `[a-z0-9_-]{1,64}`), `device_thumbprint`
+  (64 hex-символа), `issued_at` (unix-время, сек), `expires_at` (необязательное
+  unix-время; если задано — должно быть больше текущего времени), `nonce`
+  (≤ 128 символов без управляющих). Файл токена — не пустой и не больше 64 КиБ.
+- **Подпись** — отсоединённый файл `license.sig`: RSA-3072 PSS/SHA-256, salt 32,
+  домен `DSM-ENTITLEMENT-TOKEN-V1\0` (384 байта). Подписывается
+  `domain || bytes(license.json)`. Проверка выполняется общей функцией
+  `secure_pin::verify_rsa_pss_signature(...)` **до** разбора JSON; при
+  невалидной подписи токен отклоняется без парсинга.
+- **Привязка к устройству:** `device_thumbprint` из токена должен совпадать с
+  SHA-256 текущего ключа устройства (сравнение без учёта регистра hex). Копия
+  `license.json` + `license.sig` на другом ПК/под другой ключ отклоняется.
+- **Срок действия:** `issued_at` не должен быть больше `now + 300` с (запас на
+  расхождение часов); `expires_at`, если задан, должен быть `> now`.
+- **Хранение:** `<data_dir>\licenses\license.json` и `license.sig`.
+  `install_license(...)` сначала проверяет токен для текущего устройства, затем
+  атомарно (временный файл + `sync_all` + `rename`) пишет оба файла; невалидный
+  токен не изменяет уже установленную лицензию.
+- **API (`src/license.rs`):** `verify_token(token_bytes, signature, device_thumbprint, now)`,
+  `install_license(data_dir, token_bytes, signature, device_thumbprint)`,
+  `load_installed(data_dir, device_thumbprint)`,
+  `has_entitlement(data_dir, entitlement)` (пока не используется),
+  `installed_license_json(data_dir)`.
+- **Подпись для тестов:** `scripts\sign-license-token.ps1 -TokenPath <json>
+  -SigPath <sig> [-SigningKeyPath <xml>]` подписывает файл токена через
+  `scripts\signing-common.ps1` (домен `DSM-ENTITLEMENT-TOKEN-V1`) и пишет
+  384-байтовую подпись. Ключ по умолчанию — тот же путь
+  `%LOCALAPPDATA%\DualSenseMouse\release-signing\license-signing-key.xml`
+  (`DSM_LICENSE_SIGNING_KEY` / `-SigningKeyPath`). В продакшене подпись делает
+  сервер; клиенту приватный ключ не передаётся.
+
+### Команды `dsm-security.exe`
+
+`dsm-security.exe` (`src/bin/dsm_security.rs` + `secure_pin.rs`, `device_key.rs`,
+`license.rs` через `#[path]`) по-прежнему подписан `dsm-security.sig`; его
+подпись проверяется перед показом окна PIN. Команды:
+
+| Команда | Аргументы | Результат | Коды возврата |
+| --- | --- | --- | --- |
+| `authorize-update` | `--data-dir <dir>` | нативное окно PIN (как в alpha.2) | `0` ok, `1` отмена, `2` ошибка, `5` блокировка |
+| `device-info` | `--out <file>` | JSON ключа устройства (см. выше) | `0` / `2` |
+| `sign-challenge` | `--challenge-hex <hex> --out <file>` | сырые 256 байт подписи | `0` / `2` |
+| `verify-license` | `--data-dir <dir> --out <file>` | JSON `{schema, valid, device_backend, device_thumbprint, license \| error}` | `0` валидна, `1` невалидна/нет лицензии, `2` ошибка |
+| `selftest` | `--data-dir <dir> --out <file>` | текст: `PASS`/`FAIL` по пунктам и `RESULT PASS`/`RESULT FAIL` | `0` PASS, `2` FAIL/ошибка |
+
+`verify-license` использует `installed_license_json()`: при валидной лицензии
+`valid: true` и объект `license` с полями токена; при отсутствии/ошибке —
+`valid: false` и строка `error`. `selftest` прогоняет: создание PIN, проверку
+PIN, неверный PIN (счётчик попыток), обнаружение подмены шифротекста `pin.dat`,
+создание/открытие ключа устройства, подпись и проверку challenge, отклонение
+подписи для другого challenge; результат — строки `PASS ...`/`FAIL ...` и
+`RESULT PASS` или `RESULT FAIL` (временная папка `<data-dir>\pin-selftest`
+удаляется).
+
+### Поток установки и проверки лицензии
+
+1. Клиент получает идентификатор устройства:
+   `dsm-security.exe device-info --out device.json`. В JSON есть `backend`
+   (`tpm` или `software`), `public_key_hex` (публичный ключ CNG), `thumbprint`
+   и подпись случайного `challenge_hex` (`challenge_signature_hex`,
+   `possession_verified`).
+2. Будущий сервер **сам проверяет владение ключом**: подпись
+   `challenge_signature_hex` над `DSM-DEVICE-CHALLENGE-V1\0 || challenge_hex`
+   публичным ключом `public_key_hex` (RSA PKCS#1 v1.5 SHA-256). Нельзя
+   доверять только полю `possession_verified` от клиента. Для нового
+   одноразового challenge сервер может передать его клиенту и попросить
+   `dsm-security.exe sign-challenge --challenge-hex <hex> --out sig.bin`, затем
+   проверить 256-байтовую подпись тем же публичным ключом.
+3. После успешной оплаты (в будущем) сервер выпускает JSON-токен с
+   `device_thumbprint` и списком `entitlements`, подписывает его своим ключом
+   лицензий (RSA-3072 PSS/SHA-256, salt 32, домен `DSM-ENTITLEMENT-TOKEN-V1\0`)
+   и отдаёт клиенту `license.json` + `license.sig`.
+4. Клиент сохраняет файлы в `<data_dir>\licenses\` (или вызывает
+   `install_license`, который сначала проверяет подпись, привязку и срок, а
+   затем атомарно пишет оба файла) и проверяет установленную лицензию:
+   `dsm-security.exe verify-license --data-dir <data_dir> --out result.json`
+   (exit `0` — валидна, `1` — невалидна/нет лицензии, `2` — ошибка).
+
+### Контракт будущего сервера (черновик)
+
+- **Клиент → сервер:** `device-info` JSON (`public_key_hex`, `thumbprint`,
+  `challenge_hex`, `challenge_signature_hex`, `backend`) и/или подпись
+  серверного challenge через `sign-challenge`. Сервер проверяет подпись
+  challenge по `public_key_hex` и извлекает `device_thumbprint`.
+- **Сервер → клиент:** подписанный токен (JSON + `license.sig`) с
+  `device_thumbprint` и `entitlements`, опциональным `expires_at` и `nonce`.
+  Сервер — источник истины для оплат, возвратов и отзыва лицензий; локальный
+  токен — только офлайн-кэш с ограниченным сроком (для отзыва нужны короткие
+  токены/повторная выдача или онлайн-проверка, которых пока нет).
+- **Ключи:** ключ подписи лицензий (RSA-3072) хранится только на сервере и
+  резервируется; ключ подписи обновлений (`UPDATE_SIGNING_*`) остаётся
+  отдельным и на сервер лицензий не переносится. Для продакшена приватный ключ
+  лицензий должен переехать на сервер.
+
+### Свойства безопасности
+
+- Приватный ключ устройства non-exportable и не покидает CNG (TPM либо
+  software KSP); приложение умеет только экспортировать публичный ключ и
+  просить CNG подписать challenge.
+- Разделение доменов: `DSM-DEVICE-CHALLENGE-V1\0` (challenge устройства),
+  `DSM-ENTITLEMENT-TOKEN-V1\0` (лицензии), `DSM-UPDATE-MANIFEST-V1\0`,
+  `DSM-APP-EXECUTABLE-V1\0`, `DSM-SECURITY-MODULE-V1\0` (обновления/бинарники).
+- Ключ лицензий отдельный от ключа обновлений; компрометация одного не даёт
+  подписывать другим.
+- Подпись лицензии проверяется до разбора JSON (RSASSA-PSS, SHA-256, salt 32,
+  длина подписи 384 байта) закреплённым публичным ключом.
+- Привязка к устройству, срок действия, запас 300 с на `issued_at`, ограничения
+  длины/формата полей и entitlements; размер токена ограничен 64 КиБ.
+- Атомарная запись `license.json`/`license.sig` после проверки; невалидный
+  токен не заменяет установленную лицензию.
+- `verify_rsa_pss_signature` в `secure_pin.rs` — одна и та же реализация
+  проверки для манифеста обновлений, подписей бинарников (через закреплённый
+  ключ) и лицензий.
+
+### Честные ограничения (сейчас)
+
+- **Оплата не подключена:** нет платёжного провайдера, бэкенда, сервера,
+  онлайн-активации/отзыва и UI покупки; `has_entitlement` не вызывается,
+  Swipe-KeyPad и другие функции не гейтятся и оплаты не требуют.
+- **Локальная лицензия — только офлайн-кэш:** она не мешает копированию файлов
+  на другой ПК (но там проверка не пройдёт из-за привязки к ключу устройства),
+  не отзывается онлайн и не является доказательством оплаты; источник истины —
+  будущий сервер.
+- **Ключ лицензий:** для продакшена приватный ключ должен находиться на
+  сервере и быть надёжно сохранён; сейчас он создаётся локально скриптом и
+  используется для локальных/VM-тестов.
+- **TPM vs software fallback:** код предпочитает TPM (`Microsoft Platform
+  Crypto Provider`), но в VM без TPM проверялся только fallback (`backend =
+  "software"`, non-exportable ключ под защитой Windows/DPAPI); путь TPM в VM
+  не тестировался.
+- **Windows Hello/WebAuthn не реализованы.** Локальный атакующий с кодом того
+  же пользователя (malware, патчинг памяти, кейлоггеры) остаётся вне защиты
+  user-mode проверок PIN/лицензий; 4-значный PIN — 10 000 комбинаций.
+- **VM-стенд** (см. `tests/vm/README.md`, `tests/vm/last-run-serial.txt`)
+  проверяет офлайн-сценарий без TPM; реальная загрузка обновлений, Windows
+  Defender, цикл `dsm-update-helper.exe` → `msiexec /passive` и UAC для
+  `pnputil` в него не входят.
 
 ## Хук для разработки
 
