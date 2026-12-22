@@ -4,7 +4,7 @@
 **опциональное** и **выключенное по умолчанию**: исходники —
 `extensions/swipe-keypad/`, готовая сборка — `dist/extensions/swipe-keypad/`
 (рядом с `DualSenseMouse.exe`; в MSI и portable-архив не входит; в GitHub
-Release публикуется отдельным ассетом `swipe-keypad-0.1.1.zip`). Ядро
+Release публикуется отдельным ассетом `swipe-keypad-0.1.3.zip`). Ядро
 содержит только загрузчик расширений (`src/extensions.rs`, `docs/EXTENSIONS.md`)
 и карточку «Система → Расширения»; без расширения программа работает как
 обычно. Архитектура и проверки — `docs/SWIPE-KEYPAD.md`, обновления —
@@ -55,8 +55,12 @@ Release публикуется отдельным ассетом `swipe-keypad-0
   fallback); вставка символов — `SendInput` `KEYEVENTF_UNICODE`, поэтому не
   зависит от активной раскладки Windows.
 - **Безопасность ввода**: парольные и read-only поля не открывают клавиатуру
-  (UIA-ответ окончателен, Win32-fallback проверяет стили Edit/RichEdit); перед
-  каждой вставкой проверяется, что активное окно не сменилось.
+  (отрицательный UIA-ответ не истекает для того же окна, Win32-fallback проверяет
+  стили Edit/RichEdit); перед каждой вставкой проверяется, что активное окно не
+  сменилось.
+- **Умный ввод**: авто-заглавная в начале сессии и после `.` `!` `?`, двойной
+  пробел → «. », пунктуация заменяет наш пробел (`. , ! ? ; :`), EN `i` → `I`,
+  контекст подсказок не протекает между полями и языками.
 
 ## Управление
 
@@ -84,7 +88,7 @@ Release публикуется отдельным ассетом `swipe-keypad-0
 powershell -ExecutionPolicy Bypass -File extensions\swipe-keypad\build.ps1
 ```
 
-Скрипт запускает `cargo test --release` (28 тестов), `cargo build --release`
+Скрипт запускает `cargo test --release` (36 тестов), `cargo build --release`
 и копирует `swipe-keypad.exe`, `extension.json`, `model.json`, `lexicon.bin`
 в `dist\extensions\swipe-keypad` (готовая сборка уже лежит там в репозитории).
 После этого:

@@ -443,14 +443,11 @@ impl FocusProbe {
             self.last_legacy_check = Some(now);
         }
         let fg_key = now_fg as isize;
-        // A fresh UIA answer — positive OR negative — is authoritative. The
-        // class whitelist is only a fallback while no fresh answer exists.
-        let fresh_uia = self
-            .last_reply
-            .filter(|(t, fg, _)| {
-                now.saturating_duration_since(*t) <= REPLY_FRESH && *fg == fg_key
-            })
-            .map(|(_, _, ed)| ed);
+        // A UIA answer — positive OR negative — is authoritative. Positive
+        // answers expire quickly so the legacy path can bridge a slow provider;
+        // a negative (password/read-only) verdict for the SAME foreground window
+        // never expires: a hung provider must not re-open the legacy fail-open.
+        let fresh_uia = effective_uia_reply(self.last_reply, now, fg_key);
         let (editable, source) = resolve_editable(self.blocked, fresh_uia, self.legacy);
         self.editable = editable;
         self.source = source;
@@ -557,6 +554,30 @@ pub fn resolve_editable(
     }
 }
 
+/// Pick the UIA verdict that may override the Win32 fallback.
+/// * fresh (<= REPLY_FRESH) reply for the same window: authoritative;
+/// * stale positive: `None` (legacy fallback may bridge a hung provider);
+/// * negative for the same window: kept forever until the foreground changes
+///   or a newer UIA reply supersedes it (security: password/read-only denial
+///   must not evaporate when the provider stops answering).
+pub fn effective_uia_reply(
+    last_reply: Option<(Instant, isize, bool)>,
+    now: Instant,
+    fg_key: isize,
+) -> Option<bool> {
+    let (t, fg, editable) = last_reply?;
+    if fg != fg_key {
+        return None;
+    }
+    if now.saturating_duration_since(t) <= REPLY_FRESH {
+        return Some(editable);
+    }
+    if !editable {
+        return Some(false);
+    }
+    None
+}
+
 fn is_win32_edit_class(class: &str) -> bool {
     class == "Edit"
         || class.starts_with("RichEdit")
@@ -653,6 +674,22 @@ mod tests {
         assert_eq!(resolve_editable(false, None, true), (true, "gdi"));
         assert_eq!(resolve_editable(false, None, false), (false, "none"));
         assert_eq!(resolve_editable(true, Some(true), true), (false, "none"));
+    }
+
+    #[test]
+    fn negative_uia_verdict_never_expires_for_same_window() {
+        let t0 = Instant::now();
+        // Stale negative for the same window remains authoritative forever.
+        assert_eq!(
+            effective_uia_reply(Some((t0, 10, false)), t0 + Duration::from_secs(60), 10),
+            Some(false)
+        );
+        // Positive verdict expires to let the legacy fallback bridge slowness.
+        assert_eq!(effective_uia_reply(Some((t0, 10, true)), t0 + Duration::from_millis(10), 10), Some(true));
+        assert_eq!(effective_uia_reply(Some((t0, 10, true)), t0 + Duration::from_secs(5), 10), None);
+        // A reply for a different foreground window is never reused.
+        assert_eq!(effective_uia_reply(Some((t0, 10, false)), t0 + Duration::from_millis(10), 11), None);
+        assert_eq!(effective_uia_reply(None, t0, 10), None);
     }
 
     #[test]

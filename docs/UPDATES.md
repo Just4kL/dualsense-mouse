@@ -442,7 +442,7 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
      dist\dsmvmouse-1.0.0.zip `
      dist\DualSenseMouse-0.2.0-alpha.3-win64.zip `
      dist\SHA256SUMS.txt `
-     --title "0.2.0-alpha.3" --notes-file docs\release-notes-0.2.0-alpha.3.md --prerelease
+     --title "DualSense Mouse 0.2.0-alpha.6" --notes-file docs\release-notes-0.2.0-alpha.6.md --prerelease
    ```
    Черновики (draft) апдейтер пропускает. Публиковать нужно все ассеты из
    манифеста: без какого-либо файла или при расхождении размера/SHA-256 релиз

@@ -851,6 +851,10 @@ pub fn run(shared: Arc<Shared>) {
     let mut last_infos: Vec<ExtensionInfo> = Vec::new();
     let mut last_capture = false;
     let mut last_active_id: Option<String> = None;
+    let mut prev_enabled: BTreeMap<String, bool> = BTreeMap::new();
+    // Keep the last control snapshot across a single preempted seqlock read so
+    // capture does not flicker off/on for one 16 ms host tick.
+    let mut last_ctl: Option<(ExtControl, Instant)> = None;
 
     loop {
         let running = shared.running.load(Ordering::Relaxed);
@@ -872,6 +876,14 @@ pub fn run(shared: Arc<Shared>) {
             }
         }
         let enabled_map = shared.ext_enabled.lock().map(|g| g.clone()).unwrap_or_default();
+        // An explicit off->on toggle clears the crash/backoff state immediately;
+        // a crashed process that stays enabled still keeps its retry delay.
+        for (id, on) in &enabled_map {
+            if *on && !prev_enabled.get(id).copied().unwrap_or(false) {
+                spawn_failures.remove(id);
+            }
+        }
+        prev_enabled = enabled_map.clone();
         let now = Instant::now();
         let pkg_by_id: HashMap<String, &ExtensionPackage> =
             packages.iter().map(|p| (p.id.clone(), p)).collect();
@@ -998,7 +1010,9 @@ pub fn run(shared: Arc<Shared>) {
             .as_ref()
             .and_then(|id| children.get(id))
             .map(|c| c.link.clone());
-        if active_id != last_active_id {
+        let active_changed = active_id != last_active_id;
+        if active_changed {
+            last_ctl = None;
             if let Some(id) = &active_id {
                 log::info(format!("Активное расширение ввода: {id}"));
             }
@@ -1010,7 +1024,23 @@ pub fn run(shared: Arc<Shared>) {
         let now_ms = unsafe { GetTickCount() };
         let mut capture = false;
         let mut overlay = false;
-        let active_ctl = active_link.as_ref().and_then(|l| l.read_control());
+        let active_ctl = match active_link.as_ref().and_then(|l| l.read_control()) {
+            Some(ctl) => {
+                last_ctl = Some((ctl, Instant::now()));
+                Some(ctl)
+            }
+            None if active_link.is_some() => last_ctl.and_then(|(ctl, at)| {
+                if at.elapsed() <= Duration::from_millis(100) {
+                    Some(ctl)
+                } else {
+                    None
+                }
+            }),
+            None => {
+                last_ctl = None;
+                None
+            }
+        };
         if let Some(ctl) = active_ctl {
             let fresh = now_ms.wrapping_sub(ctl.heartbeat_ms) < HEARTBEAT_STALE_MS;
             if fresh {

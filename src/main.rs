@@ -47,6 +47,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 const ENGINE_TICK: Duration = Duration::from_millis(2);
 const REPORT_FRESHNESS: Duration = Duration::from_millis(300);
@@ -156,6 +157,12 @@ fn main() {
     }
 
     win::enable_dpi_awareness();
+    // 1 ms timer resolution for the host process: without it the 500 Hz input
+    // engine runs at ~64 Hz and touchpad swipes for Swipe-KeyPad are sampled
+    // coarsely (Windows 10/11 per-process timer behaviour; released on exit).
+    unsafe {
+        timeBeginPeriod(1);
+    }
 
     // Single instance: a second launch asks the running tray instance to open
     // the web UI and exits.
@@ -277,6 +284,9 @@ fn main() {
         let _ = h.join();
     }
     shared.flush_save(true);
+    unsafe {
+        timeEndPeriod(1);
+    }
     log::info("Приложение завершено");
 }
 

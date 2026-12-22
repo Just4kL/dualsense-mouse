@@ -170,18 +170,27 @@ pub const WATCH_VKS: &[u16] = &[
     0x08, // backspace
     0x09, // tab
     0x0D, // enter
+    0x10, 0x11, 0x12, // Shift / Ctrl / Alt
+    0x14, // CapsLock
     0x1B, // esc
     0x20, // space
     0x21, 0x22, 0x23, 0x24, // page up/down/end/home
     0x25, 0x26, 0x27, 0x28, // arrows
+    0x2C, 0x2D, // PrintScreen / Insert
     0x2E, // delete
     0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, // digits
     0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, // A-M
     0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, // N-Z
+    0x5B, 0x5C, // Left/Right Win
     0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, // numpad digits
     0x6A, 0x6B, 0x6D, 0x6E, 0x6F, // numpad ops
+    0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, // F1-F12
+    0x90, 0x91, // NumLock / ScrollLock
+    0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, // browser back/forward/refresh/stop/search/favorites/home
+    0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3, // volume / media keys
     0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, // OEM ; = , - . / `
     0xDB, 0xDC, 0xDD, 0xDE, 0xDF, // OEM [ \ ] ' `
+    0xE2, // OEM_102 (extra key between LShift and Z on ISO layouts)
 ];
 
 /// Poll physical (non-injected) keyboard activity. Keeps a snapshot of the
@@ -219,8 +228,10 @@ impl PhysicalKeys {
     }
 
     /// Returns the virtual key code of a fresh physical key press, if any.
+    /// Uses both "currently down" and "pressed since last poll" bits, so a
+    /// quick key/mouse tap shorter than the 30 ms poll interval is not missed.
     pub fn poll(&mut self, now_ms: u32) -> Option<u16> {
-        self.poll_from(now_ms, key_down)
+        self.poll_from(now_ms, key_activity)
     }
 
     /// Testable core of `poll`: `is_down` reports whether a VK is currently held.
@@ -245,6 +256,11 @@ impl PhysicalKeys {
 
 fn key_down(vk: u16) -> bool {
     (unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+}
+
+/// Down now OR pressed since the previous GetAsyncKeyState call.
+fn key_activity(vk: u16) -> bool {
+    (unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } as u16 & 0x8001) != 0
 }
 
 #[cfg(test)]
@@ -284,8 +300,9 @@ mod tests {
         assert_eq!(k3.poll_from(2100, |v| v == 0x43), None);
         assert_eq!(k3.poll_from(2110, |_| false), None);
         assert_eq!(k3.poll_from(2120, |v| v == 0x43), Some(0x43));
-        // Space and Cyrillic layouts use the same letter VKs (physical keys).
-        for &vk in &[0x20u16, 0x51, 0xBA, 0xDB, 0x0D, 0x08] {
+        // Space and Cyrillic layouts use the same letter VKs (physical keys);
+        // modifiers, function keys, media/browser keys and OEM_102 also close.
+        for &vk in &[0x20u16, 0x51, 0xBA, 0xDB, 0x0D, 0x08, 0x10, 0x11, 0x12, 0x5B, 0x70, 0x7B, 0xAD, 0xB3, 0xA6, 0xE2] {
             assert!(WATCH_VKS.contains(&vk), "VK {vk:#X} must be watched");
         }
     }

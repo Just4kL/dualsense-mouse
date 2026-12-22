@@ -8,7 +8,7 @@
 Swipe-KeyPad — опциональное встроенное расширение: исходники лежат в
 `extensions/swipe-keypad/`, готовая сборка — в `dist/extensions/swipe-keypad/`
 (рядом с `DualSenseMouse.exe`; в MSI и portable-архив не входит, но в GitHub
-Release публикуется отдельным ассетом `swipe-keypad-0.1.2.zip`). Оно
+Release публикуется отдельным ассетом `swipe-keypad-0.1.3.zip`). Оно
 **выключено по умолчанию** и не запускается без явного включения пользователем;
 ядро полностью работает и без него.
 

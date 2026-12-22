@@ -76,9 +76,9 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_alpha5' ([string]$boot.version -eq '0.2.0-alpha.5') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_alpha6' ([string]$boot.version -eq '0.2.0-alpha.6') ("version=" + $boot.version) 'severe'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
-    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.1.2') '' 'severe'
+    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.1.3') '' 'severe'
     Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true) '' 'severe'
     Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false) '' 'moderate'
     Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback) 'moderate'

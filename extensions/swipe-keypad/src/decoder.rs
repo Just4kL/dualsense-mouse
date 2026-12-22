@@ -25,6 +25,10 @@ use std::collections::HashMap;
 pub struct Candidate {
     pub word: String,
     pub score: f32,
+    /// True when the candidate came from the scale/shift-aligned fallback.
+    /// Callers must not feed such a match back into the offset adaptation:
+    /// its residual is explained by the fit scale, not by a heat-map bias.
+    pub aligned: bool,
 }
 
 /// Online heat-map adaptation (slow EMA of the mean residual against the
@@ -52,6 +56,10 @@ pub struct PreparedLang {
     pub ideal_norm: Vec<(f32, f32)>,
     pub lengths: Vec<f32>,
     pub groups: Vec<WordGroup>,
+    /// Words whose first and last letters share the same key (start/end chord
+    /// is zero, e.g. "level", "that", "сейчас"). They cannot use chord-based
+    /// alignment and are handled by the start-anchored scale pass instead.
+    pub same_end: Vec<u32>,
 }
 
 /// Words grouped by (first letter, last letter). Every word in a group shares
@@ -205,8 +213,8 @@ impl Decoder {
         let tol_abs = self.params.length_tolerance_keys.max(0.0);
         let tol_frac = self.params.length_tolerance_frac.max(0.0);
         let mut results: Vec<Candidate> = Vec::new();
-        let push = |word: &str, score: f32, results: &mut Vec<Candidate>| {
-            results.push(Candidate { word: word.to_string(), score });
+        let push = |word: &str, score: f32, aligned: bool, results: &mut Vec<Candidate>| {
+            results.push(Candidate { word: word.to_string(), score, aligned });
             if results.len() >= 2048 {
                 results.sort_by(|a, b| a.score.total_cmp(&b.score));
                 results.truncate(128);
@@ -250,7 +258,7 @@ impl Decoder {
             let score = self.score_word(
                 lex, idx, prep, &user, &user_norm, sx, sy, shape_sigma, adapt,
             );
-            push(&w.text, score, &mut results);
+            push(&w.text, score, false, &mut results);
         }
 
         // ---- Pass 2: affine-aligned fallback (off-centre / scaled swipes) ----
@@ -263,9 +271,10 @@ impl Decoder {
         // onto the pair's key centres, then score the aligned gesture normally.
         let anchored_best = results.iter().map(|c| c.score).fold(f32::INFINITY, f32::min);
         let chord_user = ((pn.0 - p0.0).powi(2) + (pn.1 - p0.1).powi(2)).sqrt();
-        if (results.is_empty() || anchored_best > 0.12) && chord_user >= 0.15 && !prep.groups.is_empty() {
+        let need_fallback = results.is_empty() || anchored_best > 0.12;
+        let mut aligned: Vec<(f32, f32)> = vec![(0.0, 0.0); n];
+        if need_fallback && chord_user >= 0.15 && !prep.groups.is_empty() {
             let mid_user = ((p0.0 + pn.0) * 0.5, (p0.1 + pn.1) * 0.5);
-            let mut aligned: Vec<(f32, f32)> = vec![(0.0, 0.0); n];
             for group in &prep.groups {
                 let s = group.chord / chord_user;
                 // Plausible gesture scale (user drew 25%..400% of key scale).
@@ -310,8 +319,47 @@ impl Decoder {
                         lex, idx, prep, &aligned, &user_norm, sx, sy, shape_sigma, adapt,
                     ) + scale_cost
                         + 0.05;
-                    push(&w.text, score, &mut results);
+                    push(&w.text, score, true, &mut results);
                 }
+            }
+        }
+
+        // ---- Pass 3: same-start/end words (zero chord) ----
+        // Words like "level", "that", "remember" or "сейчас" start and end on
+        // the same key, so chord alignment cannot fit them. Scale the gesture
+        // by ideal_length/user_length and anchor its start at the first key;
+        // this recovers scaled/shifted loop-shaped swipes without touching the
+        // fast anchored path.
+        if need_fallback && user_len >= 0.15 && !prep.same_end.is_empty() {
+            for &wi in &prep.same_end {
+                let idx = wi as usize;
+                let Some(w) = lex.words.get(idx) else { continue };
+                let l = w.chars.len();
+                if l < min_len || l > max_len {
+                    continue;
+                }
+                let ideal_len = prep.lengths.get(idx).copied().unwrap_or(0.0);
+                if ideal_len < 0.2 {
+                    continue;
+                }
+                let s = ideal_len / user_len;
+                if !(0.25..=4.0).contains(&s) {
+                    continue;
+                }
+                let base = idx * n;
+                let first = prep.ideal[base];
+                for (dst, &p) in aligned.iter_mut().zip(user.iter()) {
+                    *dst = (
+                        (p.0 - p0.0) * s + first.0,
+                        (p.1 - p0.1) * s + first.1,
+                    );
+                }
+                let scale_cost = 2.0 * s.ln().powi(2);
+                let score = self.score_word(
+                    lex, idx, prep, &aligned, &user_norm, sx, sy, shape_sigma, adapt,
+                ) + scale_cost
+                    + 0.05;
+                push(&w.text, score, true, &mut results);
             }
         }
 
@@ -371,6 +419,7 @@ fn prepare_lang(lex: &LangLex, geo: &Geometry, n_points: usize) -> PreparedLang 
     let mut ideal_norm: Vec<(f32, f32)> = vec![(0.0, 0.0); count * n_points];
     let mut lengths = vec![0.0f32; count];
     let mut groups: Vec<WordGroup> = Vec::new();
+    let mut same_end: Vec<u32> = Vec::new();
     let mut group_index: HashMap<(char, char), usize> = HashMap::new();
     let mut centers: Vec<(f32, f32)> = Vec::with_capacity(18);
     for (idx, w) in lex.words.iter().enumerate() {
@@ -398,6 +447,7 @@ fn prepare_lang(lex: &LangLex, geo: &Geometry, n_points: usize) -> PreparedLang 
         let last = centers[centers.len() - 1];
         let chord = ((last.0 - first.0).powi(2) + (last.1 - first.1).powi(2)).sqrt();
         if chord < 0.05 {
+            same_end.push(idx as u32);
             continue;
         }
         let key = (w.chars[0], *w.chars.last().unwrap());
@@ -418,7 +468,7 @@ fn prepare_lang(lex: &LangLex, geo: &Geometry, n_points: usize) -> PreparedLang 
         };
         groups[gi].members.push(idx as u32);
     }
-    PreparedLang { ideal, ideal_norm, lengths, groups }
+    PreparedLang { ideal, ideal_norm, lengths, groups, same_end }
 }
 
 fn build_first_index(lex: &LangLex) -> HashMap<char, Vec<u32>> {
@@ -709,6 +759,43 @@ mod tests {
             ("сообщение", 0.75, 0.80, 0.50),
         ] {
             let pts = affine(synth(w, &fx.ru, (0.05, -0.04)), scale, dx, dy);
+            let top = fx.dec.decode(&pts, "ru", &fx.ru);
+            assert!(
+                top.iter().take(3).any(|c| c.word == w),
+                "scale={scale} word={w} top={:?}",
+                top.iter().take(4).map(|c| (&c.word, c.score)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn affine_same_start_end_words_decode() {
+        let fx = load();
+        for (w, scale, dx, dy) in [
+            ("level", 0.75f32, 0.90f32, 0.45f32),
+            ("that", 0.75, 0.90, 0.45),
+            ("going", 0.80, 0.70, 0.40),
+            ("thought", 0.75, 0.90, 0.45),
+            ("remember", 0.80, 0.70, 0.40),
+            ("tonight", 0.75, 0.90, 0.45),
+            ("everyone", 0.80, 0.70, 0.40),
+        ] {
+            let pts = affine(synth(w, &fx.en, (0.0, 0.0)), scale, dx, dy);
+            let top = fx.dec.decode(&pts, "en", &fx.en);
+            assert!(
+                top.iter().take(3).any(|c| c.word == w),
+                "scale={scale} word={w} top={:?}",
+                top.iter().take(4).map(|c| (&c.word, c.score)).collect::<Vec<_>>()
+            );
+        }
+        for (w, scale, dx, dy) in [
+            ("сейчас", 0.75f32, 0.90f32, 0.45f32),
+            ("может", 0.80, 0.70, 0.40),
+            ("отлично", 0.75, 0.90, 0.45),
+            ("одно", 0.80, 0.70, 0.40),
+            ("оно", 0.80, 0.70, 0.40),
+        ] {
+            let pts = affine(synth(w, &fx.ru, (0.0, 0.0)), scale, dx, dy);
             let top = fx.dec.decode(&pts, "ru", &fx.ru);
             assert!(
                 top.iter().take(3).any(|c| c.word == w),

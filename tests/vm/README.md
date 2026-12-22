@@ -9,10 +9,10 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
 - `stage2.ps1` — оркестратор: общие функции (`Assert`, `Invoke-Api`, окно PIN),
   запуск stage-файлов, структурированные строки `QA_RESULT|...`, итоговый
   `C:\Test\qa-report.json`, `FINAL RESULT`.
-- `stages/10-install-security.ps1` — установка MSI `0.2.0-alpha.5`, отклонение
+- `stages/10-install-security.ps1` — установка MSI `0.2.0-alpha.6`, отклонение
   сырого пути MSI помощником, `selftest`, device key, лицензии.
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия,
-  Swipe-KeyPad `0.1.2`, `gamepad_feedback`, `reports`, `live.motion`), mock
+  Swipe-KeyPad `0.1.3`, `gamepad_feedback`, `reports`, `live.motion`), mock
   GitHub endpoint, кнопки паузы/возобновления ввода, античит-предохранитель,
   watchdog потоков.
 - `stages/30-updates-pin.ps1` — синтетические обновления, нативное окно PIN

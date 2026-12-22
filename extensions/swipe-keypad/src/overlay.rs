@@ -8,6 +8,7 @@
 
 use crate::model::{key_caption, Geometry, K_BACK, K_ENTER, K_SHIFT};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
@@ -193,6 +194,12 @@ pub struct Overlay {
 unsafe impl Send for Overlay {}
 
 const HTTRANSPARENT: LRESULT = -1;
+/// WM_PAINT validates the window without repainting (WM_PAINT does nothing
+/// because we present from our own backbuffer), and display/settings changes
+/// can invalidate the layered surface. The message loop consumes this flag and
+/// schedules one real backbuffer repaint on the next tick, so an OS-invalidated
+/// idle overlay never stays blank until the next key press.
+static REPAINT_PENDING: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -202,6 +209,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let hdc = BeginPaint(hwnd, &mut ps);
             if !hdc.is_null() {
                 EndPaint(hwnd, &ps);
+                REPAINT_PENDING.store(true, Ordering::Release);
             }
             0
         }
@@ -212,6 +220,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // system broadcast must not pop a hidden topmost window.
             if IsWindowVisible(hwnd) != 0 {
                 reposition(hwnd, true);
+                REPAINT_PENDING.store(true, Ordering::Release);
             }
             0
         }
@@ -390,6 +399,11 @@ impl Overlay {
                 DispatchMessageW(&msg);
             }
         }
+    }
+
+    /// True once after WM_PAINT / display broadcast requested a fresh present.
+    pub fn take_repaint_request(&self) -> bool {
+        REPAINT_PENDING.swap(false, Ordering::AcqRel)
     }
 
     pub fn key_rect(&self, geo: &Geometry, key: usize) -> (i32, i32, i32, i32) {

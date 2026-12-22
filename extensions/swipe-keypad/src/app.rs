@@ -72,6 +72,16 @@ pub struct App {
     cursor: Option<(i32, i32)>,
     cursor_target: Option<Focus>,
     shift: bool,
+    /// Automatic sentence-start capitalization (armed at session start and
+    /// after . ! ?), merged with the manual Shift toggle for display/typing.
+    auto_cap: bool,
+    /// Timestamp of the last space we injected (word/quick-reply separator or
+    /// manual space) so double-space can turn into ". " and punctuation can
+    /// replace the separator instead of producing "word .word".
+    last_space_at: Option<u64>,
+    /// After an overlong stroke is finalized, ignore the same still-down
+    /// finger until it lifts (prevents a phantom second stroke).
+    await_lift: bool,
     pages: Vec<Page>,
     page: usize,
     pending: Option<PendingSwipe>,
@@ -115,6 +125,45 @@ fn btn_down(vk: u16) -> bool {
     (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
 }
 
+/// Uppercase the first character when `cap` is set (one-shot Shift or
+/// sentence-start auto-capitalization). Pure: callers commit the flags only
+/// after SendInput succeeded.
+fn case_text(text: &str, cap: bool) -> String {
+    if !cap {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut it = text.chars();
+    if let Some(c) = it.next() {
+        for uc in c.to_uppercase() {
+            out.push(uc);
+        }
+        out.extend(it);
+    }
+    out
+}
+
+fn is_sentence_end(ch: char) -> bool {
+    matches!(ch, '.' | '!' | '?')
+}
+
+fn is_smart_punct(ch: char) -> bool {
+    matches!(ch, '.' | ',' | '!' | '?' | ';' | ':')
+}
+
+fn is_cyrillic_word(word: &str) -> bool {
+    word.chars().any(|c| {
+        ('а'..='я').contains(&c) || ('А'..='Я').contains(&c) || c == 'ё' || c == 'Ё'
+    })
+}
+
+/// True when a context word belongs to the active layout language, so
+/// next-word/quick-reply lookups never leak RU chips into EN (or vice versa).
+fn word_matches_lang(word: &str, lang: &str) -> bool {
+    let cyr = is_cyrillic_word(word);
+    if lang == "ru" { cyr } else { !cyr && word.chars().all(|c| c.is_ascii()) }
+}
+
 impl App {
     pub fn new(
         model: Model,
@@ -142,6 +191,9 @@ impl App {
             cursor: None,
             cursor_target: None,
             shift: false,
+            auto_cap: true,
+            last_space_at: None,
+            await_lift: false,
             pages: Vec::new(),
             page: 0,
             pending: None,
@@ -265,8 +317,14 @@ impl App {
         self.probe.legacy()
     }
 
-    pub fn pump_messages(&self) {
+    pub fn pump_messages(&mut self) {
         self.overlay.pump_messages();
+        // The OS can invalidate the layered window at any time (lock/unlock,
+        // DWM reset, display settings). Schedule a real backbuffer repaint even
+        // if no key/touch event arrived in the meantime.
+        if self.active && self.overlay.take_repaint_request() {
+            self.dirty = true;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -435,6 +493,13 @@ impl App {
         self.pending = None;
         self.editable_lost_since = None;
         self.shift = false;
+        self.auto_cap = true;
+        self.last_space_at = None;
+        self.await_lift = false;
+        // A freshly opened overlay starts a fresh text context: next-word
+        // suggestions and quick replies from a previous field must not leak.
+        self.last_word = None;
+        self.current_word.clear();
         self.dpad_rep = [None; 4];
         self.page = 0;
         self.last_key_poll = None;
@@ -473,6 +538,11 @@ impl App {
         self.editable_lost_since = None;
         self.closed_at = now;
         self.dpad_rep = [None; 4];
+        self.await_lift = false;
+        self.last_space_at = None;
+        self.shift = false;
+        self.last_word = None;
+        self.current_word.clear();
         self.log(&format!("оверлей закрыт: {reason}"));
     }
 
@@ -814,6 +884,19 @@ impl App {
     }
 
     fn handle_touch(&mut self, now: u64) {
+        // After a timeout-finalized stroke, ignore the same resting finger
+        // until every touch point lifts (no phantom 0 ms stroke).
+        if self.await_lift {
+            if self.primary_touch(None).is_some() {
+                return;
+            }
+            self.await_lift = false;
+        }
+        // Swipe typing is only meaningful on a letter layout; on the symbol
+        // page the old fallback could decode real words against empty geometry.
+        if self.layout == LAYOUT_SYM {
+            return;
+        }
         let square_held = self.frame.btn(BTN_SQUARE) && self.square_armed;
         if !square_held {
             // Swipe typing requires holding □; ignore touches otherwise.
@@ -850,7 +933,9 @@ impl App {
                 }
                 let dur = now.saturating_sub(self.stroke.as_ref().unwrap().start_ms);
                 if dur > self.model.decoder.max_duration_ms as u64 {
-                    // Overlong stroke: finish it (keeps the last good path).
+                    // Overlong stroke: finish it (keeps the last good path) and
+                    // wait for the finger to lift before accepting another one.
+                    self.await_lift = true;
                     self.finalize_stroke(now);
                     return;
                 }
@@ -900,6 +985,12 @@ impl App {
 
     fn finalize_stroke(&mut self, now: u64) {
         let Some(stroke) = self.stroke.take() else { return };
+        if self.layout == LAYOUT_SYM {
+            self.preview.clear();
+            self.pages_dirty = true;
+            self.dirty = true;
+            return;
+        }
         let pts = stroke.points_px;
         let dur = now.saturating_sub(stroke.start_ms);
         let len = self.path_len_px(&pts);
@@ -946,12 +1037,26 @@ impl App {
                 for lc in ch.to_lowercase() {
                     self.current_word.push(lc);
                 }
+                self.auto_cap = false;
             } else if ch == '\'' || ch == '-' || ch == '’' {
                 // keep the word going (don't care / чей-то)
+            } else if is_sentence_end(ch) || ch == '\n' {
+                // Sentence terminator resets context and arms auto-capitalization.
+                self.last_word = None;
+                self.current_word.clear();
+                self.auto_cap = true;
+                boundary = true;
             } else {
                 if !self.current_word.is_empty() {
                     self.last_word = Some(std::mem::take(&mut self.current_word));
                     boundary = true;
+                }
+                if !ch.is_whitespace() {
+                    self.auto_cap = false;
+                }
+                // Comma/semicolon/colon keep the sentence going (lowercase next).
+                if matches!(ch, ',' | ';' | ':') {
+                    self.auto_cap = false;
                 }
             }
         }
@@ -974,36 +1079,41 @@ impl App {
         }
     }
 
-    fn apply_shift(&mut self, text: &str) -> String {
-        if !self.shift {
-            return text.to_string();
-        }
-        self.shift = false;
-        let mut out = String::with_capacity(text.len());
-        let mut it = text.chars();
-        if let Some(c) = it.next() {
-            for uc in c.to_uppercase() {
-                out.push(uc);
-            }
-            out.extend(it);
-        }
-        out
-    }
-
-    /// Commit a decoded candidate / suggestion word: inject `word` + space.
-    /// Returns whether both the word and the trailing space were delivered.
+    /// Commit a decoded candidate / suggestion word: inject the word and a
+    /// trailing space. Sentence punctuation is respected; manual Shift and
+    /// automatic sentence capitalization are consumed only when injection
+    /// actually succeeds. Returns whether the whole text was delivered.
     fn commit_word(&mut self, word: &str, now: u64) -> bool {
-        let typed = self.apply_shift(word);
-        let ok = self.injector.type_str(&typed) && self.injector.type_char(' ');
+        let cap = self.shift || self.auto_cap;
+        let mut typed = case_text(word, cap);
+        // English standalone pronoun "i" is always written as "I".
+        if self.lang_tag() == "en" && typed == "i" {
+            typed = "I".to_string();
+        }
+        let ends_sentence = typed.chars().last().map(is_sentence_end).unwrap_or(false);
+        let ends_punct = typed.chars().last().map(is_smart_punct).unwrap_or(false);
+        let separator = !ends_punct;
+        let ok = self.injector.type_str(&typed)
+            && (!separator || self.injector.type_char(' '));
         self.check_inject(now);
         if ok {
-            let lw = word.chars().flat_map(|c| c.to_lowercase()).collect::<String>();
-            self.last_word = Some(lw);
+            self.shift = false;
+            if ends_sentence {
+                self.auto_cap = true;
+                self.last_word = None;
+            } else if ends_punct {
+                self.auto_cap = false;
+                self.last_word = None;
+            } else {
+                self.auto_cap = false;
+                let lw = word.chars().flat_map(|c| c.to_lowercase()).collect::<String>();
+                self.last_word = Some(lw);
+            }
+            self.last_space_at = if separator { Some(now) } else { None };
             self.current_word.clear();
             self.commits.push(typed.clone());
             self.log(&format!("вставлено слово: {typed}"));
         }
-        self.shift = false;
         self.pages_dirty = true;
         self.dirty = true;
         self.last_activity_ms = now;
@@ -1017,6 +1127,7 @@ impl App {
             self.pages_dirty = true;
             return;
         };
+        let aligned = cand.aligned;
         if !self.inject_target_ok(now) {
             self.pages_dirty = true;
             return;
@@ -1031,8 +1142,12 @@ impl App {
         let lang = self.lang_tag();
         let ok = self.commit_word(&word, now);
         if ok {
-            // Online heat-map adaptation only after the word was really typed.
-            self.decoder.adapt(&can, lang, &geo, &word);
+            // Online offset adaptation only for gestures that were already in
+            // the natural 1:1 frame. For affine-fitted matches the residual is
+            // explained by the fit scale; feeding it back would poison the map.
+            if !aligned {
+                self.decoder.adapt(&can, lang, &geo, &word);
+            }
             self.set_status(&format!("Вставлено: {word}"), 1500, false, now);
         }
     }
@@ -1046,9 +1161,45 @@ impl App {
         self.check_inject(now);
         if ok {
             self.current_word.pop();
+            self.last_space_at = None;
+            self.auto_cap = false;
         }
         self.shift = false;
         self.dirty = true;
+        self.last_activity_ms = now;
+    }
+
+    /// Insert `. , ! ? ; :` with smart spacing: if our own trailing separator
+    /// is present, replace it with "punct + space" instead of "word .next".
+    fn inject_punctuation(&mut self, ch: char, now: u64) {
+        if !self.inject_target_ok(now) {
+            return;
+        }
+        let replace_space = self
+            .last_space_at
+            .map(|t| now.saturating_sub(t) <= 10_000)
+            .unwrap_or(false);
+        let mut ok = true;
+        if replace_space {
+            ok = self.injector.backspace();
+            self.keys.ignore_vk(VK_BACK, now as u32, 240);
+        }
+        if ok {
+            ok = self.injector.type_char(ch) && self.injector.type_char(' ');
+        }
+        self.check_inject(now);
+        if ok {
+            self.shift = false;
+            self.auto_cap = is_sentence_end(ch);
+            self.last_word = None;
+            self.current_word.clear();
+            self.last_space_at = None;
+            self.commits.push(format!("{ch} "));
+            self.log(&format!("вставлена пунктуация: {ch}"));
+        }
+        self.pages_dirty = true;
+        self.dirty = true;
+        self.page = 0;
         self.last_activity_ms = now;
     }
 
@@ -1066,11 +1217,16 @@ impl App {
         }
         // Switching language/layout invalidates any pending swipe: its stored
         // points belong to the old language and must not be committed or
-        // adapted under the new one.
+        // adapted under the new one. Context suggestions from the old language
+        // are dropped as well; Shift does not leak into the new layout.
         self.pending = None;
         self.stroke = None;
         self.preview.clear();
         self.last_stroke_commit = None;
+        self.last_word = None;
+        self.current_word.clear();
+        self.shift = false;
+        self.await_lift = false;
         let geo = &self.geos[self.layout];
         let new_focus = if let Some(label) = focus_label {
             geo.find(label)
@@ -1117,18 +1273,30 @@ impl App {
                 } else if kind == "words" {
                     self.commit_word(&item, now);
                 } else {
-                    // Quick reply: insert the whole phrase as is.
-                    let typed = self.apply_shift(&item);
+                    // Quick reply: insert the whole phrase; trailing separators
+                    // are punctuation-aware (no stray space after "?" etc.).
+                    let cap = self.shift || self.auto_cap;
+                    let typed = case_text(&item, cap);
+                    let ends_sentence = typed.chars().last().map(is_sentence_end).unwrap_or(false);
+                    let ends_punct = typed.chars().last().map(is_smart_punct).unwrap_or(false);
                     let ok = self.injector.type_str(&typed);
                     self.check_inject(now);
                     if ok {
-                        self.injector.type_char(' ');
+                        if !ends_punct {
+                            self.injector.type_char(' ');
+                        }
                         let words: Vec<String> = typed
                             .split(|c: char| !c.is_alphabetic())
                             .filter(|w| !w.is_empty())
                             .map(|w| w.to_lowercase())
                             .collect();
-                        self.last_word = words.last().cloned();
+                        if ends_sentence || ends_punct {
+                            self.last_word = None;
+                        } else {
+                            self.last_word = words.last().cloned();
+                            self.last_space_at = Some(now);
+                        }
+                        self.auto_cap = ends_sentence;
                         self.current_word.clear();
                         self.commits.push(typed.clone());
                         self.log(&format!("быстрый ответ: {typed}"));
@@ -1137,6 +1305,7 @@ impl App {
                     self.page = 0;
                     self.pages_dirty = true;
                     self.dirty = true;
+                    self.last_activity_ms = now;
                 }
             }
             Focus::Key(idx) => {
@@ -1159,6 +1328,9 @@ impl App {
                 self.keys.ignore_vk(VK_RETURN, now as u32, 240);
                 self.check_inject(now);
                 if ok {
+                    self.auto_cap = true;
+                    self.last_space_at = None;
+                    self.last_word = None;
                     self.commits.push("\n".into());
                     self.log("вставлен Enter — закрытие");
                     self.close(now, "клавиша Ввод");
@@ -1166,10 +1338,33 @@ impl App {
                 self.last_activity_ms = now;
             }
             K_SPACE => {
-                let ok = self.injector.type_char(' ');
+                let double = self
+                    .last_space_at
+                    .map(|t| now.saturating_sub(t) <= 1500)
+                    .unwrap_or(false);
+                let ok = if double {
+                    // Classic double-space -> ". ".
+                    let mut ok = self.injector.backspace();
+                    self.keys.ignore_vk(VK_BACK, now as u32, 240);
+                    if ok {
+                        ok = self.injector.type_char('.') && self.injector.type_char(' ');
+                    }
+                    ok
+                } else {
+                    self.injector.type_char(' ')
+                };
                 self.check_inject(now);
                 if ok {
-                    self.note_injected_text(" ");
+                    if double {
+                        self.auto_cap = true;
+                        self.last_word = None;
+                        self.current_word.clear();
+                        self.last_space_at = None;
+                        self.commits.push(". ".into());
+                    } else {
+                        self.note_injected_text(" ");
+                        self.last_space_at = Some(now);
+                    }
                 }
                 self.shift = false;
                 self.pages_dirty = true;
@@ -1177,19 +1372,8 @@ impl App {
                 self.page = 0;
                 self.last_activity_ms = now;
             }
-            K_PERIOD | K_COMMA => {
-                let ch = if label == K_PERIOD { '.' } else { ',' };
-                let ok = self.injector.type_char(ch);
-                self.check_inject(now);
-                if ok {
-                    let mut buf = [0u8; 4];
-                    self.note_injected_text(ch.encode_utf8(&mut buf));
-                }
-                self.shift = false;
-                self.dirty = true;
-                self.page = 0;
-                self.last_activity_ms = now;
-            }
+            K_PERIOD => self.inject_punctuation('.', now),
+            K_COMMA => self.inject_punctuation(',', now),
             K_123 => self.switch_layout(LAYOUT_SYM, None, now),
             K_LETTERS => self.switch_layout(self.letter_layout, None, now),
             K_LANG => {
@@ -1199,8 +1383,12 @@ impl App {
             other => {
                 // Single printable character key.
                 if let Some(ch) = other.chars().next() {
-                    let typed = if self.shift {
-                        self.shift = false;
+                    if is_smart_punct(ch) {
+                        self.inject_punctuation(ch, now);
+                        return;
+                    }
+                    let cap = self.shift || self.auto_cap;
+                    let typed = if cap {
                         ch.to_uppercase().next().unwrap_or(ch)
                     } else {
                         ch
@@ -1208,10 +1396,10 @@ impl App {
                     let ok = self.injector.type_char(typed);
                     self.check_inject(now);
                     if ok {
+                        self.shift = false;
                         let mut buf = [0u8; 4];
                         self.note_injected_text(typed.encode_utf8(&mut buf));
                     }
-                    self.shift = false;
                     self.dirty = true;
                 }
             }
@@ -1235,12 +1423,19 @@ impl App {
         if !cands.is_empty() {
             pages.push(Page { kind: "candidates", items: cands });
         }
-        // Next-word suggestions after the last typed word, else defaults.
+        // Next-word suggestions after the last typed word, else defaults. The
+        // context word must match the active layout language (EN context never
+        // leaks Russian chips after a manual RU/EN switch, and vice versa).
+        let lang = self.lang_tag();
+        let context_word = self
+            .last_word
+            .as_deref()
+            .filter(|w| word_matches_lang(w, lang));
         let mut words: Vec<String> = Vec::new();
-        if let Some(lw) = &self.last_word {
+        if let Some(lw) = context_word {
             if let Some(list) = self.model.next_words.get(lw) {
                 for w in list {
-                    if words.len() < 4 && !words.iter().any(|x| x == w) {
+                    if words.len() < 4 && !words.iter().any(|x| x == w) && word_matches_lang(w, lang) {
                         words.push(w.clone());
                     }
                 }
@@ -1270,9 +1465,7 @@ impl App {
                 }
             }
         };
-        let replies: Vec<String> = self
-            .last_word
-            .as_ref()
+        let replies: Vec<String> = context_word
             .and_then(|lw| self.model.quick_replies.after.get(lw))
             .filter(|v| !v.is_empty())
             .cloned()
@@ -1360,7 +1553,7 @@ impl App {
             selected_candidate,
             status: &status,
             error,
-            shift: self.shift,
+            shift: self.shift || self.auto_cap,
             page_kind,
         };
         self.overlay.paint(&view);
@@ -1430,7 +1623,7 @@ mod tests {
         assert!(app.active, "overlay must open after holding □ for 450 ms");
     }
 
-    fn synth_px(app: &App, layout: usize, word: &str) -> Vec<(u16, u16)> {
+    fn synth_px_tf(app: &App, layout: usize, word: &str, scale: f32, dx: f32, dy: f32) -> Vec<(u16, u16)> {
         let geo = &app.geos[layout];
         let centers: Vec<(f32, f32)> = word.chars().map(|c| *geo.char_centers.get(&c).unwrap()).collect();
         let mut path: Vec<(f32, f32)> = Vec::new();
@@ -1446,12 +1639,18 @@ mod tests {
         }
         path.iter()
             .map(|&(x, y)| {
+                let x = x * scale + dx;
+                let y = y * scale + dy;
                 (
                     (x / NORM_W * 1920.0).round().clamp(0.0, 1919.0) as u16,
                     (y / geo.height * 1080.0).round().clamp(0.0, 1079.0) as u16,
                 )
             })
             .collect()
+    }
+
+    fn synth_px(app: &App, layout: usize, word: &str) -> Vec<(u16, u16)> {
+        synth_px_tf(app, layout, word, 1.0, 0.0, 0.0)
     }
 
     /// Draw a full swipe on the touchpad while □ is held, then lift the finger.
@@ -1468,6 +1667,16 @@ mod tests {
 
     fn swipe_and_lift(app: &mut App, c: &mut Clock, f: &mut InputFrame, word: &str) {
         swipe_and_lift_in(app, c, f, LAYOUT_RU, word)
+    }
+
+    /// Arm □, draw a word in the app's current layout, release □ (commits it).
+    fn swipe_commit_here(app: &mut App, c: &mut Clock, f: &mut InputFrame, word: &str) {
+        let layout = app.layout;
+        f.buttons = BTN_SQUARE;
+        tick(app, c, *f, 16);
+        swipe_and_lift_in(app, c, f, layout, word);
+        f.buttons = 0;
+        tick(app, c, *f, 16);
     }
 
     #[test]
@@ -1591,8 +1800,9 @@ mod tests {
         tick(&mut app, &mut c, f, 16);
         assert!(app.active, "overlay stays open after committing a word");
         assert!(app.pending.is_none());
-        assert_eq!(app.injector.record.join(""), "спасибо ");
-        assert_eq!(app.commits, vec!["спасибо".to_string()]);
+        // First word of a session is auto-capitalized.
+        assert_eq!(app.injector.record.join(""), "Спасибо ");
+        assert_eq!(app.commits, vec!["Спасибо".to_string()]);
         assert_eq!(app.last_word.as_deref(), Some("спасибо"));
         // Suggestions switched to contextual next words.
         assert_eq!(app.pages[0].kind, "words");
@@ -1620,7 +1830,12 @@ mod tests {
         // Release □ → commits candidate #2.
         f.buttons = 0;
         tick(&mut app, &mut c, f, 16);
-        assert_eq!(app.injector.record.join(""), format!("{second} "));
+        let mut second_cap = second.clone();
+        if let Some(first) = second_cap.chars().next() {
+            let upper: String = first.to_uppercase().collect();
+            second_cap.replace_range(0..first.len_utf8(), &upper);
+        }
+        assert_eq!(app.injector.record.join(""), format!("{second_cap} "));
         assert!(app.pending.is_none());
         // ○ without a pending swipe = backspace.
         f.buttons = BTN_CIRCLE;
@@ -1717,7 +1932,8 @@ mod tests {
         tick(&mut app, &mut c, f, 16);
         f.buttons = BTN_CROSS;
         tick(&mut app, &mut c, f, 16);
-        assert_eq!(app.injector.record.join(""), label);
+        // First character of a session is auto-capitalized.
+        assert_eq!(app.injector.record.join(""), label.to_uppercase());
     }
 
     #[test]
@@ -1744,7 +1960,7 @@ mod tests {
         // × activates the hovered key, not the hop focus ("о").
         f.buttons = BTN_CROSS;
         tick(&mut app, &mut c, f, 16);
-        assert_eq!(app.injector.record.join(""), "а");
+        assert_eq!(app.injector.record.join(""), "А");
         assert_eq!(app.current_word, "а");
         f.buttons = 0;
         tick(&mut app, &mut c, f, 16);
@@ -1893,8 +2109,8 @@ mod tests {
             assert!(app.pending.is_none());
             assert!(app.active, "overlay stays open after committing");
         }
-        assert_eq!(app.injector.record.join(""), "hello thanks keyboard ");
-        assert_eq!(app.commits, vec!["hello", "thanks", "keyboard"]);
+        assert_eq!(app.injector.record.join(""), "Hello thanks keyboard ");
+        assert_eq!(app.commits, vec!["Hello", "thanks", "keyboard"]);
         // Contextual next-word suggestions are English.
         app.last_word = Some("keyboard".into());
         app.pages_dirty = true;
@@ -1985,6 +2201,212 @@ mod tests {
         open_by_square(&mut app, &mut c);
         assert_eq!(app.layout, LAYOUT_RU);
         assert_eq!(app.letter_layout, LAYOUT_RU);
+    }
+
+    #[test]
+    fn auto_cap_and_smart_punctuation_rules() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), "Привет ", "auto-cap at session start");
+        // Period replaces our trailing separator and arms auto-cap for the next word.
+        let t = c.t + 10;
+        app.activate_key(K_PERIOD, t);
+        assert_eq!(app.injector.record.join(""), "Привет <BS>. ");
+        assert!(app.auto_cap);
+        // Next swiped word is capitalized after the sentence terminator.
+        swipe_commit_here(&mut app, &mut c, &mut f, "как");
+        assert_eq!(app.injector.record.join(""), "Привет <BS>. Как ");
+        assert!(!app.auto_cap);
+        // Comma also replaces the separator but keeps the next word lowercase.
+        app.activate_key(K_COMMA, c.t + 20);
+        assert_eq!(app.injector.record.join(""), "Привет <BS>. Как <BS>, ");
+        assert!(!app.auto_cap);
+        swipe_commit_here(&mut app, &mut c, &mut f, "дела");
+        assert_eq!(app.injector.record.join(""), "Привет <BS>. Как <BS>, дела ");
+        // Pressing Space right after the word's trailing separator is a
+        // double-space -> replaces it with ". " and re-arms auto-cap.
+        app.activate_key(K_SPACE, c.t + 30);
+        assert_eq!(app.injector.record.join(""), "Привет <BS>. Как <BS>, дела <BS>. ");
+        assert!(app.auto_cap);
+        swipe_commit_here(&mut app, &mut c, &mut f, "завтра");
+        assert_eq!(app.injector.record.join(""), "Привет <BS>. Как <BS>, дела <BS>. Завтра ");
+    }
+
+    #[test]
+    fn english_pronoun_i_is_capitalized_and_shift_survives_failed_inject() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        let t = c.t + 5;
+        app.activate_key(K_LANG, t);
+        assert_eq!(app.lang_tag(), "en");
+        assert!(app.commit_word("hello", t));
+        assert!(app.commit_word("i", t + 1));
+        assert_eq!(app.injector.record.join(""), "Hello I ");
+        assert_eq!(app.last_word.as_deref(), Some("i"));
+        // A failed injection must not silently consume one-shot Shift.
+        app.injector = Injector::dry_run_failing(5);
+        app.shift = true;
+        assert!(!app.commit_word("test", t + 2));
+        assert!(app.shift, "shift must be preserved when SendInput fails");
+    }
+
+    #[test]
+    fn context_does_not_leak_between_fields_or_languages() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.last_word.as_deref(), Some("привет"));
+        assert_eq!(app.pages[0].items[0], "как", "contextual next word after привет");
+        // Close and reopen another field: old next-word/quick-reply context is gone.
+        f.buttons = BTN_TRIANGLE;
+        tick(&mut app, &mut c, f, 16);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 700);
+        open_by_square(&mut app, &mut c);
+        assert!(app.last_word.is_none());
+        assert_eq!(app.pages[0].items[0], "привет", "default suggestions after reopen");
+        let replies: Vec<&String> = app.pages.iter().filter(|p| p.kind == "replies").flat_map(|p| p.items.iter()).collect();
+        assert!(replies.iter().any(|s| s.as_str() == "Ок"), "default RU replies: {replies:?}");
+        assert!(!replies.iter().any(|s| s.as_str() == "Привет!"));
+        // English context word + manual switch to RU must not show EN chips.
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        let t = c.t + 10;
+        app.activate_key(K_LANG, t);
+        assert_eq!(app.lang_tag(), "en");
+        app.commit_word("hello", t + 1);
+        assert_eq!(app.last_word.as_deref(), Some("hello"));
+        app.activate_key(K_LANG, t + 2);
+        assert_eq!(app.lang_tag(), "ru");
+        assert!(app.last_word.is_none());
+        for p in &app.pages {
+            for item in &p.items {
+                assert!(!item.is_ascii(), "EN chip leaked into RU layout: {}", item);
+            }
+        }
+    }
+
+    #[test]
+    fn symbol_layout_ignores_swipes_and_reports_nothing() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        let t = c.t + 10;
+        app.activate_key(K_123, t);
+        assert_eq!(app.layout, LAYOUT_SYM);
+        assert_eq!(app.pages[0].kind, "words");
+        // Draw a valid EN word on the pad while on the symbol page.
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        let before = app.injector.record.len();
+        swipe_and_lift_in(&mut app, &mut c, &mut f, LAYOUT_EN, "hello");
+        assert!(app.pending.is_none(), "symbol layout must not decode real words");
+        assert!(app.stroke.is_none());
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.len(), before);
+        assert!(app.active);
+    }
+
+    #[test]
+    fn overlong_stroke_does_not_restart_with_finger_still_down() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        let pts = synth_px(&app, LAYOUT_RU, "привет");
+        let mut timed_out_at = None;
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            f.touch[0] = Touch { active: true, id: 7, x, y };
+            tick(&mut app, &mut c, f, 210);
+            if app.stroke.is_none() && app.pending.is_some() {
+                timed_out_at = Some(i);
+                break;
+            }
+        }
+        assert!(timed_out_at.is_some(), "stroke must auto-finalize after max_duration_ms");
+        let first_word = app.pending.as_ref().unwrap().candidates[0].word.clone();
+        assert_eq!(first_word, "привет");
+        assert!(app.await_lift);
+        // Finger keeps moving while still down: no phantom stroke, pending intact.
+        for _ in 0..4 {
+            f.touch[0] = Touch { active: true, id: 7, x: 1500, y: 800 };
+            tick(&mut app, &mut c, f, 25);
+            assert!(app.stroke.is_none(), "finger still down must not start a new stroke");
+            assert_eq!(app.pending.as_ref().unwrap().candidates[0].word, "привет");
+        }
+        // Lift clears the guard; a new stroke can start normally.
+        f.touch[0] = Touch { active: false, id: 7, x: 0, y: 0 };
+        tick(&mut app, &mut c, f, 25);
+        assert!(!app.await_lift);
+        let pts2 = synth_px(&app, LAYOUT_RU, "дела");
+        for &(x, y) in &pts2 {
+            f.touch[0] = Touch { active: true, id: 8, x, y };
+            tick(&mut app, &mut c, f, 15);
+        }
+        f.touch[0] = Touch { active: false, id: 8, x: 0, y: 0 };
+        tick(&mut app, &mut c, f, 15);
+        assert_eq!(app.pending.as_ref().unwrap().candidates[0].word, "дела");
+    }
+
+    #[test]
+    fn affine_swipe_commit_does_not_poison_offset_adaptation() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 20);
+        let t = c.t + 10;
+        app.activate_key(K_LANG, t);
+        assert_eq!(app.lang_tag(), "en");
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        let pts = synth_px_tf(&app, LAYOUT_EN, "hello", 0.75, 0.9, 0.45);
+        for &(x, y) in &pts {
+            f.touch[0] = Touch { active: true, id: 3, x, y };
+            tick(&mut app, &mut c, f, 15);
+        }
+        f.touch[0] = Touch { active: false, id: 3, x: 0, y: 0 };
+        tick(&mut app, &mut c, f, 15);
+        let p = app.pending.as_mut().expect("pending affine swipe");
+        let idx = p
+            .candidates
+            .iter()
+            .position(|c| c.word == "hello")
+            .expect("hello candidate for affine swipe");
+        assert!(p.candidates[idx].aligned, "scaled/shifted match must be flagged aligned");
+        p.selected = idx;
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), "Hello ");
+        assert_eq!(
+            app.decoder.adaptation("en").accepted,
+            0,
+            "affine-fitted gesture must not train the 1:1 offset map"
+        );
     }
 
     #[test]
