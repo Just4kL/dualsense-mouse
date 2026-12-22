@@ -80,6 +80,9 @@ pub struct WinSink {
     driver_error: Option<String>,
     driver_version: Option<u32>,
     driver_next_probe: Instant,
+    /// Next proactive PING of the live driver handle (~1 Hz). A crashed
+    /// WUDFHost/removed device is detected even without mouse activity.
+    driver_next_ping: Instant,
     published_status: Option<PublishedBackend>,
 }
 
@@ -114,6 +117,7 @@ impl WinSink {
             driver_error: None,
             driver_version: None,
             driver_next_probe: Instant::now(),
+            driver_next_ping: Instant::now(),
             published_status: None,
         }
     }
@@ -323,6 +327,7 @@ impl WinSink {
                     self.driver = Some(d);
                     self.driver_state = "ready";
                     self.driver_error = None;
+                    self.driver_next_ping = now + Duration::from_secs(1);
                 }
                 Err(e) => {
                     use crate::driver::DriverError;
@@ -354,6 +359,28 @@ impl WinSink {
                         } else {
                             Duration::from_secs(5)
                         };
+                }
+            }
+        }
+        // Proactive health check: WUDFHost may crash or the device may be
+        // removed while no mouse events are arriving. A periodic PING detects
+        // that within ~1 s, drops the stale handle and switches to SendInput
+        // before the next click/move could be lost.
+        if self.driver.is_some() && now >= self.driver_next_ping {
+            let ping_err = match self.driver.as_ref() {
+                Some(d) => d.ping().err(),
+                None => None,
+            };
+            match ping_err {
+                Some(e) => {
+                    let msg = e.describe();
+                    log::warn(format!(
+                        "Драйвер виртуальной мыши не ответил на PING ({msg}); переключаюсь на SendInput"
+                    ));
+                    self.note_driver_failure(msg);
+                }
+                None => {
+                    self.driver_next_ping = now + Duration::from_secs(1);
                 }
             }
         }
@@ -472,10 +499,16 @@ impl WinSink {
             if mx == 0 && my == 0 {
                 return;
             }
-            for (sx, sy) in split_move(mx, my) {
+            let chunks = split_move(mx, my);
+            for (i, (sx, sy)) in chunks.iter().copied().enumerate() {
                 if !self.driver_send_ok(move_input(sx, sy)) {
-                    // Driver failed mid-move: finish the whole move on SendInput.
-                    self.move_cursor_sendinput(mx, my, mode);
+                    // Driver failed mid-move: replay only the chunks that were
+                    // not delivered, so the cursor neither jumps nor loses the
+                    // rest of the movement.
+                    let (rx, ry) = chunks[i..].iter().fold((0i32, 0i32), |(ax, ay), (x, y)| {
+                        (ax.saturating_add(*x), ay.saturating_add(*y))
+                    });
+                    self.move_cursor_sendinput(rx, ry, mode);
                     return;
                 }
             }
@@ -557,10 +590,17 @@ impl WinSink {
             return;
         }
         if self.use_driver() {
-            for step in split_wheel(delta) {
+            let steps = split_wheel(delta);
+            for (i, step) in steps.iter().copied().enumerate() {
                 if !self.driver_send_ok(wheel_input(vertical, step)) {
-                    let flag = if vertical { MOUSEEVENTF_WHEEL } else { MOUSEEVENTF_HWHEEL };
-                    self.send_mouse(0, 0, delta as u32, flag);
+                    // Replay only the wheel steps that were not delivered.
+                    let rest: i32 = steps[i..]
+                        .iter()
+                        .fold(0i32, |acc, s| acc.saturating_add(*s));
+                    if rest != 0 {
+                        let flag = if vertical { MOUSEEVENTF_WHEEL } else { MOUSEEVENTF_HWHEEL };
+                        self.send_mouse(0, 0, rest as u32, flag);
+                    }
                     return;
                 }
             }
@@ -1217,5 +1257,64 @@ mod tests {
         assert!(sink.pending_keys.is_empty());
         assert_eq!(sink.pending_buttons, [false; 3]);
         assert!(!sink.blocked);
+    }
+
+    #[test]
+    fn driver_failure_falls_back_to_sendinput_and_publishes_error() {
+        let shared = Arc::new(crate::state::Shared::new(
+            crate::model::ConfigV2::default(),
+            std::path::PathBuf::from("unused_test_config.json"),
+            true,
+            None,
+        ));
+        let mut sink = WinSink::new(false, shared.clone());
+        sink.mouse_backend = MouseBackendKind::Driver;
+        sink.driver_mock = true;
+        sink.driver_state = "ready";
+        sink.lmb = true;
+        sink.note_driver_failure("WUDFHost crashed".into());
+        assert_eq!(sink.mouse_backend, MouseBackendKind::SendInput);
+        assert_eq!(sink.driver_state, "error");
+        assert!(!sink.driver_mock);
+        assert!(sink.driver.is_none());
+        let st = shared.input_backend.lock().unwrap().clone();
+        assert_eq!(st.active, "sendinput");
+        assert_eq!(st.reason, "driver_error");
+        assert_eq!(st.driver_state, "error");
+        assert_eq!(st.driver_error.as_deref(), Some("WUDFHost crashed"));
+    }
+
+    #[test]
+    fn dev_driver_crash_switches_active_driver_to_sendinput() {
+        let shared = Arc::new(crate::state::Shared::new(
+            crate::model::ConfigV2::default(),
+            std::path::PathBuf::from("unused_test_config.json"),
+            false,
+            None,
+        ));
+        let mut sink = WinSink::new(true, shared.clone());
+        *shared.dev_driver.lock().unwrap() = Some(crate::state::DevDriverOverride {
+            present: Some(true),
+            fail_send: false,
+        });
+        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        let up = shared.input_backend.lock().unwrap().clone();
+        assert_eq!(up.active, "driver");
+        assert_eq!(up.reason, "active");
+        assert!(sink.driver_mock);
+
+        // Simulate the driver crashing mid-session: the next guard-loop poll
+        // must drop it and continue through SendInput.
+        *shared.dev_driver.lock().unwrap() = Some(crate::state::DevDriverOverride {
+            present: Some(true),
+            fail_send: true,
+        });
+        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        let down = shared.input_backend.lock().unwrap().clone();
+        assert_eq!(down.active, "sendinput");
+        assert_eq!(down.reason, "driver_error");
+        assert_eq!(down.driver_state, "error");
+        assert!(!sink.driver_mock);
+        assert_eq!(sink.mouse_backend, MouseBackendKind::SendInput);
     }
 }

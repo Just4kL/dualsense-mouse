@@ -303,10 +303,15 @@
     // Windows autostart (HKCU Run) state reported by /api/bootstrap
     autostart: { enabled: false, tray: true, command: '' },
     autostartBusy: false,
-    // Optional extensions (discovered by the host; main branch has none built in)
+    // Optional extensions (bundled swipe-keypad stays disabled until enabled)
     extensions: [],
     extBusyId: '',
     _extSig: '',
+    // Modular auto-updater state (main app, swipe-keypad, HID driver)
+    updates: null,
+    _updSig: '',
+    updCheckBusy: false,
+    updBusyId: '',
     // UI modes (simple / advanced) + mouse driver status
     advScreen: 'gamepad',
     uiSwitching: false,
@@ -1482,7 +1487,7 @@
         toggle = '<label class="switch-row ext-toggle"><span class="switch"><input type="checkbox" data-ext-toggle="' + escAttr(id) + '"' +
           (e.enabled ? ' checked' : '') + (busy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>' + (e.enabled ? 'Расширение включено' : 'Включить расширение') + '</b>' +
-          '<small>' + (e.enabled ? 'Сервис запускает его отдельным процессом; при удалении папки или остановке ввод вернётся к основной программе.' : 'Необязательное дополнение: включается на лету, не входит в основную поставку и не влияет на работу без него.') + '</small></span></label>';
+          '<small>' + (e.enabled ? 'Сервис запускает его отдельным процессом; при удалении папки или остановке ввод вернётся к основной программе.' : 'Необязательное дополнение: включается на лету; основная программа работает и без него.') + '</small></span></label>';
       }
       return '<div class="ext-item' + (e.enabled && e.valid ? ' is-on' : '') + (e.valid ? '' : ' is-error') + '">' + head + toggle + '</div>';
     }).join('') + '</div>';
@@ -1735,6 +1740,7 @@
         if (state.screen === 'system') updateSystemDynamicDom();
       }
     }
+    if (data.display && data.display.updates) applyUpdatesData(data.display.updates);
     if (data.save) { state.save = mergeSave(state.save, data.save); updateSavePill(); }
     let recsChanged = false;
     if (Array.isArray(data.recommendations)) {
@@ -2678,6 +2684,11 @@
       state._extSig = JSON.stringify(data.extensions);
       state._extBodySig = '';
     }
+    const upd = data.updates || (data.display && data.display.updates);
+    if (upd && typeof upd === 'object') {
+      state.updates = upd;
+      state._updSig = JSON.stringify(upd);
+    }
     if (data.display) state.display = data.display;
     state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
     state._recSig = JSON.stringify(state.recommendations);
@@ -2807,15 +2818,15 @@
     }
     if (ib === 'driver') {
       return {
-        cls: 'ok', title: md.mock ? 'Мышь работает через драйвер (QA-симуляция)' : 'Мышь работает через драйвер',
-        text: 'Виртуальный драйвер DSM активен' + (md.version ? ' (ABI ' + md.version + ')' : '') + '. При запуске античита ввод сам переключится на SendInput.',
+        cls: 'ok', title: md.mock ? 'Мышь работает через драйвер (QA-симуляция)' : 'Мышь работает через виртуальный HID-драйвер',
+        text: 'Драйвер UMDF 2 + VHF активен' + (md.version ? ' (ABI ' + md.version + ')' : '') + '. При сбое драйвера или запуске античита ввод сам переключится на SendInput.',
       };
     }
-    if (md.state === 'disabled') return { cls: 'neutral', title: 'Драйвер мыши отключён в настройках — используется SendInput', text: 'Включить можно ниже в карточке драйвера или в «Система → Драйвер мыши» продвинутого режима.' };
-    if (md.state === 'error') return { cls: 'danger', title: 'Ошибка драйвера мыши — используется SendInput', text: (md.error || 'Драйвер не ответил.') + ' Ввод продолжает работать через SendInput.' };
+    if (md.state === 'disabled') return { cls: 'neutral', title: 'Драйвер мыши отключён в настройках — используется SendInput', text: 'Это необязательно: всё работает через SendInput. Включить можно в «Система → Драйвер мыши» продвинутого режима (кнопка «Подробнее»).' };
+    if (md.state === 'error') return { cls: 'danger', title: 'Ошибка драйвера мыши — используется SendInput', text: (md.error || 'Драйвер не ответил.') + ' Ввод продолжает работать через SendInput; драйвер будет перепроверен автоматически.' };
     if (md.state === 'ready') return { cls: 'neutral', title: 'Драйвер готов, но сейчас не используется', text: 'Причина: ' + backendReasonLabel(reason) + '. Ввод идёт через SendInput.' };
     if (md.state === 'not_installed' || reason === 'driver_not_installed') {
-      return { cls: 'neutral', title: 'Драйвер мыши не установлен — используется SendInput', text: 'Это нормально: всё работает через стандартный SendInput. Исходники драйвера и инструкция — в папке driver/ репозитория.' };
+      return { cls: 'neutral', title: 'Драйвер мыши не установлен — используется SendInput', text: 'Это нормально: всё работает через стандартный SendInput. Драйвер необязателен; его можно установить позже из папки driver/ репозитория.' };
     }
     if (reason === 'guard') return { cls: 'neutral', title: 'Используется SendInput (активен guard Windows)', text: 'Повышенное окно или защищённый рабочий стол: драйвер мыши временно не используется.' };
     if (reason === 'mode') return { cls: 'neutral', title: 'Используется SendInput', text: 'Текущий режим (' + modeLabel(d.mode || 'normal') + ') не использует мышь.' };
@@ -2834,27 +2845,35 @@
     const acText = (ac.active || detected.length)
       ? ((detected.length ? detected.join(', ') : 'обнаружен') + (ac.passive ? ' · пауза ввода' : ' · работает SendInput'))
       : (ac.scan_ok === false ? 'сканер недоступен — драйвер отключён' : 'не обнаружен');
+    const drvMod = (updatesData().modules || []).find(function (m) { return m.id === 'hid-driver'; }) || {};
+    const pkgText = drvMod.installed_version ? ' · пакет v' + String(drvMod.installed_version) : '';
     return '<div class="driver-card-body" data-state="' + escAttr(info.cls) + '">' +
       '<div class="driver-status"><span class="status-dot" aria-hidden="true"></span><div><b>' + esc(info.title) + '</b><p>' + esc(info.text) + '</p></div></div>' +
+      '<div class="driver-explain">' +
+        '<div><b>Что это</b><span>Отдельное виртуальное HID-устройство мыши. Драйвер UMDF 2 + VHF работает в пользовательском режиме (WUDFHost), без драйвера ядра и без хуков.</span></div>' +
+        '<div><b>Зачем</b><span>Игры и приложения с Raw Input видят относительные перемещения, кнопки и колесо как от физической мыши. Клавиатура и колесо с модификатором всегда идут через SendInput.</span></div>' +
+        '<div><b>Безопасность</b><span>Не обходит античиты и не используется при обнаружении античита. Доступ к устройству ограничен системой и интерактивными пользователями. При сбое драйвера программа сама переключается на SendInput и продолжает работать.</span></div>' +
+      '</div>' +
       '<div class="stat-grid driver-stats">' +
-        '<div class="stat"><span class="stat-label">Драйвер</span><span class="stat-val">' + esc(stateText) + (md.version ? ' · ABI ' + esc(String(md.version)) : '') + (md.mock ? ' · QA-симуляция' : '') + '</span></div>' +
+        '<div class="stat"><span class="stat-label">Драйвер</span><span class="stat-val">' + esc(stateText) + (md.version ? ' · ABI ' + esc(String(md.version)) : '') + esc(pkgText) + (md.mock ? ' · QA-симуляция' : '') + '</span></div>' +
         '<div class="stat"><span class="stat-label">Античит</span><span class="stat-val">' + esc(acText) + '</span></div>' +
       '</div>' +
       '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-mouse-driver"' + (pref ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-        '<span class="switch-copy"><b>Использовать драйвер мыши (если установлен)</b><small>Курсор, кнопки и колесо идут через виртуальный драйвер DSM; без драйвера, при ошибке, в guard-режиме и при античите автоматически используется SendInput. Клавиатура и колесо с модификатором всегда идут через SendInput.</small></span></label>' +
+        '<span class="switch-copy"><b>Использовать драйвер мыши (если установлен)</b><small>Курсор, кнопки и колесо идут через виртуальный HID-драйвер DSM; без драйвера, при его сбое, в guard-режиме и при античите автоматически используется SendInput. Клавиатура и колесо с модификатором всегда идут через SendInput.</small></span></label>' +
       '<div class="driver-policy"><span class="simple-label">Если обнаружен античит</span><div class="seg" role="group" aria-label="Политика при античите">' +
         '<button type="button" class="seg-btn' + (action === 'passive' ? ' is-active' : '') + '" data-ac-action="passive" aria-pressed="' + (action === 'passive' ? 'true' : 'false') + '" title="Как раньше: ввод полностью приостанавливается">Пауза ввода (по умолчанию)</button>' +
         '<button type="button" class="seg-btn' + (action === 'sendinput' ? ' is-active' : '') + '" data-ac-action="sendinput" aria-pressed="' + (action === 'sendinput' ? 'true' : 'false') + '" title="Драйвер отключается, обычная работа продолжается через SendInput">Работать через SendInput</button>' +
       '</div></div>' +
       (md.error ? '<div class="field-error" role="alert">' + esc(String(md.error)) + '</div>' : '') +
-      '<p class="hint">Драйвер не входит в поставку: исходники KMDF/VHF-драйвера, INF и скрипты — в папке <code class="inline-code">driver/</code> репозитория (сборка требует WDK и подписи). Без установленного драйвера всё работает через SendInput, как раньше. При обнаружении античита драйвер не используется никогда.</p>' +
+      '<p class="hint">Драйвер необязателен и не входит в основную поставку: подписанный пакет UMDF 2 + VHF, исходники, INF и скрипты — в папке <code class="inline-code">driver/</code> репозитория; обновления — в карточке «Обновления» ниже. Без установленного драйвера всё работает через SendInput, как раньше. При обнаружении античита драйвер не используется никогда.</p>' +
     '</div>';
   }
   function refreshDriverCard() {
     const host = $('#sys-driver-body'); if (!host) return;
     const d = state.display || {};
     const app = (state.config && state.config.app) || {};
-    const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.anticheat_action || 'passive']);
+    const drvMod = (updatesData().modules || []).find(function (m) { return m.id === 'hid-driver'; }) || {};
+    const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.anticheat_action || 'passive', drvMod.installed_version, drvMod.latest_version]);
     if (host.dataset.sig === sig) return;
     host.dataset.sig = sig;
     host.innerHTML = driverCardBodyHtml(driverStatusInfo(d));
@@ -2878,6 +2897,256 @@
     }
     refreshDriverCard();
     if (state.screen === 'simple') updateSimpleDom();
+  }
+
+  /* ---- Modular auto-updates (main app, swipe-keypad, HID driver) ---- */
+  function updateModuleTitle(m) {
+    if (m.kind === 'extension') return 'Модуль ' + (m.title || m.id || 'расширение');
+    return m.title || m.id || 'Модуль';
+  }
+  function updateModuleKindLabel(kind) {
+    if (kind === 'app') return 'приложение';
+    if (kind === 'driver') return 'драйвер';
+    return 'расширение';
+  }
+  function updateStatusLabel(status) {
+    switch (status) {
+      case 'available': return 'доступно обновление';
+      case 'current': return 'актуально';
+      case 'not_installed': return 'не установлен';
+      case 'installing': return 'установка…';
+      case 'done': return 'готово';
+      case 'error': return 'ошибка';
+      case 'checking': return 'проверка…';
+      case 'unavailable': return 'нет данных';
+      case 'idle': return 'ожидает проверки';
+      default: return String(status || 'неизвестно');
+    }
+  }
+  function fmtModuleSize(n) {
+    n = Number(n);
+    if (!isFinite(n) || n <= 0) return '';
+    if (n >= 1048576) return (n / 1048576).toFixed(1).replace('.', ',') + ' МБ';
+    if (n >= 1024) return Math.round(n / 1024) + ' КБ';
+    return n + ' Б';
+  }
+  function updatesData() {
+    const u = (state.updates && typeof state.updates === 'object' && !Array.isArray(state.updates)) ? state.updates : {};
+    const app = (state.config && state.config.app) || {};
+    // Local config is the source of truth for the controls while the debounced
+    // save is still in flight; server data supplies versions and statuses.
+    return Object.assign({
+      source_title: 'GitHub Releases',
+      source_url: 'https://github.com/Just4kL/dualsense-mouse/releases',
+      checking: false, checked_at: null, error: null, busy: null, busy_stage: null,
+      any_available: false, modules: [], channel: 'prerelease', auto_update: true,
+      security: { pin_required: true, pin_configured: false },
+    }, u, {
+      auto_update: app.auto_update !== false,
+      channel: app.update_channel === 'stable' ? 'stable' : 'prerelease',
+      modules: Array.isArray(u.modules) ? u.modules : [],
+    });
+  }
+  function updateChangelogHtml(m) {
+    const entries = Array.isArray(m.changelog) ? m.changelog : [];
+    if (!entries.length) return '';
+    const parts = entries.map(function (e) {
+      const notes = Array.isArray(e.notes) ? e.notes : [];
+      if (!notes.length) return '';
+      return '<div class="upd-cl-entry"><div class="upd-cl-ver"><span>v' + esc(String(e.version || '')) + '</span>' +
+        (e.date ? '<small>' + esc(String(e.date)) + '</small>' : '') + '</div><ul>' +
+        notes.map(function (n) { return '<li>' + esc(String(n)) + '</li>'; }).join('') + '</ul></div>';
+    }).filter(Boolean);
+    if (!parts.length) return '';
+    return '<div class="upd-changelog"><div class="upd-changelog-title">Список изменений</div>' + parts.join('') + '</div>';
+  }
+  function updateVersionsHtml(m) {
+    const inst = m.installed_version ? String(m.installed_version) : '';
+    const latest = m.latest_version ? String(m.latest_version) : '';
+    const status = String(m.status || 'idle');
+    const showTarget = !!latest && !!inst && latest !== inst &&
+      (status === 'available' || status === 'installing' || status === 'error');
+    const missing = !!latest && !inst;
+    if (showTarget) {
+      return '<span class="upd-ver-old" title="Установленная версия">v' + esc(inst) + '</span>' +
+        '<span class="upd-arrow" title="Обновить до">&gt;&gt;&gt;</span>' +
+        '<span class="upd-ver-new" title="Доступная версия">v' + esc(latest) + '</span>';
+    }
+    if (missing && (status === 'not_installed' || status === 'checking')) {
+      return '<span class="upd-ver-old is-missing">не установлен</span>' +
+        '<span class="upd-arrow" title="Доступная версия">&gt;&gt;&gt;</span>' +
+        '<span class="upd-ver-new" title="Доступная версия">v' + esc(latest) + '</span>';
+    }
+    if (inst) {
+      return '<span class="upd-ver-now">v' + esc(inst) + '</span>' +
+        (latest && latest !== inst ? '<span class="upd-ver-next">доступно: v' + esc(latest) + '</span>' : '');
+    }
+    return '<span class="upd-ver-old is-missing">версия неизвестна</span>';
+  }
+  function updateModuleRowHtml(m, idx) {
+    if (!m || !m.id) return '';
+    const id = String(m.id);
+    const status = String(m.status || 'idle');
+    const busy = status === 'installing';
+    const note = m.note ? String(m.note) : '';
+    const err = m.error ? String(m.error) : '';
+    const cl = updateChangelogHtml(m);
+    const size = fmtModuleSize(m.size);
+    const localBusy = !!state.updBusyId;
+    let btn = '';
+    if (m.installable) {
+      const label = m.installed_version == null ? 'Установить' : 'Обновить';
+      const busyLabel = state.updBusyId === id ? 'Запуск…' : label;
+      btn = '<button type="button" class="btn btn-primary btn-sm" data-update-install="' + escAttr(id) + '"' +
+        (localBusy || busy ? ' disabled' : '') + '>' + esc(busyLabel) + '</button>';
+    } else if (busy) {
+      btn = '<button type="button" class="btn btn-soft btn-sm" disabled>Установка…</button>';
+    }
+    const details = (note ? '<p class="upd-note">' + esc(note) + '</p>' : '') +
+      (err ? '<div class="field-error" role="alert">' + esc(err) + '</div>' : '') + cl;
+    return '<div class="upd-item" data-status="' + escAttr(status) + '" data-upd-id="' + escAttr(id) + '">' +
+      '<div class="upd-main">' +
+        '<div class="upd-name-row"><span class="upd-num" aria-hidden="true">' + (idx + 1) + '</span>' +
+          '<b>' + esc(updateModuleTitle(m)) + '</b>' +
+          '<span class="upd-kind">' + esc(updateModuleKindLabel(m.kind)) + '</span>' +
+          '<span class="upd-status" data-status="' + escAttr(status) + '">' + esc(updateStatusLabel(status)) + '</span></div>' +
+        '<div class="upd-versions">' + updateVersionsHtml(m) + (size ? '<span class="upd-size">' + esc(size) + '</span>' : '') + '</div>' +
+      '</div>' +
+      '<div class="upd-action">' + btn + '</div>' +
+      (details ? '<div class="upd-details">' + details + '</div>' : '') +
+    '</div>';
+  }
+  function updatesBodyHtml(variant) {
+    const u = updatesData();
+    const list = u.modules;
+    const checking = !!u.checking || !!state.updCheckBusy;
+    const busy = !!u.busy || !!state.updBusyId;
+    let html = '<div class="upd-toolbar">' +
+      '<div class="upd-toolbar-copy">' +
+        '<span class="upd-source">Источник: <a href="' + escAttr(String(u.source_url || '#')) + '" target="_blank" rel="noopener noreferrer">' + esc(String(u.source_title || 'GitHub Releases')) + ' ↗</a></span>' +
+        '<span class="upd-checked">' + (checking ? 'Проверяем обновления…' : (u.checked_at ? 'Проверено в ' + esc(String(u.checked_at)) : 'Проверка ещё не выполнялась')) + '</span>' +
+      '</div>' +
+      '<div class="upd-toolbar-actions">' +
+        (variant === 'advanced'
+          ? '<div class="upd-channel"><span class="simple-label">Канал</span><div class="seg seg-xs" role="group" aria-label="Канал обновлений">' +
+              '<button type="button" class="seg-btn' + (u.channel === 'stable' ? ' is-active' : '') + '" data-update-channel="stable" aria-pressed="' + (u.channel === 'stable' ? 'true' : 'false') + '"' + (checking || busy ? ' disabled' : '') + '>Стабильные</button>' +
+              '<button type="button" class="seg-btn' + (u.channel !== 'stable' ? ' is-active' : '') + '" data-update-channel="prerelease" aria-pressed="' + (u.channel !== 'stable' ? 'true' : 'false') + '"' + (checking || busy ? ' disabled' : '') + '>Пре-релизы</button>' +
+            '</div></div>'
+          : '') +
+        '<button type="button" class="btn btn-soft btn-sm" data-update-check' + (checking || busy ? ' disabled' : '') + '>' + (checking ? 'Проверяем…' : 'Проверить обновления') + '</button>' +
+      '</div>' +
+    '</div>';
+    html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
+      (variant === 'simple' ? 'data-simple-app-toggle="auto_update"' : 'data-app-toggle="auto_update"') +
+      (u.auto_update ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+      '<span class="switch-copy"><b>Автоматически проверять и устанавливать обновления</b><small>При запуске и раз в 6 часов. Перед загрузкой подтвердите установку PIN-кодом в защищённом окне; подпись, SHA-256 и Windows Defender проверяются автоматически. Для драйвера Windows может запросить права администратора.</small></span></label>';
+    const sec = (u.security && typeof u.security === 'object') ? u.security : {};
+    html += '<div class="upd-pin-status"><span class="upd-pin-dot' + (sec.pin_configured ? ' is-on' : '') + '" aria-hidden="true"></span>' +
+      '<span>PIN-код обновлений: <b>' + (sec.pin_configured ? 'настроен' : 'ещё не задан — его можно создать в защищённом окне при первом обновлении') + '</b></span></div>';
+    if (u.error) {
+      html += '<div class="callout callout-warn upd-error" role="status">' + ICON.warn + '<div><b>Проверка не удалась.</b> ' + esc(String(u.error)) + '</div></div>';
+    }
+    if (list.length) {
+      const summary = checking
+        ? 'Проверяем релизы…'
+        : (u.busy ? ('Идёт установка' + (u.busy_stage ? ': ' + u.busy_stage : '…'))
+          : (u.any_available ? (u.auto_update ? 'Есть обновления — они устанавливаются автоматически после подтверждения PIN.' : 'Есть обновления для установленных компонентов.')
+            : (u.release_tag ? 'Установленные компоненты актуальны.'
+              : (u.error ? 'Нет данных о релизе — проверка не удалась, подробности выше.' : 'Данные о версиях появятся после проверки.'))));
+      html += '<div class="upd-summary' + (u.any_available && !checking ? ' is-available' : '') + '" role="status">' + esc(summary) + '</div>';
+      html += '<div class="upd-list">' + list.map(updateModuleRowHtml).join('') + '</div>';
+    } else {
+      html += '<div class="ext-empty">Проверяем версии… Если список не появился, нажмите «Проверить обновления».</div>';
+    }
+    html += '<p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; без подтверждения PIN-кодом ничего не скачивается. При включённом тумблере проверка и установка идут сами, при выключенном — по кнопке. Основная программа обновляется через MSI и перезапускается, расширение — в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Если обновление не установилось, всё продолжает работать как раньше.</p>';
+    return html;
+  }
+  function updatesUiSig(variant) {
+    return JSON.stringify([updatesData(), state.updCheckBusy, state.updBusyId,
+      variant === 'advanced' ? ((state.config && state.config.app) || {}).update_channel : null]);
+  }
+  function refreshUpdatesDom(force) {
+    [['sys-updates-body', 'advanced'], ['simple-updates-body', 'simple']].forEach(function (pair) {
+      const host = $('#' + pair[0]); if (!host) return;
+      const sig = updatesUiSig(pair[1]);
+      if (!force && host.dataset.sig === sig) return;
+      host.dataset.sig = sig;
+      host.innerHTML = updatesBodyHtml(pair[1]);
+    });
+  }
+  function applyUpdatesData(u) {
+    if (!u || typeof u !== 'object') return;
+    const sig = JSON.stringify(u);
+    if (sig === state._updSig) return;
+    state._updSig = sig;
+    state.updates = u;
+    refreshUpdatesDom(false);
+    refreshDriverCard();
+  }
+  async function requestUpdatesCheck() {
+    if (state.updCheckBusy || state.sessionExpired) return;
+    state.updCheckBusy = true;
+    refreshUpdatesDom(true);
+    try {
+      await api('/api/updates/check', { method: 'POST', body: {} });
+      const started = Date.now();
+      let sawChecking = false;
+      while (Date.now() - started < 20000) {
+        await new Promise(function (resolve) { setTimeout(resolve, 350); });
+        if (state.sessionExpired) break;
+        const resp = await api('/api/updates');
+        const u = resp && resp.updates ? resp.updates : null;
+        if (!u) continue;
+        applyUpdatesData(u);
+        if (u.checking) sawChecking = true;
+        if (!u.checking && (sawChecking || Date.now() - started > 1200)) break;
+      }
+      const fin = updatesData();
+      if (fin.error) makeToast('Не удалось проверить обновления: ' + fin.error, 'error', 7000);
+      else if (fin.any_available) makeToast('Есть обновления — проверьте список', 'info', 3500);
+      else makeToast('Обновления проверены: установленные компоненты актуальны', 'success', 2800);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось проверить обновления: ' + err.message, 'error', 6500);
+    }
+    state.updCheckBusy = false;
+    refreshUpdatesDom(true);
+  }
+  async function installUpdate(id) {
+    if (!id || state.updBusyId || state.sessionExpired) return;
+    const mod = (updatesData().modules || []).find(function (m) { return m.id === id; });
+    if (!mod || !mod.installable) return;
+    state.updBusyId = id;
+    refreshUpdatesDom(true);
+    try {
+      const resp = await api('/api/updates/install', { method: 'POST', body: { id: id } });
+      if (resp && resp.updates) applyUpdatesData(resp.updates);
+      if (id === 'app') makeToast('Установщик обновления запускается: программа закроется, установит новую версию и перезапустится.', 'info', 9000);
+      else makeToast('Установка запущена: ' + updateModuleTitle(mod), 'info', 3200);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось запустить обновление: ' + err.message, 'error', 6500);
+    }
+    state.updBusyId = '';
+    refreshUpdatesDom(true);
+  }
+  async function setUpdateChannel(ch) {
+    if (!state.config || state.sessionExpired) return;
+    const v = ch === 'stable' ? 'stable' : 'prerelease';
+    const a = appCfgMut();
+    if ((a.update_channel === 'stable' ? 'stable' : 'prerelease') === v) return;
+    a.update_channel = v;
+    refreshUpdatesDom(true);
+    scheduleSave();
+    await flushSaveNow();
+    await requestUpdatesCheck();
+  }
+  function handleUpdateControlClick(e) {
+    const check = e.target.closest('[data-update-check]');
+    if (check) { if (!check.disabled) requestUpdatesCheck(); return true; }
+    const inst = e.target.closest('[data-update-install]');
+    if (inst) { if (!inst.disabled) installUpdate(inst.dataset.updateInstall); return true; }
+    const ch = e.target.closest('[data-update-channel]');
+    if (ch) { if (!ch.disabled) setUpdateChannel(ch.dataset.updateChannel); return true; }
+    return false;
   }
 
   // ---- mode switch with the "curtain" transition (two halves close, UI
@@ -2968,8 +3237,19 @@
       '</section>' +
       '<section class="card simple-driver-card" id="simple-driver-card" data-state="neutral">' +
         '<span class="simple-driver-icon" aria-hidden="true">' + ICON.info + '</span>' +
-        '<div class="simple-driver-copy"><b id="simple-driver-title">Проверка драйвера мыши…</b><p id="simple-driver-text"></p></div>' +
+        '<div class="simple-driver-copy"><b id="simple-driver-title">Проверка драйвера мыши…</b><p id="simple-driver-text"></p>' +
+          '<div class="driver-explain">' +
+            '<div><b>Что это</b><span>Необязательный виртуальный HID-драйвер мыши (UMDF 2 + VHF, пользовательский режим). Он создаёт для Windows отдельное виртуальное устройство ввода.</span></div>' +
+            '<div><b>Зачем</b><span>Чтобы курсор, кнопки и колесо приходили в игры и приложения с Raw Input как от настоящей мыши. Без драйвера всё работает через стандартный SendInput.</span></div>' +
+            '<div><b>Безопасность</b><span>Драйвер не обходит античиты и не используется, когда античит обнаружен. При сбое или удалении драйвера программа сама переключается на SendInput и продолжает работать.</span></div>' +
+          '</div>' +
+        '</div>' +
         '<button type="button" class="btn btn-ghost btn-sm" data-simple-action="driver-details">Подробнее</button>' +
+      '</section>' +
+      '<section class="card simple-updates" id="simple-updates-card">' +
+        '<div class="card-head"><div><div class="eyebrow">Обновления</div><h2 class="card-title">Программа, модули и драйвер</h2>' +
+          '<p class="card-desc">Проверка новых версий на GitHub Releases. Swipe-KeyPad и драйвер мыши необязательны — обновляйте только то, что используете.</p></div></div>' +
+        '<div id="simple-updates-body"></div>' +
       '</section>' +
       '<section class="card simple-extra">' +
         '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Оверлей и подсказка</h2></div></div>' +
@@ -3134,6 +3414,7 @@
       setText($('#simple-driver-title'), info.title);
       setText($('#simple-driver-text'), info.text);
     }
+    refreshUpdatesDom(false);
   }
   function renderSimpleScreen() {
     if (!state.config) return;
@@ -3147,6 +3428,7 @@
   }
   function onSimpleClick(e) {
     if (!state.config) return;
+    if (handleUpdateControlClick(e)) return;
     const sc = e.target.closest('[data-simple-scenario]');
     if (sc) {
       const id = sc.dataset.simpleScenario;
@@ -3184,6 +3466,13 @@
     const el = e.target;
     if (!el || !el.matches || !state.config) return;
     if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
+    if (el.matches('[data-simple-app-toggle]')) {
+      const a = appCfgMut();
+      a[el.dataset.simpleAppToggle] = !!el.checked;
+      scheduleSave();
+      refreshUpdatesDom(true);
+      return;
+    }
     if (el.matches('[data-simple-ov]')) {
       if (!state.config.overlay || typeof state.config.overlay !== 'object') state.config.overlay = {};
       state.config.overlay[el.dataset.simpleOv] = !!el.checked;
@@ -5183,9 +5472,9 @@
         '</div>' +
 
         '<div class="card sys-card">' +
-          '<div class="card-head"><div><h2 class="card-title">Безопасность</h2><p class="card-desc">Пассивная защита от античитов и честные ограничения метода без драйверов.</p></div></div>' +
+          '<div class="card-head"><div><h2 class="card-title">Безопасность</h2><p class="card-desc">Пассивная защита от античитов, необязательный драйвер и честные ограничения метода.</p></div></div>' +
           '<div id="sys-sec-status">' + securityStatusHtml() + '</div>' +
-          '<div class="callout callout-info">' + ICON.info + '<div><b>Без драйверов и инъекций.</b> Только SendInput и общее чтение HID: никаких DLL-инъекций, хуков клавиатуры и чтения памяти чужих процессов.</div></div>' +
+          '<div class="callout callout-info">' + ICON.info + '<div><b>Без инъекций и хуков.</b> Только SendInput и общее чтение HID: никаких DLL-инъекций, хуков клавиатуры и чтения памяти чужих процессов. Необязательный виртуальный HID-драйвер мыши работает в пользовательском режиме, ставится отдельно, не обходит античиты и при сбое автоматически заменяется на SendInput.</div></div>' +
           uipiHtml() +
           '<div class="callout callout-muted">' + ICON.info + '<div><b>Ограничение метода.</b> Физические L3/R3 и стрелки игра тоже видит — подавить их без драйвера нельзя. Поэтому L3+R3 и «стрелка + свайп» стоит использовать там, где стрелки не заняты.</div></div>' +
         '</div>' +
@@ -5220,14 +5509,20 @@
 
         '<div class="card sys-card sys-span2" id="sys-driver-card">' +
           '<div class="card-head"><div><div class="eyebrow">Ввод</div><h2 class="card-title">Драйвер мыши</h2>' +
-            '<p class="card-desc">Необязательный виртуальный драйвер DSM (KMDF/VHF). Если он не установлен, отключён или запущен античит — мышь автоматически работает через SendInput.</p></div></div>' +
+            '<p class="card-desc">Необязательный виртуальный HID-драйвер DSM (UMDF 2 + VHF, пользовательский режим). Если он не установлен, отключён, дал сбой или запущен античит — мышь автоматически работает через SendInput.</p></div></div>' +
           '<div id="sys-driver-body">' + driverCardBodyHtml(driverStatusInfo(state.display || {})) + '</div>' +
         '</div>' +
 
         '<div class="card sys-card sys-span2 ext-card" id="sys-ext-card">' +
           '<div class="card-head"><div><div class="eyebrow">Дополнения</div><h2 class="card-title">Расширения</h2>' +
-            '<p class="card-desc">Необязательные премиум-расширения подключаются папкой в <code>extensions</code> и включаются здесь. Основная программа работает и без них; если папку удалить, сервис продолжит работать.</p></div></div>' +
+            '<p class="card-desc">Необязательные расширения (например, Swipe-KeyPad) лежат в папке <code>extensions</code> и включаются здесь. Основная программа работает и без них; если папку удалить или расширение остановится, ввод вернётся к основной программе.</p></div></div>' +
           '<div id="sys-ext-body">' + systemExtensionsHtml() + '</div>' +
+        '</div>' +
+
+        '<div class="card sys-card sys-span2 upd-card" id="sys-updates-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Обновления</div><h2 class="card-title">Программа, модули и драйвер</h2>' +
+            '<p class="card-desc">Модульные обновления из GitHub Releases: основная программа, расширение Swipe-KeyPad и драйвер HID для мыши. Для каждого модуля показаны установленная и новая версии, список изменений и кнопка установки.</p></div></div>' +
+          '<div id="sys-updates-body">' + updatesBodyHtml('advanced') + '</div>' +
         '</div>' +
       '</div>';
     syncRanges(host);
@@ -5238,6 +5533,7 @@
     const sec = $('#sys-sec-status'); if (sec) sec.innerHTML = securityStatusHtml();
     refreshExtensionsDom(false);
     refreshDriverCard();
+    refreshUpdatesDom(false);
     const doomBody = $('#sys-doom-body'); if (doomBody) doomBody.innerHTML = systemDoomBodyHtml();
     const dc = $('#sys-doom-controls');
     if (dc) {
@@ -5374,6 +5670,7 @@
   }
 
   function onSystemClick(e) {
+    if (handleUpdateControlClick(e)) return;
     const acBtn = e.target.closest('[data-ac-action]');
     if (acBtn) {
       if (!state.config) return;
@@ -5548,6 +5845,7 @@
       if (!state.config.app) state.config.app = {};
       state.config.app[el.dataset.appToggle] = !!el.checked;
       scheduleSave();
+      if (el.dataset.appToggle === 'auto_update') refreshUpdatesDom(true);
     }
   }
 

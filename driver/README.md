@@ -1,19 +1,29 @@
 # Драйвер виртуальной мыши DSM (UMDF 2 + Virtual HID Framework)
 
-**Статус: только исходники.** Драйвер **не компилировался и не проверялся** в
-окружении, где он написан: там нет WDK, MSVC, прав администратора и сертификата
-подписи. Бинарники драйвера (`dsmvmouse.dll`, `.cat`, `.sys`) в репозиторий и
-релизы **не входят**. Без установленного драйвера DualSense Mouse полностью
-работает через `SendInput`, как раньше.
+**Статус: исходник исправлен и собран в реальный UMDF 2 + VHF драйвер;
+подписанный пакет лежит в `vmouse\x64\Release\`** (`dsmvmouse.inf`,
+`dsmvmouse.dll`, `dsmvmouse.cat`). Подпись — Authenticode SHA-256 с
+RFC3161-таймстемпом, тем же самоподписанным сертификатом разработчика из
+`safe-zone\certs\` (Windows показывает `Valid` в контексте текущего
+пользователя). Для установки на другой машине/в системе нужно доверять корню
+(см. `safe-zone\scripts\04-trust-and-install.ps1`). Без установленного драйвера
+DualSense Mouse полностью работает через `SendInput`, как раньше.
+
+**Что исправлено в этой версии:** критическая гонка use-after-free хэндла VHF
+между `DsmSubmitInput` и `DsmEvtReleaseHardware`, гонка work item запуска VHF с
+освобождением ресурсов, несинхронизированный `StartError`, а также ACL
+устройства и политика kernel-mode клиентов в INF (подробности ниже).
 
 ## Состав
 
 | Файл | Назначение |
 | --- | --- |
 | `dsm_vmouse_ioctl.h` | Общий протокол user-mode ↔ драйвер (GUID интерфейса, IOCTL-коды, `DSM_VMOUSE_INPUT`). Должен совпадать с `src/driver.rs` (проверяется unit-тестом `protocol_constants_match_driver_header`). |
-| `vmouse/dsmvmouse.c` | UMDF 2 драйвер + VHF: создаёт виртуальную HID-мышь (5 кнопок, относительные X/Y 16 бит, колесо и горизонтальное колесо 8 бит, Report ID 1) и принимает три IOCTL. |
-| `vmouse/dsmvmouse.inf` | INF root-устройства `ROOT\DSMVMOUSE` (класс System, UMDF 2.15, `LowerFilters=vhf`, `VhfMode=1`). |
+| `vmouse/dsmvmouse.c` | UMDF 2 драйвер + VHF: создаёт виртуальную HID-мышь (5 кнопок, относительные X/Y 16 бит, колесо и горизонтальное колесо 8 бит, Report ID 1) и принимает три IOCTL. Исправлен жизненный цикл VHF (WDF wait-lock, см. ниже). |
+| `vmouse/dsmvmouse.inf` | INF root-устройства `ROOT\DSMVMOUSE` (класс System, UMDF 2.15, `LowerFilters=vhf`, `VhfMode=1`, `Security` ACL, `RejectKernelModeClients`). |
+| `vmouse/x64/Release/` | Готовый подписанный пакет: `dsmvmouse.inf`, `dsmvmouse.dll` (собран из `vmouse\dsmvmouse.c`, импортирует WDF/VHF, экспортирует `FxDriverEntryUm`), `dsmvmouse.cat`. |
 | `install.ps1` / `uninstall.ps1` | Установка/удаление из консоли администратора (через `pnputil`/`devcon`). |
+| `safe-zone/` | Сертификаты, `signtool`/`Inf2Cat`/`devcon`, скрипты подписи и проверки, старая песочница. |
 
 ## Что делает драйвер
 
@@ -32,6 +42,54 @@
 - Драйвер пассивен: без открытого интерфейса и IOCTL от `DualSenseMouse.exe` он
   ничего не делает, реальную мышь не перехватывает и хуков не ставит.
 
+## Исправления безопасности в этой версии
+
+- **Use-after-free `VhfHandle` (критическая).** Раньше `DsmSubmitInput` вызывал
+  `VhfReadReportSubmit` под спинлоком, а `DsmEvtReleaseHardware` вызывал
+  `VhfDelete` и обнулял `VhfHandle` без блокировки — IOCTL мог обратиться к уже
+  освобождённому хэндлу. Теперь `VhfHandle`, `VhfIoTarget`, `StartError` и
+  флаги `Stopping`/`StartInProgress` защищены `WDFWAITLOCK`: `DsmSubmitInput`
+  и `DsmEvtReleaseHardware` используют один и тот же lock, `ReleaseHardware`
+  сначала отцепляет хэндл под lock и только затем вызывает `VhfDelete(TRUE)`.
+- **Гонка work item запуска VHF с release.** `DsmEvtStartWorkItem` удерживает
+  тот же lock на всё время `WdfIoTargetCreate/Open` + `VhfCreate/Start` и
+  проверяет `Stopping`; `ReleaseHardware` выставляет `Stopping = TRUE` под
+  lock, поэтому work item либо завершается до освобождения (и его хэндл будет
+  удалён), либо видит `Stopping` и не создаёт VHF вовсе. Утечка/создание VHF
+  после teardown невозможны.
+- **`StartError`.** Инициализируется `STATUS_DEVICE_NOT_READY` (а не
+  `STATUS_PENDING`), читается/пишется только под lock.
+- **ACL устройства и клиенты.** В INF добавлен `Security` SDDL
+  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-4)` (SYSTEM, администраторы,
+  интерактивные пользователи; S-1-5-4 — полный SID) с типом **REG_SZ
+  (`0x00000000`)** и `UmdfKernelModeClientPolicy = RejectKernelModeClients`
+  (раньше был `AllowKernelModeClients`). Важно: `0x00010000` (REG_MULTI_SZ)
+  или алиас `IU` в `Security` приводят к `pnputil` error 0xE0000209
+  (`SPAPI_E_INVALID_REG_PROPERTY`) — проверено в VM.
+- **Подпись.** Пакет `vmouse\x64\Release` подписан тем же сертификатом
+  `CN=DualSense Mouse Driver Development` (отпечаток
+  `D0BE5DB7E642C3FFE7A45F1651757B032515AC18`), что и пакет в `safe-zone`.
+  `signtool verify /pa` и проверка членства в каталоге для INF и DLL проходят;
+  `Get-AuthenticodeSignature` показывает `Valid` для DLL и CAT.
+- **Для распространения без testsigning.** UMDF-пакет можно подписать обычным
+  коммерческим code-signing сертификатом (OV/IV, не обязательно EV) — скрипт
+  `safe-zone\scripts\05-sign-main-commercial.ps1`, инструкция в
+  `safe-zone\README-COMMERCIAL-CERT.md`. Attestation/WHQL требуют EV-сертификат
+  и Partner Center; Windows Server / S mode / Windows Update — только через
+  них.
+- **Проверено в VM.** Пакет установлен и проверен в Windows 11 24H2 Enterprise
+  Evaluation (QEMU + WHPX, testsigning + самоподписанный сертификат):
+  устройство `DualSense Mouse Virtual Mouse (DSM)` запускается, появляется
+  `HID-compliant mouse`, все 10 проверок `dsmtest.exe` (PING ABI=1, INPUT,
+  RESET, негативные IOCTL, движение курсора) — **PASS**. См.
+  `safe-zone\vm-test\last-run-serial.txt`.
+
+Проверка:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File driver\safe-zone\scripts\verify.ps1
+```
+
 ## Требования для сборки
 
 - Windows 10/11 x64, Visual Studio 2022 с рабочей нагрузкой «Разработка
@@ -46,7 +104,7 @@
 3. Свойства проекта (Configuration Properties → Driver):
    - **Driver Type / UMDF Version**: UMDF 2.15 (или 2.x, доступную в WDK);
    - **UMDF File Object Policy**: `AllowNullAndUnknownFileObjects`;
-   - **Kernel Mode Client Policy**: `AllowKernelModeClients`;
+   - **Kernel Mode Client Policy**: `RejectKernelModeClients`;
    - **Process Sharing**: `ProcessSharingDisabled` (как в INF);
    - Target Platform: Windows 10 or later; Architecture: x64.
 4. Убедитесь, что VHF API доступен: подключите `vhf.h` и библиотеку VHF из WDK
@@ -63,6 +121,17 @@
    - для распространения: подпись **attestation** через Microsoft Hardware Dev
      Center (EV-сертификат) или WHQL — без неё на обычной Windows 11 x64
      драйвер не загрузится.
+
+> **Как собран пакет в `vmouse\x64\Release` в этом окружении.** WDK/MSVC здесь
+> не установлены, поэтому `dsmvmouse.dll` собран MinGW-w64 GCC 16.2 из
+> `vmouse\dsmvmouse.c` с заголовками WDF UMDF 2.15 и `vhf.h` из официальных
+> NuGet-пакетов Microsoft (`Microsoft.Windows.WDK.x64`,
+> `Microsoft.Windows.SDK.CPP`), слинкован с `WdfDriverStubUm.lib` (UMDF-стаб
+> WDF 2.15) и `VhfUm.lib`. Экспортируется `FxDriverEntryUm`, импортируются
+> `VhfCreate`/`VhfStart`/`VhfDelete`/`VhfReadReportSubmit` (проверено
+> `objdump`); это не заглушка. Пакет подписан `signtool` (SHA-256, RFC3161,
+> сертификат из `safe-zone\certs`), каталог создан `Inf2Cat` и подписан.
+> Для «канонической» сборки в Visual Studio шаги выше остаются актуальными.
 
 ## Установка и удаление
 
@@ -90,10 +159,16 @@ root-устройства нужен `devcon.exe` из WDK (если его не
 
 ## Важные ограничения и риски
 
-- **Непроверенный код.** Драйвер написан по документированному шаблону
-  UMDF 2 + VHF и не собирался в этом окружении; возможны ошибки компиляции
-  (например, имя библиотеки VHF в вашей версии WDK) — их нужно исправить при
-  первой сборке в Visual Studio.
+- **Проверено в тестовой VM, не на рабочей машине.** Драйвер установлен и
+  проверен в Windows 11 24H2 Enterprise Evaluation под QEMU/WHPX с
+  `testsigning` и самоподписанным сертификатом: устройство запускается,
+  `HID-compliant mouse` появляется, все 10 проверок `dsmtest.exe` — PASS
+  (`safe-zone\vm-test\last-run-serial.txt`). На рабочей машине с Secure Boot
+  без `testsigning` самоподписанный пакет не загрузится: нужен доверенный
+  сертификат (attestation/WHQL) или тестовая VM. Перед установкой на реальную
+  систему убедитесь, что вам подходит самоподписанная цепочка и
+  `safe-zone\scripts\04-trust-and-install.ps1` (добавляет корень в
+  `LocalMachine` и включает `testsigning`).
 - **Безопасность.** UMDF-драйвер исполняется в пользовательском режиме
   (`WUDFHost.exe`), что снижает риск BSOD по сравнению с KMDF, но установка
   драйвера — это изменение системы с правами администратора. Устанавливайте

@@ -47,7 +47,7 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
 
 # Required payload files (never glob dist\*: it may contain unrelated files).
-foreach ($f in @('DualSenseMouse.exe', 'doom.exe', 'doom1.wad')) {
+foreach ($f in @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')) {
     $p = Join-Path $dist $f
     if (-not (Test-Path $p)) { throw "Missing payload file: $p (build the app/DOOM first)." }
 }

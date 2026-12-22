@@ -288,6 +288,13 @@ pub struct Shared {
     /// Set by the engine when the extension is allowed to capture input
     /// (enabled + Normal/Mismatch + no guard + no DOOM/tester move).
     pub extension_capture_granted: AtomicBool,
+    /// Modular updater state (main app, swipe-keypad, HID driver), published
+    /// by the `dsm-updater` thread and read by the web UI.
+    pub update: Mutex<crate::updater::UpdateState>,
+    /// Set by `POST /api/updates/check`; consumed by the updater thread.
+    pub update_check: AtomicBool,
+    /// Module id requested by `POST /api/updates/install`; consumed once.
+    pub update_install: Mutex<Option<String>>,
     /// Monotonic revision of the in-memory config. Incremented on every
     /// replace_cfg (UI save, overlay drag, tray, recommendations) so the web UI
     /// can notice external changes (e.g. the overlay's final X after a drag)
@@ -342,6 +349,9 @@ impl Shared {
             extension_capture: AtomicBool::new(false),
             extension_overlay: AtomicBool::new(false),
             extension_capture_granted: AtomicBool::new(false),
+            update: Mutex::new(crate::updater::UpdateState::default()),
+            update_check: AtomicBool::new(false),
+            update_install: Mutex::new(None),
             cfg_seq: AtomicU64::new(0),
         }
     }

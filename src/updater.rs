@@ -1,0 +1,3234 @@
+//! Modular auto-updater: main app, optional extensions and the optional HID
+//! mouse driver.
+//!
+//! Source: GitHub Releases of the public repository. Each release carries an
+//! `update-manifest.json` asset describing the latest versions, per-version
+//! changelogs, asset file names and SHA-256 hashes, plus its detached
+//! RSA-3072 PSS signature `update-manifest.json.sig`. The updater:
+//!
+//! * checks releases over HTTPS (WinHTTP),
+//! * verifies the manifest signature against the pinned public key BEFORE
+//!   parsing it (see `crate::secure_pin`), then compares versions with a
+//!   semver-aware comparator and shows `installed >>> latest` + changelog;
+//! * when `app.auto_update` is enabled (default) automatically installs
+//!   updates for already-installed components after a signed check; manual
+//!   buttons remain when it is disabled,
+//! * requires PIN confirmation in the separate signature-verified
+//!   `dsm-security.exe` helper BEFORE downloading any update bytes,
+//! * downloads only allow-listed HTTPS assets, verifies size + SHA-256, scans
+//!   them with Windows Defender when available, extracts zips with a strict
+//!   flat-file policy, and installs:
+//!     - main app: verified per-user MSI + detached helper (copy of this exe)
+//!       waits for exit, runs msiexec and relaunches the app;
+//!     - `swipe-keypad`: validated package in `<data_dir>\extensions\swipe-keypad`;
+//!     - `hid-driver`: only when already installed; elevated `pnputil` via UAC.
+//!
+//! Network/process/file I/O is isolated; pure logic is unit-tested. The source
+//! is abstracted behind `RemoteRelease`; a second source (GitVerse) can be
+//! plugged in by resolving its releases to the same signed manifest/asset map.
+
+use crate::driver::{DriverError, DriverMouse};
+use crate::log;
+use crate::model::UpdateChannel;
+use crate::state::Shared;
+use crate::v2config;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+use std::fs;
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
+    BCryptGetProperty, BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE,
+    BCRYPT_HASH_HANDLE, BCRYPT_OBJECT_LENGTH, BCRYPT_SHA256_ALGORITHM,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_SZ,
+};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, WaitForSingleObject};
+use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+pub const SOURCE_GITHUB: &str = "github";
+pub const GITHUB_OWNER: &str = "Just4kL";
+pub const GITHUB_REPO: &str = "dualsense-mouse";
+
+pub const APP_MODULE_ID: &str = "app";
+pub const EXT_MODULE_ID: &str = "swipe-keypad";
+pub const DRIVER_MODULE_ID: &str = "hid-driver";
+
+/// Version of the driver package shipped in `driver/vmouse/x64/Release`.
+/// The driver ABI does not carry a package semver, so the updater tracks the
+/// installed driver package version in `<data_dir>/modules.json`; until an
+/// update is installed this is the version of the bundled/manual package.
+pub const BUNDLED_DRIVER_VERSION: &str = "1.0.0";
+
+const MANIFEST_SCHEMA: u32 = 1;
+const MANIFEST_ASSET: &str = "update-manifest.json";
+const MANIFEST_SIG_ASSET: &str = "update-manifest.json.sig";
+const MAX_RELEASES_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: usize = 512 * 1024;
+const MAX_SIGNATURE_BYTES: usize = 1024;
+const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ZIP_FILES: usize = 32;
+const MAX_ZIP_UNCOMPRESSED: u64 = 128 * 1024 * 1024;
+const DEFENDER_TIMEOUT: Duration = Duration::from_secs(120);
+const HELPER_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
+const HELPER_START_DELAY: Duration = Duration::from_millis(900);
+/// Command-line flag used by the detached self-update helper (a copy of the
+/// running exe that waits for this process to exit, installs the verified MSI
+/// and restarts the app). Parsed in main() before single-instance handling.
+pub const HELPER_FLAG: &str = "--apply-update";
+const MAX_CHANGELOG_ENTRIES: usize = 40;
+const MAX_NOTES_PER_ENTRY: usize = 30;
+const MAX_NOTE_CHARS: usize = 400;
+const AUTO_START_DELAY: Duration = Duration::from_secs(3);
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const DRIVER_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+const DRIVER_INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const MODULES: [(&str, &str, &str); 3] = [
+    (APP_MODULE_ID, "Основная программа", "app"),
+    (EXT_MODULE_ID, "Swipe-KeyPad", "extension"),
+    (DRIVER_MODULE_ID, "Драйвер HID для мыши", "driver"),
+];
+
+// ---------------------------------------------------------------------------
+// Public state (stored in Shared::update)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct ModuleResult {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdateState {
+    pub checking: bool,
+    pub checked_at: Option<String>,
+    pub error: Option<String>,
+    pub release: Option<RemoteRelease>,
+    /// Module currently being downloaded/installed.
+    pub busy_module: Option<String>,
+    /// Human-readable current install step.
+    pub busy_stage: Option<String>,
+    /// Last manual install result per module (cleared on a new check).
+    pub results: BTreeMap<String, ModuleResult>,
+    /// Installed HID driver package version (`None` = driver not installed).
+    pub driver_installed_version: Option<String>,
+    /// QA-only: suppress automatic installation for a synthetic dev release.
+    pub(crate) dev_suppress_auto: bool,
+    /// After one successful PIN prompt, further module installs within this
+    /// short window (same check) reuse the grant instead of prompting again.
+    pub(crate) pin_grant_until: Option<Instant>,
+    /// Set when the PIN gate/self-signature check failed: stop automatic
+    /// installs for the rest of this check (no repeated PIN prompts), while
+    /// manual buttons remain available.
+    pub(crate) auto_halted: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoteAsset {
+    pub url: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChangelogEntry {
+    pub version: String,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModuleRelease {
+    pub version: String,
+    pub asset: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub min_app: Option<String>,
+    #[serde(default)]
+    pub changelog: Vec<ChangelogEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateManifest {
+    schema: u32,
+    #[serde(default)]
+    pub modules: BTreeMap<String, ModuleRelease>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoteRelease {
+    pub source: String,
+    pub tag: String,
+    pub html_url: String,
+    pub published_at: Option<String>,
+    pub manifest: UpdateManifest,
+    pub assets: BTreeMap<String, RemoteAsset>,
+}
+
+pub fn is_valid_module_id(id: &str) -> bool {
+    MODULES.iter().any(|(mid, _, _)| *mid == id)
+}
+
+fn channel_str(ch: UpdateChannel) -> &'static str {
+    match ch {
+        UpdateChannel::Stable => "stable",
+        UpdateChannel::Prerelease => "prerelease",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Version parsing / comparison
+// ---------------------------------------------------------------------------
+
+/// Small semver implementation: 1-3 numeric components, optional `-pre`
+/// identifiers and `+build` metadata (ignored for ordering). A leading `v` is
+/// accepted for release tags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Vec<String>,
+}
+
+impl Version {
+    pub fn parse(input: &str) -> Option<Self> {
+        let s = input.trim();
+        let s = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
+        if s.is_empty() {
+            return None;
+        }
+        let without_build = s.split('+').next().unwrap_or(s);
+        let (core, pre_part) = match without_build.find('-') {
+            Some(i) => (&without_build[..i], Some(&without_build[i + 1..])),
+            None => (without_build, None),
+        };
+        let mut nums = [0u64; 3];
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.is_empty() || parts.len() > 3 {
+            return None;
+        }
+        for (i, part) in parts.iter().enumerate() {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) || part.len() > 9 {
+                return None;
+            }
+            nums[i] = part.parse().ok()?;
+        }
+        let mut pre = Vec::new();
+        if let Some(p) = pre_part {
+            if p.is_empty() {
+                return None;
+            }
+            for id in p.split('.') {
+                if id.is_empty()
+                    || id.len() > 64
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return None;
+                }
+                pre.push(id.to_string());
+            }
+        }
+        Some(Self {
+            major: nums[0],
+            minor: nums[1],
+            patch: nums[2],
+            pre,
+        })
+    }
+
+    pub fn is_prerelease(&self) -> bool {
+        !self.pre.is_empty()
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        self.major
+            .cmp(&other.major)
+            .then(self.minor.cmp(&other.minor))
+            .then(self.patch.cmp(&other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    for (a, b) in self.pre.iter().zip(other.pre.iter()) {
+                        let an = a.bytes().all(|c| c.is_ascii_digit());
+                        let bn = b.bytes().all(|c| c.is_ascii_digit());
+                        let ord = match (an, bn) {
+                            (true, true) => {
+                                let av: u128 = a.parse().unwrap_or(u128::MAX);
+                                let bv: u128 = b.parse().unwrap_or(u128::MAX);
+                                av.cmp(&bv)
+                            }
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => a.cmp(b),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    self.pre.len().cmp(&other.pre.len())
+                }
+            })
+    }
+}
+
+#[cfg(test)]
+fn version_greater(a: &str, b: &str) -> bool {
+    match (Version::parse(a), Version::parse(b)) {
+        (Some(x), Some(y)) => x > y,
+        _ => false,
+    }
+}
+
+/// Extension `min_app` compatibility mirrors `extensions::version_at_least`:
+/// the numeric core is compared, so `0.2.0-alpha.1` satisfies `min_app 0.2.0`.
+fn min_app_satisfied(app_version: &str, min_app: &str) -> bool {
+    match (Version::parse(app_version), Version::parse(min_app)) {
+        (Some(a), Some(m)) => (a.major, a.minor, a.patch) >= (m.major, m.minor, m.patch),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Manifest validation / selection (pure)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct GhRelease {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+fn valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Asset file name: flat, printable, no path separators or reserved device
+/// names. The updater joins it with its own staging directory only.
+fn valid_asset_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 160 || name.starts_with('.') {
+        return false;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    {
+        return false;
+    }
+    let base = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
+            | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6"
+            | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+/// Release manifests and assets must come from this repository's GitHub
+/// release download path. GitHub redirects HTTPS -> HTTPS to its object
+/// storage (WinHTTP follows only HTTPS redirects).
+fn allowed_source_url(url: &str) -> bool {
+    let prefix = format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/");
+    url.starts_with(&prefix) && !url[prefix.len()..].is_empty()
+}
+
+fn sanitize_notes(notes: &[String]) -> Vec<String> {
+    notes
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .take(MAX_NOTES_PER_ENTRY)
+        .map(|n| {
+            n.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(MAX_NOTE_CHARS)
+                .collect::<String>()
+        })
+        .collect()
+}
+
+fn validate_module_release(id: &str, m: &ModuleRelease) -> Result<ModuleRelease, String> {
+    let Some(target) = Version::parse(&m.version) else {
+        return Err(format!("модуль {id}: некорректная версия «{}»", m.version));
+    };
+    if !valid_asset_name(&m.asset) {
+        return Err(format!("модуль {id}: некорректное имя файла «{}»", m.asset));
+    }
+    if !valid_sha256(&m.sha256) {
+        return Err(format!("модуль {id}: некорректный SHA-256"));
+    }
+    if m.size == 0 || m.size > MAX_ASSET_BYTES {
+        return Err(format!("модуль {id}: недопустимый размер файла ({})", m.size));
+    }
+    if let Some(min) = &m.min_app {
+        if Version::parse(min).is_none() {
+            return Err(format!("модуль {id}: некорректный min_app «{min}»"));
+        }
+    }
+    let mut changelog: Vec<ChangelogEntry> = Vec::new();
+    let mut seen = Vec::new();
+    for e in &m.changelog {
+        let Some(v) = Version::parse(&e.version) else {
+            return Err(format!("модуль {id}: некорректная версия в списке изменений «{}»", e.version));
+        };
+        if seen.contains(&v) {
+            return Err(format!("модуль {id}: версия {} повторяется в списке изменений", e.version));
+        }
+        if changelog.len() >= MAX_CHANGELOG_ENTRIES {
+            break;
+        }
+        seen.push(v);
+        let notes = sanitize_notes(&e.notes);
+        if notes.is_empty() {
+            return Err(format!("модуль {id}: пустой список изменений для версии {}", e.version));
+        }
+        let date = e
+            .date
+            .as_ref()
+            .map(|d| d.trim().chars().take(32).collect::<String>())
+            .filter(|d| !d.is_empty());
+        changelog.push(ChangelogEntry {
+            version: e.version.trim().to_string(),
+            date,
+            notes,
+        });
+    }
+    // The manifest must explain what changed in the version it offers.
+    let has_target_entry = changelog
+        .iter()
+        .any(|e| Version::parse(&e.version).as_ref() == Some(&target));
+    if !has_target_entry {
+        return Err(format!(
+            "модуль {id}: в списке изменений нет записи для версии {}",
+            m.version
+        ));
+    }
+    Ok(ModuleRelease {
+        version: m.version.trim().to_string(),
+        asset: m.asset.clone(),
+        sha256: m.sha256.to_ascii_lowercase(),
+        size: m.size,
+        min_app: m.min_app.as_ref().map(|s| s.trim().to_string()),
+        changelog,
+    })
+}
+
+/// Parse a manifest from a release and bind every module to an asset of that
+/// release. Pure (no network/fs) so tests can exercise it with fixtures.
+pub fn build_remote_release(
+    source: &str,
+    tag: &str,
+    html_url: &str,
+    published_at: Option<String>,
+    assets: BTreeMap<String, RemoteAsset>,
+    manifest_text: &str,
+) -> Result<RemoteRelease, String> {
+    if !matches!(source, SOURCE_GITHUB) {
+        return Err(format!("неизвестный источник обновлений: {source}"));
+    }
+    let tag_clean = tag.trim();
+    let Some(tag_version) = Version::parse(tag_clean) else {
+        return Err(format!("некорректный тег релиза «{tag}»"));
+    };
+    if manifest_text.len() > MAX_MANIFEST_BYTES {
+        return Err("манифест обновлений слишком большой".into());
+    }
+    let mut manifest: UpdateManifest =
+        serde_json::from_str(manifest_text).map_err(|e| format!("манифест обновлений повреждён: {e}"))?;
+    if manifest.schema != MANIFEST_SCHEMA {
+        return Err(format!(
+            "неподдерживаемая версия манифеста обновлений: {}",
+            manifest.schema
+        ));
+    }
+    let mut clean = BTreeMap::new();
+    for (id, raw) in &manifest.modules {
+        if !is_valid_module_id(id) {
+            continue;
+        }
+        let m = validate_module_release(id, raw)?;
+        let Some(asset) = assets.get(&m.asset) else {
+            return Err(format!(
+                "модуль {id}: файл «{}» отсутствует в релизе {tag_clean}",
+                m.asset
+            ));
+        };
+        if !allowed_source_url(&asset.url) {
+            return Err(format!("модуль {id}: недопустимая ссылка на файл"));
+        }
+        if let Some(api_size) = asset.size {
+            if api_size != m.size {
+                return Err(format!(
+                    "модуль {id}: размер файла в API ({api_size}) не совпадает с манифестом ({})",
+                    m.size
+                ));
+            }
+        }
+        clean.insert(id.clone(), m);
+    }
+    let Some(app) = clean.get(APP_MODULE_ID) else {
+        return Err("в манифесте нет модуля основной программы".into());
+    };
+    let Some(app_version) = Version::parse(&app.version) else {
+        return Err("некорректная версия основной программы в манифесте".into());
+    };
+    if app_version != tag_version {
+        return Err(format!(
+            "версия основной программы в манифесте ({}) не совпадает с тегом релиза ({tag_clean})",
+            app.version
+        ));
+    }
+    if !app.asset.to_ascii_lowercase().ends_with(".msi") {
+        return Err("основная программа должна распространяться как .msi".into());
+    }
+    manifest.modules = clean;
+    Ok(RemoteRelease {
+        source: source.to_string(),
+        tag: tag_clean.to_string(),
+        html_url: html_url.to_string(),
+        published_at,
+        manifest,
+        assets,
+    })
+}
+
+/// Filter the GitHub releases list by channel and sort the best candidate
+/// first (highest semver; stable releases beat prereleases of the same core).
+fn github_candidates(json_text: &str, channel: UpdateChannel) -> Result<Vec<GhRelease>, String> {
+    let releases: Vec<GhRelease> =
+        serde_json::from_str(json_text).map_err(|e| format!("ответ GitHub Releases не распознан: {e}"))?;
+    let mut out: Vec<(Version, GhRelease)> = Vec::new();
+    for r in releases {
+        if r.draft {
+            continue;
+        }
+        let Some(v) = Version::parse(&r.tag_name) else { continue };
+        if channel == UpdateChannel::Stable && (r.prerelease || v.is_prerelease()) {
+            continue;
+        }
+        if r.html_url.is_empty() || !r.html_url.starts_with("https://github.com/") {
+            continue;
+        }
+        out.push((v, r));
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(out.into_iter().map(|(_, r)| r).collect())
+}
+
+fn changelog_since(m: &ModuleRelease, installed: Option<&str>, target: &Version) -> Vec<ChangelogEntry> {
+    let inst = installed.and_then(Version::parse);
+    let mut out: Vec<ChangelogEntry> = m
+        .changelog
+        .iter()
+        .filter(|e| {
+            let Some(v) = Version::parse(&e.version) else { return false };
+            if v > *target {
+                return false;
+            }
+            match &inst {
+                Some(i) => v > *i,
+                None => true,
+            }
+        })
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        match (Version::parse(&b.version), Version::parse(&a.version)) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            _ => std::cmp::Ordering::Equal,
+        }
+    });
+    out
+}
+
+// ---------------------------------------------------------------------------
+// WinHTTP (HTTPS GET, bounded size, timeouts, HTTPS-only redirects)
+// ---------------------------------------------------------------------------
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct WinHandle(*mut c_void);
+impl Drop for WinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct HttpRequest {
+    req: *mut c_void,
+    connect: *mut c_void,
+    session: *mut c_void,
+    status: u32,
+}
+impl Drop for HttpRequest {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.req.is_null() {
+                WinHttpCloseHandle(self.req);
+            }
+            if !self.connect.is_null() {
+                WinHttpCloseHandle(self.connect);
+            }
+            if !self.session.is_null() {
+                WinHttpCloseHandle(self.session);
+            }
+        }
+    }
+}
+
+fn http_error(what: &str, code: u32) -> String {
+    let hint = match code {
+        12002 => "таймаут",
+        12007 => "не удалось разрешить имя сервера",
+        12029 => "нет соединения",
+        12030 => "соединение прервано",
+        12044 => "требуется клиентский сертификат",
+        12175 => "ошибка TLS-сертификата",
+        _ => "сетевая ошибка",
+    };
+    format!("{what}: {hint} (WinHTTP {code})")
+}
+
+fn parse_https_url(url: &str) -> Result<(String, String), String> {
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| "разрешены только HTTPS-ссылки".to_string())?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty()
+        || authority.len() > 253
+        || authority.contains('@')
+        || authority.contains(':')
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return Err("некорректный адрес сервера в ссылке".into());
+    }
+    if !path.starts_with('/') || path.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("некорректный путь в ссылке".into());
+    }
+    Ok((authority.to_string(), path.to_string()))
+}
+
+fn http_open(url: &str, accept: &str) -> Result<HttpRequest, String> {
+    let (host, path) = parse_https_url(url)?;
+    let agent = wide(&format!("DualSenseMouse/{}", env!("CARGO_PKG_VERSION")));
+    let mut session_raw = unsafe {
+        WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if session_raw.is_null() {
+        session_raw = unsafe {
+            WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+    }
+    if session_raw.is_null() {
+        return Err(http_error("не удалось инициализировать WinHTTP", unsafe { GetLastError() }));
+    }
+    let session = WinHandle(session_raw);
+    unsafe {
+        WinHttpSetTimeouts(session.0, 5000, 5000, 10000, 15000);
+    }
+    let host_w = wide(&host);
+    let connect_raw =
+        unsafe { WinHttpConnect(session.0, host_w.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) };
+    if connect_raw.is_null() {
+        return Err(http_error("не удалось подключиться к серверу", unsafe { GetLastError() }));
+    }
+    let connect = WinHandle(connect_raw);
+    let verb = wide("GET");
+    let path_w = wide(&path);
+    let request_raw = unsafe {
+        WinHttpOpenRequest(
+            connect.0,
+            verb.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        )
+    };
+    if request_raw.is_null() {
+        return Err(http_error("не удалось создать HTTPS-запрос", unsafe { GetLastError() }));
+    }
+    let request = WinHandle(request_raw);
+    let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            &policy as *const u32 as *const c_void,
+            4,
+        );
+    }
+    let max_redirects: u32 = 5;
+    unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
+            &max_redirects as *const u32 as *const c_void,
+            4,
+        );
+    }
+    let headers = wide(&format!(
+        "Accept: {accept}\r\nUser-Agent: DualSenseMouse/{}\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    let sent = unsafe {
+        WinHttpSendRequest(
+            request.0,
+            headers.as_ptr(),
+            u32::MAX,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        )
+    };
+    if sent == 0 {
+        return Err(http_error("не удалось отправить запрос", unsafe { GetLastError() }));
+    }
+    let received = unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) };
+    if received == 0 {
+        return Err(http_error("не удалось получить ответ", unsafe { GetLastError() }));
+    }
+    let mut status: u32 = 0;
+    let mut len: u32 = 4;
+    let mut idx: u32 = 0;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status as *mut u32 as *mut c_void,
+            &mut len,
+            &mut idx,
+        )
+    };
+    if ok == 0 {
+        return Err(http_error("не удалось прочитать статус ответа", unsafe { GetLastError() }));
+    }
+    let req_ptr = request.0;
+    let conn_ptr = connect.0;
+    let sess_ptr = session.0;
+    std::mem::forget(request);
+    std::mem::forget(connect);
+    std::mem::forget(session);
+    Ok(HttpRequest {
+        req: req_ptr,
+        connect: conn_ptr,
+        session: sess_ptr,
+        status,
+    })
+}
+
+fn http_content_length(resp: &HttpRequest) -> Option<u64> {
+    let mut value: u32 = 0;
+    let mut len: u32 = 4;
+    let mut idx: u32 = 0;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            resp.req,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut value as *mut u32 as *mut c_void,
+            &mut len,
+            &mut idx,
+        )
+    };
+    if ok != 0 {
+        Some(value as u64)
+    } else {
+        None
+    }
+}
+
+fn http_status_error(status: u32) -> String {
+    match status {
+        403 => "GitHub отклонил запрос (403: превышен лимит запросов или доступ запрещён)".to_string(),
+        404 => "ресурс не найден на GitHub (404)".to_string(),
+        _ => format!("сервер вернул HTTP {status}"),
+    }
+}
+
+fn http_get_bytes(url: &str, accept: &str, max_bytes: usize, running: &AtomicBool) -> Result<Vec<u8>, String> {
+    let resp = http_open(url, accept)?;
+    if !(200..300).contains(&resp.status) {
+        return Err(http_status_error(resp.status));
+    }
+    if let Some(cl) = http_content_length(&resp) {
+        if cl > max_bytes as u64 {
+            return Err("ответ сервера превышает допустимый размер".into());
+        }
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        if !running.load(Ordering::Relaxed) {
+            return Err("загрузка отменена (завершение работы)".into());
+        }
+        let mut avail: u32 = 0;
+        if unsafe { WinHttpQueryDataAvailable(resp.req, &mut avail) } == 0 {
+            return Err(http_error("ошибка чтения ответа", unsafe { GetLastError() }));
+        }
+        if avail == 0 {
+            break;
+        }
+        let want = (avail as usize).min(buf.len());
+        let mut read: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                resp.req,
+                buf.as_mut_ptr() as *mut c_void,
+                want as u32,
+                &mut read,
+            )
+        } == 0
+        {
+            return Err(http_error("ошибка чтения данных", unsafe { GetLastError() }));
+        }
+        if read == 0 {
+            break;
+        }
+        if out.len().saturating_add(read as usize) > max_bytes {
+            return Err("ответ сервера превышает допустимый размер".into());
+        }
+        out.extend_from_slice(&buf[..read as usize]);
+    }
+    Ok(out)
+}
+
+fn http_download(url: &str, dest: &Path, max_bytes: u64, running: &AtomicBool) -> Result<u64, String> {
+    let resp = http_open(url, "*/*")?;
+    if !(200..300).contains(&resp.status) {
+        return Err(http_status_error(resp.status));
+    }
+    if let Some(cl) = http_content_length(&resp) {
+        if cl > max_bytes {
+            return Err(format!(
+                "файл слишком большой ({:.1} МБ > {:.1} МБ)",
+                cl as f64 / 1_048_576.0,
+                max_bytes as f64 / 1_048_576.0
+            ));
+        }
+    }
+    let mut file = fs::File::create(dest).map_err(|e| format!("не удалось создать файл: {e}"))?;
+    let mut total: u64 = 0;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if !running.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = fs::remove_file(dest);
+            return Err("загрузка отменена (завершение работы)".into());
+        }
+        let mut avail: u32 = 0;
+        if unsafe { WinHttpQueryDataAvailable(resp.req, &mut avail) } == 0 {
+            drop(file);
+            let _ = fs::remove_file(dest);
+            return Err(http_error("ошибка чтения файла", unsafe { GetLastError() }));
+        }
+        if avail == 0 {
+            break;
+        }
+        let want = (avail as usize).min(buf.len());
+        let mut read: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                resp.req,
+                buf.as_mut_ptr() as *mut c_void,
+                want as u32,
+                &mut read,
+            )
+        } == 0
+        {
+            drop(file);
+            let _ = fs::remove_file(dest);
+            return Err(http_error("ошибка загрузки файла", unsafe { GetLastError() }));
+        }
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > max_bytes {
+            drop(file);
+            let _ = fs::remove_file(dest);
+            return Err("файл превышает допустимый размер".into());
+        }
+        if let Err(e) = file.write_all(&buf[..read as usize]) {
+            drop(file);
+            let _ = fs::remove_file(dest);
+            return Err(format!("не удалось записать файл: {e}"));
+        }
+    }
+    file.flush().map_err(|e| format!("не удалось сохранить файл: {e}"))?;
+    file.sync_all().map_err(|e| format!("не удалось сохранить файл: {e}"))?;
+    Ok(total)
+}
+
+// ---------------------------------------------------------------------------
+// SHA-256 (BCrypt, streaming)
+// ---------------------------------------------------------------------------
+
+struct Sha256Ctx {
+    alg: BCRYPT_ALG_HANDLE,
+    hash: BCRYPT_HASH_HANDLE,
+    _obj: Vec<u8>,
+}
+
+impl Sha256Ctx {
+    fn new() -> Result<Self, String> {
+        let mut alg: BCRYPT_ALG_HANDLE = std::ptr::null_mut();
+        let st = unsafe {
+            BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_SHA256_ALGORITHM, std::ptr::null(), 0)
+        };
+        if st < 0 || alg.is_null() {
+            return Err(format!("BCryptOpenAlgorithmProvider: 0x{:08X}", st as u32));
+        }
+        let mut obj_len: u32 = 0;
+        let mut got: u32 = 0;
+        let st = unsafe {
+            BCryptGetProperty(
+                alg,
+                BCRYPT_OBJECT_LENGTH,
+                &mut obj_len as *mut u32 as *mut u8,
+                4,
+                &mut got,
+                0,
+            )
+        };
+        if st < 0 || obj_len == 0 || obj_len > 4096 {
+            unsafe {
+                BCryptCloseAlgorithmProvider(alg, 0);
+            }
+            return Err(format!("BCryptGetProperty: 0x{:08X}", st as u32));
+        }
+        let mut obj = vec![0u8; obj_len as usize];
+        let mut hash: BCRYPT_HASH_HANDLE = std::ptr::null_mut();
+        let st = unsafe {
+            BCryptCreateHash(alg, &mut hash, obj.as_mut_ptr(), obj_len, std::ptr::null(), 0, 0)
+        };
+        if st < 0 || hash.is_null() {
+            unsafe {
+                BCryptCloseAlgorithmProvider(alg, 0);
+            }
+            return Err(format!("BCryptCreateHash: 0x{:08X}", st as u32));
+        }
+        Ok(Self {
+            alg,
+            hash,
+            _obj: obj,
+        })
+    }
+
+    fn update(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let st = unsafe { BCryptHashData(self.hash, data.as_ptr(), data.len() as u32, 0) };
+        if st < 0 {
+            return Err(format!("BCryptHashData: 0x{:08X}", st as u32));
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<[u8; 32], String> {
+        let mut out = [0u8; 32];
+        let st = unsafe { BCryptFinishHash(self.hash, out.as_mut_ptr(), 32, 0) };
+        if st < 0 {
+            return Err(format!("BCryptFinishHash: 0x{:08X}", st as u32));
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for Sha256Ctx {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.hash.is_null() {
+                BCryptDestroyHash(self.hash);
+            }
+            if !self.alg.is_null() {
+                BCryptCloseAlgorithmProvider(self.alg, 0);
+            }
+        }
+    }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+#[cfg(test)]
+fn sha256_bytes(data: &[u8]) -> Result<String, String> {
+    let mut ctx = Sha256Ctx::new()?;
+    ctx.update(data)?;
+    Ok(to_hex(&ctx.finish()?))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut f = fs::File::open(path).map_err(|e| format!("не удалось открыть файл: {e}"))?;
+    let mut ctx = Sha256Ctx::new()?;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("не удалось прочитать файл: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n])?;
+    }
+    Ok(to_hex(&ctx.finish()?))
+}
+
+// ---------------------------------------------------------------------------
+// GitHub Releases source
+// ---------------------------------------------------------------------------
+
+fn github_headers_accept() -> &'static str {
+    "application/vnd.github+json"
+}
+
+fn github_releases_url() -> String {
+    format!(
+        "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases?per_page=30"
+    )
+}
+
+fn github_fetch_latest(running: &AtomicBool, channel: UpdateChannel) -> Result<RemoteRelease, String> {
+    let body = http_get_bytes(
+        &github_releases_url(),
+        github_headers_accept(),
+        MAX_RELEASES_BYTES,
+        running,
+    )?;
+    let text = String::from_utf8(body).map_err(|_| "ответ GitHub Releases не в UTF-8".to_string())?;
+    let candidates = github_candidates(&text, channel)?;
+    if candidates.is_empty() {
+        return Err(match channel {
+            UpdateChannel::Stable => {
+                "в канале «Стабильные» пока нет опубликованных релизов".to_string()
+            }
+            UpdateChannel::Prerelease => "опубликованных релизов пока нет".to_string(),
+        });
+    }
+    for r in &candidates {
+        let Some(asset) = r.assets.iter().find(|a| a.name == MANIFEST_ASSET) else {
+            continue;
+        };
+        if !allowed_source_url(&asset.browser_download_url) {
+            return Err("GitHub вернул недопустимую ссылку на манифест обновлений".into());
+        }
+        // A manifest without its detached signature is never trusted: fail
+        // closed instead of falling back to an older release.
+        let Some(sig_asset) = r.assets.iter().find(|a| a.name == MANIFEST_SIG_ASSET) else {
+            return Err(
+                "в релизе есть update-manifest.json, но нет подписи update-manifest.json.sig — обновление отклонено"
+                    .into(),
+            );
+        };
+        if !allowed_source_url(&sig_asset.browser_download_url) {
+            return Err("GitHub вернул недопустимую ссылку на подпись манифеста".into());
+        }
+        let manifest_bytes = http_get_bytes(
+            &asset.browser_download_url,
+            "*/*",
+            MAX_MANIFEST_BYTES,
+            running,
+        )?;
+        let sig_bytes = http_get_bytes(
+            &sig_asset.browser_download_url,
+            "*/*",
+            MAX_SIGNATURE_BYTES,
+            running,
+        )?;
+        crate::secure_pin::verify_update_manifest_signature(&manifest_bytes, &sig_bytes)?;
+        log::info(format!(
+            "Обновления: подпись манифеста релиза {} проверена (RSA-3072 PSS/SHA-256)",
+            r.tag_name
+        ));
+        let manifest_text = String::from_utf8(manifest_bytes)
+            .map_err(|_| "манифест обновлений не в UTF-8".to_string())?;
+        let mut assets = BTreeMap::new();
+        for a in &r.assets {
+            if valid_asset_name(&a.name) {
+                assets.insert(
+                    a.name.clone(),
+                    RemoteAsset {
+                        url: a.browser_download_url.clone(),
+                        size: Some(a.size),
+                    },
+                );
+            }
+        }
+        let rel = build_remote_release(
+            SOURCE_GITHUB,
+            &r.tag_name,
+            &r.html_url,
+            r.published_at.clone(),
+            assets,
+            &manifest_text,
+        )?;
+        return Ok(rel);
+    }
+    Err(
+        "в релизах GitHub пока нет файла update-manifest.json — обновления по модулям появятся после публикации релиза, собранного скриптом scripts\\build-update-manifest.ps1"
+            .into(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Installed versions / metadata
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct InstalledModules {
+    #[serde(default)]
+    versions: BTreeMap<String, String>,
+}
+
+fn modules_meta_path() -> PathBuf {
+    v2config::data_dir().join("modules.json")
+}
+
+fn load_modules_meta() -> InstalledModules {
+    let Ok(text) = fs::read_to_string(modules_meta_path()) else {
+        return InstalledModules::default();
+    };
+    serde_json::from_str::<InstalledModules>(&text)
+        .map(|mut m| {
+            m.versions.retain(|k, v| is_valid_module_id(k) && Version::parse(v).is_some());
+            m
+        })
+        .unwrap_or_default()
+}
+
+fn save_modules_meta(meta: &InstalledModules) -> Result<(), String> {
+    let path = modules_meta_path();
+    let parent = path.parent().ok_or_else(|| "нет папки данных".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку данных: {e}"))?;
+    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    let tmp = parent.join(format!(".modules.tmp{}", std::process::id()));
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("не удалось записать modules.json: {e}"))?;
+        f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+        f.write_all(b"\n").map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("не удалось заменить modules.json: {e}")
+    })
+}
+
+/// Probe the real driver device. Only `NotInstalled` means absent; a device
+/// that exists but fails to start is still an installed (broken) driver and
+/// should be updatable.
+fn probe_driver_version(meta: &InstalledModules) -> Option<String> {
+    let tracked = meta
+        .versions
+        .get(DRIVER_MODULE_ID)
+        .filter(|v| Version::parse(v).is_some())
+        .cloned()
+        .unwrap_or_else(|| BUNDLED_DRIVER_VERSION.to_string());
+    match DriverMouse::open() {
+        Ok(_) => Some(tracked),
+        Err(DriverError::NotInstalled) => None,
+        Err(_) => Some(tracked),
+    }
+}
+
+fn installed_version(shared: &Shared, id: &str, driver_version: Option<&str>) -> Option<String> {
+    match id {
+        APP_MODULE_ID => Some(env!("CARGO_PKG_VERSION").to_string()),
+        EXT_MODULE_ID => shared
+            .extensions
+            .lock()
+            .ok()?
+            .iter()
+            .find(|e| e.id == EXT_MODULE_ID && e.installed && e.valid)
+            .map(|e| e.version.clone()),
+        DRIVER_MODULE_ID => driver_version.map(|s| s.to_string()),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON for the web UI
+// ---------------------------------------------------------------------------
+
+pub fn json(shared: &Shared) -> Value {
+    let st = shared.update.lock().map(|g| g.clone()).unwrap_or_default();
+    let cfg = shared.cfg_arc();
+    let channel = cfg.app.update_channel;
+    let mut modules = Vec::new();
+    let mut any_available = false;
+    for (id, title, kind) in MODULES {
+        let installed = installed_version(shared, id, st.driver_installed_version.as_deref());
+        let rel_mod = st
+            .release
+            .as_ref()
+            .and_then(|r| r.manifest.modules.get(id));
+        let target = rel_mod.map(|m| m.version.clone());
+        let target_v = target.as_deref().and_then(|v| Version::parse(v));
+        let inst_v = installed.as_deref().and_then(Version::parse);
+        let newer = match (&target_v, &inst_v) {
+            (Some(t), Some(i)) => *t > *i,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let is_busy = st.busy_module.as_deref() == Some(id);
+        let result = st.results.get(id);
+        let mut note = String::new();
+        let mut error: Option<String> = None;
+        let mut status = "idle";
+        if is_busy {
+            status = "installing";
+            note = st.busy_stage.clone().unwrap_or_else(|| "Установка…".into());
+        } else if let Some(r) = result {
+            if r.ok {
+                status = "done";
+                note = r.message.clone();
+            } else {
+                status = "error";
+                error = Some(r.message.clone());
+            }
+        } else if st.release.is_none() {
+            if st.checking {
+                status = "checking";
+            } else if st.error.is_some() {
+                status = "unavailable";
+                note = "Проверка обновлений не удалась".into();
+            }
+        } else if rel_mod.is_none() {
+            status = "unavailable";
+            note = "В этом релизе нет данного модуля".into();
+        } else if installed.is_none() {
+            status = "not_installed";
+        } else if newer {
+            status = "available";
+        } else {
+            status = "current";
+            if let (Some(t), Some(i)) = (&target_v, &inst_v) {
+                if *i > *t {
+                    note = "Установлена версия новее доступной в выбранном канале".into();
+                }
+            }
+        }
+        // "available" means: an installed module has a newer version in the
+        // loaded release. Uninstalled modules are not counted as updates.
+        let available = st.release.is_some()
+            && rel_mod.is_some()
+            && installed.is_some()
+            && newer
+            && status != "done";
+        if available {
+            any_available = true;
+        }
+        let mut can_install = st.busy_module.is_none()
+            && rel_mod.is_some()
+            && (installed.is_none() || newer)
+            && status != "done";
+        if let Some(m) = rel_mod {
+            if id == EXT_MODULE_ID {
+                if let Some(min) = &m.min_app {
+                    let cur = installed_version(shared, APP_MODULE_ID, None)
+                        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+                    if !min_app_satisfied(&cur, min) {
+                        can_install = false;
+                        note = format!(
+                            "Требуется основная программа {min} или новее — сначала обновите её."
+                        );
+                    }
+                }
+            }
+            if id == DRIVER_MODULE_ID && installed.is_none() {
+                can_install = false;
+                note = "Драйвер не установлен. Установите его вручную (driver\\install.ps1) — автоматические обновления работают для уже установленного драйвера.".into();
+            }
+            if id == APP_MODULE_ID && !m.asset.to_ascii_lowercase().ends_with(".msi") {
+                can_install = false;
+                note = "В релизе нет MSI-установщика основной программы.".into();
+            }
+            if id != APP_MODULE_ID && !m.asset.to_ascii_lowercase().ends_with(".zip") {
+                can_install = false;
+                note = "Модуль должен распространяться как .zip.".into();
+            }
+            if let Some(a) = st.release.as_ref().and_then(|r| r.assets.get(&m.asset)) {
+                if a.url.is_empty() {
+                    can_install = false;
+                }
+            } else {
+                can_install = false;
+            }
+        } else {
+            can_install = false;
+        }
+        let changelog = match (rel_mod, target_v.as_ref()) {
+            (Some(m), Some(t)) if installed.is_none() || newer => {
+                changelog_since(m, installed.as_deref(), t)
+            }
+            _ => Vec::new(),
+        };
+        modules.push(json!({
+            "id": id,
+            "title": title,
+            "kind": kind,
+            "installed_version": installed,
+            "latest_version": target,
+            "available": available,
+            "installable": can_install && (installed.is_none() || available),
+            "status": status,
+            "note": if note.is_empty() { Value::Null } else { json!(note) },
+            "error": error,
+            "changelog": changelog,
+            "asset": rel_mod.map(|m| m.asset.clone()),
+            "size": rel_mod.map(|m| m.size),
+        }));
+    }
+    let source_url = format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases");
+    json!({
+        "source": st.release.as_ref().map(|r| r.source.as_str()).unwrap_or(SOURCE_GITHUB),
+        "source_title": "GitHub Releases",
+        "source_url": source_url,
+        "sources": [
+            { "id": SOURCE_GITHUB, "title": "GitHub Releases", "available": true, "active": true },
+            // Second source seam: GitVerse will be resolved to the same
+            // manifest/asset map once its release feed is configured.
+            { "id": "gitverse", "title": "GitVerse", "available": false, "active": false },
+        ],
+        "checking": st.checking,
+        "checked_at": st.checked_at,
+        "error": st.error,
+        "busy": st.busy_module,
+        "busy_stage": st.busy_stage,
+        "auto_update": cfg.app.auto_update,
+        "channel": channel_str(channel),
+        "release_tag": st.release.as_ref().map(|r| r.tag.clone()),
+        "release_url": st.release.as_ref().map(|r| r.html_url.clone()),
+        "release_published_at": st.release.as_ref().and_then(|r| r.published_at.clone()),
+        "any_available": any_available,
+        "security": {
+            "pin_required": true,
+            "pin_configured": crate::secure_pin::is_configured(&v2config::data_dir()),
+        },
+        "modules": modules,
+    })
+}
+
+/// Queue an install request. The actual work happens on `dsm-updater`.
+pub fn request_install(shared: &Shared, id: &str) -> Result<(), String> {
+    if !is_valid_module_id(id) {
+        return Err("Неизвестный модуль обновления".into());
+    }
+    {
+        let st = shared.update.lock().map_err(|_| "Состояние обновлений недоступно".to_string())?;
+        if let Some(busy) = &st.busy_module {
+            return Err(format!("Уже выполняется установка модуля «{busy}»"));
+        }
+    }
+    let mut slot = shared
+        .update_install
+        .lock()
+        .map_err(|_| "Очередь обновлений недоступна".to_string())?;
+    if let Some(prev) = slot.as_deref() {
+        return Err(format!("Установка модуля «{prev}» уже запрошена"));
+    }
+    *slot = Some(id.to_string());
+    Ok(())
+}
+
+/// QA-only: populate the updater state with a synthetic release so the web UI
+/// can be exercised without publishing to GitHub. Callers MUST gate this on
+/// `DSM_TEST_HOOKS=1` (see `/api/dev/updates` in web.rs).
+pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
+    let mut st = shared
+        .update
+        .lock()
+        .map_err(|_| "Состояние обновлений недоступно".to_string())?;
+    if body.get("clear").and_then(Value::as_bool).unwrap_or(false) {
+        let meta = load_modules_meta();
+        *st = UpdateState::default();
+        st.driver_installed_version = probe_driver_version(&meta);
+        st.checked_at = Some(crate::win::now_hms());
+        return Ok(());
+    }
+    let app_v = body
+        .get("app_version")
+        .and_then(Value::as_str)
+        .unwrap_or("0.2.0-alpha.2");
+    let ext_v = body
+        .get("ext_version")
+        .and_then(Value::as_str)
+        .unwrap_or("0.2.0");
+    let drv_v = body
+        .get("driver_version")
+        .and_then(Value::as_str)
+        .unwrap_or("1.0.1");
+    let drv_installed = body
+        .get("driver_installed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tag = body
+        .get("tag")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("v{app_v}"));
+    let app_asset = format!("DualSenseMouse-{app_v}-x64.msi");
+    let ext_asset = format!("swipe-keypad-{ext_v}.zip");
+    let drv_asset = format!("dsmvmouse-{drv_v}.zip");
+    let manifest = json!({
+        "schema": 1,
+        "modules": {
+            "app": {
+                "version": app_v, "asset": app_asset, "sha256": "a".repeat(64), "size": 3010560,
+                "changelog": [{"version": app_v, "date": "2026-12-22", "notes": [
+                    "Модульные автообновления: основная программа, Swipe-KeyPad и драйвер HID.",
+                    "Улучшен автоматический возврат на SendInput при сбое драйвера."
+                ]}]
+            },
+            "swipe-keypad": {
+                "version": ext_v, "asset": ext_asset, "sha256": "b".repeat(64), "size": 1320000, "min_app": "0.2.0",
+                "changelog": [{"version": ext_v, "date": "2026-12-22", "notes": [
+                    "Улучшено распознавание свайпов и предсказание слов.",
+                    "Исправлено закрытие оверлея при потере фокуса и зависании UIA."
+                ]}]
+            },
+            "hid-driver": {
+                "version": drv_v, "asset": drv_asset, "sha256": "c".repeat(64), "size": 78000,
+                "changelog": [{"version": drv_v, "date": "2026-12-22", "notes": [
+                    "Драйвер UMDF 2 + VHF стал устойчивее к перезапуску WUDFHost.",
+                    "ACL устройства ограничен системой и интерактивными пользователями."
+                ]}]
+            }
+        }
+    })
+    .to_string();
+    let mut assets = BTreeMap::new();
+    for (name, size) in [(&app_asset, 3010560u64), (&ext_asset, 1320000), (&drv_asset, 78000)] {
+        assets.insert(
+            name.clone(),
+            RemoteAsset {
+                url: format!(
+                    "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{name}"
+                ),
+                size: Some(size),
+            },
+        );
+    }
+    let html_url = format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/tag/{tag}");
+    let rel = build_remote_release(
+        SOURCE_GITHUB,
+        &tag,
+        &html_url,
+        Some("2026-12-22T12:00:00Z".into()),
+        assets,
+        &manifest,
+    )?;
+    st.checking = false;
+    st.error = None;
+    st.checked_at = Some(crate::win::now_hms());
+    st.busy_module = None;
+    st.busy_stage = None;
+    st.results.clear();
+    st.release = Some(rel);
+    st.driver_installed_version = if drv_installed {
+        Some("1.0.0".to_string())
+    } else {
+        None
+    };
+    st.dev_suppress_auto = true;
+    st.pin_grant_until = None;
+    st.auto_halted = false;
+    Ok(())
+}
+
+/// Pick the next installed module that should be updated automatically from
+/// the already signature-verified release. Optional modules are updated only
+/// when they are already installed (never auto-installed from scratch), the
+/// app goes first, and a module that already has a result for this check
+/// (success or failure) is not retried until the next check/restart.
+fn auto_update_candidate(shared: &Shared) -> Option<String> {
+    if shared.dry_run {
+        return None;
+    }
+    let cfg = shared.cfg_arc();
+    if !cfg.app.auto_update {
+        return None;
+    }
+    let st = shared.update.lock().ok()?;
+    if st.dev_suppress_auto || st.auto_halted || st.checking || st.busy_module.is_some() {
+        return None;
+    }
+    let rel = st.release.as_ref()?;
+    for (id, _, _) in MODULES {
+        let Some(m) = rel.manifest.modules.get(id) else { continue };
+        if st.results.contains_key(id) {
+            continue;
+        }
+        // Only update already installed components; installing a missing
+        // optional extension/driver stays an explicit user action.
+        let Some(installed) = installed_version(shared, id, st.driver_installed_version.as_deref())
+        else {
+            continue;
+        };
+        let (Some(t), Some(i)) = (Version::parse(&m.version), Version::parse(&installed)) else {
+            continue;
+        };
+        if t <= i {
+            continue;
+        }
+        let Some(asset) = rel.assets.get(&m.asset) else { continue };
+        if !allowed_source_url(&asset.url) || asset.size.is_some_and(|s| s != m.size) {
+            continue;
+        }
+        let lower_asset = m.asset.to_ascii_lowercase();
+        if id == APP_MODULE_ID {
+            if !lower_asset.ends_with(".msi") {
+                continue;
+            }
+        } else if !lower_asset.ends_with(".zip") {
+            continue;
+        }
+        if id == EXT_MODULE_ID {
+            if let Some(min) = &m.min_app {
+                if !min_app_satisfied(env!("CARGO_PKG_VERSION"), min) {
+                    continue;
+                }
+            }
+        }
+        return Some(id.to_string());
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Background worker
+// ---------------------------------------------------------------------------
+
+/// Background updater loop. Auto-checks when `app.auto_update` is enabled,
+/// handles manual check/install requests, keeps the installed driver version
+/// fresh and exits promptly when `shared.running` is cleared.
+pub fn run(shared: Arc<Shared>) {
+    let mut meta = load_modules_meta();
+    let mut driver_installed = probe_driver_version(&meta);
+    if let Ok(mut st) = shared.update.lock() {
+        st.driver_installed_version = driver_installed.clone();
+    }
+    let mut next_driver_probe = Instant::now() + DRIVER_PROBE_INTERVAL;
+    let mut next_auto_check = Instant::now() + AUTO_START_DELAY;
+
+    while shared.running.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= next_driver_probe {
+            next_driver_probe = now + DRIVER_PROBE_INTERVAL;
+            let probed = probe_driver_version(&meta);
+            if probed != driver_installed {
+                driver_installed = probed;
+                if let Ok(mut st) = shared.update.lock() {
+                    st.driver_installed_version = driver_installed.clone();
+                }
+            }
+        }
+
+        // 1) Manual install requested from the web UI.
+        let install_req = shared.update_install.lock().ok().and_then(|mut g| g.take());
+        if let Some(id) = install_req {
+            if is_valid_module_id(&id) {
+                do_install(&shared, &id, &mut meta, &mut driver_installed);
+            }
+            continue;
+        }
+
+        // 2) Manual check (button / channel change).
+        let manual_check = shared.update_check.swap(false, Ordering::Relaxed);
+        let cfg = shared.cfg_arc();
+        let auto = cfg.app.auto_update;
+        let channel = cfg.app.update_channel;
+        drop(cfg);
+        if manual_check {
+            do_check(&shared, channel);
+            // A manual check also postpones the next automatic one.
+            next_auto_check = Instant::now() + AUTO_CHECK_INTERVAL;
+            continue;
+        }
+
+        // 3) Periodic automatic check.
+        if auto && Instant::now() >= next_auto_check {
+            next_auto_check = Instant::now() + AUTO_CHECK_INTERVAL;
+            do_check(&shared, channel);
+            continue;
+        }
+
+        // 4) Automatic installation of verified updates (no clicks needed
+        // when app.auto_update is enabled; one module at a time; optional
+        // modules only if already installed).
+        if let Some(id) = auto_update_candidate(&shared) {
+            log::info(format!("Автообновление: установка модуля {id}"));
+            do_install(&shared, &id, &mut meta, &mut driver_installed);
+            continue;
+        }
+
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    log::info("Поток обновлений остановлен");
+}
+
+fn do_check(shared: &Shared, channel: UpdateChannel) {
+    if let Ok(mut st) = shared.update.lock() {
+        st.checking = true;
+        st.error = None;
+        st.results.clear();
+        st.pin_grant_until = None;
+        st.auto_halted = false;
+    }
+    log::info(format!(
+        "Проверка обновлений: GitHub Releases, канал {}",
+        match channel {
+            UpdateChannel::Stable => "стабильные",
+            UpdateChannel::Prerelease => "включая пре-релизы",
+        }
+    ));
+    let result = github_fetch_latest(&shared.running, channel);
+    match result {
+        Ok(rel) => {
+            log::info(format!(
+                "Обновления: последний релиз {} (модулей: {})",
+                rel.tag,
+                rel.manifest.modules.len()
+            ));
+            if let Ok(mut st) = shared.update.lock() {
+                st.checking = false;
+                st.error = None;
+                st.checked_at = Some(crate::win::now_hms());
+                st.release = Some(rel);
+            }
+        }
+        Err(e) => {
+            if shared.running.load(Ordering::Relaxed) {
+                log::warn(format!("Не удалось проверить обновления: {e}"));
+            }
+            if let Ok(mut st) = shared.update.lock() {
+                st.checking = false;
+                st.error = Some(e);
+                st.checked_at = Some(crate::win::now_hms());
+                // Never keep offering modules from a stale release after a
+                // failed check (e.g. the user switched to the Stable channel
+                // where no suitable release exists yet).
+                st.release = None;
+            }
+        }
+    }
+}
+
+fn set_stage(shared: &Shared, stage: &str) {
+    if let Ok(mut st) = shared.update.lock() {
+        if st.busy_module.is_some() {
+            st.busy_stage = Some(stage.to_string());
+        }
+    }
+}
+
+fn do_install(
+    shared: &Shared,
+    id: &str,
+    meta: &mut InstalledModules,
+    driver_installed: &mut Option<String>,
+) {
+    let release = {
+        let Ok(mut st) = shared.update.lock() else {
+            log::error("Обновления: состояние недоступно");
+            return;
+        };
+        st.busy_module = Some(id.to_string());
+        st.busy_stage = Some("Подготовка…".into());
+        st.results.remove(id);
+        st.release.clone()
+    };
+    log::info(format!("Обновление модуля {id}: начало"));
+    let result: Result<String, String> = match release {
+        Some(rel) => install_from_release(shared, &rel, id, meta, driver_installed),
+        None => Err("Сначала проверьте обновления — данные о релизе ещё не загружены".into()),
+    };
+    let app_exit = id == APP_MODULE_ID && result.is_ok();
+    if let Ok(mut st) = shared.update.lock() {
+        st.driver_installed_version = driver_installed.clone();
+        match &result {
+            Ok(msg) => {
+                st.results.insert(
+                    id.to_string(),
+                    ModuleResult {
+                        ok: true,
+                        message: msg.clone(),
+                    },
+                );
+            }
+            Err(e) => {
+                st.results.insert(
+                    id.to_string(),
+                    ModuleResult {
+                        ok: false,
+                        message: e.clone(),
+                    },
+                );
+            }
+        }
+        if !app_exit {
+            st.busy_module = None;
+            st.busy_stage = None;
+        }
+    }
+    match &result {
+        Ok(msg) => log::info(format!("Обновление модуля {id}: {msg}")),
+        Err(e) => log::warn(format!("Обновление модуля {id} не установлено: {e}")),
+    }
+}
+
+fn safe_version_tag(version: &str) -> String {
+    version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(48)
+        .collect()
+}
+
+fn updates_root() -> PathBuf {
+    v2config::data_dir().join("updates")
+}
+
+// ---------------------------------------------------------------------------
+// Windows Defender (MpCmdRun.exe) scan of downloaded update packages
+// ---------------------------------------------------------------------------
+
+fn find_mpcmdrun() -> Option<PathBuf> {
+    let program_files = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    let direct = program_files.join("Windows Defender").join("MpCmdRun.exe");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let program_data = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    let platform = program_data
+        .join("Microsoft")
+        .join("Windows Defender")
+        .join("Platform");
+    let mut dirs: Vec<PathBuf> = fs::read_dir(&platform)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    for d in dirs {
+        let p = d.join("MpCmdRun.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Ask Windows Defender to scan a downloaded package before installation.
+/// The scan is a defense-in-depth layer on top of the mandatory RSA signature
+/// and SHA-256 checks: exit code 2 (threat found) aborts and deletes the file;
+/// if Defender is absent/disabled/broken the signed install still proceeds.
+fn scan_with_defender(path: &Path, running: &AtomicBool) -> Result<(), String> {
+    const THREAT_FOUND: i32 = 2;
+    let Some(exe) = find_mpcmdrun() else {
+        log::info("Windows Defender (MpCmdRun.exe) не найден — антивирусная проверка пропущена (ЭЦП и SHA-256 подтверждены)");
+        return Ok(());
+    };
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("файл обновления")
+        .to_string();
+    let mut cmd = Command::new(&exe);
+    cmd.arg("-Scan")
+        .arg("-ScanType")
+        .arg("3")
+        .arg("-File")
+        .arg(path)
+        .arg("-DisableRemediation")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            log::warn(format!(
+                "Не удалось запустить Windows Defender ({e}) — антивирусная проверка пропущена"
+            ));
+            return Ok(());
+        }
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(-1);
+                if code == THREAT_FOUND {
+                    return Err(format!(
+                        "Windows Defender обнаружил угрозу в файле {name} — установка отменена, файл удалён"
+                    ));
+                }
+                if code == 0 {
+                    log::info(format!("Windows Defender: угроз в {name} не найдено"));
+                } else {
+                    log::warn(format!(
+                        "Windows Defender завершился с кодом {code} — антивирусная проверка пропущена (ЭЦП и SHA-256 подтверждены)"
+                    ));
+                }
+                return Ok(());
+            }
+            Ok(None) => {
+                if !running.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Проверка Windows Defender отменена (завершение работы)".into());
+                }
+                if started.elapsed() > DEFENDER_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    log::warn("Windows Defender не ответил за 120 с — антивирусная проверка пропущена");
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                log::warn(format!(
+                    "Ошибка ожидания Windows Defender ({e}) — антивирусная проверка пропущена"
+                ));
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn install_from_release(
+    shared: &Shared,
+    rel: &RemoteRelease,
+    id: &str,
+    meta: &mut InstalledModules,
+    driver_installed: &mut Option<String>,
+) -> Result<String, String> {
+    let Some(module) = rel.manifest.modules.get(id) else {
+        return Err("В этом релизе нет выбранного модуля".into());
+    };
+    let Some(target) = Version::parse(&module.version) else {
+        return Err("Некорректная версия модуля в манифесте".into());
+    };
+    let installed = installed_version(shared, id, driver_installed.as_deref());
+    if let Some(inst) = installed.as_deref() {
+        if let Some(iv) = Version::parse(inst) {
+            if target <= iv {
+                return Err(format!("Уже установлена актуальная версия {inst}"));
+            }
+        } else {
+            return Err(format!("Не удалось распознать установленную версию «{inst}»"));
+        }
+    }
+    if id == DRIVER_MODULE_ID && installed.is_none() {
+        return Err(
+            "Драйвер не установлен. Автоматическое обновление работает только для уже установленного драйвера; первая установка — вручную (driver\\install.ps1)."
+                .into(),
+        );
+    }
+    if id == EXT_MODULE_ID {
+        if let Some(min) = &module.min_app {
+            if !min_app_satisfied(env!("CARGO_PKG_VERSION"), min) {
+                return Err(format!(
+                    "Для этой версии расширения требуется основная программа {min} или новее — сначала обновите её."
+                ));
+            }
+        }
+    }
+    if id == APP_MODULE_ID && !module.asset.to_ascii_lowercase().ends_with(".msi") {
+        return Err("Основная программа должна распространяться как .msi".into());
+    }
+    if id != APP_MODULE_ID && !module.asset.to_ascii_lowercase().ends_with(".zip") {
+        return Err("Модуль должен распространяться как .zip".into());
+    }
+    let Some(asset) = rel.assets.get(&module.asset) else {
+        return Err(format!("Файл «{}» отсутствует в релизе", module.asset));
+    };
+    if !allowed_source_url(&asset.url) {
+        return Err("Недопустимая ссылка на файл обновления".into());
+    }
+    // Mandatory PIN gate: the user confirms the update in the separate signed
+    // security helper BEFORE any bytes are downloaded. The helper and this exe
+    // must carry valid detached signatures from the pinned release key.
+    // One successful prompt covers all modules installed within the same
+    // check for up to 5 minutes (e.g. extension + driver after an app update).
+    let now = Instant::now();
+    let already_granted = shared
+        .update
+        .lock()
+        .map(|mut st| {
+            if st.pin_grant_until.map(|t| t > now).unwrap_or(false) {
+                st.pin_grant_until = Some(now + Duration::from_secs(300));
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if !already_granted {
+        set_stage(shared, "Подтверждение PIN-кода…");
+        log::info(format!(
+            "Обновление {id}: ожидание подтверждения PIN в защищённом окне"
+        ));
+        if let Err(e) = crate::secure_pin::authorize_update(&v2config::data_dir(), &shared.running) {
+            // Cancelled PIN, lockout or a failed self/helper signature check:
+            // do not immediately prompt again for another module in this
+            // automatic pass.
+            if let Ok(mut st) = shared.update.lock() {
+                st.auto_halted = true;
+            }
+            return Err(e);
+        }
+        if let Ok(mut st) = shared.update.lock() {
+            st.pin_grant_until = Some(Instant::now() + Duration::from_secs(300));
+        }
+        log::info(format!("Обновление {id}: PIN подтверждён"));
+    }
+
+    let module_dir = updates_root().join(format!(
+        "{}-{}",
+        safe_version_tag(id),
+        safe_version_tag(&module.version)
+    ));
+    fs::create_dir_all(&module_dir).map_err(|e| format!("Не удалось создать папку обновления: {e}"))?;
+    let dest = module_dir.join(&module.asset);
+
+    // Reuse an already downloaded + verified file (e.g. retry after a failed
+    // elevation prompt), otherwise download into `<asset>.part`.
+    let mut have_file = false;
+    if dest.is_file() {
+        let size_ok = fs::metadata(&dest).map(|m| m.len() == module.size).unwrap_or(false);
+        if size_ok {
+            if let Ok(h) = sha256_file(&dest) {
+                have_file = h.eq_ignore_ascii_case(&module.sha256);
+            }
+        }
+        if !have_file {
+            let _ = fs::remove_file(&dest);
+        }
+    }
+    if !have_file {
+        set_stage(shared, &format!("Скачивание {}…", module.asset));
+        let part = module_dir.join(format!("{}.part", module.asset));
+        let _ = fs::remove_file(&part);
+        log::info(format!(
+            "Обновление {id}: загрузка {} ({} байт)",
+            module.asset, module.size
+        ));
+        let got = http_download(&asset.url, &part, MAX_ASSET_BYTES, &shared.running)?;
+        if got != module.size {
+            let _ = fs::remove_file(&part);
+            return Err(format!(
+                "Размер загруженного файла ({got} байт) не совпадает с манифестом ({} байт) — файл удалён",
+                module.size
+            ));
+        }
+        let hash = match sha256_file(&part) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                return Err(format!("Не удалось проверить SHA-256: {e}"));
+            }
+        };
+        if !hash.eq_ignore_ascii_case(&module.sha256) {
+            let _ = fs::remove_file(&part);
+            return Err(
+                "Контрольная сумма SHA-256 не совпала с манифестом — загруженный файл удалён".into(),
+            );
+        }
+        fs::rename(&part, &dest).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            format!("Не удалось сохранить загруженный файл: {e}")
+        })?;
+        log::info(format!("Обновление {id}: SHA-256 подтверждён ({hash})"));
+    }
+
+    set_stage(shared, "Проверка Windows Defender…");
+    if let Err(e) = scan_with_defender(&dest, &shared.running) {
+        // Threat found or shutdown requested: never leave a flagged package
+        // around for a later attempt.
+        let _ = fs::remove_file(&dest);
+        return Err(e);
+    }
+    // Re-check size/hash after the Defender scan to narrow the window for a
+    // local file swap between verification and extraction.
+    let post_size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    let post_hash = sha256_file(&dest).unwrap_or_default();
+    if post_size != module.size || !post_hash.eq_ignore_ascii_case(&module.sha256) {
+        let _ = fs::remove_file(&dest);
+        return Err("Файл обновления изменился после проверки — установка отменена, файл удалён".into());
+    }
+    set_stage(shared, "Проверка пакета и установка…");
+    match id {
+        APP_MODULE_ID => install_app_update(shared, module, &dest, &module_dir),
+        EXT_MODULE_ID => install_extension_update(shared, module, &dest, &module_dir),
+        DRIVER_MODULE_ID => {
+            let msg = install_driver_update(shared, module, &dest, &module_dir)?;
+            meta.versions.insert(DRIVER_MODULE_ID.to_string(), module.version.clone());
+            let _ = save_modules_meta(meta);
+            *driver_installed = Some(module.version.clone());
+            Ok(msg)
+        }
+        _ => Err("Неизвестный модуль обновления".into()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App update: verified MSI + detached helper process (copy of this exe)
+// ---------------------------------------------------------------------------
+
+fn system32_exe(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HelperArgs {
+    msi: PathBuf,
+    parent_pid: u32,
+    open_ui: bool,
+    autostart: bool,
+    tray: bool,
+}
+
+/// Arguments of `--apply-update <msi> <parent_pid> <open_ui> <autostart> <tray>`.
+fn parse_helper_args(args: &[String]) -> Result<HelperArgs, String> {
+    if args.len() != 5 {
+        return Err("helper: неверное число аргументов".into());
+    }
+    let msi = PathBuf::from(&args[0]);
+    if !msi
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("msi"))
+        .unwrap_or(false)
+        || !msi.is_file()
+    {
+        return Err("helper: MSI-файл не найден".into());
+    }
+    let parent_pid: u32 = args[1].parse().map_err(|_| "helper: неверный PID".to_string())?;
+    let bit = |s: &str| match s {
+        "1" => Ok(true),
+        "0" => Ok(false),
+        _ => Err("helper: ожидается 0 или 1".to_string()),
+    };
+    Ok(HelperArgs {
+        msi,
+        parent_pid,
+        open_ui: bit(&args[2])?,
+        autostart: bit(&args[3])?,
+        tray: bit(&args[4])?,
+    })
+}
+
+fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+    const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
+    unsafe {
+        let h: HANDLE = OpenProcess(SYNCHRONIZE_ACCESS, 0, pid);
+        if !h.is_null() {
+            WaitForSingleObject(h, timeout.as_millis().min(u32::MAX as u128) as u32);
+            CloseHandle(h);
+        }
+    }
+}
+
+fn read_hkcu_string(subkey: &str, value: &str) -> Option<String> {
+    let subkey_w = wide(subkey);
+    let value_w = wide(value);
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) != 0
+            || key.is_null()
+        {
+            return None;
+        }
+        let mut ty: u32 = 0;
+        let mut len: u32 = 0;
+        let rc = RegQueryValueExW(
+            key,
+            value_w.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            std::ptr::null_mut(),
+            &mut len,
+        );
+        if rc != 0 || ty != REG_SZ || len < 2 || len > 32 * 1024 {
+            RegCloseKey(key);
+            return None;
+        }
+        let mut units = vec![0u16; (len as usize + 1) / 2];
+        let mut got = len;
+        let rc = RegQueryValueExW(
+            key,
+            value_w.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            units.as_mut_ptr() as *mut u8,
+            &mut got,
+        );
+        RegCloseKey(key);
+        if rc != 0 {
+            return None;
+        }
+        let n = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+        let s = String::from_utf16_lossy(&units[..n]).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+}
+
+fn installed_app_exe() -> Option<PathBuf> {
+    if let Some(dir) = read_hkcu_string(r"Software\DualSenseMouse\Installer", "InstallDir") {
+        let p = PathBuf::from(dir).join("DualSenseMouse.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+    let p = local.join("Programs").join("DualSenseMouse").join("DualSenseMouse.exe");
+    if p.is_file() { Some(p) } else { None }
+}
+
+/// Entry point of the detached self-update helper. Runs from a copy of the
+/// currently executing exe inside the update folder (never from a script), so
+/// no interpreter or generated script file is involved. Returns the process
+/// exit code.
+pub fn run_update_helper(args: &[String]) -> i32 {
+    let a = match parse_helper_args(args) {
+        Ok(a) => a,
+        Err(_) => return 2,
+    };
+    wait_for_pid_exit(a.parent_pid, HELPER_WAIT_TIMEOUT);
+    std::thread::sleep(HELPER_START_DELAY);
+    let log_path = a.msi.with_file_name(format!("msi-install-{}.log", std::process::id()));
+    let status = Command::new(system32_exe("msiexec.exe"))
+        .arg("/i")
+        .arg(&a.msi)
+        .arg("/passive")
+        .arg("/norestart")
+        .arg("/L*v")
+        .arg(&log_path)
+        .arg(format!("AUTOSTART={}", if a.autostart { 1 } else { 0 }))
+        .arg(format!("TRAYSTART={}", if a.tray { 1 } else { 0 }))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let code = match status {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(_) => 1,
+    };
+    if code == 0 || code == 3010 {
+        if let Some(exe) = installed_app_exe() {
+            let mut cmd = Command::new(&exe);
+            if !a.open_ui {
+                cmd.arg("--tray").arg("--no-shortcuts");
+            }
+            let _ = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+    code
+}
+
+fn install_app_update(
+    shared: &Shared,
+    module: &ModuleRelease,
+    msi: &Path,
+    module_dir: &Path,
+) -> Result<String, String> {
+    // The helper is a copy of the already running (trusted) executable, not a
+    // generated PowerShell/CMD script, so no script text can be injected.
+    let current = std::env::current_exe().map_err(|e| format!("не удалось определить путь программы: {e}"))?;
+    let helper = module_dir.join("dsm-update-helper.exe");
+    fs::copy(&current, &helper).map_err(|e| format!("не удалось подготовить помощник обновления: {e}"))?;
+    let au = crate::win::autostart_query();
+    let auto_arg = if au.enabled { "1" } else { "0" };
+    let tray_arg = if au.enabled && au.tray { "1" } else { "0" };
+    let open_ui = shared.ui_active() || shared.http_clients.load(Ordering::Relaxed) > 0;
+    let mut cmd = Command::new(&helper);
+    cmd.arg(HELPER_FLAG)
+        .arg(msi)
+        .arg(std::process::id().to_string())
+        .arg(if open_ui { "1" } else { "0" })
+        .arg(auto_arg)
+        .arg(tray_arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map_err(|e| format!("не удалось запустить помощник обновления: {e}"))?;
+    log::info(format!(
+        "Обновление основной программы {}: помощник обновления запущен, приложение закроется для замены файлов",
+        module.version
+    ));
+    // Stop the service. The detached helper waits for this process to exit,
+    // installs the verified MSI (/passive) and starts the new version.
+    shared.running.store(false, Ordering::Relaxed);
+    Ok(format!(
+        "Проверенный установщик версии {} запущен. Программа закроется, установит обновление и перезапустится.",
+        module.version
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Zip extraction (pure Rust `zip`, flat-file-only policy, size limits)
+// ---------------------------------------------------------------------------
+
+fn valid_zip_entry(name: &str) -> bool {
+    if name.is_empty() || name.len() > 160 || name.starts_with('.') {
+        return false;
+    }
+    if name.contains('/') || name.contains('\\') || name.contains(':') {
+        return false;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    {
+        return false;
+    }
+    let base = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
+            | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6"
+            | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+/// Extract a verified module zip into an empty staging directory. The policy
+/// is deliberately strict: only flat regular files, safe ASCII names, no
+/// directories/symlinks/duplicates, bounded file count and uncompressed size.
+fn extract_zip_flat(archive: &Path, dest: &Path) -> Result<Vec<String>, String> {
+    fn inner(archive: &Path, dest: &Path) -> Result<Vec<String>, String> {
+        let file = fs::File::open(archive).map_err(|e| format!("не удалось открыть архив: {e}"))?;
+        let mut zip = zip::ZipArchive::new(file)
+            .map_err(|_| "архив обновления повреждён или не является zip".to_string())?;
+        if zip.is_empty() {
+            return Err("архив обновления пуст".into());
+        }
+        if zip.len() > MAX_ZIP_FILES {
+            return Err("в архиве обновления слишком много файлов".into());
+        }
+        fs::create_dir_all(dest).map_err(|e| format!("не удалось создать папку распаковки: {e}"))?;
+        let mut names: Vec<String> = Vec::new();
+        let mut total: u64 = 0;
+        for i in 0..zip.len() {
+            let mut entry = zip
+                .by_index(i)
+                .map_err(|_| "не удалось прочитать запись архива обновления".to_string())?;
+            if entry.is_dir() {
+                return Err("архив обновления содержит папки — допустимы только плоские файлы".into());
+            }
+            if let Some(mode) = entry.unix_mode() {
+                let ft = mode & 0o170000;
+                if ft != 0 && ft != 0o100000 {
+                    return Err("архив обновления содержит ссылки или специальные файлы — установка отменена".into());
+                }
+            }
+            let name = entry.name().to_string();
+            if !valid_zip_entry(&name) {
+                return Err(format!("в архиве обновления недопустимое имя файла: «{name}»"));
+            }
+            if names.iter().any(|n| n == &name) {
+                return Err("в архиве обновления повторяется имя файла".into());
+            }
+            let declared = entry.size();
+            if declared > MAX_ZIP_UNCOMPRESSED {
+                return Err("файл в архиве обновления слишком большой".into());
+            }
+            total = total.saturating_add(declared);
+            if total > MAX_ZIP_UNCOMPRESSED {
+                return Err("распакованный размер архива обновления слишком велик".into());
+            }
+            let out_path = dest.join(&name);
+            let mut out = fs::File::create(&out_path)
+                .map_err(|e| format!("не удалось создать файл {name}: {e}"))?;
+            let mut limited = (&mut entry).take(MAX_ZIP_UNCOMPRESSED + 1);
+            let copied = std::io::copy(&mut limited, &mut out)
+                .map_err(|_| format!("не удалось распаковать файл {name} (повреждённый архив?)"))?;
+            if copied != declared || copied > MAX_ZIP_UNCOMPRESSED {
+                return Err(format!("размер распакованного файла {name} не совпал с архивом"));
+            }
+            out.sync_all().map_err(|e| format!("не удалось сохранить файл {name}: {e}"))?;
+            names.push(name);
+        }
+        names.sort();
+        // Confirm the staging folder contains exactly those regular files and
+        // nothing else (no junctions, nested entries, hidden leftovers).
+        let mut actual: Vec<String> = Vec::new();
+        for entry in fs::read_dir(dest).map_err(|e| format!("не удалось проверить распаковку: {e}"))? {
+            let entry = entry.map_err(|e| format!("не удалось проверить распаковку: {e}"))?;
+            let ft = entry.file_type().map_err(|e| e.to_string())?;
+            if !ft.is_file() {
+                return Err("архив обновления содержит папки или ссылки — установка отменена".into());
+            }
+            let Some(n) = entry.file_name().to_str().map(|s| s.to_string()) else {
+                return Err("в архиве обновления недопустимое имя файла".into());
+            };
+            actual.push(n);
+        }
+        actual.sort();
+        if actual != names {
+            return Err("состав архива обновления не совпал со списком файлов".into());
+        }
+        Ok(names)
+    }
+    if dest.exists() {
+        remove_dir_all_retry(dest, 10)?;
+    }
+    let result = inner(archive, dest);
+    if result.is_err() {
+        let _ = remove_dir_all_retry(dest, 3);
+    }
+    result
+}
+
+fn remove_dir_all_retry(path: &Path, attempts: usize) -> Result<(), String> {
+    let mut last_err = String::new();
+    for i in 0..attempts.max(1) {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if i + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
+        }
+    }
+    Err(format!("не удалось удалить {}: {last_err}", path.display()))
+}
+
+// ---------------------------------------------------------------------------
+// Extension update (swipe-keypad)
+// ---------------------------------------------------------------------------
+
+fn install_extension_update(
+    shared: &Shared,
+    module: &ModuleRelease,
+    archive: &Path,
+    module_dir: &Path,
+) -> Result<String, String> {
+    let stage_root = module_dir.join("stage");
+    // validate_package requires the folder name to equal the extension id.
+    let stage = stage_root.join(EXT_MODULE_ID);
+    let _ = remove_dir_all_retry(&stage_root, 10);
+    extract_zip_flat(archive, &stage)?;
+    let pkg = crate::extensions::validate_package(&stage);
+    if !pkg.valid {
+        let _ = remove_dir_all_retry(&stage_root, 3);
+        return Err(format!(
+            "Архив расширения не прошёл проверку: {}",
+            pkg.error.unwrap_or_else(|| "некорректный манифест".into())
+        ));
+    }
+    if pkg.id != EXT_MODULE_ID || pkg.version != module.version {
+        let _ = remove_dir_all_retry(&stage_root, 3);
+        return Err(format!(
+            "Манифест расширения не совпадает с ожидаемым (id {}, версия {})",
+            pkg.id, pkg.version
+        ));
+    }
+    let target_root = v2config::data_dir().join("extensions");
+    fs::create_dir_all(&target_root).map_err(|e| format!("не удалось создать папку расширений: {e}"))?;
+    let target = target_root.join(EXT_MODULE_ID);
+    let existing = target.exists()
+        || shared
+            .extensions
+            .lock()
+            .map(|l| l.iter().any(|e| e.id == EXT_MODULE_ID && e.installed))
+            .unwrap_or(false);
+    let was_enabled = shared
+        .ext_enabled
+        .lock()
+        .map(|m| m.get(EXT_MODULE_ID).copied().unwrap_or(false))
+        .unwrap_or(false);
+    if was_enabled && existing {
+        // Stop the running helper process so the old folder/files can be
+        // replaced. Restore the enabled state on any failure below.
+        if let Err(e) = crate::extensions::set_enabled(shared, EXT_MODULE_ID, false) {
+            return Err(format!("Не удалось остановить расширение перед обновлением: {e}"));
+        }
+    }
+    let swap = (|| -> Result<(), String> {
+        let old = target_root.join(format!(".{EXT_MODULE_ID}.old-{}", std::process::id()));
+        let _ = remove_dir_all_retry(&old, 3);
+        let target_existed = target.exists();
+        if target_existed {
+            fs::rename(&target, &old).map_err(|e| {
+                format!("не удалось освободить папку расширения (возможно, процесс ещё выполняется): {e}")
+            })?;
+        }
+        if let Err(e) = fs::rename(&stage, &target) {
+            if target_existed {
+                let _ = fs::rename(&old, &target);
+            }
+            return Err(format!("не удалось установить новую версию расширения: {e}"));
+        }
+        // Old process should be gone; a locked leftover is hidden (dot prefix)
+        // and ignored by discovery, so cleanup failure is not fatal.
+        let _ = remove_dir_all_retry(&old, 5);
+        Ok(())
+    })();
+    if let Err(e) = swap {
+        if was_enabled {
+            let _ = crate::extensions::set_enabled(shared, EXT_MODULE_ID, true);
+        }
+        return Err(e);
+    }
+    let _ = remove_dir_all_retry(&stage_root, 3);
+    // Wait for the extension host to rescan (~350 ms) so the UI reports the
+    // new installed version as soon as the install result appears.
+    let wait_for_new_version = |max_ms: u64| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(max_ms) {
+            let seen = shared
+                .extensions
+                .lock()
+                .map(|l| {
+                    l.iter()
+                        .any(|e| e.id == EXT_MODULE_ID && e.version == module.version)
+                })
+                .unwrap_or(false);
+            if seen {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    if was_enabled {
+        let mut last_err = String::new();
+        for _ in 0..20 {
+            match crate::extensions::set_enabled(shared, EXT_MODULE_ID, true) {
+                Ok(_) => {
+                    last_err.clear();
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+        if !last_err.is_empty() {
+            return Ok(format!(
+                "Расширение обновлено до {}, но автоматически включить его не удалось ({last_err}). Включите его в разделе «Расширения».",
+                module.version
+            ));
+        }
+        wait_for_new_version(2000);
+        Ok(format!("Расширение обновлено до {} и включено", module.version))
+    } else {
+        wait_for_new_version(2000);
+        if existing {
+            Ok(format!(
+                "Расширение обновлено до {} (осталось выключенным)",
+                module.version
+            ))
+        } else {
+            Ok(format!(
+                "Расширение {} установлено. Включите его в разделе «Расширения».",
+                module.version
+            ))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HID driver update (installed driver only, elevated pnputil)
+// ---------------------------------------------------------------------------
+
+fn parse_inf_driver_version(inf: &str) -> Option<String> {
+    for line in inf.lines() {
+        let l = line.trim();
+        if l.len() >= 9 && l[..9].eq_ignore_ascii_case("driverver") {
+            let (_, rhs) = l.split_once('=')?;
+            let ver = rhs.split(',').nth(1)?.trim();
+            if ver.is_empty() {
+                return None;
+            }
+            let parts: Vec<&str> = ver.split('.').collect();
+            if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && parts[3] == "0" {
+                return Some(parts[..3].join("."));
+            }
+            return Some(ver.to_string());
+        }
+    }
+    None
+}
+
+fn pnputil_failure_message(code: i32) -> String {
+    format!(
+        "pnputil завершился с кодом {code}. Возможные причины: пакет драйвера не доверен системой (нужен установленный сертификат), устройство не найдено или установка отменена."
+    )
+}
+
+/// Run `pnputil /add-driver "<inf>" /install` elevated via ShellExecuteExW
+/// ("runas") and wait for it. No PowerShell/script files are involved; UAC is
+/// the only interactive step. Returns Ok only on exit code 0.
+fn run_elevated_pnputil(shared: &Shared, inf: &Path) -> Result<(), String> {
+    const ERROR_CANCELLED: u32 = 1223;
+    let exe = system32_exe("pnputil.exe");
+    if !exe.is_file() {
+        return Err("в системе не найден System32\\pnputil.exe".into());
+    }
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    let params_str = format!("/add-driver \"{}\" /install", inf.to_string_lossy());
+    let params = wide(&params_str);
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = verb.as_ptr();
+    sei.lpFile = file.as_ptr();
+    sei.lpParameters = params.as_ptr();
+    sei.nShow = SW_HIDE;
+    let ok = unsafe { ShellExecuteExW(&mut sei) };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        if code == ERROR_CANCELLED {
+            return Err("Запрос прав администратора (UAC) отклонён — обновление драйвера не установлено.".into());
+        }
+        return Err(format!(
+            "не удалось запустить pnputil с правами администратора (код {code})"
+        ));
+    }
+    if sei.hProcess.is_null() {
+        return Err("pnputil не вернул дескриптор процесса".into());
+    }
+    let started = Instant::now();
+    let mut exit_code: u32 = 1;
+    let mut got_code = false;
+    loop {
+        let waited = unsafe { WaitForSingleObject(sei.hProcess, 200) };
+        if waited == WAIT_OBJECT_0 {
+            let mut code: u32 = 1;
+            if unsafe { GetExitCodeProcess(sei.hProcess, &mut code) } != 0 {
+                exit_code = code;
+                got_code = true;
+            }
+            break;
+        }
+        if !shared.running.load(Ordering::Relaxed) {
+            unsafe {
+                CloseHandle(sei.hProcess);
+            }
+            return Err("Установка драйвера продолжается в фоне (приложение завершается)".into());
+        }
+        if started.elapsed() > DRIVER_INSTALL_TIMEOUT {
+            unsafe {
+                CloseHandle(sei.hProcess);
+            }
+            return Err("Истекло время ожидания установки драйвера (запрос UAC не подтверждён?)".into());
+        }
+    }
+    unsafe {
+        CloseHandle(sei.hProcess);
+    }
+    if got_code && exit_code == 0 {
+        Ok(())
+    } else if !got_code {
+        Err("не удалось получить код завершения pnputil".into())
+    } else {
+        Err(pnputil_failure_message(exit_code as i32))
+    }
+}
+
+fn install_driver_update(
+    shared: &Shared,
+    module: &ModuleRelease,
+    archive: &Path,
+    module_dir: &Path,
+) -> Result<String, String> {
+    let stage = module_dir.join("stage");
+    extract_zip_flat(archive, &stage)?;
+    for required in ["dsmvmouse.inf", "dsmvmouse.dll", "dsmvmouse.cat"] {
+        let p = stage.join(required);
+        let meta = fs::metadata(&p).map_err(|_| format!("в архиве драйвера нет файла {required}"))?;
+        if !meta.is_file() || meta.len() == 0 {
+            let _ = remove_dir_all_retry(&stage, 3);
+            return Err(format!("файл {required} в архиве драйвера пуст"));
+        }
+    }
+    let inf_text = fs::read_to_string(stage.join("dsmvmouse.inf"))
+        .map_err(|e| format!("не удалось прочитать INF драйвера: {e}"))?;
+    let inf_ver = parse_inf_driver_version(&inf_text);
+    let target_v = Version::parse(&module.version);
+    match (inf_ver.as_deref().and_then(Version::parse), target_v) {
+        (Some(iv), Some(tv)) if iv == tv => {}
+        (Some(iv), Some(tv)) => {
+            let _ = remove_dir_all_retry(&stage, 3);
+            return Err(format!(
+                "Версия в INF драйвера ({iv:?}) не совпадает с манифестом ({tv:?})"
+            ));
+        }
+        _ => {
+            let _ = remove_dir_all_retry(&stage, 3);
+            return Err("Не удалось определить версию драйвера в INF".into());
+        }
+    }
+    let package = module_dir.join("package");
+    let _ = remove_dir_all_retry(&package, 5);
+    fs::rename(&stage, &package).map_err(|e| format!("не удалось подготовить пакет драйвера: {e}"))?;
+    let inf = package.join("dsmvmouse.inf");
+    set_stage(shared, "Установка драйвера (подтвердите запрос UAC)…");
+    run_elevated_pnputil(shared, &inf)?;
+    Ok(format!(
+        "Драйвер обновлён до {} (pnputil). Приложение автоматически переподключит устройство.",
+        module.version
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_manifest(app_ver: &str, ext_ver: &str, driver_ver: &str) -> String {
+        json!({
+            "schema": 1,
+            "modules": {
+                "app": {
+                    "version": app_ver,
+                    "asset": "DualSenseMouse-app.msi",
+                    "sha256": "a".repeat(64),
+                    "size": 100,
+                    "changelog": [
+                        {"version": app_ver, "date": "2026-12-22", "notes": ["Новая версия"]},
+                        {"version": "0.2.0-alpha.1", "date": "2026-12-21", "notes": ["Старая версия"]}
+                    ]
+                },
+                "swipe-keypad": {
+                    "version": ext_ver,
+                    "asset": "swipe-keypad.zip",
+                    "sha256": "b".repeat(64),
+                    "size": 200,
+                    "min_app": "0.2.0",
+                    "changelog": [
+                        {"version": ext_ver, "date": "2026-12-22", "notes": ["Улучшен свайп"]},
+                        {"version": "0.1.0", "date": "2026-12-21", "notes": ["Первый выпуск"]}
+                    ]
+                },
+                "hid-driver": {
+                    "version": driver_ver,
+                    "asset": "dsmvmouse.zip",
+                    "sha256": "c".repeat(64),
+                    "size": 300,
+                    "changelog": [
+                        {"version": driver_ver, "date": "2026-12-22", "notes": ["Исправлен fallback"]}
+                    ]
+                }
+            }
+        })
+        .to_string()
+    }
+
+    fn fixture_assets() -> BTreeMap<String, RemoteAsset> {
+        let mut assets = BTreeMap::new();
+        for (name, path, size) in [
+            ("DualSenseMouse-app.msi", "DualSenseMouse-app.msi", 100u64),
+            ("swipe-keypad.zip", "swipe-keypad.zip", 200),
+            ("dsmvmouse.zip", "dsmvmouse.zip", 300),
+        ] {
+            assets.insert(
+                name.to_string(),
+                RemoteAsset {
+                    url: format!("https://github.com/Just4kL/dualsense-mouse/releases/download/v1/{path}"),
+                    size: Some(size),
+                },
+            );
+        }
+        assets
+    }
+
+    fn fixture_release(app_ver: &str, ext_ver: &str, driver_ver: &str) -> RemoteRelease {
+        build_remote_release(
+            SOURCE_GITHUB,
+            &format!("v{app_ver}"),
+            "https://github.com/Just4kL/dualsense-mouse/releases/tag/v",
+            Some("2026-12-22T10:00:00Z".into()),
+            fixture_assets(),
+            &fixture_manifest(app_ver, ext_ver, driver_ver),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn version_parser_and_ordering() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        assert_eq!(v("v0.2.0-alpha.1"), v("0.2.0-alpha.1"));
+        assert!(v("0.2.0-alpha.1") < v("0.2.0-alpha.2"));
+        assert!(v("0.2.0-alpha.2") < v("0.2.0-alpha.10"));
+        assert!(v("0.2.0-alpha.10") < v("0.2.0-beta.1"));
+        assert!(v("0.2.0-beta.1") < v("0.2.0-rc.1"));
+        assert!(v("0.2.0-rc.1") < v("0.2.0"));
+        assert!(v("0.2.0") < v("0.2.1"));
+        assert!(v("0.9.9") < v("0.10.0"));
+        assert!(v("1.0") == v("1.0.0"));
+        assert!(v("1.0.0+build.5") == v("1.0.0"));
+        assert_eq!(v("0.2.0-alpha.1").pre, vec!["alpha", "1"]);
+        assert!(Version::parse("").is_none());
+        assert!(Version::parse("1.2.3.4").is_none());
+        assert!(Version::parse("abc").is_none());
+        assert!(Version::parse("1..2").is_none());
+        assert!(Version::parse("1.2.3-").is_none());
+        assert!(version_greater("0.2.0-alpha.2", "0.2.0-alpha.1"));
+        assert!(!version_greater("0.2.0-alpha.1", "0.2.0-alpha.1"));
+    }
+
+    #[test]
+    fn sha256_known_vectors() {
+        assert_eq!(
+            sha256_bytes(b"").unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc").unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn manifest_validation_accepts_consistent_release() {
+        let rel = fixture_release("0.2.0-alpha.2", "0.2.0", "1.0.1");
+        assert_eq!(rel.tag, "v0.2.0-alpha.2");
+        assert_eq!(rel.manifest.modules.len(), 3);
+        assert_eq!(rel.manifest.modules[EXT_MODULE_ID].min_app.as_deref(), Some("0.2.0"));
+    }
+
+    #[test]
+    fn manifest_validation_rejects_mismatches_and_unsafe_assets() {
+        let assets = fixture_assets();
+        // App version does not match release tag.
+        assert!(build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0",
+            "https://github.com/x/y/releases/tag/v0.2.0",
+            None,
+            assets.clone(),
+            &fixture_manifest("0.2.0-alpha.2", "0.2.0", "1.0.1"),
+        )
+        .is_err());
+        // Missing asset.
+        let mut missing = assets.clone();
+        missing.remove("swipe-keypad.zip");
+        assert!(build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0-alpha.2",
+            "https://github.com/x/y/releases/tag/v",
+            None,
+            missing,
+            &fixture_manifest("0.2.0-alpha.2", "0.2.0", "1.0.1"),
+        )
+        .is_err());
+        // Unsafe asset name / bad hash / missing changelog entry.
+        let bad_name = fixture_manifest("0.2.0-alpha.2", "0.2.0", "1.0.1").replace("swipe-keypad.zip", "../evil.zip");
+        assert!(build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0-alpha.2",
+            "https://github.com/x/y/releases/tag/v",
+            None,
+            assets.clone(),
+            &bad_name,
+        )
+        .is_err());
+        let bad_hash = fixture_manifest("0.2.0-alpha.2", "0.2.0", "1.0.1").replace(&"b".repeat(64), "xyz");
+        assert!(build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0-alpha.2",
+            "https://github.com/x/y/releases/tag/v",
+            None,
+            assets.clone(),
+            &bad_hash,
+        )
+        .is_err());
+        let no_notes = fixture_manifest("0.2.0-alpha.2", "0.2.0", "1.0.1").replace("Улучшен свайп", "");
+        assert!(build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0-alpha.2",
+            "https://github.com/x/y/releases/tag/v",
+            None,
+            assets.clone(),
+            &no_notes,
+        )
+        .is_err());
+        // Non-github asset URL is rejected.
+        let mut evil = fixture_assets();
+        evil.get_mut("swipe-keypad.zip").unwrap().url = "https://evil.example/swipe.zip".into();
+        assert!(build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0-alpha.2",
+            "https://github.com/x/y/releases/tag/v",
+            None,
+            evil,
+            &fixture_manifest("0.2.0-alpha.2", "0.2.0", "1.0.1"),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn github_candidates_filter_by_channel_and_sort_by_version() {
+        let body = json!([
+            {"tag_name": "v0.2.0-alpha.1", "prerelease": true, "draft": false, "html_url": "https://github.com/a/b/releases/tag/v0.2.0-alpha.1", "assets": []},
+            {"tag_name": "v0.2.0-alpha.3", "prerelease": true, "draft": false, "html_url": "https://github.com/a/b/releases/tag/v0.2.0-alpha.3", "assets": []},
+            {"tag_name": "v0.2.0", "prerelease": false, "draft": false, "html_url": "https://github.com/a/b/releases/tag/v0.2.0", "assets": []},
+            {"tag_name": "v9.9.9", "prerelease": false, "draft": true, "html_url": "https://github.com/a/b/releases/tag/v9.9.9", "assets": []},
+            {"tag_name": "not-a-version", "prerelease": false, "draft": false, "html_url": "https://github.com/a/b/releases/tag/x", "assets": []}
+        ])
+        .to_string();
+        let pre = github_candidates(&body, UpdateChannel::Prerelease).unwrap();
+        let tags: Vec<&str> = pre.iter().map(|r| r.tag_name.as_str()).collect();
+        assert_eq!(tags, vec!["v0.2.0", "v0.2.0-alpha.3", "v0.2.0-alpha.1"]);
+        let stable = github_candidates(&body, UpdateChannel::Stable).unwrap();
+        let tags: Vec<&str> = stable.iter().map(|r| r.tag_name.as_str()).collect();
+        assert_eq!(tags, vec!["v0.2.0"]);
+    }
+
+    #[test]
+    fn changelog_shows_only_versions_newer_than_installed() {
+        let rel = fixture_release("0.2.0-alpha.3", "0.2.0", "1.0.1");
+        let app = &rel.manifest.modules[APP_MODULE_ID];
+        let target = Version::parse(&app.version).unwrap();
+        let entries = changelog_since(app, Some("0.2.0-alpha.1"), &target);
+        let versions: Vec<&str> = entries.iter().map(|e| e.version.as_str()).collect();
+        assert_eq!(versions, vec!["0.2.0-alpha.3"]);
+        // Right at the target: nothing to show.
+        let entries = changelog_since(app, Some("0.2.0-alpha.3"), &target);
+        assert_eq!(entries.len(), 0);
+        let ext = &rel.manifest.modules[EXT_MODULE_ID];
+        let entries = changelog_since(ext, Some("0.1.0"), &Version::parse("0.2.0").unwrap());
+        let versions: Vec<&str> = entries.iter().map(|e| e.version.as_str()).collect();
+        assert_eq!(versions, vec!["0.2.0"]);
+    }
+
+    #[test]
+    fn json_reports_available_update_and_not_installed_module() {
+        let shared = Shared::new(
+            crate::model::ConfigV2::default(),
+            PathBuf::from("unused_test_config.json"),
+            true,
+            None,
+        );
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.release = Some(fixture_release("0.2.0-alpha.3", "0.2.0", "1.0.1"));
+            st.checked_at = Some("12:00:00".into());
+        }
+        let j = json(&shared);
+        assert_eq!(j["checking"], false);
+        assert_eq!(j["auto_update"], true);
+        assert_eq!(j["channel"], "prerelease");
+        let mods = j["modules"].as_array().unwrap();
+        assert_eq!(mods.len(), 3);
+        // Main app: current package version -> a newer alpha with changelog.
+        assert_eq!(mods[0]["id"], "app");
+        assert_eq!(mods[0]["status"], "available");
+        assert_eq!(mods[0]["installed_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(mods[0]["latest_version"], "0.2.0-alpha.3");
+        assert_eq!(mods[0]["available"], true);
+        assert_eq!(mods[0]["installable"], true);
+        assert!(!mods[0]["changelog"].as_array().unwrap().is_empty());
+        // Extension not installed: installable because min_app 0.2.0 is
+        // satisfied by the 0.2.0 numeric core (same rule as extensions.rs).
+        assert_eq!(mods[1]["id"], "swipe-keypad");
+        assert_eq!(mods[1]["status"], "not_installed");
+        assert_eq!(mods[1]["installable"], true);
+        assert_eq!(mods[1]["available"], false);
+        // Driver not installed: shown but automatic install is disabled.
+        assert_eq!(mods[2]["id"], "hid-driver");
+        assert_eq!(mods[2]["status"], "not_installed");
+        assert_eq!(mods[2]["installable"], false);
+        assert!(mods[2]["note"].as_str().unwrap_or("").contains("driver"));
+        assert_eq!(j["any_available"], true);
+    }
+
+    #[test]
+    fn json_reports_current_extension_and_installable_when_versions_match() {
+        // Use a manifest whose app version equals the running app so min_app
+        // checks pass without pretending the app was updated.
+        let cur = env!("CARGO_PKG_VERSION");
+        let shared = Shared::new(
+            crate::model::ConfigV2::default(),
+            PathBuf::from("unused_test_config.json"),
+            true,
+            None,
+        );
+        {
+            let mut ext = shared.extensions.lock().unwrap();
+            ext.push(crate::extensions::ExtensionInfo {
+                id: EXT_MODULE_ID.into(),
+                name: "Swipe-KeyPad".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                premium: true,
+                installed: true,
+                valid: true,
+                enabled: false,
+                running: false,
+                status: "disabled".into(),
+                error: None,
+                capabilities: vec![],
+            });
+            let mut st = shared.update.lock().unwrap();
+            // Build manually with an extension history containing an intermediate version.
+            let manifest = json!({
+                "schema": 1,
+                "modules": {
+                    "app": {"version": cur, "asset": "a.msi", "sha256": "a".repeat(64), "size": 100, "changelog": [{"version": cur, "notes": ["ok"]}]},
+                    "swipe-keypad": {
+                        "version": "0.2.0",
+                        "asset": "swipe-keypad.zip",
+                        "sha256": "b".repeat(64),
+                        "size": 200,
+                        "min_app": "0.1.0",
+                        "changelog": [
+                            {"version": "0.2.0", "notes": ["Новое"]},
+                            {"version": "0.1.5", "notes": ["Среднее"]},
+                            {"version": "0.1.0", "notes": ["Старое"]}
+                        ]
+                    }
+                }
+            }).to_string();
+            let mut assets = fixture_assets();
+            assets.insert("a.msi".into(), RemoteAsset { url: "https://github.com/Just4kL/dualsense-mouse/releases/download/v1/a.msi".into(), size: Some(100) });
+            let rel = build_remote_release(
+                SOURCE_GITHUB,
+                &format!("v{cur}"),
+                "https://github.com/a/b/releases/tag/v",
+                None,
+                assets,
+                &manifest,
+            ).unwrap();
+            st.release = Some(rel);
+        }
+        let j = json(&shared);
+        let mods = j["modules"].as_array().unwrap();
+        assert_eq!(mods[0]["status"], "current");
+        assert_eq!(mods[0]["installable"], false);
+        assert_eq!(mods[1]["status"], "available");
+        assert_eq!(mods[1]["installable"], true);
+        let cl = mods[1]["changelog"].as_array().unwrap();
+        let versions: Vec<&str> = cl.iter().map(|e| e["version"].as_str().unwrap()).collect();
+        assert_eq!(versions, vec!["0.2.0", "0.1.5"]);
+    }
+
+    #[test]
+    fn inf_version_parser_normalizes_four_part_bundled_version() {
+        assert_eq!(
+            parse_inf_driver_version("DriverVer   = 12/21/2026,1.0.0.0\r\n").as_deref(),
+            Some("1.0.0")
+        );
+        assert_eq!(
+            parse_inf_driver_version("DriverVer=1/2/2027,1.2.3.4").as_deref(),
+            Some("1.2.3.4")
+        );
+        assert_eq!(parse_inf_driver_version("[Version]\nClass=System\n"), None);
+    }
+
+    #[test]
+    fn zip_and_asset_name_validation_blocks_traversal() {
+        assert!(valid_zip_entry("swipe-keypad.exe"));
+        assert!(valid_zip_entry("model.json"));
+        assert!(!valid_zip_entry("../evil.exe"));
+        assert!(!valid_zip_entry("sub/evil.exe"));
+        assert!(!valid_zip_entry("sub\\evil.exe"));
+        assert!(!valid_zip_entry("C:evil.exe"));
+        assert!(!valid_zip_entry(".hidden"));
+        assert!(!valid_zip_entry("CON"));
+        assert!(!valid_zip_entry("nul.txt"));
+        assert!(valid_asset_name("DualSenseMouse-0.2.0-alpha.2-x64.msi"));
+        assert!(valid_asset_name("swipe-keypad-0.1.0.zip"));
+        assert!(!valid_asset_name("..\\x.zip"));
+        assert!(!valid_asset_name("x/y.zip"));
+    }
+
+    #[test]
+    fn helper_args_are_parsed_strictly() {
+        let dir = std::env::temp_dir().join(format!("dsm_upd_helper_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let msi = dir.join("update.msi");
+        fs::write(&msi, b"msi").unwrap();
+        let args = vec![
+            msi.to_string_lossy().to_string(),
+            "4242".into(),
+            "1".into(),
+            "0".into(),
+            "1".into(),
+        ];
+        let a = parse_helper_args(&args).expect("valid args");
+        assert_eq!(a.msi, msi);
+        assert_eq!(a.parent_pid, 4242);
+        assert!(a.open_ui && !a.autostart && a.tray);
+        assert!(parse_helper_args(&args[..4]).is_err());
+        let mut wrong_ext = args.clone();
+        wrong_ext[0] = dir.join("update.exe").to_string_lossy().to_string();
+        fs::write(dir.join("update.exe"), b"x").unwrap();
+        assert!(parse_helper_args(&wrong_ext).is_err());
+        let mut bad_bit = args.clone();
+        bad_bit[2] = "2".into();
+        assert!(parse_helper_args(&bad_bit).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_update_candidate_updates_only_installed_modules_and_does_not_retry_failures() {
+        let shared = Shared::new(
+            crate::model::ConfigV2::default(),
+            PathBuf::from("unused_test_config.json"),
+            false,
+            None,
+        );
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.release = Some(fixture_release("0.2.0-alpha.3", "0.2.0", "1.0.1"));
+        }
+        // App is always installed -> updated first. Extension/driver are not
+        // installed -> never auto-installed from scratch.
+        assert_eq!(auto_update_candidate(&shared).as_deref(), Some(APP_MODULE_ID));
+        // After an app failure in this check, the missing extension is skipped.
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.results.insert(
+                APP_MODULE_ID.into(),
+                ModuleResult { ok: false, message: "test".into() },
+            );
+        }
+        assert_eq!(auto_update_candidate(&shared), None);
+        // An installed extension is updated once the app has been handled.
+        {
+            let mut ext = shared.extensions.lock().unwrap();
+            ext.push(crate::extensions::ExtensionInfo {
+                id: EXT_MODULE_ID.into(),
+                name: "Swipe-KeyPad".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                premium: true,
+                installed: true,
+                valid: true,
+                enabled: false,
+                running: false,
+                status: "disabled".into(),
+                error: None,
+                capabilities: vec![],
+            });
+        }
+        assert_eq!(auto_update_candidate(&shared).as_deref(), Some(EXT_MODULE_ID));
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.results.insert(
+                EXT_MODULE_ID.into(),
+                ModuleResult { ok: false, message: "test".into() },
+            );
+            st.driver_installed_version = Some("1.0.0".into());
+        }
+        assert_eq!(auto_update_candidate(&shared).as_deref(), Some(DRIVER_MODULE_ID));
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.results.insert(
+                DRIVER_MODULE_ID.into(),
+                ModuleResult { ok: false, message: "test".into() },
+            );
+        }
+        assert_eq!(auto_update_candidate(&shared), None);
+        // Turning automatic updates off disables automatic installs entirely.
+        {
+            let cur = shared.cfg_arc();
+            let mut next = (*cur).clone();
+            next.app.auto_update = false;
+            shared.replace_cfg(next);
+        }
+        assert_eq!(auto_update_candidate(&shared), None);
+    }
+
+    #[test]
+    fn https_url_parser_rejects_non_https_and_userinfo() {
+        assert_eq!(
+            parse_https_url("https://api.github.com/repos/x/y?per_page=1").unwrap(),
+            ("api.github.com".into(), "/repos/x/y?per_page=1".into())
+        );
+        assert!(parse_https_url("http://api.github.com/x").is_err());
+        assert!(parse_https_url("https://user@api.github.com/x").is_err());
+        assert!(parse_https_url("https://api.github.com:8443/x").is_err());
+    }
+
+    #[test]
+    fn bundled_driver_version_parses() {
+        assert!(Version::parse(BUNDLED_DRIVER_VERSION).is_some());
+    }
+
+    fn write_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write as _;
+        let file = fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::FileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_extract_rejects_nested_entries_and_validates_extension_package() {
+        let dir = std::env::temp_dir().join(format!("dsm_upd_zip_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "schema": 1, "id": "swipe-keypad", "name": "Swipe-KeyPad", "version": "9.9.9",
+            "api": 1, "entry": "swipe-keypad.exe", "capabilities": ["input.raw"]
+        })
+        .to_string();
+        let zip = dir.join("pkg.zip");
+        write_test_zip(
+            &zip,
+            &[
+                ("swipe-keypad.exe", b"MZ-test"),
+                ("extension.json", manifest.as_bytes()),
+            ],
+        );
+        let stage = dir.join("out").join("swipe-keypad");
+        let files = extract_zip_flat(&zip, &stage).expect("extract");
+        assert_eq!(files, vec!["extension.json".to_string(), "swipe-keypad.exe".to_string()]);
+        let pkg = crate::extensions::validate_package(&stage);
+        assert!(pkg.valid, "staged extension invalid: {:?}", pkg.error);
+        assert_eq!(pkg.version, "9.9.9");
+
+        // Nested paths and traversal entries must be rejected before writing.
+        for (i, bad_name) in ["sub/evil.exe", "../evil.exe", "sub\\evil.exe"].iter().enumerate() {
+            let bad_zip = dir.join(format!("bad{i}.zip"));
+            write_test_zip(&bad_zip, &[(bad_name, b"MZ")]);
+            let bad_out = dir.join(format!("bad_out{i}"));
+            assert!(extract_zip_flat(&bad_zip, &bad_out).is_err(), "entry {bad_name} must be rejected");
+            assert!(!bad_out.join("evil.exe").exists() && !dir.join("evil.exe").exists());
+        }
+        // Corrupted/truncated archives are rejected.
+        let broken = dir.join("broken.zip");
+        fs::write(&broken, b"not a zip at all").unwrap();
+        assert!(extract_zip_flat(&broken, &dir.join("broken_out")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Manual network smoke test (ignored by default): verifies WinHTTP TLS,
+    /// GitHub's HTTPS -> HTTPS asset redirect and bounded file download.
+    #[test]
+    #[ignore = "network test; run manually with --ignored live_github_download_smoke"]
+    fn live_github_download_smoke() {
+        let url = "https://github.com/Just4kL/dualsense-mouse/releases/download/v0.2.0-alpha.1/SHA256SUMS.txt";
+        let dir = std::env::temp_dir().join(format!("dsm_upd_live_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("SHA256SUMS.txt");
+        let running = AtomicBool::new(true);
+        let n = http_download(url, &dest, 1_000_000, &running).expect("download");
+        assert!(n > 0);
+        let text = fs::read_to_string(&dest).unwrap();
+        assert!(text.contains("DualSenseMouse"), "unexpected file content: {text:?}");
+        assert_eq!(sha256_file(&dest).unwrap().len(), 64);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

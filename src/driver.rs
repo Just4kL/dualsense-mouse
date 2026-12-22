@@ -1,5 +1,6 @@
-//! User-mode client for the optional DSM Virtual Mouse driver (sources live in
-//! `driver/vmouse/`, not built or bundled with the app).
+//! User-mode client for the optional DSM Virtual Mouse driver (UMDF 2 + VHF,
+//! sources and signed package live in `driver/`). The driver is never required:
+//! when it is absent or fails, input automatically continues via SendInput.
 //!
 //! Protocol (shared with `driver/dsm_vmouse_ioctl.h`):
 //! * device interface `GUID_DEVINTERFACE_DSM_VMOUSE`;
@@ -28,7 +29,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 /// `{6b1f9c2e-3d4a-4c8b-9f61-2a7d5e0c8a41}` — keep in sync with
-/// `driver/dsm_vmouse_ioctl.h` and `driver/vmouse/vmouse.inf`.
+/// `driver/dsm_vmouse_ioctl.h` and `driver/vmouse/dsmvmouse.inf`.
 pub const GUID_DEVINTERFACE_DSM_VMOUSE: GUID =
     GUID::from_u128(0x6b1f9c2e_3d4a_4c8b_9f61_2a7d5e0c8a41);
 
@@ -233,6 +234,33 @@ impl DriverMouse {
         } else {
             Ok(())
         }
+    }
+
+    /// Health check used by the engine guard loop: verify that the driver
+    /// still answers `IOCTL_DSM_VMOUSE_PING` with the expected ABI version.
+    /// Returns an error immediately if WUDFHost crashed or the device stopped.
+    pub fn ping(&self) -> Result<u32, DriverError> {
+        let mut version: u32 = 0;
+        let mut ret: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                self.handle,
+                IOCTL_DSM_VMOUSE_PING,
+                std::ptr::null(),
+                0,
+                &mut version as *mut u32 as *mut c_void,
+                4,
+                &mut ret,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || ret < 4 {
+            return Err(DriverError::Ping(unsafe { GetLastError() }));
+        }
+        if version != DRIVER_ABI_VERSION {
+            return Err(DriverError::Ping(0));
+        }
+        Ok(version)
     }
 
     /// Release every button held by the virtual mouse.

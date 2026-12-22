@@ -1,0 +1,1267 @@
+//! Standalone security module: PIN gate for updates + release signature checks.
+//!
+//! This file is compiled into BOTH the main application and the separate
+//! `dsm-security.exe` helper (the helper includes it via `#[path = ...]`, so it
+//! must stay self-contained: no `crate::` references).
+//!
+//! What it provides:
+//! * `PinStore`: 4-digit PIN verifier using Argon2id (64 MiB, t=3, p=1 —
+//!   deliberately much stronger than a plain SHA-256 hash) with a per-PIN
+//!   random 128-bit salt, constant-time comparison and failed-attempt lockout.
+//!   The verifier record is additionally encrypted with Windows DPAPI
+//!   (current-user scope, integrity-protected) and never stores the PIN itself.
+//! * Native protected PIN prompt (`dsm-security.exe`): a separate native Win32
+//!   window (not browser DOM, no clipboard, password-masked numeric edit,
+//!   excluded from screen capture via SetWindowDisplayAffinity). The main app
+//!   only trusts this helper after verifying its RSA-3072 PSS signature with
+//!   the pinned public key; a missing/tampered helper blocks updates (fail
+//!   closed), so the gate cannot be silently disabled by editing one file.
+//! * RSA-3072 PSS/SHA-256 verification (pinned key) for the update manifest,
+//!   the main executable and the security helper. Private keys live outside
+//!   the repository (scripts/new-update-signing-key.ps1).
+//!
+//! Honest threat model: a local attacker who can execute code as the same user
+//! and patch the running process in memory cannot be fully stopped by a
+//! user-mode application without OS/hardware isolation. A 4-digit PIN also has
+//! only 10,000 combinations; Argon2id + DPAPI + lockout + signed helper raise
+//! the bar substantially, but for payments the server-side verification /
+//! Windows Hello / TPM-backed attestation must remain the source of truth.
+
+#![allow(dead_code)] // compiled into both the main app and dsm-security.exe; each uses a subset
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::fs;
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, LocalFree, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateFontW, DeleteObject, UpdateWindow, HFONT, CLEARTYPE_QUALITY, DEFAULT_CHARSET, FW_NORMAL,
+    FW_SEMIBOLD,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptDestroyKey,
+    BCryptFinishHash, BCryptGetProperty, BCryptHashData, BCryptImportKeyPair,
+    BCryptOpenAlgorithmProvider, BCryptVerifySignature, BCryptGenRandom, BCRYPT_ALG_HANDLE,
+    BCRYPT_HASH_HANDLE, BCRYPT_KEY_HANDLE, BCRYPT_OBJECT_LENGTH, BCRYPT_PAD_PSS,
+    BCRYPT_PSS_PADDING_INFO, BCRYPT_RSA_ALGORITHM, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_SHA256_ALGORITHM,
+    BCRYPT_USE_SYSTEM_PREFERRED_RNG, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    CryptProtectData, CryptUnprotectData,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics,
+    GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, MessageBoxW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowTextW, ShowWindow,
+    TranslateMessage, BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_CENTER,
+    ES_LEFT, ES_NUMBER, ES_PASSWORD, MB_ICONERROR, MB_OK, MB_TOPMOST, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOW, WDA_EXCLUDEFROMCAPTURE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+};
+
+// Edit control messages / constants not exported by the enabled windows-sys features.
+const EM_SETSEL: u32 = 0x00B1;
+const EM_SETLIMITTEXT: u32 = 0x00C5;
+const COLOR_WINDOW_BRUSH: usize = 6; // COLOR_WINDOW (5) + 1
+
+// ---------------------------------------------------------------------------
+// Pinned release public key (RSA-3072). Keep in sync with
+// scripts/new-update-signing-key.ps1 output.
+// ---------------------------------------------------------------------------
+
+pub const UPDATE_SIGNING_MODULUS_HEX: &str = "c93b6c966093be641e034c363c96005706c99c1f0fecec86f2c4ce7e57406ab230831eefef26f19f82740df917bfb7ee6a70030f14b841fe59e8b7ba9589dc4d8c0f693ea9c28b6fbe6aaceaf3f378946bd632edb5de18d4004895e7b586f505d4138a1ee1d986a8bc5eda9ebf038c934f29aa4d3f06ca71439350fa6c60646d3d59f9aa7f570e7e76430b1fd0ca47bf9b5808a4f952f8fbc4c31eadcee6feee6ce90c5c9b833ee44267ef7c4b096d7605fe933a81053834e5a0d13d86c88f94cfe3c5b6ae15e9b8854b1e517d9d3436a2e5b3de8a8d270a10233dcbe12c8bf687800b62866506306045ef274855d34fe76892d4162fec687841f81d9c8652fe4ebe98ec3571cbe42f7c36f4047779de47dd3f10b843242e90e2b3a43312b4f0cd9a95d7447549698957e1327d2fd5d9d6f7a035a12ecbdd62a401d690e6aa1e6d459c165fb14531cab8680036ba78b5764f83284b2be3c4d44f42c815340ddfbd10e3b4584f661251c6cd54f6f1d75987764d5f5282c7611c248ba810e09d4d";
+pub const UPDATE_SIGNING_EXPONENT_HEX: &str = "010001";
+const UPDATE_SIGNATURE_DOMAIN: &[u8] = b"DSM-UPDATE-MANIFEST-V1\0";
+const APP_SIGNATURE_DOMAIN: &[u8] = b"DSM-APP-EXECUTABLE-V1\0";
+const HELPER_SIGNATURE_DOMAIN: &[u8] = b"DSM-SECURITY-MODULE-V1\0";
+const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SIGNATURE_BYTES: u64 = 2048;
+const HELPER_EXE: &str = "dsm-security.exe";
+const HELPER_SIG: &str = "dsm-security.sig";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+// ---------------------------------------------------------------------------
+// Pin policy / storage constants
+// ---------------------------------------------------------------------------
+
+pub const PIN_LEN: usize = 4;
+const PIN_RECORD_VERSION: u32 = 1;
+const PIN_FILE_MAGIC: &[u8; 8] = b"DSMPSEC1";
+const DPAPI_ENTROPY: &[u8] = b"DualSenseMouse.PinVerifier.v1";
+pub const ARGON2_MEM_KIB: u32 = 64 * 1024;
+pub const ARGON2_ITERS: u32 = 3;
+pub const ARGON2_LANES: u32 = 1;
+pub const PIN_MAX_ATTEMPTS: u32 = 5;
+const PIN_LOCK_BASE_SECS: u64 = 30;
+const PIN_LOCK_MAX_SECS: u64 = 15 * 60;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PinRecord {
+    version: u32,
+    kdf: String,
+    mem_kib: u32,
+    iters: u32,
+    lanes: u32,
+    salt_hex: String,
+    verifier_hex: String,
+    failed_attempts: u32,
+    lock_stage: u32,
+    lock_until_unix: u64,
+    created_unix: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinVerify {
+    Ok,
+    Wrong { remaining: u32 },
+    Locked { retry_after_secs: u64 },
+    NotConfigured,
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if s.is_empty() || s.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; len];
+    let ok = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    } == 0;
+    if !ok {
+        return Err("не удалось получить криптостойкие случайные байты".into());
+    }
+    Ok(buf)
+}
+
+pub fn valid_pin_format(pin: &str) -> bool {
+    pin.len() == PIN_LEN && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+// ---------------------------------------------------------------------------
+// Argon2id verifier
+// ---------------------------------------------------------------------------
+
+fn derive_verifier(
+    pin: &[u8],
+    salt: &[u8],
+    mem_kib: u32,
+    iters: u32,
+    lanes: u32,
+) -> Result<[u8; 32], String> {
+    let params = Params::new(mem_kib, iters, lanes, Some(32))
+        .map_err(|_| "некорректные параметры Argon2id".to_string())?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon
+        .hash_password_into(pin, salt, &mut out)
+        .map_err(|_| "ошибка Argon2id".to_string())?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// DPAPI-protected verifier storage
+// ---------------------------------------------------------------------------
+
+fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: plain.len() as u32,
+        pbData: plain.as_ptr() as *mut u8,
+    };
+    let entropy = CRYPT_INTEGER_BLOB {
+        cbData: DPAPI_ENTROPY.len() as u32,
+        pbData: DPAPI_ENTROPY.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            std::ptr::null(),
+            &entropy,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    };
+    if ok == 0 || out.pbData.is_null() {
+        return Err(format!("DPAPI CryptProtectData: код {}", unsafe { GetLastError() }));
+    }
+    let result = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(out.pbData as *mut c_void);
+    }
+    Ok(result)
+}
+
+fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: cipher.len() as u32,
+        pbData: cipher.as_ptr() as *mut u8,
+    };
+    let entropy = CRYPT_INTEGER_BLOB {
+        cbData: DPAPI_ENTROPY.len() as u32,
+        pbData: DPAPI_ENTROPY.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            &entropy,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    };
+    if ok == 0 || out.pbData.is_null() {
+        return Err(format!("DPAPI CryptUnprotectData: код {}", unsafe { GetLastError() }));
+    }
+    let result = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(out.pbData as *mut c_void);
+    }
+    Ok(result)
+}
+
+pub fn pin_store_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("security").join("pin.dat")
+}
+
+/// True when a PIN verifier file exists (used only for UI hints; all security
+/// decisions re-read and authenticate the record).
+pub fn is_configured(data_dir: &Path) -> bool {
+    pin_store_path(data_dir).is_file()
+}
+
+fn load_record(data_dir: &Path) -> Result<Option<PinRecord>, String> {
+    let path = pin_store_path(data_dir);
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("не удалось прочитать хранилище PIN: {e}")),
+    };
+    if bytes.len() < PIN_FILE_MAGIC.len() + 16 || &bytes[..PIN_FILE_MAGIC.len()] != PIN_FILE_MAGIC {
+        return Err("хранилище PIN повреждено или изменено".into());
+    }
+    let mut plain = dpapi_unprotect(&bytes[PIN_FILE_MAGIC.len()..])
+        .map_err(|_| "хранилище PIN повреждено или изменено (DPAPI)".to_string())?;
+    let parsed: Result<PinRecord, _> = serde_json::from_slice(&plain);
+    plain.zeroize();
+    let rec = parsed.map_err(|_| "хранилище PIN повреждено (формат)".to_string())?;
+    if rec.version != PIN_RECORD_VERSION
+        || rec.kdf != "argon2id"
+        || rec.mem_kib < 19 * 1024
+        || rec.iters < 2
+        || rec.lanes == 0
+        || rec.lanes > 4
+    {
+        return Err("хранилище PIN имеет недопустимые параметры".into());
+    }
+    let salt = from_hex(&rec.salt_hex).ok_or_else(|| "хранилище PIN: некорректная соль".to_string())?;
+    let verifier =
+        from_hex(&rec.verifier_hex).ok_or_else(|| "хранилище PIN: некорректный верификатор".to_string())?;
+    if salt.len() < 16 || verifier.len() != 32 {
+        return Err("хранилище PIN: недопустимый размер соли или верификатора".into());
+    }
+    Ok(Some(rec))
+}
+
+fn save_record(data_dir: &Path, rec: &PinRecord) -> Result<(), String> {
+    let path = pin_store_path(data_dir);
+    let parent = path.parent().ok_or_else(|| "не удалось определить папку хранилища PIN".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку хранилища PIN: {e}"))?;
+    let mut json = serde_json::to_vec(rec).map_err(|e| format!("ошибка сериализации PIN: {e}"))?;
+    let mut cipher = dpapi_protect(&json)?;
+    json.zeroize();
+    let mut file_bytes = Vec::with_capacity(PIN_FILE_MAGIC.len() + cipher.len());
+    file_bytes.extend_from_slice(PIN_FILE_MAGIC);
+    file_bytes.extend_from_slice(&cipher);
+    cipher.zeroize();
+    let tmp = parent.join(format!(".pin.tmp{}", std::process::id()));
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("не удалось записать хранилище PIN: {e}"))?;
+        f.write_all(&file_bytes).map_err(|e| format!("не удалось записать хранилище PIN: {e}"))?;
+        f.sync_all().map_err(|e| format!("не удалось сохранить хранилище PIN: {e}"))?;
+    }
+    file_bytes.zeroize();
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("не удалось заменить хранилище PIN: {e}")
+    })
+}
+
+fn lock_duration_secs(stage: u32) -> u64 {
+    let shift = stage.saturating_sub(1).min(8);
+    PIN_LOCK_BASE_SECS.saturating_mul(1u64 << shift).min(PIN_LOCK_MAX_SECS)
+}
+
+/// Create a new PIN verifier. Refuses to overwrite an existing record unless
+/// `replace` is true (only after old-PIN verification in `change_pin`).
+pub fn enroll_pin(data_dir: &Path, pin: &str, replace: bool) -> Result<(), String> {
+    if !valid_pin_format(pin) {
+        return Err("PIN-код должен состоять ровно из 4 цифр".into());
+    }
+    if !replace && pin_store_path(data_dir).exists() {
+        return Err("PIN-код уже настроен".into());
+    }
+    let salt = random_bytes(16)?;
+    let mut verifier = derive_verifier(pin.as_bytes(), &salt, ARGON2_MEM_KIB, ARGON2_ITERS, ARGON2_LANES)?;
+    let rec = PinRecord {
+        version: PIN_RECORD_VERSION,
+        kdf: "argon2id".into(),
+        mem_kib: ARGON2_MEM_KIB,
+        iters: ARGON2_ITERS,
+        lanes: ARGON2_LANES,
+        salt_hex: to_hex(&salt),
+        verifier_hex: to_hex(&verifier),
+        failed_attempts: 0,
+        lock_stage: 0,
+        lock_until_unix: 0,
+        created_unix: now_unix(),
+    };
+    verifier.zeroize();
+    save_record(data_dir, &rec)
+}
+
+/// Verify a PIN against the protected record, updating lockout state.
+pub fn verify_pin(data_dir: &Path, pin: &str) -> Result<PinVerify, String> {
+    let Some(mut rec) = load_record(data_dir)? else {
+        return Ok(PinVerify::NotConfigured);
+    };
+    let now = now_unix();
+    if rec.lock_until_unix > now {
+        return Ok(PinVerify::Locked {
+            retry_after_secs: rec.lock_until_unix - now,
+        });
+    }
+    if rec.lock_until_unix != 0 && rec.lock_until_unix <= now {
+        rec.lock_until_unix = 0;
+    }
+    let salt = from_hex(&rec.salt_hex).ok_or_else(|| "хранилище PIN повреждено".to_string())?;
+    let stored = from_hex(&rec.verifier_hex).ok_or_else(|| "хранилище PIN повреждено".to_string())?;
+    let mut computed = derive_verifier(pin.as_bytes(), &salt, rec.mem_kib, rec.iters, rec.lanes)?;
+    let ok = valid_pin_format(pin) && ct_eq(&computed, &stored);
+    computed.zeroize();
+    if ok {
+        rec.failed_attempts = 0;
+        rec.lock_stage = 0;
+        rec.lock_until_unix = 0;
+        save_record(data_dir, &rec)?;
+        return Ok(PinVerify::Ok);
+    }
+    rec.failed_attempts = rec.failed_attempts.saturating_add(1);
+    if rec.failed_attempts >= PIN_MAX_ATTEMPTS {
+        rec.failed_attempts = 0;
+        rec.lock_stage = rec.lock_stage.saturating_add(1);
+        let dur = lock_duration_secs(rec.lock_stage);
+        rec.lock_until_unix = now.saturating_add(dur);
+        save_record(data_dir, &rec)?;
+        return Ok(PinVerify::Locked { retry_after_secs: dur });
+    }
+    let remaining = PIN_MAX_ATTEMPTS - rec.failed_attempts;
+    save_record(data_dir, &rec)?;
+    Ok(PinVerify::Wrong { remaining })
+}
+
+/// Change the PIN: requires the current PIN, then writes a fresh salt/verifier.
+pub fn change_pin(data_dir: &Path, old_pin: &str, new_pin: &str) -> Result<(), String> {
+    if !valid_pin_format(new_pin) {
+        return Err("Новый PIN-код должен состоять ровно из 4 цифр".into());
+    }
+    match verify_pin(data_dir, old_pin)? {
+        PinVerify::Ok => enroll_pin(data_dir, new_pin, true),
+        PinVerify::Wrong { .. } => Err("Неверный текущий PIN-код".into()),
+        PinVerify::Locked { retry_after_secs } => {
+            Err(format!("PIN-код временно заблокирован, повторите через {retry_after_secs} с"))
+        }
+        PinVerify::NotConfigured => Err("PIN-код ещё не настроен".into()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RSA-3072 PSS/SHA-256 signature verification (pinned key)
+// ---------------------------------------------------------------------------
+
+struct Sha256Ctx {
+    alg: BCRYPT_ALG_HANDLE,
+    hash: BCRYPT_HASH_HANDLE,
+    _obj: Vec<u8>,
+}
+
+impl Sha256Ctx {
+    fn new() -> Result<Self, String> {
+        let mut alg: BCRYPT_ALG_HANDLE = std::ptr::null_mut();
+        let st = unsafe {
+            BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_SHA256_ALGORITHM, std::ptr::null(), 0)
+        };
+        if st < 0 || alg.is_null() {
+            return Err(format!("BCryptOpenAlgorithmProvider: 0x{:08X}", st as u32));
+        }
+        let mut obj_len: u32 = 0;
+        let mut got: u32 = 0;
+        let st = unsafe {
+            BCryptGetProperty(
+                alg,
+                BCRYPT_OBJECT_LENGTH,
+                &mut obj_len as *mut u32 as *mut u8,
+                4,
+                &mut got,
+                0,
+            )
+        };
+        if st < 0 || obj_len == 0 || obj_len > 4096 {
+            unsafe {
+                BCryptCloseAlgorithmProvider(alg, 0);
+            }
+            return Err(format!("BCryptGetProperty: 0x{:08X}", st as u32));
+        }
+        let mut obj = vec![0u8; obj_len as usize];
+        let mut hash: BCRYPT_HASH_HANDLE = std::ptr::null_mut();
+        let st = unsafe {
+            BCryptCreateHash(alg, &mut hash, obj.as_mut_ptr(), obj_len, std::ptr::null(), 0, 0)
+        };
+        if st < 0 || hash.is_null() {
+            unsafe {
+                BCryptCloseAlgorithmProvider(alg, 0);
+            }
+            return Err(format!("BCryptCreateHash: 0x{:08X}", st as u32));
+        }
+        Ok(Self {
+            alg,
+            hash,
+            _obj: obj,
+        })
+    }
+
+    fn update(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let st = unsafe { BCryptHashData(self.hash, data.as_ptr(), data.len() as u32, 0) };
+        if st < 0 {
+            return Err(format!("BCryptHashData: 0x{:08X}", st as u32));
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<[u8; 32], String> {
+        let mut out = [0u8; 32];
+        let st = unsafe { BCryptFinishHash(self.hash, out.as_mut_ptr(), 32, 0) };
+        if st < 0 {
+            return Err(format!("BCryptFinishHash: 0x{:08X}", st as u32));
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for Sha256Ctx {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.hash.is_null() {
+                BCryptDestroyHash(self.hash);
+            }
+            if !self.alg.is_null() {
+                BCryptCloseAlgorithmProvider(self.alg, 0);
+            }
+        }
+    }
+}
+
+fn public_key_blob() -> Result<(Vec<u8>, usize), String> {
+    let modulus = from_hex(UPDATE_SIGNING_MODULUS_HEX)
+        .ok_or_else(|| "встроенный ключ обновлений повреждён (modulus)".to_string())?;
+    let exponent = from_hex(UPDATE_SIGNING_EXPONENT_HEX)
+        .ok_or_else(|| "встроенный ключ обновлений повреждён (exponent)".to_string())?;
+    if modulus.is_empty() || exponent.is_empty() || modulus.len() > 1024 {
+        return Err("встроенный ключ обновлений имеет недопустимый размер".into());
+    }
+    let mut blob = Vec::with_capacity(24 + exponent.len() + modulus.len());
+    blob.extend_from_slice(&0x3141_5352u32.to_le_bytes()); // "RSA1"
+    blob.extend_from_slice(&((modulus.len() as u32) * 8).to_le_bytes());
+    blob.extend_from_slice(&(exponent.len() as u32).to_le_bytes());
+    blob.extend_from_slice(&(modulus.len() as u32).to_le_bytes());
+    blob.extend_from_slice(&0u32.to_le_bytes());
+    blob.extend_from_slice(&0u32.to_le_bytes());
+    blob.extend_from_slice(&exponent);
+    blob.extend_from_slice(&modulus);
+    let sig_len = modulus.len();
+    Ok((blob, sig_len))
+}
+
+fn verify_pinned_signature(domain: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
+    let (blob, sig_len) = public_key_blob()?;
+    if signature.len() != sig_len {
+        return Err("некорректная длина подписи".into());
+    }
+    let mut ctx = Sha256Ctx::new()?;
+    ctx.update(domain)?;
+    ctx.update(payload)?;
+    let hash = ctx.finish()?;
+    unsafe {
+        let mut alg: BCRYPT_ALG_HANDLE = std::ptr::null_mut();
+        let st = BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_RSA_ALGORITHM, std::ptr::null(), 0);
+        if st < 0 || alg.is_null() {
+            return Err(format!("не удалось инициализировать проверку подписи (0x{:08X})", st as u32));
+        }
+        let mut key: BCRYPT_KEY_HANDLE = std::ptr::null_mut();
+        let st = BCryptImportKeyPair(
+            alg,
+            std::ptr::null_mut(),
+            BCRYPT_RSAPUBLIC_BLOB,
+            &mut key,
+            blob.as_ptr(),
+            blob.len() as u32,
+            0,
+        );
+        if st < 0 || key.is_null() {
+            BCryptCloseAlgorithmProvider(alg, 0);
+            return Err(format!("не удалось загрузить встроенный ключ (0x{:08X})", st as u32));
+        }
+        let alg_sha = wide("SHA256");
+        let pss = BCRYPT_PSS_PADDING_INFO {
+            pszAlgId: alg_sha.as_ptr(),
+            cbSalt: 32,
+        };
+        let st = BCryptVerifySignature(
+            key,
+            &pss as *const BCRYPT_PSS_PADDING_INFO as *const c_void,
+            hash.as_ptr(),
+            hash.len() as u32,
+            signature.as_ptr(),
+            signature.len() as u32,
+            BCRYPT_PAD_PSS,
+        );
+        BCryptDestroyKey(key);
+        BCryptCloseAlgorithmProvider(alg, 0);
+        if st < 0 {
+            return Err("цифровая подпись недействительна".into());
+        }
+    }
+    Ok(())
+}
+
+/// Verify the detached signature of `update-manifest.json`.
+pub fn verify_update_manifest_signature(manifest_bytes: &[u8], signature: &[u8]) -> Result<(), String> {
+    verify_pinned_signature(UPDATE_SIGNATURE_DOMAIN, manifest_bytes, signature)
+        .map_err(|e| format!("ЭЦП манифеста обновлений недействительна — обновление отклонено ({e})"))
+}
+
+fn sig_path_for(exe: &Path) -> PathBuf {
+    let mut os = exe.as_os_str().to_os_string();
+    os.push(".sig");
+    PathBuf::from(os)
+}
+
+fn verify_signed_file(path: &Path, sig_path: &Path, domain: &[u8], what: &str) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|_| format!("{what} не найден" ))?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BINARY_BYTES {
+        return Err(format!("{what} имеет недопустимый размер"));
+    }
+    let sig_meta = fs::metadata(sig_path).map_err(|_| format!("подпись {what} не найдена"))?;
+    if !sig_meta.is_file() || sig_meta.len() == 0 || sig_meta.len() > MAX_SIGNATURE_BYTES {
+        return Err(format!("подпись {what} имеет недопустимый размер"));
+    }
+    let sig = fs::read(sig_path).map_err(|e| format!("не удалось прочитать подпись {what}: {e}"))?;
+    let data = fs::read(path).map_err(|e| format!("не удалось прочитать {what}: {e}"))?;
+    verify_pinned_signature(domain, &data, &sig)
+        .map_err(|e| format!("подпись {what} недействительна ({e})"))
+}
+
+/// Verify this executable's own detached signature and that of the security
+/// helper. Both are signed by the pinned release key; unsigned or modified
+/// binaries block all updates (the gate cannot be bypassed by editing one
+/// file). Release builds are signed by scripts\sign-release-binaries.ps1.
+pub fn verify_release_binaries() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("не удалось определить путь программы: {e}"))?;
+    verify_signed_file(&exe, &sig_path_for(&exe), APP_SIGNATURE_DOMAIN, "исполняемый файл программы")
+        .map_err(|e| format!("{e} — обновления заблокированы (нужна подписанная сборка)"))?;
+    let dir = exe.parent().ok_or_else(|| "не удалось определить папку программы".to_string())?;
+    let helper = dir.join(HELPER_EXE);
+    verify_signed_file(&helper, &dir.join(HELPER_SIG), HELPER_SIGNATURE_DOMAIN, "модуль безопасности dsm-security.exe")
+        .map_err(|e| format!("{e} — обновления заблокированы, переустановите приложение"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Native protected PIN prompt (helper process)
+// ---------------------------------------------------------------------------
+
+const HELPER_EXIT_OK: i32 = 0;
+const HELPER_EXIT_CANCEL: i32 = 1;
+const HELPER_EXIT_ERROR: i32 = 2;
+const HELPER_EXIT_LOCKED: i32 = 5;
+
+const ID_EDIT_PIN: i32 = 101;
+const ID_EDIT_CONFIRM: i32 = 102;
+const ID_BTN_OK: i32 = 201;
+const ID_BTN_CANCEL: i32 = 202;
+
+const PROMPT_CLASS: &str = "DsmSecurityPinPromptV1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PromptKind {
+    Setup,
+    Verify,
+}
+
+struct PromptUi {
+    kind: PromptKind,
+    data_dir: PathBuf,
+    edit1: HWND,
+    edit2: HWND,
+    status: HWND,
+    font_header: HFONT,
+    font_body: HFONT,
+    font_edit: HFONT,
+    result: i32,
+}
+
+thread_local! {
+    static PROMPT_UI: RefCell<Option<PromptUi>> = RefCell::new(None);
+}
+
+unsafe fn set_text(hwnd: HWND, text: &str) {
+    if !hwnd.is_null() {
+        let w = wide(text);
+        SetWindowTextW(hwnd, w.as_ptr());
+    }
+}
+
+unsafe fn create_child(
+    parent: HWND,
+    class: &str,
+    text: &str,
+    style: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    id: i32,
+    font: HFONT,
+) -> HWND {
+    let class_w = wide(class);
+    let text_w = wide(text);
+    let hwnd = CreateWindowExW(
+        0,
+        class_w.as_ptr(),
+        text_w.as_ptr(),
+        style | WS_CHILD | WS_VISIBLE,
+        x,
+        y,
+        w,
+        h,
+        parent,
+        id as *mut c_void,
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::null(),
+    );
+    if !hwnd.is_null() && !font.is_null() {
+        SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1);
+    }
+    hwnd
+}
+
+unsafe fn read_pin_field(hwnd: HWND) -> Option<String> {
+    if hwnd.is_null() || GetWindowTextLengthW(hwnd) != PIN_LEN as i32 {
+        return None;
+    }
+    let mut buf = [0u16; 8];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    let mut ok = n == PIN_LEN as i32;
+    let mut s = String::new();
+    if ok {
+        for &c in &buf[..PIN_LEN] {
+            if !(0x30..=0x39).contains(&c) {
+                ok = false;
+                break;
+            }
+            s.push(c as u8 as char);
+        }
+    }
+    for c in buf.iter_mut() {
+        *c = 0;
+    }
+    if ok { Some(s) } else { None }
+}
+
+unsafe fn set_status(text: &str) {
+    PROMPT_UI.with(|cell| {
+        if let Some(ui) = cell.borrow().as_ref() {
+            set_text(ui.status, text);
+        }
+    });
+}
+
+unsafe fn finish_prompt(result: i32) {
+    PROMPT_UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            ui.result = result;
+            if !ui.edit1.is_null() {
+                set_text(ui.edit1, "");
+            }
+            if !ui.edit2.is_null() {
+                set_text(ui.edit2, "");
+            }
+            let hwnd = PROMPT_UI_HWND.with(|h| *h.borrow());
+            if !hwnd.is_null() {
+                DestroyWindow(hwnd);
+            }
+        }
+    });
+}
+
+thread_local! {
+    static PROMPT_UI_HWND: RefCell<HWND> = RefCell::new(std::ptr::null_mut());
+}
+
+unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = (wparam & 0xFFFF) as i32;
+            let code = ((wparam >> 16) & 0xFFFF) as u32;
+            if code == BN_CLICKED && id == ID_BTN_CANCEL {
+                finish_prompt(HELPER_EXIT_CANCEL);
+                return 0;
+            }
+            if code == BN_CLICKED && id == ID_BTN_OK {
+                let mut action: Option<(PromptKind, PathBuf, String)> = None;
+                PROMPT_UI.with(|cell| {
+                    if let Some(ui) = cell.borrow().as_ref() {
+                        let p1 = read_pin_field(ui.edit1);
+                        let p2 = read_pin_field(ui.edit2);
+                        match (ui.kind, p1, p2) {
+                            (PromptKind::Setup, Some(a), Some(b)) => {
+                                if a == b && valid_pin_format(&a) {
+                                    action = Some((ui.kind, ui.data_dir.clone(), a));
+                                } else {
+                                    set_text(ui.status, "PIN-коды не совпадают. Введите 4 цифры ещё раз.");
+                                    set_text(ui.edit1, "");
+                                    set_text(ui.edit2, "");
+                                    SetFocus(ui.edit1);
+                                }
+                            }
+                            (PromptKind::Setup, _, _) => {
+                                set_text(ui.status, "Введите PIN из 4 цифр в оба поля.");
+                                SetFocus(ui.edit1);
+                            }
+                            (PromptKind::Verify, Some(a), _) => {
+                                action = Some((ui.kind, ui.data_dir.clone(), a));
+                            }
+                            (PromptKind::Verify, None, _) => {
+                                set_text(ui.status, "PIN-код должен состоять ровно из 4 цифр.");
+                                set_text(ui.edit1, "");
+                                SetFocus(ui.edit1);
+                            }
+                        }
+                    }
+                });
+                if let Some((kind, data_dir, pin)) = action {
+                    let mut pin = pin;
+                    match kind {
+                        PromptKind::Setup => {
+                            if enroll_pin(&data_dir, &pin, false).is_ok() {
+                                pin.zeroize();
+                                finish_prompt(HELPER_EXIT_OK);
+                            } else {
+                                pin.zeroize();
+                                set_status("Не удалось сохранить PIN (ошибка защищённого хранилища).");
+                                finish_prompt(HELPER_EXIT_ERROR);
+                            }
+                        }
+                        PromptKind::Verify => {
+                            let res = verify_pin(&data_dir, &pin);
+                            pin.zeroize();
+                            match res {
+                                Ok(PinVerify::Ok) => finish_prompt(HELPER_EXIT_OK),
+                                Ok(PinVerify::Wrong { remaining }) => {
+                                    set_status(&format!(
+                                        "Неверный PIN. Осталось попыток: {remaining}."
+                                    ));
+                                    PROMPT_UI.with(|cell| {
+                                        if let Some(ui) = cell.borrow().as_ref() {
+                                            set_text(ui.edit1, "");
+                                            SetFocus(ui.edit1);
+                                        }
+                                    });
+                                }
+                                Ok(PinVerify::Locked { .. }) => {
+                                    set_status("Слишком много неверных попыток. Повторите позже.");
+                                    finish_prompt(HELPER_EXIT_LOCKED);
+                                }
+                                Ok(PinVerify::NotConfigured) => {
+                                    set_status("Хранилище PIN не найдено.");
+                                    finish_prompt(HELPER_EXIT_ERROR);
+                                }
+                                Err(_) => {
+                                    set_status("Ошибка защищённого хранилища PIN.");
+                                    finish_prompt(HELPER_EXIT_ERROR);
+                                }
+                            }
+                        }
+                    }
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn create_prompt_window(kind: PromptKind, data_dir: PathBuf) -> Result<i32, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let class_w = wide(PROMPT_CLASS);
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.style = 0;
+        wc.lpfnWndProc = Some(prompt_wndproc);
+        wc.hInstance = hinstance;
+        wc.hbrBackground = COLOR_WINDOW_BRUSH as *mut c_void;
+        wc.lpszClassName = class_w.as_ptr();
+        RegisterClassExW(&wc);
+        let title = wide("DualSense Mouse — защита обновлений");
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+        let exstyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME;
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let ww = 470;
+        let wh = 310;
+        let x = ((sw - ww) / 2).max(0);
+        let y = ((sh - wh) / 2).max(0);
+        let hwnd = CreateWindowExW(
+            exstyle,
+            class_w.as_ptr(),
+            title.as_ptr(),
+            style,
+            x,
+            y,
+            ww,
+            wh,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return Err(format!("не удалось создать защищённое окно (код {})", GetLastError()));
+        }
+        // Screen-capture exclusion (best effort: older Windows may ignore it).
+        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        let font_face = wide("Segoe UI");
+        let font_header = CreateFontW(
+            -22, 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
+            CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
+        );
+        let font_body = CreateFontW(
+            -16, 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
+            CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
+        );
+        let font_edit = CreateFontW(
+            -22, 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
+            CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
+        );
+        let style_static = 0u32; // SS_LEFT
+        let (hint, ok_label) = match kind {
+            PromptKind::Setup => (
+                "Создайте PIN-код из 4 цифр для подтверждения обновлений.\nВводите его только в этом окне — он не сохраняется и не показывается.",
+                "Сохранить",
+            ),
+            PromptKind::Verify => (
+                "Введите PIN-код из 4 цифр, чтобы разрешить загрузку,\nпроверку и установку обновления.",
+                "Подтвердить",
+            ),
+        };
+        create_child(
+            hwnd, "STATIC", match kind { PromptKind::Setup => "Защита обновлений: новый PIN", PromptKind::Verify => "Подтверждение обновления" },
+            style_static, 22, 16, 420, 28, 0, font_header,
+        );
+        create_child(hwnd, "STATIC", hint, style_static, 22, 46, 420, 42, 0, font_body);
+        create_child(hwnd, "STATIC", "PIN-код", style_static, 22, 104, 120, 22, 0, font_body);
+        let edit_style = (ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER | ES_PASSWORD | ES_CENTER) as u32 | WS_TABSTOP;
+        let edit1 = create_child(hwnd, "EDIT", "", edit_style | 0x0004 /* WS_BORDER */, 160, 98, 105, 28, ID_EDIT_PIN, font_edit);
+        SendMessageW(edit1, EM_SETLIMITTEXT, PIN_LEN as WPARAM, 0);
+        SendMessageW(edit1, EM_SETSEL, 0, 0);
+        let edit2 = if kind == PromptKind::Setup {
+            create_child(hwnd, "STATIC", "Повторите PIN", style_static, 22, 142, 132, 22, 0, font_body);
+            let e2 = create_child(hwnd, "EDIT", "", edit_style | 0x0004, 160, 136, 105, 28, ID_EDIT_CONFIRM, font_edit);
+            SendMessageW(e2, EM_SETLIMITTEXT, PIN_LEN as WPARAM, 0);
+            e2
+        } else {
+            std::ptr::null_mut()
+        };
+        let status = create_child(hwnd, "STATIC", "", style_static, 22, 176, 420, 22, 0, font_body);
+        create_child(hwnd, "BUTTON", ok_label, BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, 230, 214, 100, 32, ID_BTN_OK, font_body);
+        create_child(hwnd, "BUTTON", "Отмена", BS_PUSHBUTTON as u32 | WS_TABSTOP, 340, 214, 100, 32, ID_BTN_CANCEL, font_body);
+
+        PROMPT_UI.with(|cell| {
+            *cell.borrow_mut() = Some(PromptUi {
+                kind,
+                data_dir,
+                edit1,
+                edit2,
+                status,
+                font_header,
+                font_body,
+                font_edit,
+                result: HELPER_EXIT_CANCEL,
+            });
+        });
+        PROMPT_UI_HWND.with(|h| *h.borrow_mut() = hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        SetForegroundWindow(hwnd);
+        SetFocus(edit1);
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            // Dialog keyboard handling: Tab moves focus, Enter activates the
+            // default button, Escape cancels.
+            if IsDialogMessageW(hwnd, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let result = PROMPT_UI.with(|cell| {
+            cell.borrow_mut().take().map(|ui| {
+                if !ui.font_header.is_null() {
+                    DeleteObject(ui.font_header);
+                }
+                if !ui.font_body.is_null() {
+                    DeleteObject(ui.font_body);
+                }
+                if !ui.font_edit.is_null() {
+                    DeleteObject(ui.font_edit);
+                }
+                ui.result
+            })
+        });
+        Ok(result.unwrap_or(HELPER_EXIT_ERROR))
+    }
+}
+
+fn show_error_dialog(message: &str) {
+    unsafe {
+        let text = wide(message);
+        let title = wide("DualSense Mouse — защита обновлений");
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_TOPMOST);
+    }
+}
+
+/// Entry point of `dsm-security.exe`. Expected arguments:
+///   authorize-update --data-dir <path>
+/// Exit codes: 0 = PIN verified/created, 1 = cancelled, 2 = storage/usage
+/// error, 5 = locked after too many wrong attempts.
+pub fn run_security_helper(args: &[String]) -> i32 {
+    if args.len() != 3 || args[0] != "authorize-update" || args[1] != "--data-dir" {
+        return HELPER_EXIT_ERROR;
+    }
+    let data_dir = PathBuf::from(&args[2]);
+    let rec = match load_record(&data_dir) {
+        Ok(r) => r,
+        Err(_) => {
+            show_error_dialog("Хранилище PIN-кода повреждено или недоступно. Обновления заблокированы.");
+            return HELPER_EXIT_ERROR;
+        }
+    };
+    let kind = match &rec {
+        None => PromptKind::Setup,
+        Some(r) => {
+            let now = now_unix();
+            if r.lock_until_unix > now {
+                return HELPER_EXIT_LOCKED;
+            }
+            PromptKind::Verify
+        }
+    };
+    match create_prompt_window(kind, data_dir) {
+        Ok(code) => code,
+        Err(e) => {
+            show_error_dialog(&format!("Не удалось открыть защищённое окно PIN: {e}"));
+            HELPER_EXIT_ERROR
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Main-app entry points
+// ---------------------------------------------------------------------------
+
+fn helper_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("не удалось определить путь программы: {e}"))?;
+    exe.parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "не удалось определить папку программы".to_string())
+}
+
+/// Prompt the user for the update PIN via the signature-verified helper.
+/// Runs BEFORE any update bytes are downloaded. Only exit code 0 from the
+/// signed helper is accepted as authorization.
+pub fn authorize_update(data_dir: &Path, running: &AtomicBool) -> Result<(), String> {
+    verify_release_binaries()?;
+    let dir = helper_dir()?;
+    let helper = dir.join(HELPER_EXE);
+    let mut cmd = Command::new(&helper);
+    cmd.arg("authorize-update")
+        .arg("--data-dir")
+        .arg(data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("не удалось запустить модуль безопасности: {e}"))?;
+    let exit_code: i32 = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.code().unwrap_or(-1),
+            Ok(None) => {
+                if !running.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Подтверждение PIN отменено (завершение работы)".into());
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("ошибка ожидания модуля безопасности: {e}"));
+            }
+        }
+    };
+    match exit_code {
+        HELPER_EXIT_OK => Ok(()),
+        HELPER_EXIT_CANCEL => Err("Обновление отменено: PIN-код не подтверждён".into()),
+        HELPER_EXIT_LOCKED => {
+            Err("PIN-код временно заблокирован после серии неверных попыток. Повторите позже.".into())
+        }
+        HELPER_EXIT_ERROR => {
+            Err("Модуль безопасности не смог подтвердить PIN-код (хранилище PIN повреждено или недоступно)".into())
+        }
+        other => Err(format!("Модуль безопасности завершился с кодом {other}")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dsm_pin_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn pin_format_is_exactly_four_ascii_digits() {
+        assert!(valid_pin_format("0000"));
+        assert!(valid_pin_format("4821"));
+        assert!(!valid_pin_format("123"));
+        assert!(!valid_pin_format("12345"));
+        assert!(!valid_pin_format("12a4"));
+        assert!(!valid_pin_format("١٢٣٤"));
+        assert!(!valid_pin_format(""));
+    }
+
+    #[test]
+    fn pin_is_stored_with_argon2id_dpapi_and_verifies() {
+        let dir = temp_dir("store");
+        assert!(!is_configured(&dir));
+        assert_eq!(verify_pin(&dir, "1234").unwrap(), PinVerify::NotConfigured);
+        enroll_pin(&dir, "4821", false).unwrap();
+        assert!(is_configured(&dir));
+        // Cannot overwrite without replace=true.
+        assert!(enroll_pin(&dir, "1111", false).is_err());
+
+        // File is DPAPI-encrypted: plaintext PIN, salt and verifier must not
+        // be readable in the raw file, and it must not equal a plain SHA-256.
+        let raw = fs::read(pin_store_path(&dir)).unwrap();
+        assert!(!raw.windows(4).any(|w| w == b"4821"));
+        assert!(!raw.windows(4).any(|w| w == b"argon2id" || w == b"verifier"));
+        let mut sha = Sha256Ctx::new().unwrap();
+        sha.update(b"4821").unwrap();
+        let sha_hex = to_hex(&sha.finish().unwrap());
+        assert!(!raw.windows(sha_hex.len()).any(|w| w == sha_hex.as_bytes()));
+
+        assert_eq!(verify_pin(&dir, "4821").unwrap(), PinVerify::Ok);
+        assert_eq!(verify_pin(&dir, "0000").unwrap(), PinVerify::Wrong { remaining: 4 });
+        assert_eq!(verify_pin(&dir, "4821").unwrap(), PinVerify::Ok);
+        // Tampering with any ciphertext byte is detected by DPAPI.
+        let mut bad = raw.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0x01;
+        fs::write(pin_store_path(&dir), &bad).unwrap();
+        assert!(load_record(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrong_pin_attempts_trigger_exponential_lockout_and_change_pin() {
+        let dir = temp_dir("lockout");
+        enroll_pin(&dir, "2468", false).unwrap();
+        for expected_remaining in [4, 3, 2, 1] {
+            assert_eq!(verify_pin(&dir, "0000").unwrap(), PinVerify::Wrong { remaining: expected_remaining });
+        }
+        match verify_pin(&dir, "0000").unwrap() {
+            PinVerify::Locked { retry_after_secs } => assert!(retry_after_secs >= 29 && retry_after_secs <= 30),
+            other => panic!("expected lockout, got {other:?}"),
+        }
+        // Even the correct PIN is refused while locked.
+        assert!(matches!(verify_pin(&dir, "2468").unwrap(), PinVerify::Locked { .. }));
+        // Simulate lock expiry (test-only record manipulation) and verify the
+        // correct PIN still works and resets counters.
+        let mut rec = load_record(&dir).unwrap().unwrap();
+        rec.lock_until_unix = 1;
+        save_record(&dir, &rec).unwrap();
+        assert_eq!(verify_pin(&dir, "2468").unwrap(), PinVerify::Ok);
+        let rec = load_record(&dir).unwrap().unwrap();
+        assert_eq!(rec.failed_attempts, 0);
+        assert_eq!(rec.lock_stage, 0);
+
+        // Change PIN requires the old PIN.
+        assert!(change_pin(&dir, "0000", "1357").is_err());
+        change_pin(&dir, "2468", "1357").unwrap();
+        assert_eq!(verify_pin(&dir, "2468").unwrap(), PinVerify::Wrong { remaining: 4 });
+        assert_eq!(verify_pin(&dir, "1357").unwrap(), PinVerify::Ok);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_duration_grows_and_is_capped() {
+        assert_eq!(lock_duration_secs(1), 30);
+        assert_eq!(lock_duration_secs(2), 60);
+        assert_eq!(lock_duration_secs(3), 120);
+        assert_eq!(lock_duration_secs(20), 15 * 60);
+    }
+
+    #[test]
+    fn manifest_signature_verifies_with_pinned_key_and_rejects_tampering() {
+        let payload = br#"{"schema":1}"#;
+        // RSA-3072 PSS/SHA-256 signature (domain DSM-UPDATE-MANIFEST-V1\0)
+        // produced with the release key whose public part is compiled in.
+        let sig_hex = "c3a403c30f419a583a656223e62b7facf994717d3a246313e512ed206ec281a6bf8df4eaca6b4868de0e7a06dbeb8ce9e0358c2c23ad4c3c0d86b65dca4a8dd8c5fa97f30c915ab952886a00b776eeeaa30154bf4d467bafe5435e06518ed381df3f16fcdcfee73672f7920b8dda6610a0afc5c8283a903eabcbeaf872f8e445da5c6d705a8bad61084926d3cbb58f4e71b024bbe62f6e860568f569cc0bb19b89d4102d09900244121c4abde877d47e0a37c6098830f6094f8814b54ad4c52bcf299c0f7b711043086c036fbc8cda9c660e99561c3f2879dfac4dd171aecd174a04b025655d801931140f6fb64882010647612b232f3852acb86b595cbb4e0abcd06c6bea0030f6c618b3e4d6f48ee7cf15cb62b09991c1b5a273ce26c488fdffe6c44954e91e5062049740235f401a8887090048e0983a9cf9132b2984ff4399710038319e43bb6a359649329c6d9eaac6f7e9811f28c31f8fc7882d104ac593117fb728f04672d2144d4913dd7862d1d14d240734ee69c41d86b9fc517081";
+        let sig = from_hex(sig_hex).expect("hex signature");
+        assert_eq!(sig.len(), 384);
+        verify_update_manifest_signature(payload, &sig).expect("valid signature");
+        // Any modification of the manifest bytes invalidates the signature.
+        assert!(verify_update_manifest_signature(br#"{"schema":2}"#, &sig).is_err());
+        assert!(verify_update_manifest_signature(b"", &sig).is_err());
+        let mut bad_sig = sig.clone();
+        bad_sig[0] ^= 0x01;
+        assert!(verify_update_manifest_signature(payload, &bad_sig).is_err());
+        assert!(verify_update_manifest_signature(payload, &sig[..sig.len() - 1]).is_err());
+        assert!(verify_update_manifest_signature(payload, &[]).is_err());
+        // Domain separation: a manifest signature must not validate as an
+        // application/helper signature.
+        assert!(verify_pinned_signature(APP_SIGNATURE_DOMAIN, payload, &sig).is_err());
+        assert!(verify_pinned_signature(HELPER_SIGNATURE_DOMAIN, payload, &sig).is_err());
+    }
+
+    /// Release smoke test (ignored by default): verifies the actual signed
+    /// artifacts in dist\ with the same pinned public key compiled into the
+    /// app. Run after scripts\sign-release-binaries.ps1 and
+    /// scripts\build-update-manifest.ps1:
+    ///   cargo test --bin dualsense-mouse -- --ignored release_artifacts_signatures_verify
+    #[test]
+    #[ignore = "release smoke test; run manually after signing dist artifacts"]
+    fn release_artifacts_signatures_verify() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist");
+        verify_signed_file(
+            &root.join("DualSenseMouse.exe"),
+            &root.join("DualSenseMouse.exe.sig"),
+            APP_SIGNATURE_DOMAIN,
+            "app",
+        )
+        .unwrap();
+        verify_signed_file(
+            &root.join("dsm-security.exe"),
+            &root.join("dsm-security.sig"),
+            HELPER_SIGNATURE_DOMAIN,
+            "helper",
+        )
+        .unwrap();
+        let manifest = fs::read(root.join("update-manifest.json")).unwrap();
+        let sig = fs::read(root.join("update-manifest.json.sig")).unwrap();
+        verify_update_manifest_signature(&manifest, &sig).unwrap();
+        let mut tampered = manifest.clone();
+        tampered.push(b' ');
+        assert!(verify_update_manifest_signature(&tampered, &sig).is_err());
+    }
+
+    #[test]
+    fn helper_args_require_the_expected_command() {
+        assert_eq!(run_security_helper(&[]), HELPER_EXIT_ERROR);
+        assert_eq!(run_security_helper(&["bogus".into(), "--data-dir".into(), "x".into()]), HELPER_EXIT_ERROR);
+        assert_eq!(run_security_helper(&["authorize-update".into(), "--other".into(), "x".into()]), HELPER_EXIT_ERROR);
+    }
+}

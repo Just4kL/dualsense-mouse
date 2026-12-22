@@ -1,0 +1,69 @@
+; DualSense Mouse — virtual mouse driver package (UMDF 2 + VHF, root device).
+; Build dsmvmouse.dll with WDK, generate dsmvmouse.cat, sign the package,
+; then install from an elevated prompt (see driver/README.md).
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = dsmvmouse.cat
+DriverVer   = 12/21/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64
+
+[Standard.NTamd64]
+%DeviceName% = DsmVmouse_Device, ROOT\DSMVMOUSE
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+dsmvmouse.dll = 1
+
+[DestinationDirs]
+DsmVmouse_CopyFiles = 12,UMDF
+
+[DsmVmouse_CopyFiles]
+dsmvmouse.dll
+
+[DsmVmouse_Device.NT]
+CopyFiles = DsmVmouse_CopyFiles
+Include   = wudfrd.inf
+Needs     = WUDFRD.NT
+
+[DsmVmouse_Device.NT.HW]
+AddReg = DsmVmouse_HW_AddReg
+
+[DsmVmouse_HW_AddReg]
+HKR,,"LowerFilters",0x00010000,"vhf"
+HKR,,VhfMode,0x00010001,0x1
+; Restrict the device/interface ACL: SYSTEM, Administrators and Interactive Users.
+; Without this the System-class default ACL (read/write for all users) would let
+; any local user open the interface and inject mouse input.
+; Security must be REG_SZ (0x00000000); 0x00010000 would be REG_MULTI_SZ and
+; SetupAPI rejects it with SPAPI_E_INVALID_REG_PROPERTY (0xE0000209).
+; The raw SID S-1-5-4 is used instead of the "IU" alias for maximum compatibility.
+HKR,,"Security",0x00000000,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-4)"
+
+[DsmVmouse_Device.NT.Services]
+Include = wudfrd.inf
+Needs   = WUDFRD.NT.Services
+
+[DsmVmouse_Device.NT.Wdf]
+UmdfService        = dsmvmouse, DsmVmouse_Umdf_Install
+UmdfServiceOrder   = dsmvmouse
+UmdfHostProcessSharing = ProcessSharingDisabled
+UmdfKernelModeClientPolicy = RejectKernelModeClients
+UmdfFileObjectPolicy = AllowNullAndUnknownFileObjects
+
+[DsmVmouse_Umdf_Install]
+UmdfLibraryVersion = 2.15.0
+ServiceBinary      = %12%\UMDF\dsmvmouse.dll
+
+[Strings]
+ManufacturerName = "DualSense Mouse"
+DeviceName       = "DualSense Mouse Virtual Mouse (DSM)"
+DiskName         = "DualSense Mouse Virtual Mouse Installation Disk"

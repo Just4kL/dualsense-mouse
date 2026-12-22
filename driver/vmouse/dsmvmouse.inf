@@ -1,6 +1,6 @@
 ; DualSense Mouse — virtual mouse driver package (UMDF 2 + VHF, root device).
-; Source-only template: build dsmvmouse.dll with WDK, generate dsmvmouse.cat,
-; sign the package, then install from an elevated prompt (see driver/README.md).
+; Build dsmvmouse.dll with WDK, generate dsmvmouse.cat, sign the package,
+; then install from an elevated prompt (see driver/README.md).
 
 [Version]
 Signature   = "$Windows NT$"
@@ -40,6 +40,13 @@ AddReg = DsmVmouse_HW_AddReg
 [DsmVmouse_HW_AddReg]
 HKR,,"LowerFilters",0x00010000,"vhf"
 HKR,,VhfMode,0x00010001,0x1
+; Restrict the device/interface ACL: SYSTEM, Administrators and Interactive Users.
+; Without this the System-class default ACL (read/write for all users) would let
+; any local user open the interface and inject mouse input.
+; Security must be REG_SZ (0x00000000); 0x00010000 would be REG_MULTI_SZ and
+; SetupAPI rejects it with SPAPI_E_INVALID_REG_PROPERTY (0xE0000209).
+; The raw SID S-1-5-4 is used instead of the "IU" alias for maximum compatibility.
+HKR,,"Security",0x00000000,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-4)"
 
 [DsmVmouse_Device.NT.Services]
 Include = wudfrd.inf
@@ -49,7 +56,7 @@ Needs   = WUDFRD.NT.Services
 UmdfService        = dsmvmouse, DsmVmouse_Umdf_Install
 UmdfServiceOrder   = dsmvmouse
 UmdfHostProcessSharing = ProcessSharingDisabled
-UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfKernelModeClientPolicy = RejectKernelModeClients
 UmdfFileObjectPolicy = AllowNullAndUnknownFileObjects
 
 [DsmVmouse_Umdf_Install]

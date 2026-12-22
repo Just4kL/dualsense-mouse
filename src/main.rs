@@ -25,10 +25,12 @@ mod memtrim;
 mod model;
 mod overlay;
 mod presets;
+mod secure_pin;
 mod shortcut;
 mod state;
 mod tester;
 mod tray;
+mod updater;
 mod v2config;
 mod watcher;
 mod web;
@@ -134,6 +136,15 @@ where
 }
 
 fn main() {
+    // Detached self-update helper (a copy of this exe in the update folder):
+    // must run before the single-instance mutex, shortcuts, logging and the
+    // web server. It waits for the old process to exit, installs the verified
+    // MSI and restarts the app.
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(|a| a == updater::HELPER_FLAG).unwrap_or(false) {
+        std::process::exit(updater::run_update_helper(&raw_args[1..]));
+    }
+
     let cli = parse_args();
     if cli.help {
         print_help();
@@ -218,6 +229,10 @@ fn main() {
     {
         let sh = shared.clone();
         spawn_named(&mut threads, "dsm-ext-host", 256 * 1024, move || extensions::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-updater", 256 * 1024, move || updater::run(sh));
     }
     {
         let sh = shared.clone();

@@ -71,6 +71,9 @@
             <!-- Files + the installer's own key path (per-user, no HKLM/UAC). -->
             <Component Id="AppFiles" Guid="6A1E6F4C-2F0B-4B7E-9D0A-1C2B3D4E5F60" Win64="yes">
               <File Id="MainExe" Name="DualSenseMouse.exe" Source="$(var.DistDir)\DualSenseMouse.exe" KeyPath="no" />
+              <File Id="MainExeSig" Name="DualSenseMouse.exe.sig" Source="$(var.DistDir)\DualSenseMouse.exe.sig" KeyPath="no" />
+              <File Id="SecurityExe" Name="dsm-security.exe" Source="$(var.DistDir)\dsm-security.exe" KeyPath="no" />
+              <File Id="SecurityExeSig" Name="dsm-security.sig" Source="$(var.DistDir)\dsm-security.sig" KeyPath="no" />
               <File Id="DoomExe" Name="doom.exe" Source="$(var.DistDir)\doom.exe" KeyPath="no" />
               <File Id="DoomWad" Name="doom1.wad" Source="$(var.DistDir)\doom1.wad" KeyPath="no" />
               <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />

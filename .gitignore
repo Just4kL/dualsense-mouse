@@ -7,3 +7,7 @@
 /extensions/*/target/
 /dist/*.zip
 /dist/SHA256SUMS.txt
+/dist/update-manifest.json
+/dist/update-manifest.json.sig
+# Local signing/VM tooling (contains development private keys; never commit)
+/driver/safe-zone/

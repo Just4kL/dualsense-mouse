@@ -353,6 +353,7 @@ fn display_json(shared: &Shared) -> Value {
         "tester_drag_active": shared.tester_drag_snapshot().active,
         "doom": doom_json(shared),
         "extensions": crate::extensions::list_json(shared),
+        "updates": crate::updater::json(shared),
         "cfg_seq": shared.cfg_seq(),
     })
 }
@@ -678,6 +679,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "catalog": catalog_json(),
         "autostart": autostart_json(&crate::win::autostart_query()),
         "extensions": crate::extensions::list_json(shared),
+        "updates": crate::updater::json(shared),
         "logs": log::entries(200),
         "notice": shared.notice.lock().ok().and_then(|n| n.clone()),
     })
@@ -1460,6 +1462,38 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         ("POST", "/api/doom/close") => {
             crate::doom::request_close(shared);
             send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/dev/updates") => {
+            // QA-only (DSM_TEST_HOOKS=1): inject/clear a synthetic release so
+            // the update UI can be checked without a published GitHub release.
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            let body: Value = parse_json(&req).unwrap_or_else(|_| json!({}));
+            match crate::updater::dev_inject(shared, &body) {
+                Ok(()) => send_json(stream, 200, &json!({"ok": true, "updates": crate::updater::json(shared)})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", "/api/updates") => {
+            send_json(stream, 200, &json!({"ok": true, "updates": crate::updater::json(shared)}));
+        }
+        ("POST", "/api/updates/check") => {
+            // Asynchronous: the dsm-updater thread performs the HTTPS request
+            // and publishes progress via /api/stream. Ignore an optional body.
+            shared.update_check.store(true, Ordering::Relaxed);
+            send_json(stream, 200, &json!({"ok": true, "updates": crate::updater::json(shared)}));
+        }
+        ("POST", "/api/updates/install") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                id: String,
+            }
+            let b: B = parse_json(&req)?;
+            match crate::updater::request_install(shared, &b.id) {
+                Ok(()) => send_json(stream, 200, &json!({"ok": true, "updates": crate::updater::json(shared)})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
         }
         _ => return Err((404, "Неизвестный метод API".into())),
     }

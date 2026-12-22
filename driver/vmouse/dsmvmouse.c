@@ -2,11 +2,9 @@
  * DualSense Mouse — optional virtual mouse driver (UMDF 2 + Virtual HID
  * Framework).
  *
- * STATUS: source only. It has NOT been compiled or tested in the environment
- * where it was written (no WDK / MSVC / signing certificate there). Build it
- * with Visual Studio 2022 + WDK 10.0.26100 or newer as a "User Mode Driver
- * (UMDF 2)" project; see driver/README.md for the exact steps and signing
- * requirements.
+ * Builds as a "User Mode Driver (UMDF 2)" project (Visual Studio 2022 + WDK)
+ * or with the MinGW/WDF build script in driver/safe-zone/scripts; see
+ * driver/README.md for the exact steps and signing requirements.
  *
  * What it does:
  *   - creates a root-enumerated UMDF device (ROOT\DSMVMOUSE, INF in the same
@@ -21,6 +19,15 @@
  * The driver never touches the real mouse, installs no hooks and does nothing
  * unless the application opens the interface and sends IOCTLs. Without the
  * application it is idle.
+ *
+ * Threading / lifetime:
+ *   All access to VhfHandle, VhfIoTarget, StartError and the start/stop state
+ *   is serialized by ctx->Lock (a WDF wait lock, PASSIVE_LEVEL only). The VHF
+ *   handle is only deleted after it has been detached from the device context
+ *   under the lock, so an IOCTL can never submit a report to a freed handle.
+ *   The VHF start work item takes the same lock for its whole run and bails
+ *   out if the device is already stopping, so it cannot create a VHF device
+ *   after EvtDeviceReleaseHardware has completed.
  */
 
 #define WIN32_NO_STATUS
@@ -90,7 +97,9 @@ typedef struct _DSM_DEVICE_CONTEXT {
     WDFIOTARGET VhfIoTarget;
     WDFWORKITEM StartWorkItem;
     NTSTATUS    StartError;
-    WDFSPINLOCK Lock;
+    WDFWAITLOCK Lock;
+    BOOLEAN     Stopping;
+    BOOLEAN     StartInProgress;
 } DSM_DEVICE_CONTEXT, *PDSM_DEVICE_CONTEXT;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DSM_DEVICE_CONTEXT, DsmGetDeviceContext)
@@ -136,21 +145,26 @@ NTSTATUS DsmEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceIn
     ctx->VhfHandle = NULL;
     ctx->VhfIoTarget = NULL;
     ctx->StartWorkItem = NULL;
-    ctx->StartError = STATUS_PENDING;
+    ctx->StartError = STATUS_DEVICE_NOT_READY;
+    ctx->Stopping = FALSE;
+    ctx->StartInProgress = FALSE;
 
-    status = WdfSpinLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->Lock);
+    /* Serializes VHF handle lifetime, the start work item and IOCTL submits. */
+    status = WdfWaitLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->Lock);
     if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    /* Device interface used by DualSenseMouse.exe (CreateFile + DeviceIoControl). */
+    /* Device interface used by DualSenseMouse.exe (CreateFile + DeviceIoControl).
+       The INF's DDInstall.HW section restricts the device ACL to
+       SYSTEM/Administrators/Interactive Users ("Security" REG_SZ). */
     status = WdfDeviceCreateDeviceInterface(device, &GUID_DEVINTERFACE_DSM_VMOUSE, NULL);
     if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    /* VHF must be created at PASSIVE_LEVEL after the device is started, so it
-       is done from a work item enqueued on the first D0 entry. */
+    /* VhfCreate must be called at PASSIVE_LEVEL. The work item is enqueued on
+       the first D0 entry; it is serialized with release/IOCTL via ctx->Lock. */
     WDF_WORKITEM_CONFIG_INIT(&wiConfig, DsmEvtStartWorkItem);
     WDF_OBJECT_ATTRIBUTES_INIT(&wiAttrs);
     wiAttrs.ParentObject = device;
@@ -167,8 +181,19 @@ NTSTATUS DsmEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceIn
 NTSTATUS DsmEvtD0Entry(_In_ WDFDEVICE Device, _In_ WDF_POWER_DEVICE_STATE PreviousState)
 {
     PDSM_DEVICE_CONTEXT ctx = DsmGetDeviceContext(Device);
+    BOOLEAN enqueue = FALSE;
+
     UNREFERENCED_PARAMETER(PreviousState);
-    if (ctx->VhfHandle == NULL && ctx->StartWorkItem != NULL) {
+
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+    ctx->Stopping = FALSE;
+    if (ctx->VhfHandle == NULL && !ctx->StartInProgress) {
+        ctx->StartInProgress = TRUE;
+        enqueue = TRUE;
+    }
+    WdfWaitLockRelease(ctx->Lock);
+
+    if (enqueue && ctx->StartWorkItem != NULL) {
         WdfWorkItemEnqueue(ctx->StartWorkItem);
     }
     return STATUS_SUCCESS;
@@ -181,12 +206,21 @@ VOID DsmEvtStartWorkItem(_In_ WDFWORKITEM WorkItem)
     WDF_OBJECT_ATTRIBUTES targetAttrs;
     WDF_IO_TARGET_OPEN_PARAMS openParams;
     WDFIOTARGET ioTarget = NULL;
+    BOOLEAN targetOpened = FALSE;
     HANDLE fileHandle;
     VHF_CONFIG vhfConfig;
     VHFHANDLE vhfHandle = NULL;
     NTSTATUS status;
 
-    if (ctx->VhfHandle != NULL) {
+    /* Hold the lifecycle lock for the whole start sequence. ReleaseHardware
+       takes the same lock before it detaches/deletes handles, so either the
+       work item completes first (then ReleaseHardware deletes the handle) or
+       ReleaseHardware sets Stopping first (then the check below bails out). */
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+
+    if (ctx->Stopping || ctx->VhfHandle != NULL) {
+        ctx->StartInProgress = FALSE;
+        WdfWaitLockRelease(ctx->Lock);
         return;
     }
 
@@ -194,24 +228,20 @@ VOID DsmEvtStartWorkItem(_In_ WDFWORKITEM WorkItem)
     targetAttrs.ParentObject = device;
     status = WdfIoTargetCreate(device, &targetAttrs, &ioTarget);
     if (!NT_SUCCESS(status)) {
-        ctx->StartError = status;
-        return;
+        goto Exit;
     }
 
     WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_FILE(&openParams, NULL);
     status = WdfIoTargetOpen(ioTarget, &openParams);
     if (!NT_SUCCESS(status)) {
-        ctx->StartError = status;
-        WdfObjectDelete(ioTarget);
-        return;
+        goto Exit;
     }
+    targetOpened = TRUE;
 
     fileHandle = WdfIoTargetWdmGetTargetFileHandle(ioTarget);
     if (fileHandle == NULL || fileHandle == INVALID_HANDLE_VALUE) {
-        ctx->StartError = STATUS_INVALID_HANDLE;
-        WdfIoTargetClose(ioTarget);
-        WdfObjectDelete(ioTarget);
-        return;
+        status = STATUS_INVALID_HANDLE;
+        goto Exit;
     }
 
     /* UMDF 2 form of VHF_CONFIG_INIT: file handle + report descriptor. */
@@ -223,37 +253,61 @@ VOID DsmEvtStartWorkItem(_In_ WDFWORKITEM WorkItem)
 
     status = VhfCreate(&vhfConfig, &vhfHandle);
     if (!NT_SUCCESS(status)) {
-        ctx->StartError = status;
-        WdfIoTargetClose(ioTarget);
-        WdfObjectDelete(ioTarget);
-        return;
+        goto Exit;
     }
     status = VhfStart(vhfHandle);
     if (!NT_SUCCESS(status)) {
-        ctx->StartError = status;
-        VhfDelete(vhfHandle, TRUE);
-        WdfIoTargetClose(ioTarget);
-        WdfObjectDelete(ioTarget);
-        return;
+        goto Exit;
     }
 
     ctx->VhfIoTarget = ioTarget;
     ctx->VhfHandle = vhfHandle;
-    ctx->StartError = STATUS_SUCCESS;
+    ioTarget = NULL;   /* owned by ctx now */
+    vhfHandle = NULL;
+
+Exit:
+    if (vhfHandle != NULL) {
+        VhfDelete(vhfHandle, TRUE);
+    }
+    if (ioTarget != NULL) {
+        if (targetOpened) {
+            WdfIoTargetClose(ioTarget);
+        }
+        WdfObjectDelete(ioTarget);
+    }
+    ctx->StartError = status;
+    ctx->StartInProgress = FALSE;
+    WdfWaitLockRelease(ctx->Lock);
 }
 
 NTSTATUS DsmEvtReleaseHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST ResourcesTranslated)
 {
     PDSM_DEVICE_CONTEXT ctx = DsmGetDeviceContext(Device);
+    VHFHANDLE vhfHandle;
+    WDFIOTARGET ioTarget;
+
     UNREFERENCED_PARAMETER(ResourcesTranslated);
-    if (ctx->VhfHandle != NULL) {
-        VhfDelete(ctx->VhfHandle, TRUE);
-        ctx->VhfHandle = NULL;
+
+    /* Detach handles under the lock. Any in-flight IOCTL submit holds the same
+       lock and finishes before this section; after the handles are cleared no
+       new submit can reach VHF. A queued start work item will observe
+       Stopping == TRUE when it runs and exit without creating anything. */
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+    ctx->Stopping = TRUE;
+    vhfHandle = ctx->VhfHandle;
+    ioTarget = ctx->VhfIoTarget;
+    ctx->VhfHandle = NULL;
+    ctx->VhfIoTarget = NULL;
+    ctx->StartError = STATUS_DEVICE_NOT_READY;
+    WdfWaitLockRelease(ctx->Lock);
+
+    /* VhfDelete(Wait=TRUE) requires PASSIVE_LEVEL, as does this callback. */
+    if (vhfHandle != NULL) {
+        VhfDelete(vhfHandle, TRUE);
     }
-    if (ctx->VhfIoTarget != NULL) {
-        WdfIoTargetClose(ctx->VhfIoTarget);
-        WdfObjectDelete(ctx->VhfIoTarget);
-        ctx->VhfIoTarget = NULL;
+    if (ioTarget != NULL) {
+        WdfIoTargetClose(ioTarget);
+        WdfObjectDelete(ioTarget);
     }
     return STATUS_SUCCESS;
 }
@@ -297,22 +351,23 @@ static NTSTATUS DsmSubmitInput(_In_ PDSM_DEVICE_CONTEXT ctx, _In_ const DSM_VMOU
 {
     UCHAR report[DSM_VMOUSE_REPORT_BYTES];
     HID_XFER_PACKET packet;
-    VHFHANDLE handle;
     NTSTATUS status;
 
-    if (ctx->VhfHandle == NULL) {
-        return (ctx->StartError != STATUS_SUCCESS) ? ctx->StartError : STATUS_DEVICE_NOT_READY;
-    }
     DsmBuildReport(in, report);
     RtlZeroMemory(&packet, sizeof(packet));
     packet.reportId = DSM_VMOUSE_REPORT_ID;
     packet.reportBuffer = report;
     packet.reportBufferLen = DSM_VMOUSE_REPORT_BYTES;
 
-    WdfSpinLockAcquire(ctx->Lock);
-    handle = ctx->VhfHandle;
-    status = (handle != NULL) ? VhfReadReportSubmit(handle, &packet) : STATUS_DEVICE_NOT_READY;
-    WdfSpinLockRelease(ctx->Lock);
+    /* The wait lock keeps VhfHandle alive for the duration of the VHF call:
+       ReleaseHardware must acquire the same lock before detaching/deleting it. */
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+    if (ctx->VhfHandle == NULL) {
+        status = (ctx->StartError != STATUS_SUCCESS) ? ctx->StartError : STATUS_DEVICE_NOT_READY;
+    } else {
+        status = VhfReadReportSubmit(ctx->VhfHandle, &packet);
+    }
+    WdfWaitLockRelease(ctx->Lock);
     return status;
 }
 

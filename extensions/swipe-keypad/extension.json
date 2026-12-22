@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "swipe-keypad",
+  "name": "Swipe-KeyPad",
+  "version": "0.1.0",
+  "api": 1,
+  "min_app": "0.2.0",
+  "entry": "swipe-keypad.exe",
+  "premium": true,
+  "description": "Виртуальная клавиатура для геймпада: свайпы по тачпаду с тепловой картой и словарём, перебежки D-pad, курсор левым стиком, подсказки слов и быстрые ответы.",
+  "capabilities": ["input.raw", "input.capture", "overlay", "uia.probe", "text.inject", "swipe"]
+}

@@ -654,6 +654,24 @@ impl Default for OnboardingStage {
     }
 }
 
+/// Channel used by the modular updater when selecting a GitHub release.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    /// Only stable (non-prerelease) releases.
+    Stable,
+    /// Stable releases plus alpha/beta/prerelease builds.
+    Prerelease,
+}
+
+impl Default for UpdateChannel {
+    fn default() -> Self {
+        // The app is currently in alpha; a prerelease build can only receive
+        // alpha/beta fixes from the prerelease channel.
+        Self::Prerelease
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -680,6 +698,11 @@ pub struct AppSettings {
     /// Reaction to a detected anti-cheat: `Passive` (default, pause all
     /// input) or `SendInput` (keep working through SendInput, driver off).
     pub anticheat_action: AntiCheatAction,
+    /// Automatically check GitHub Releases at startup and every few hours.
+    /// Installing an update (main app / modules) always requires a click.
+    pub auto_update: bool,
+    /// Which GitHub releases are offered by the updater.
+    pub update_channel: UpdateChannel,
 }
 
 impl Default for AppSettings {
@@ -697,6 +720,8 @@ impl Default for AppSettings {
             ui_mode: UiMode::Simple,
             mouse_driver: true,
             anticheat_action: AntiCheatAction::Passive,
+            auto_update: true,
+            update_channel: UpdateChannel::Prerelease,
         }
     }
 }
@@ -1339,6 +1364,14 @@ mod tests {
         let cfg: ConfigV2 = serde_json::from_str(r#"{"schema_version":2,"app":{"ui_theme":"dark"}}"#).unwrap();
         assert_eq!(cfg.app.pad_shape, PadShape::Neutral);
         assert_eq!(cfg.app.onboarding, OnboardingStage::NotStarted);
+        // New updater settings are additive (schema stays v7): old configs
+        // default to automatic checks in the prerelease channel.
+        assert!(cfg.app.auto_update);
+        assert_eq!(cfg.app.update_channel, UpdateChannel::Prerelease);
+        let stable: ConfigV2 = serde_json::from_str(r#"{"schema_version":7,"app":{"auto_update":false,"update_channel":"stable"}}"#).unwrap();
+        assert!(!stable.app.auto_update);
+        assert_eq!(stable.app.update_channel, UpdateChannel::Stable);
+        assert_eq!(serde_json::to_string(&UpdateChannel::Stable).unwrap(), "\"stable\"");
 
         let mut cfg = ConfigV2::default();
         cfg.app.pad_shape = PadShape::Xbox;

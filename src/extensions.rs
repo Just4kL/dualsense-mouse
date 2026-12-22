@@ -12,8 +12,9 @@
 //!   because of an extension and never requires one to work.
 //!
 //! The full contract is documented in `docs/EXTENSIONS.md`. Swipe-KeyPad is an
-//! optional premium extension living in its own branch (`feature/swipe-keypad`)
-//! and is absent from `main`.
+//! optional premium extension bundled in `extensions/swipe-keypad` (prebuilt
+//! in `dist/extensions/swipe-keypad`); it stays disabled until the user
+//! enables it and the core works fully without it.
 
 use crate::dualsense::ControllerState;
 use crate::log;
@@ -603,7 +604,7 @@ pub fn extension_roots() -> Vec<PathBuf> {
 /// by unit tests, so tests never touch process-wide environment variables).
 pub fn discover_in_roots(roots: &[PathBuf]) -> Vec<ExtensionPackage> {
     let mut out: Vec<ExtensionPackage> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
     let mut dirs_scanned = 0usize;
     for root in roots {
         let Ok(rd) = fs::read_dir(root) else { continue };
@@ -623,11 +624,28 @@ pub fn discover_in_roots(roots: &[PathBuf]) -> Vec<ExtensionPackage> {
             }
             dirs_scanned += 1;
             let key = name.to_string();
-            if seen.contains(&key) {
-                continue;
+            let existing = index.get(&key).copied();
+            if let Some(i) = existing {
+                // A valid higher-priority copy wins. A broken copy must not
+                // hide a valid lower-priority one (e.g. stale user-data folder
+                // shadowing the bundled extension); keep the first invalid one
+                // only if nothing valid is found in lower-priority roots.
+                if out.get(i).map(|p| p.valid).unwrap_or(true) {
+                    continue;
+                }
             }
-            seen.insert(key);
-            out.push(validate_package(&folder));
+            let pkg = validate_package(&folder);
+            if pkg.valid {
+                if let Some(i) = existing {
+                    out[i] = pkg;
+                } else {
+                    index.insert(key, out.len());
+                    out.push(pkg);
+                }
+            } else if existing.is_none() {
+                index.insert(key, out.len());
+                out.push(pkg);
+            }
         }
     }
     out
@@ -849,8 +867,22 @@ pub fn run(shared: Arc<Shared>) {
         }
         for (id, st) in exited {
             children.remove(&id);
+            // Back off before respawning an extension that just exited (bad
+            // data file, crash loop, API mismatch): at most one restart per
+            // SPAWN_RETRY. Without this a broken enabled extension would be
+            // respawned every host tick (~30 ms).
+            spawn_failures.insert(
+                id.clone(),
+                (
+                    Instant::now(),
+                    format!("процесс завершился ({st}); перезапуск через {} с", SPAWN_RETRY.as_secs()),
+                ),
+            );
             if logged_errors.insert(format!("exit:{id}:{st}")) {
-                log::warn(format!("Процесс расширения {id} завершился ({st})"));
+                log::warn(format!(
+                    "Процесс расширения {id} завершился ({st}); перезапуск не раньше чем через {} с",
+                    SPAWN_RETRY.as_secs()
+                ));
             }
         }
 
@@ -1090,6 +1122,37 @@ mod tests {
         assert!(!validate_package(&root.join("broken")).valid);
         write_ext(&root, "future-app", &good.replace("swipe-keypad", "future-app").replace("0.2.0", "9.9.9"), Some(b"MZ"));
         assert!(!validate_package(&root.join("future-app")).valid);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn invalid_high_priority_copy_does_not_shadow_valid_lower_priority_one() {
+        let d = temp_dir("shadow");
+        let high = d.join("user-ext");
+        let low = d.join("bundled-ext");
+        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":1,"entry":"dummy.exe","capabilities":["input.capture"]}"#;
+        write_ext(&low, "swipe-keypad", good, Some(b"MZ"));
+        write_ext(&high, "swipe-keypad", "{broken", Some(b"MZ"));
+        let pkgs = discover_in_roots(&[high.clone(), low.clone()]);
+        let pkg = pkgs.iter().find(|p| p.id == "swipe-keypad").cloned().expect("package");
+        assert!(pkg.valid, "valid bundled copy must not be hidden: {:?}", pkg.error);
+        assert!(pkg.folder.starts_with(&low));
+
+        // A valid high-priority copy still wins over the lower-priority one.
+        write_ext(&high, "swipe-keypad", &good.replace("0.1.0", "0.2.0"), Some(b"MZ"));
+        let pkgs = discover_in_roots(&[high.clone(), low.clone()]);
+        let pkg = pkgs.iter().find(|p| p.id == "swipe-keypad").cloned().expect("package");
+        assert!(pkg.valid);
+        assert_eq!(pkg.version, "0.2.0");
+        assert!(pkg.folder.starts_with(&high));
+
+        // Two broken copies: still reported as one invalid entry.
+        write_ext(&high, "swipe-keypad", "{broken", Some(b"MZ"));
+        let bad = d.join("bad-low");
+        write_ext(&bad, "swipe-keypad", "{also broken", Some(b"MZ"));
+        let pkgs = discover_in_roots(&[high, bad]);
+        let pkg = pkgs.iter().find(|p| p.id == "swipe-keypad").cloned().expect("package");
+        assert!(!pkg.valid && pkg.error.is_some());
         let _ = fs::remove_dir_all(&d);
     }
 

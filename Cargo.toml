@@ -1,6 +1,6 @@
 [package]
 name = "dualsense-mouse"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 edition = "2021"
 description = "DualSense Mouse v2: background DualSense mouse/keyboard profiles, watcher, battery overlay and NuPhy-style browser UI."
 publish = false
@@ -8,6 +8,10 @@ publish = false
 [[bin]]
 name = "dualsense-mouse"
 path = "src/main.rs"
+
+[[bin]]
+name = "dsm-security"
+path = "src/bin/dsm_security.rs"
 
 [features]
 default = []
@@ -18,6 +22,9 @@ console = []
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zip = { version = "0.6.6", default-features = false, features = ["deflate"] }
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = "1"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -44,6 +51,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
 ] }
 
 [profile.release]
@@ -52,3 +60,11 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Argon2id is unusably slow in unoptimized debug test builds; optimize just
+# the KDF crates so `cargo test` stays fast while production stays small.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
