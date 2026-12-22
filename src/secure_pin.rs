@@ -288,17 +288,29 @@ pub fn pin_store_path(data_dir: &Path) -> PathBuf {
     data_dir.join("security").join("pin.dat")
 }
 
-/// True when a PIN verifier file exists (used only for UI hints; all security
-/// decisions re-read and authenticate the record).
+/// Separate enrollment marker: deleting `pin.dat` alone must NOT reset the
+/// gate to first-time setup (which would let someone enroll a fresh PIN).
+pub fn pin_marker_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("security").join("pin.enrolled")
+}
+
+/// True once a PIN was enrolled (used for UI hints and fail-closed checks).
 pub fn is_configured(data_dir: &Path) -> bool {
-    pin_store_path(data_dir).is_file()
+    pin_store_path(data_dir).is_file() || pin_marker_path(data_dir).is_file()
 }
 
 fn load_record(data_dir: &Path) -> Result<Option<PinRecord>, String> {
     let path = pin_store_path(data_dir);
     let bytes = match fs::read(&path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if pin_marker_path(data_dir).is_file() {
+                // Enrollment is recorded but the verifier vanished: fail closed
+                // instead of offering a fresh Setup prompt.
+                return Err("хранилище PIN удалено или недоступно".into());
+            }
+            return Ok(None);
+        }
         Err(e) => return Err(format!("не удалось прочитать хранилище PIN: {e}")),
     };
     if bytes.len() < PIN_FILE_MAGIC.len() + 16 || &bytes[..PIN_FILE_MAGIC.len()] != PIN_FILE_MAGIC {
@@ -362,7 +374,7 @@ pub fn enroll_pin(data_dir: &Path, pin: &str, replace: bool) -> Result<(), Strin
     if !valid_pin_format(pin) {
         return Err("PIN-код должен состоять ровно из 4 цифр".into());
     }
-    if !replace && pin_store_path(data_dir).exists() {
+    if !replace && is_configured(data_dir) {
         return Err("PIN-код уже настроен".into());
     }
     let salt = random_bytes(16)?;
@@ -381,7 +393,14 @@ pub fn enroll_pin(data_dir: &Path, pin: &str, replace: bool) -> Result<(), Strin
         created_unix: now_unix(),
     };
     verifier.zeroize();
-    save_record(data_dir, &rec)
+    save_record(data_dir, &rec)?;
+    let marker = pin_marker_path(data_dir);
+    if let Err(e) = fs::write(&marker, b"PIN-ENROLLED-V1\n") {
+        // Keep the gate fail-closed even if the marker cannot be written: the
+        // verifier file itself still exists, but report the inconsistency.
+        return Err(format!("не удалось зафиксировать факт настройки PIN: {e}"));
+    }
+    Ok(())
 }
 
 /// Verify a PIN against the protected record, updating lockout state.
@@ -1339,6 +1358,23 @@ mod tests {
         bad[last] ^= 0x01;
         fs::write(pin_store_path(&dir), &bad).unwrap();
         assert!(load_record(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_pin_store_does_not_reset_gate_to_first_time_setup() {
+        let dir = temp_dir("marker");
+        enroll_pin(&dir, "4821", false).unwrap();
+        assert!(pin_marker_path(&dir).is_file());
+        // Simulate an attacker/user deleting pin.dat to get a fresh Setup prompt.
+        fs::remove_file(pin_store_path(&dir)).unwrap();
+        assert!(is_configured(&dir), "enrollment marker keeps the gate configured");
+        assert!(verify_pin(&dir, "4821").is_err(), "missing verifier must fail closed");
+        assert!(enroll_pin(&dir, "1111", false).is_err(), "cannot re-enroll over the marker");
+        assert!(load_record(&dir).is_err());
+        // Only an explicit replace after old-PIN verification can recover, and
+        // with a missing verifier that verification fails as well.
+        assert!(change_pin(&dir, "4821", "1111").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

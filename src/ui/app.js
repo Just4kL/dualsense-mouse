@@ -1731,6 +1731,17 @@
   function applyLiveData(data) {
     if (state.sessionExpired || !data) return;
     state.liveError = false;
+    // High-frequency compact frames only carry live input. Skip display/
+    // extension/update/recommendation signature work on that hot path.
+    const compactOnly = !data.display && !data.recommendations && !data.save;
+    if (compactOnly) {
+      state.live = normalizeLive(data.live);
+      handleLiveTransitions();
+      updateDoomCountdown();
+      updateLiveDom();
+      onboardingOnLive();
+      return;
+    }
     if (data.display) state.display = data.display;
     if (data.display && Array.isArray(data.display.extensions)) {
       const ej = JSON.stringify(data.display.extensions);
@@ -2867,6 +2878,43 @@
       (md.error ? '<div class="field-error" role="alert">' + esc(String(md.error)) + '</div>' : '') +
       '<p class="hint">Драйвер необязателен и не входит в основную поставку: подписанный пакет UMDF 2 + VHF, исходники, INF и скрипты — в папке <code class="inline-code">driver/</code> репозитория; обновления — в карточке «Обновления» ниже. Без установленного драйвера всё работает через SendInput, как раньше. При обнаружении античита драйвер не используется никогда.</p>' +
     '</div>';
+  }
+  function feedbackModeLabel(mode) {
+    if (mode === 'off') return 'Выключены';
+    if (mode === 'full') return 'Полные эффекты (включая Bluetooth)';
+    return 'Авто: USB — полные эффекты, Bluetooth — экономия заряда';
+  }
+  function feedbackCardBodyHtml() {
+    const app = (state.config && state.config.app) || {};
+    const mode = app.gamepad_feedback || 'auto';
+    const d = state.display || {};
+    const transport = d.transport === 'bluetooth' ? 'Bluetooth' : (d.transport === 'usb' ? 'USB' : '—');
+    const policyText = mode === 'off'
+      ? 'Эффекты отключены: контроллер не получает выходных отчётов (кроме штатного Bluetooth keepalive).'
+      : (mode === 'full'
+        ? 'USB: подсветка, индикатор игрока, вибрация и сопротивление L2/R2. Bluetooth: событийные эффекты без периодических записей (расходует батарею сильнее).'
+        : (d.transport === 'bluetooth'
+          ? 'Bluetooth: экономия заряда — светодиоды выключаются один раз, без периодических отчётов, вибрации и триггерных эффектов; при передаче управления игре подсветка восстанавливается.'
+          : 'USB: цвет подсветки по режиму/античиту/низкому заряду, индикатор игрока, короткая вибрация при смене состояния и мягкое сопротивление L2/R2.'));
+    const opt = function (v, label) {
+      return '<option value="' + v + '"' + (mode === v ? ' selected' : '') + '>' + label + '</option>';
+    };
+    return '<label class="mini-field"><span>Режим эффектов</span><select class="select" data-app-select="gamepad_feedback">' +
+        opt('auto', 'Авто (рекомендуется)') + opt('off', 'Выключить эффекты') + opt('full', 'Полные эффекты, в т.ч. Bluetooth') + '</select></label>' +
+      '<div class="stat-grid driver-stats">' +
+        '<div class="stat"><span class="stat-label">Сейчас</span><span class="stat-val">' + esc(transport) + ' · ' + esc(feedbackModeLabel(mode)) + '</span></div>' +
+        '<div class="stat"><span class="stat-label">Датчики движения</span><span class="stat-val">' + (d.connected && d.has_state ? 'гироскоп и акселерометр читаются (телеметрия /api/live)' : 'нет данных') + '</span></div>' +
+      '</div>' +
+      '<p class="hint">' + esc(policyText) + ' Микрофон и динамик DualSense программа не записывает и не использует; аудиопотоки и голосовая катушка не затрагиваются.</p>';
+  }
+  function refreshFeedbackCard() {
+    const host = $('#sys-feedback-body'); if (!host) return;
+    const d = state.display || {};
+    const app = (state.config && state.config.app) || {};
+    const sig = JSON.stringify([app.gamepad_feedback || 'auto', d.transport, d.connected, d.has_state]);
+    if (host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+    host.innerHTML = feedbackCardBodyHtml();
   }
   function refreshDriverCard() {
     const host = $('#sys-driver-body'); if (!host) return;
@@ -5513,6 +5561,12 @@
           '<div id="sys-driver-body">' + driverCardBodyHtml(driverStatusInfo(state.display || {})) + '</div>' +
         '</div>' +
 
+        '<div class="card sys-card sys-span2" id="sys-feedback-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Подсветка, вибрация, триггеры и датчики</h2>' +
+            '<p class="card-desc">Эффекты работают только когда управление принадлежит приложению; при передаче игры/паузе/античите подсветка и триггеры возвращаются в нейтральное состояние. По Bluetooth в режиме «Авто» — реальная экономия заряда без периодических отчётов.</p></div></div>' +
+          '<div id="sys-feedback-body">' + feedbackCardBodyHtml() + '</div>' +
+        '</div>' +
+
         '<div class="card sys-card sys-span2 ext-card" id="sys-ext-card">' +
           '<div class="card-head"><div><div class="eyebrow">Дополнения</div><h2 class="card-title">Расширения</h2>' +
             '<p class="card-desc">Необязательные расширения (например, Swipe-KeyPad) лежат в папке <code>extensions</code> и включаются здесь. Основная программа работает и без них; если папку удалить или расширение остановится, ввод вернётся к основной программе.</p></div></div>' +
@@ -5533,6 +5587,7 @@
     const sec = $('#sys-sec-status'); if (sec) sec.innerHTML = securityStatusHtml();
     refreshExtensionsDom(false);
     refreshDriverCard();
+    refreshFeedbackCard();
     refreshUpdatesDom(false);
     const doomBody = $('#sys-doom-body'); if (doomBody) doomBody.innerHTML = systemDoomBodyHtml();
     const dc = $('#sys-doom-controls');
@@ -5838,6 +5893,7 @@
         updateStickRoles();
         updateGamepadHeader();
       }
+      if (el.dataset.appSelect === 'gamepad_feedback') refreshFeedbackCard();
       scheduleSave();
       return;
     }

@@ -11,7 +11,7 @@ APP = os.path.dirname(os.path.abspath(__file__))
 VM = r"C:\Users\FedorK\AppData\Local\Temp\opencode\vm"
 ISO_DIR = os.path.join(VM, "iso")
 DIST = os.path.join(REPO, "dist")
-VERSION = "0.2.0-alpha.3"
+VERSION = "0.2.0-alpha.4"
 LICENSE_KEY = os.path.join(os.environ["LOCALAPPDATA"], "DualSenseMouse", "release-signing", "license-signing-key.xml")
 
 # 1) autounattend.xml (fresh Windows 11 install, auto-logon as Test, first logon runs stage1.ps1)

@@ -526,6 +526,28 @@ impl Shared {
         self.touch_http();
     }
 
+    /// Reserve a connection slot up to `max`; returns false when saturated.
+    pub fn try_http_begin(&self, max: usize) -> bool {
+        let mut cur = self.http_clients.load(Ordering::Relaxed);
+        loop {
+            if cur >= max {
+                return false;
+            }
+            match self.http_clients.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    self.touch_http();
+                    return true;
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
     pub fn http_end(&self) {
         self.http_clients.fetch_sub(1, Ordering::Relaxed);
         self.touch_http();

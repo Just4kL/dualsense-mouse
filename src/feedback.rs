@@ -1,0 +1,599 @@
+//! Power-aware DualSense output effects (lightbar, player LEDs, rumble,
+//! adaptive-trigger resistance) plus the pure policy that decides when each
+//! transport is allowed to use them.
+//!
+//! Protocol references (verified against SDL `SDL_hidapi_ps5.c` and
+//! `dualsensectl`):
+//! * USB effects report: report ID `0x02`, 48 bytes, 47-byte common struct at
+//!   offset 1, no CRC.
+//! * Bluetooth effects report: report ID `0x31`, 78 bytes, tag/sequence `0x00`,
+//!   magic `0x10`, common struct at offset 3, CRC-32 over `0xA2 + raw[..74]`
+//!   stored little-endian at `raw[74..78]`.
+//!
+//! Power policy (`GamepadFeedbackMode::Auto`, the default):
+//! * USB: rich effects — mode/battery/anti-cheat lightbar colour, player LED
+//!   pattern, short rumble cue on state changes, soft L2/R2 trigger resistance.
+//! * Bluetooth: **battery-saving mode** — no periodic output reports, no
+//!   rumble/trigger/audio traffic; after the connection LED animation settles
+//!   the lightbar and player LEDs are switched off once. When the app releases
+//!   the controller (handoff/pause/disable) the default lighting is restored.
+//!
+//! `Full` enables rich event-only effects on Bluetooth too (explicit opt-in,
+//! costs battery). `Off` sends no effects at all. Microphone capture and audio
+//! playback/haptics are deliberately never touched (privacy and BT power).
+
+use crate::dualsense::{sign_bt_output, BatteryState, ControllerState, Transport};
+use crate::model::GamepadFeedbackMode;
+use crate::state::{Mode, Shared};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+pub const USB_REPORT_ID: u8 = 0x02;
+pub const BT_REPORT_ID: u8 = 0x31;
+pub const BT_EFFECTS_MAGIC: u8 = 0x10;
+/// Bluetooth connection LED animation settles before we override LEDs.
+pub const BT_CONNECTION_READY_DELAY: Duration = Duration::from_secs(3);
+pub const RUMBLE_PULSE: Duration = Duration::from_millis(90);
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
+
+/// Player-indicator LED patterns from SDL/Linux (`| 0x20` = instant).
+pub const PLAYER_LEDS: [u8; 7] = [0x04, 0x0A, 0x15, 0x1B, 0x1F, 0x11, 0x0E];
+
+pub const LED_BLUE: (u8, u8, u8) = (40, 110, 255);
+pub const LED_PURPLE: (u8, u8, u8) = (150, 70, 255);
+pub const LED_AMBER: (u8, u8, u8) = (255, 150, 0);
+pub const LED_RED: (u8, u8, u8) = (255, 55, 55);
+
+/// Adaptive trigger mode `0x05` = off (all parameters zero).
+pub const TRIGGER_OFF: [u8; 11] = [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// Adaptive trigger mode `0x21` = continuous feedback resistance: zones 7..9
+/// active (bits 7,8,9 = `0x0380`), each zone strength 2/8 (stored as 1 in the
+/// packed 3-bit field -> `0x09200000` little-endian).
+pub const TRIGGER_SOFT_FEEDBACK: [u8; 11] = [
+    0x21, 0x80, 0x03, 0x00, 0x00, 0x20, 0x09, 0, 0, 0, 0,
+];
+
+/// Common 47-byte `DS5EffectsState_t` subset. `None` fields leave the
+/// corresponding hardware feature untouched (valid bits stay clear).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    pub rumble_left: u8,
+    pub rumble_right: u8,
+    pub trigger_left: Option<[u8; 11]>,
+    pub trigger_right: Option<[u8; 11]>,
+    pub lightbar_color: Option<(u8, u8, u8)>,
+    /// `Some(0x01)` = lightbar LED on, `Some(0x02)` = lightbar LED out.
+    pub lightbar_setup: Option<u8>,
+    /// `None` = untouched, `Some(0)` = all player LEDs off, otherwise pattern.
+    pub player_leds: Option<u8>,
+}
+
+impl Effects {
+    fn triggers_off(mut self) -> Self {
+        self.trigger_left = Some(TRIGGER_OFF);
+        self.trigger_right = Some(TRIGGER_OFF);
+        self
+    }
+}
+
+/// Encode effects into one ready-to-write HID output report for `transport`.
+pub fn encode(transport: Transport, fx: &Effects) -> Vec<u8> {
+    let (len, offset) = match transport {
+        Transport::Usb => (48usize, 1usize),
+        Transport::Bluetooth => (78usize, 3usize),
+    };
+    let mut raw = vec![0u8; len];
+    match transport {
+        Transport::Usb => raw[0] = USB_REPORT_ID,
+        Transport::Bluetooth => {
+            raw[0] = BT_REPORT_ID;
+            raw[1] = 0x00; // tag and sequence
+            raw[2] = BT_EFFECTS_MAGIC;
+        }
+    }
+    let c = &mut raw[offset..offset + 47];
+    if fx.rumble_left != 0 || fx.rumble_right != 0 {
+        c[0] |= 0x01; // compatible vibration (rumble emulation)
+        c[2] = fx.rumble_right;
+        c[3] = fx.rumble_left;
+    }
+    if let Some(t) = &fx.trigger_right {
+        c[0] |= 1 << 2; // right trigger motor enable
+        c[10..21].copy_from_slice(t);
+    }
+    if let Some(t) = &fx.trigger_left {
+        c[0] |= 1 << 3; // left trigger motor enable
+        c[21..32].copy_from_slice(t);
+    }
+    if let Some(pattern) = fx.player_leds {
+        c[1] |= 0x10; // player indicator control enable
+        c[43] = pattern;
+    }
+    if let Some((r, g, b)) = fx.lightbar_color {
+        c[1] |= 0x04; // lightbar colour control enable
+        c[44] = r;
+        c[45] = g;
+        c[46] = b;
+    }
+    if let Some(setup) = fx.lightbar_setup {
+        c[38] |= 0x02; // lightbar setup control enable
+        c[41] = setup;
+    }
+    if transport == Transport::Bluetooth {
+        sign_bt_output(&mut raw);
+    }
+    raw
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedbackPolicy {
+    Off,
+    /// Bluetooth battery saving: LEDs off once, nothing periodic.
+    PowerSave,
+    /// Rich effects; adaptive-trigger resistance only on USB.
+    Rich { triggers: bool },
+}
+
+pub fn policy(mode: GamepadFeedbackMode, transport: Transport) -> FeedbackPolicy {
+    match mode {
+        GamepadFeedbackMode::Off => FeedbackPolicy::Off,
+        GamepadFeedbackMode::Auto => match transport {
+            Transport::Usb => FeedbackPolicy::Rich { triggers: true },
+            Transport::Bluetooth => FeedbackPolicy::PowerSave,
+        },
+        GamepadFeedbackMode::Full => match transport {
+            Transport::Usb => FeedbackPolicy::Rich { triggers: true },
+            Transport::Bluetooth => FeedbackPolicy::Rich { triggers: false },
+        },
+    }
+}
+
+/// Inputs sampled by the HID thread at ~25 Hz while a controller is connected.
+#[derive(Clone, Copy, Debug)]
+pub struct FeedbackInput {
+    pub mode: Mode,
+    pub app_enabled: bool,
+    pub feedback_mode: GamepadFeedbackMode,
+    pub anti_cheat_active: bool,
+    pub battery_percent: Option<u8>,
+    pub battery_discharging: bool,
+    pub profile_index: usize,
+    pub has_full_report: bool,
+}
+
+impl FeedbackInput {
+    pub fn from_shared(shared: &Shared, state: &ControllerState) -> Self {
+        let cfg = shared.cfg_arc();
+        let (mode, active_profile) = shared
+            .runtime
+            .lock()
+            .map(|r| (r.mode, r.active_profile.clone()))
+            .unwrap_or((Mode::Paused, None));
+        let profile_index = active_profile
+            .as_deref()
+            .and_then(|id| cfg.profiles.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        let anti_cheat_active = shared
+            .anti_cheat
+            .lock()
+            .map(|a| a.active)
+            .unwrap_or(true);
+        let (battery_percent, battery_discharging) = if state.full {
+            match state.battery {
+                Some(b) => (Some(b.percent), b.state == BatteryState::Discharging),
+                None => (None, false),
+            }
+        } else {
+            (None, false)
+        };
+        FeedbackInput {
+            mode,
+            app_enabled: shared.enabled.load(Ordering::Relaxed),
+            feedback_mode: cfg.app.gamepad_feedback,
+            anti_cheat_active,
+            battery_percent,
+            battery_discharging,
+            profile_index,
+            has_full_report: state.full,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scene {
+    color: (u8, u8, u8),
+    player: u8,
+}
+
+fn scene_for(input: &FeedbackInput) -> Scene {
+    let color = if input.battery_discharging
+        && input.battery_percent.map(|p| p <= 20).unwrap_or(false)
+    {
+        LED_RED
+    } else if input.anti_cheat_active {
+        LED_AMBER
+    } else {
+        match input.mode {
+            Mode::Mismatch => LED_PURPLE,
+            _ => LED_BLUE,
+        }
+    };
+    let player = PLAYER_LEDS[input.profile_index % PLAYER_LEDS.len()] | 0x20;
+    Scene { color, player }
+}
+
+fn rich_effects(
+    scene: Scene,
+    triggers: bool,
+    rumble: Option<(u8, u8)>,
+    setup_on: bool,
+) -> Effects {
+    let mut fx = Effects {
+        lightbar_color: Some(scene.color),
+        player_leds: Some(scene.player),
+        ..Effects::default()
+    };
+    if setup_on {
+        fx.lightbar_setup = Some(0x01);
+    }
+    if triggers {
+        fx.trigger_left = Some(TRIGGER_SOFT_FEEDBACK);
+        fx.trigger_right = Some(TRIGGER_SOFT_FEEDBACK);
+    }
+    if let Some((left, right)) = rumble {
+        fx.rumble_left = left;
+        fx.rumble_right = right;
+    }
+    fx
+}
+
+fn restore_effects(transport: Transport) -> Effects {
+    let fx = Effects {
+        lightbar_setup: Some(0x01),
+        lightbar_color: Some(LED_BLUE),
+        player_leds: Some(PLAYER_LEDS[0] | 0x20),
+        ..Effects::default()
+    };
+    match transport {
+        Transport::Usb => fx.triggers_off(),
+        Transport::Bluetooth => fx,
+    }
+}
+
+fn power_save_effects() -> Effects {
+    Effects {
+        lightbar_setup: Some(0x02), // LIGHT_OUT
+        player_leds: Some(0),
+        ..Effects::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Applied {
+    PowerSave,
+    Rich { scene: Scene, triggers: bool },
+}
+
+/// Stateful scheduler driven by the HID read loop. It emits output reports
+/// only on scene changes, one-shot event rumble and restore transitions.
+pub struct Runtime {
+    transport: Transport,
+    first_full_at: Option<Instant>,
+    last_poll: Option<Instant>,
+    applied: Option<Applied>,
+    rumble_until: Option<Instant>,
+}
+
+impl Runtime {
+    pub fn new(transport: Transport) -> Self {
+        Self {
+            transport,
+            first_full_at: None,
+            last_poll: None,
+            applied: None,
+            rumble_until: None,
+        }
+    }
+
+    /// Cheap check so the HID loop does not sample config/runtime state at
+    /// 500 Hz: effects are evaluated at most every 40 ms.
+    pub fn due(&self, now: Instant) -> bool {
+        !self
+            .last_poll
+            .map(|t| now.saturating_duration_since(t) < POLL_INTERVAL)
+            .unwrap_or(false)
+    }
+
+    /// Returns packets to write to the controller (almost always empty).
+    pub fn poll(&mut self, now: Instant, input: &FeedbackInput) -> Vec<Vec<u8>> {
+        if !self.due(now) {
+            return Vec::new();
+        }
+        self.last_poll = Some(now);
+        let mut out = Vec::new();
+        if input.has_full_report {
+            if self.first_full_at.is_none() {
+                self.first_full_at = Some(now);
+            }
+        } else {
+            // Bluetooth simple mode: no enhanced output/effects support.
+            return out;
+        }
+        let pol = policy(input.feedback_mode, self.transport);
+        let app_owned =
+            input.app_enabled && matches!(input.mode, Mode::Normal | Mode::Mismatch);
+        if !app_owned || pol == FeedbackPolicy::Off {
+            if self.applied.is_some() {
+                out.push(encode(self.transport, &restore_effects(self.transport)));
+                self.applied = None;
+                self.rumble_until = None;
+            }
+            return out;
+        }
+        match pol {
+            FeedbackPolicy::Off => {}
+            FeedbackPolicy::PowerSave => {
+                let ready = self
+                    .first_full_at
+                    .map(|t| now.saturating_duration_since(t) >= BT_CONNECTION_READY_DELAY)
+                    .unwrap_or(false);
+                if !ready {
+                    return out;
+                }
+                if !matches!(self.applied, Some(Applied::PowerSave)) {
+                    // One single report per connection/scene transition.
+                    out.push(encode(self.transport, &power_save_effects()));
+                    self.applied = Some(Applied::PowerSave);
+                    self.rumble_until = None;
+                }
+            }
+            FeedbackPolicy::Rich { triggers } => {
+                let scene = scene_for(input);
+                let want = Applied::Rich { scene, triggers };
+                let prev = self.applied;
+                // Finish a short event rumble pulse first.
+                if let Some(until) = self.rumble_until {
+                    if now >= until {
+                        if prev == Some(want) {
+                            out.push(encode(
+                                self.transport,
+                                &rich_effects(scene, triggers, None, false),
+                            ));
+                        }
+                        self.rumble_until = None;
+                    }
+                }
+                if prev != Some(want) {
+                    let setup_on = matches!(prev, Some(Applied::PowerSave));
+                    // Rumble on state changes (profile/mode/anti-cheat/battery),
+                    // but not on the very first scene after connect.
+                    let pulse = if matches!(prev, Some(Applied::Rich { .. })) {
+                        Some((96u8, 48u8))
+                    } else {
+                        None
+                    };
+                    out.push(encode(
+                        self.transport,
+                        &rich_effects(scene, triggers, pulse, setup_on),
+                    ));
+                    self.applied = Some(want);
+                    if pulse.is_some() {
+                        self.rumble_until = Some(now + RUMBLE_PULSE);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_input() -> FeedbackInput {
+        FeedbackInput {
+            mode: Mode::Normal,
+            app_enabled: true,
+            feedback_mode: GamepadFeedbackMode::Auto,
+            anti_cheat_active: false,
+            battery_percent: Some(80),
+            battery_discharging: true,
+            profile_index: 0,
+            has_full_report: true,
+        }
+    }
+
+    #[test]
+    fn usb_packet_layout_matches_sdl_and_dualsensectl_offsets() {
+        let fx = Effects {
+            rumble_left: 96,
+            rumble_right: 48,
+            trigger_left: Some(TRIGGER_OFF),
+            trigger_right: Some(TRIGGER_SOFT_FEEDBACK),
+            lightbar_color: Some((10, 20, 30)),
+            lightbar_setup: None,
+            player_leds: Some(0x04 | 0x20),
+        };
+        let raw = encode(Transport::Usb, &fx);
+        assert_eq!(raw.len(), 48);
+        assert_eq!(raw[0], 0x02);
+        // common struct starts at raw[1]
+        assert_eq!(raw[1] & 0x01, 0x01, "rumble enable");
+        assert_eq!(raw[1] & (1 << 2), 1 << 2, "right trigger motor enable");
+        assert_eq!(raw[1] & (1 << 3), 1 << 3, "left trigger motor enable");
+        assert_eq!(raw[2] & 0x10, 0x10, "player LED control enable");
+        assert_eq!(raw[2] & 0x04, 0x04, "lightbar colour control enable");
+        assert_eq!(raw[3], 48, "rumble right");
+        assert_eq!(raw[4], 96, "rumble left");
+        assert_eq!(&raw[11..22], &TRIGGER_SOFT_FEEDBACK);
+        assert_eq!(&raw[22..33], &TRIGGER_OFF);
+        assert_eq!(raw[44], 0x24, "player LED pattern instant");
+        assert_eq!(&raw[45..48], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn bluetooth_packet_has_header_and_crc() {
+        let fx = Effects {
+            lightbar_setup: Some(0x02),
+            player_leds: Some(0),
+            ..Effects::default()
+        };
+        let raw = encode(Transport::Bluetooth, &fx);
+        assert_eq!(raw.len(), 78);
+        assert_eq!(raw[0], 0x31);
+        assert_eq!(raw[1], 0x00);
+        assert_eq!(raw[2], 0x10);
+        // common at raw[3]: flag1 player enable, flag2 lightbar setup, LEDs.
+        assert_eq!(raw[4] & 0x10, 0x10);
+        assert_eq!(raw[41] & 0x02, 0x02, "valid_flag2 lightbar setup");
+        assert_eq!(raw[44], 0x02, "lightbar setup = LIGHT_OUT");
+        assert_eq!(raw[46], 0, "player LEDs off");
+        // CRC is present and stable.
+        let crc = u32::from_le_bytes([raw[74], raw[75], raw[76], raw[77]]);
+        assert_ne!(crc, 0);
+        let mut again = raw.clone();
+        sign_bt_output(&mut again);
+        assert_eq!(raw, again);
+    }
+
+    #[test]
+    fn policy_auto_saves_bluetooth_and_enables_usb_rich() {
+        assert_eq!(
+            policy(GamepadFeedbackMode::Auto, Transport::Usb),
+            FeedbackPolicy::Rich { triggers: true }
+        );
+        assert_eq!(
+            policy(GamepadFeedbackMode::Auto, Transport::Bluetooth),
+            FeedbackPolicy::PowerSave
+        );
+        assert_eq!(policy(GamepadFeedbackMode::Off, Transport::Usb), FeedbackPolicy::Off);
+        assert_eq!(
+            policy(GamepadFeedbackMode::Full, Transport::Bluetooth),
+            FeedbackPolicy::Rich { triggers: false }
+        );
+    }
+
+    #[test]
+    fn scene_colors_reflect_mode_battery_and_anticheat() {
+        let mut i = base_input();
+        assert_eq!(scene_for(&i).color, LED_BLUE);
+        i.mode = Mode::Mismatch;
+        assert_eq!(scene_for(&i).color, LED_PURPLE);
+        i.mode = Mode::Normal;
+        i.battery_percent = Some(15);
+        assert_eq!(scene_for(&i).color, LED_RED);
+        i.battery_percent = Some(15);
+        i.battery_discharging = false;
+        i.anti_cheat_active = true;
+        assert_eq!(scene_for(&i).color, LED_AMBER);
+        i.profile_index = 9;
+        assert_eq!(scene_for(&i).player, PLAYER_LEDS[2] | 0x20);
+    }
+
+    #[test]
+    fn bluetooth_auto_waits_then_switches_leds_off_once_and_restores() {
+        let mut rt = Runtime::new(Transport::Bluetooth);
+        let input = base_input();
+        let t0 = Instant::now();
+        assert!(rt.poll(t0, &input).is_empty(), "waits for BT LED animation");
+        // Still waiting at +2.5 s.
+        assert!(rt
+            .poll(t0 + Duration::from_millis(2500), &input)
+            .is_empty());
+        let pkts = rt.poll(t0 + BT_CONNECTION_READY_DELAY + Duration::from_millis(50), &input);
+        assert_eq!(pkts.len(), 1);
+        assert_eq!(pkts[0].len(), 78);
+        assert_eq!(pkts[0][0], 0x31);
+        assert_eq!(pkts[0][44], 0x02, "LIGHT_OUT");
+        // Nothing periodic afterwards, even across a mode change.
+        let t1 = t0 + Duration::from_secs(4);
+        assert!(rt.poll(t1, &input).is_empty());
+        let mut other = input;
+        other.mode = Mode::Mismatch;
+        assert!(rt.poll(t1 + Duration::from_millis(100), &other).is_empty());
+        // Leaving app control restores default lighting once.
+        let mut handoff = input;
+        handoff.mode = Mode::Handoff;
+        let restore = rt.poll(t1 + Duration::from_millis(200), &handoff);
+        assert_eq!(restore.len(), 1);
+        assert_eq!(restore[0][0], 0x31);
+        assert_eq!(restore[0][44], 0x01, "LIGHT_ON on restore");
+        assert_eq!(restore[0][46], PLAYER_LEDS[0] | 0x20);
+        assert!(rt.poll(t1 + Duration::from_millis(300), &handoff).is_empty());
+    }
+
+    #[test]
+    fn usb_rich_sends_scene_once_then_pulses_rumble_on_change() {
+        let mut rt = Runtime::new(Transport::Usb);
+        let input = base_input();
+        let t0 = Instant::now();
+        let first = rt.poll(t0, &input);
+        assert_eq!(first.len(), 1);
+        let p = &first[0];
+        assert_eq!(p.len(), 48);
+        assert_eq!(p[0], 0x02);
+        assert_eq!(&p[45..48], &[LED_BLUE.0, LED_BLUE.1, LED_BLUE.2]);
+        assert_eq!(p[1] & (1 << 2), 1 << 2, "trigger feedback enabled");
+        assert_eq!(p[3], 0, "no rumble on first scene");
+        // Stable state: no further writes at all.
+        assert!(rt.poll(t0 + Duration::from_millis(100), &input).is_empty());
+        // Mode change: scene + short rumble pulse, then rumble-off.
+        let mut mismatch = input;
+        mismatch.mode = Mode::Mismatch;
+        let t1 = t0 + Duration::from_millis(200);
+        let changed = rt.poll(t1, &mismatch);
+        assert_eq!(changed.len(), 1);
+        assert!(changed[0][3] > 0 && changed[0][4] > 0, "rumble pulse");
+        assert_eq!(&changed[0][45..48], &[LED_PURPLE.0, LED_PURPLE.1, LED_PURPLE.2]);
+        assert!(rt.poll(t1 + Duration::from_millis(50), &mismatch).is_empty());
+        let off = rt.poll(t1 + RUMBLE_PULSE + Duration::from_millis(10), &mismatch);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0][3], 0);
+        assert_eq!(off[0][4], 0);
+        // Leaving app control disables trigger effects and restores lighting.
+        let mut handoff = input;
+        handoff.mode = Mode::Handoff;
+        let t2 = t1 + Duration::from_secs(1);
+        let restore = rt.poll(t2, &handoff);
+        assert_eq!(restore.len(), 1);
+        assert_eq!(&restore[0][11..22], &TRIGGER_OFF);
+        assert_eq!(&restore[0][22..33], &TRIGGER_OFF);
+    }
+
+    #[test]
+    fn full_bluetooth_uses_event_effects_without_trigger_resistance() {
+        let mut rt = Runtime::new(Transport::Bluetooth);
+        let mut input = base_input();
+        input.feedback_mode = GamepadFeedbackMode::Full;
+        let t0 = Instant::now();
+        let pkts = rt.poll(t0, &input);
+        assert_eq!(pkts.len(), 1);
+        let p = &pkts[0];
+        assert_eq!(p[0], 0x31);
+        // common at 3: triggers are not valid, colour + player LEDs are.
+        assert_eq!(p[3] & ((1 << 2) | (1 << 3)), 0, "no trigger flags on BT");
+        assert_eq!(p[4] & 0x10, 0x10);
+        assert_eq!(p[4] & 0x04, 0x04);
+        assert_eq!(&p[47..50], &[LED_BLUE.0, LED_BLUE.1, LED_BLUE.2]);
+    }
+
+    #[test]
+    fn off_and_disabled_input_do_not_write() {
+        let mut rt = Runtime::new(Transport::Usb);
+        let mut input = base_input();
+        input.feedback_mode = GamepadFeedbackMode::Off;
+        let t0 = Instant::now();
+        assert!(rt.poll(t0, &input).is_empty());
+        input.feedback_mode = GamepadFeedbackMode::Auto;
+        input.app_enabled = false;
+        assert!(rt
+            .poll(t0 + Duration::from_millis(100), &input)
+            .is_empty());
+        // BT simple reports cannot drive effects.
+        let mut rt = Runtime::new(Transport::Usb);
+        input = base_input();
+        input.has_full_report = false;
+        assert!(rt.poll(t0, &input).is_empty());
+    }
+}

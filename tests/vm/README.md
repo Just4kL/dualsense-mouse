@@ -5,9 +5,11 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
 
 ## Что проверяется (`stage2.ps1`)
 
-1. Тихая установка подписанного MSI `DualSenseMouse-0.2.0-alpha.3-x64.msi`
+1. Тихая установка подписанного MSI `DualSenseMouse-0.2.0-alpha.4-x64.msi`
    в `C:\DsmApp`; наличие `DualSenseMouse.exe`, `DualSenseMouse.exe.sig`,
    `dsm-security.exe`, `dsm-security.sig`, `doom.exe`, `doom1.wad`.
+   Помощник `--apply-update` с сырым путём к MSI должен завершиться с кодом 2
+   (принимается только файл задания `update-job.json`).
 2. `dsm-security.exe selftest`: Argon2id + DPAPI хранилище PIN, неверный PIN,
    обнаружение подмены шифротекста, ключ устройства CNG и подпись challenge.
 3. `dsm-security.exe device-info`, `sign-challenge`: ключ устройства
@@ -18,10 +20,13 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
    Для выдачи тестовых токенов в изолированную VM кладётся локальный ключ
    подписи лицензий (в репозиторий он не попадает).
 5. Запуск установленного приложения с `DSM_TEST_HOOKS=1`:
-   `/api/bootstrap` (версия, Swipe-KeyPad найден и выключен, `pin_required`),
-   нативное окно PIN (создание PIN из 4 цифр, повторный ввод, неверный PIN не
-   закрывает окно, верный — продолжает), отсутствие открытого PIN и маркеров
-   KDF в `pin.dat`, fail-closed при подмене подписи helper и его удалении.
+   `/api/bootstrap` (версия alpha.4, Swipe-KeyPad 0.1.1 найден и выключен,
+   `pin_required`, `app.gamepad_feedback = auto` и round-trip `off/auto` через
+   `PUT /api/config`), наличие поля `live.motion` в `/api/live`, нативное окно
+   PIN (создание PIN из 4 цифр, повторный ввод, неверный PIN не закрывает окно,
+   верный — продолжает), маркер `pin.enrolled`, отсутствие открытого PIN и
+   маркеров KDF в `pin.dat`, fail-closed при подмене подписи helper и его
+   удалении.
 6. Результат пишется в COM1 и в `C:\Test\result.txt`; последний прогон —
    `last-run-serial.txt` (**FINAL RESULT: PASS**).
 

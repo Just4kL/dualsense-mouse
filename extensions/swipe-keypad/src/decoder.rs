@@ -44,12 +44,33 @@ impl Adaptation {
     }
 }
 
+/// Precomputed ideal gesture of one word, stored in flat arrays indexed by
+/// `word_index * n_points`. Computing these once at startup removes an
+/// allocation + resample per candidate from every preview frame.
+pub struct PreparedLang {
+    pub ideal: Vec<(f32, f32)>,
+    pub ideal_norm: Vec<(f32, f32)>,
+    pub lengths: Vec<f32>,
+    pub groups: Vec<WordGroup>,
+}
+
+/// Words grouped by (first letter, last letter). Every word in a group shares
+/// the same affine alignment derived from the swipe start/end chord, so a
+/// gesture drawn off-centre or smaller than the pad still decodes correctly.
+pub struct WordGroup {
+    pub first: (f32, f32),
+    pub last: (f32, f32),
+    pub mid: (f32, f32),
+    pub chord: f32,
+    pub members: Vec<u32>,
+}
+
 pub struct Decoder {
     pub lex: Lexicon,
     pub params: HeatmapParams,
     pub n_points: usize,
-    ideal_len_ru: Vec<f32>,
-    ideal_len_en: Vec<f32>,
+    prep_ru: PreparedLang,
+    prep_en: PreparedLang,
     /// Per-first-letter word index for the RU and EN lexicons.
     first_index_ru: HashMap<char, Vec<u32>>,
     first_index_en: HashMap<char, Vec<u32>>,
@@ -66,21 +87,27 @@ impl Decoder {
         en_geo: &Geometry,
     ) -> Self {
         let n_points = n_points.clamp(8, 96);
-        let ideal_len_ru = compute_ideal_lengths(&lex.ru, ru_geo);
-        let ideal_len_en = compute_ideal_lengths(&lex.en, en_geo);
+        let prep_ru = prepare_lang(&lex.ru, ru_geo, n_points);
+        let prep_en = prepare_lang(&lex.en, en_geo, n_points);
         let first_index_ru = build_first_index(&lex.ru);
         let first_index_en = build_first_index(&lex.en);
         Self {
             lex,
             params,
             n_points,
-            ideal_len_ru,
-            ideal_len_en,
+            prep_ru,
+            prep_en,
             first_index_ru,
             first_index_en,
             adapt_ru: Adaptation::new(),
             adapt_en: Adaptation::new(),
         }
+    }
+
+    /// Frequency prior (negative cost): common words win genuine ties. The
+    /// stored log-frequency spans ~0..11, so there is no flat 6.5 cap anymore.
+    pub fn frequency_cost(&self, logfreq: f32) -> f32 {
+        -self.params.freq_weight * 0.30 * logfreq.max(0.0)
     }
 
     pub fn adaptation(&self, lang: &str) -> &Adaptation {
@@ -95,21 +122,74 @@ impl Decoder {
         self.adapt_en = Adaptation::new();
     }
 
+    fn score_word(
+        &self,
+        lex: &LangLex,
+        idx: usize,
+        prep: &PreparedLang,
+        aligned: &[(f32, f32)],
+        user_norm: &[(f32, f32)],
+        sx: f32,
+        sy: f32,
+        shape_sigma: f32,
+        adapt: &Adaptation,
+    ) -> f32 {
+        let n = self.n_points;
+        let base = idx * n;
+        let ideal = &prep.ideal[base..base + n];
+        let ideal_norm = &prep.ideal_norm[base..base + n];
+        let mut loc = 0.0f32;
+        for (u, v) in aligned.iter().zip(ideal.iter()) {
+            let dx = (u.0 - v.0 - adapt.dx) / sx;
+            let dy = (u.1 - v.1 - adapt.dy) / sy;
+            loc += dx * dx + dy * dy;
+        }
+        loc = 0.5 * loc / n as f32;
+        let mut shape = 0.0f32;
+        for (u, v) in user_norm.iter().zip(ideal_norm.iter()) {
+            shape += ((u.0 - v.0).powi(2) + (u.1 - v.1).powi(2)).sqrt();
+        }
+        shape /= n as f32;
+        let shape_cost = 0.5 * (shape / shape_sigma).powi(2);
+        let p0 = aligned[0];
+        let pn = aligned[n - 1];
+        let e0 = ((p0.0 - ideal[0].0 - adapt.dx) / sx).powi(2)
+            + ((p0.1 - ideal[0].1 - adapt.dy) / sy).powi(2);
+        let e1 = ((pn.0 - ideal[n - 1].0 - adapt.dx) / sx).powi(2)
+            + ((pn.1 - ideal[n - 1].1 - adapt.dy) / sy).powi(2);
+        let endpoint_cost = 0.10 * (e0 + e1);
+        let w = &lex.words[idx];
+        let freq_cost = self.frequency_cost(w.logfreq);
+        let mut bigram_cost = 0.0f32;
+        let l = w.chars.len();
+        if l >= 2 && !lex.bigrams.is_empty() {
+            let mut sum = 0.0f32;
+            for i in 1..l {
+                sum += lex.bigram_ln(w.chars[i - 1], w.chars[i]);
+            }
+            let avg = sum / (l - 1) as f32; // <= 0
+            // Bigram prior is only a gentle tie-breaker.
+            bigram_cost = self.params.bigram_weight * 0.35 * (-avg);
+        }
+        loc + shape_cost + endpoint_cost + freq_cost + bigram_cost
+    }
+
     pub fn decode(&self, canonical: &[(f32, f32)], lang: &str, geo: &Geometry) -> Vec<Candidate> {
-        let (lex, first_index, ideal_lens) = match lang {
-            "ru" => (&self.lex.ru, &self.first_index_ru, &self.ideal_len_ru),
-            "en" => (&self.lex.en, &self.first_index_en, &self.ideal_len_en),
+        let (lex, prep, first_index) = match lang {
+            "ru" => (&self.lex.ru, &self.prep_ru, &self.first_index_ru),
+            "en" => (&self.lex.en, &self.prep_en, &self.first_index_en),
             _ => return Vec::new(),
         };
         if canonical.len() < 2 || lex.words.is_empty() {
             return Vec::new();
         }
         let adapt = self.adaptation(lang);
-        let user = resample(canonical, self.n_points);
+        let n = self.n_points;
+        let user = resample(canonical, n);
         let user_len = arc_length(canonical);
         let user_norm = normalize_box(&user);
         let p0 = user[0];
-        let pn = user[user.len() - 1];
+        let pn = user[n - 1];
         let sx = (self.params.sigma_x_keys * adapt.sx_scale).max(0.15);
         let sy = (self.params.sigma_y_keys * adapt.sy_scale).max(0.15);
         let shape_sigma = self.params.shape_sigma.max(0.005);
@@ -124,7 +204,18 @@ impl Decoder {
         let max_len = self.params.max_word_len.clamp(2, 18) as usize;
         let tol_abs = self.params.length_tolerance_keys.max(0.0);
         let tol_frac = self.params.length_tolerance_frac.max(0.0);
-        // First-letter buckets whose key lies near the start of the swipe.
+        let mut results: Vec<Candidate> = Vec::new();
+        let push = |word: &str, score: f32, results: &mut Vec<Candidate>| {
+            results.push(Candidate { word: word.to_string(), score });
+            if results.len() >= 2048 {
+                results.sort_by(|a, b| a.score.total_cmp(&b.score));
+                results.truncate(128);
+            }
+        };
+
+        // ---- Pass 1: anchored decode (exact placement) ----
+        // Handles centered swipes and words whose first and last letters are
+        // the same (their start/end chord is zero, so pass 2 skips them).
         let mut first_chars: Vec<char> = geo
             .char_centers
             .keys()
@@ -142,8 +233,6 @@ impl Decoder {
         }
         pool.sort_unstable();
         pool.dedup();
-        let mut results: Vec<Candidate> = Vec::new();
-        let mut centers: Vec<(f32, f32)> = Vec::with_capacity(20);
         for wi in pool {
             let idx = wi as usize;
             let Some(w) = lex.words.get(idx) else { continue };
@@ -154,74 +243,90 @@ impl Decoder {
             if !near(*w.chars.last().unwrap(), pn) {
                 continue;
             }
-            // Length pruning: the ideal gesture length must be comparable to
-            // the user's swipe length (extra jitter and rounded turns allowed).
-            let ideal_len = ideal_lens.get(idx).copied().unwrap_or(0.0);
+            let ideal_len = prep.lengths.get(idx).copied().unwrap_or(0.0);
             if (user_len - ideal_len).abs() > tol_abs + tol_frac * ideal_len {
                 continue;
             }
-            centers.clear();
-            let mut ok = true;
-            for &c in &w.chars {
-                match geo.char_centers.get(&c) {
-                    Some(&p) => centers.push(p),
-                    None => {
-                        ok = false;
-                        break;
+            let score = self.score_word(
+                lex, idx, prep, &user, &user_norm, sx, sy, shape_sigma, adapt,
+            );
+            push(&w.text, score, &mut results);
+        }
+
+        // ---- Pass 2: affine-aligned fallback (off-centre / scaled swipes) ----
+        // A finger swipe may cover only part of the pad and/or start between
+        // keys. This pass is only needed when the anchored pass is not already
+        // confident: exact 1:1 gestures keep their natural interpretation
+        // (otherwise frequency alone could prefer a shorter, rescaled word).
+        // For every plausible (first letter, last letter) pair we fit a
+        // uniform scale + translation that maps the user's start/end chord
+        // onto the pair's key centres, then score the aligned gesture normally.
+        let anchored_best = results.iter().map(|c| c.score).fold(f32::INFINITY, f32::min);
+        let chord_user = ((pn.0 - p0.0).powi(2) + (pn.1 - p0.1).powi(2)).sqrt();
+        if (results.is_empty() || anchored_best > 0.12) && chord_user >= 0.15 && !prep.groups.is_empty() {
+            let mid_user = ((p0.0 + pn.0) * 0.5, (p0.1 + pn.1) * 0.5);
+            let mut aligned: Vec<(f32, f32)> = vec![(0.0, 0.0); n];
+            for group in &prep.groups {
+                let s = group.chord / chord_user;
+                // Plausible gesture scale (user drew 25%..400% of key scale).
+                if !(0.25..=4.0).contains(&s) {
+                    continue;
+                }
+                for (dst, &p) in aligned.iter_mut().zip(user.iter()) {
+                    *dst = (
+                        (p.0 - mid_user.0) * s + group.mid.0,
+                        (p.1 - mid_user.1) * s + group.mid.1,
+                    );
+                }
+                // Cheap endpoint prefilter before scoring group members.
+                let a0 = aligned[0];
+                let an = aligned[n - 1];
+                let e0 = ((a0.0 - group.first.0 - adapt.dx) / sx).powi(2)
+                    + ((a0.1 - group.first.1 - adapt.dy) / sy).powi(2);
+                let e1 = ((an.0 - group.last.0 - adapt.dx) / sx).powi(2)
+                    + ((an.1 - group.last.1 - adapt.dy) / sy).powi(2);
+                if e0 + e1 > 36.0 {
+                    continue;
+                }
+                let aligned_len = user_len * s;
+                // Mild prior toward natural key-scale swipes: scaling a long
+                // zig-zag down to a short 2-letter chord must cost extra.
+                let scale_cost = 2.0 * s.ln().powi(2);
+                for &wi in &group.members {
+                    let idx = wi as usize;
+                    let Some(w) = lex.words.get(idx) else { continue };
+                    let l = w.chars.len();
+                    if l < min_len || l > max_len {
+                        continue;
                     }
+                    let ideal_len = prep.lengths.get(idx).copied().unwrap_or(0.0);
+                    if (aligned_len - ideal_len).abs() > tol_abs + tol_frac * ideal_len {
+                        continue;
+                    }
+                    // Alignment prior: prefer gestures that already fit the
+                    // pad 1:1 unless a scaled/shifted interpretation is clearly
+                    // better (offsets, not just noise, justify re-scaling).
+                    let score = self.score_word(
+                        lex, idx, prep, &aligned, &user_norm, sx, sy, shape_sigma, adapt,
+                    ) + scale_cost
+                        + 0.05;
+                    push(&w.text, score, &mut results);
                 }
-            }
-            if !ok {
-                continue;
-            }
-            let ideal_pts = resample(&centers, self.n_points);
-            let ideal_norm = normalize_box(&ideal_pts);
-            // Location exponent: mean anisotropic Gaussian energy.
-            let mut loc = 0.0f32;
-            for (u, v) in user.iter().zip(ideal_pts.iter()) {
-                let dx = (u.0 - v.0 - adapt.dx) / sx;
-                let dy = (u.1 - v.1 - adapt.dy) / sy;
-                loc += dx * dx + dy * dy;
-            }
-            loc = 0.5 * loc / self.n_points as f32;
-            // Shape exponent: mean Euclidean distance of normalised paths.
-            let mut shape = 0.0f32;
-            for (u, v) in user_norm.iter().zip(ideal_norm.iter()) {
-                shape += ((u.0 - v.0).powi(2) + (u.1 - v.1).powi(2)).sqrt();
-            }
-            shape /= self.n_points as f32;
-            let shape_cost = 0.5 * (shape / shape_sigma).powi(2);
-            let c_last = centers[l - 1];
-            let e0 = ((p0.0 - centers[0].0 - adapt.dx) / sx).powi(2)
-                + ((p0.1 - centers[0].1 - adapt.dy) / sy).powi(2);
-            let e1 = ((pn.0 - c_last.0 - adapt.dx) / sx).powi(2)
-                + ((pn.1 - c_last.1 - adapt.dy) / sy).powi(2);
-            let endpoint_cost = 0.10 * (e0 + e1);
-            // Priors. Frequency bonus saturates at logfreq 6.5 (~665x the
-            // rarest stored word) so the heat-map/shape evidence dominates and
-            // common words only win genuine ties.
-            let freq_cost = -self.params.freq_weight * 0.30 * w.logfreq.min(6.5);
-            let mut bigram_cost = 0.0f32;
-            if l >= 2 && !lex.bigrams.is_empty() {
-                let mut sum = 0.0f32;
-                for i in 1..l {
-                    sum += lex.bigram_ln(w.chars[i - 1], w.chars[i]);
-                }
-                let avg = sum / (l - 1) as f32; // <= 0
-                // Bigram prior is only a gentle tie-breaker (rare bigrams are
-                // legitimate: "swipe" starts with the rare "sw").
-                bigram_cost = self.params.bigram_weight * 0.35 * (-avg);
-            }
-            let score = loc + shape_cost + endpoint_cost + freq_cost + bigram_cost;
-            results.push(Candidate { word: w.text.clone(), score });
-            if results.len() >= 1024 {
-                results.sort_by(|a, b| a.score.total_cmp(&b.score));
-                results.truncate(96);
             }
         }
+
         results.sort_by(|a, b| a.score.total_cmp(&b.score).then_with(|| a.word.cmp(&b.word)));
-        results.truncate(8);
-        results
+        let mut out: Vec<Candidate> = Vec::with_capacity(8);
+        for c in results {
+            if out.iter().any(|o| o.word == c.word) {
+                continue;
+            }
+            out.push(c);
+            if out.len() >= 8 {
+                break;
+            }
+        }
+        out
     }
 
     /// Online heat-map adaptation: after the user commits a decoded word,
@@ -258,6 +363,62 @@ impl Decoder {
         a.dy = (a.dy * (1.0 - gain) + ry * gain * 0.4).clamp(-0.35, 0.35);
         a.accepted = a.accepted.saturating_add(1);
     }
+}
+
+fn prepare_lang(lex: &LangLex, geo: &Geometry, n_points: usize) -> PreparedLang {
+    let count = lex.words.len();
+    let mut ideal: Vec<(f32, f32)> = vec![(0.0, 0.0); count * n_points];
+    let mut ideal_norm: Vec<(f32, f32)> = vec![(0.0, 0.0); count * n_points];
+    let mut lengths = vec![0.0f32; count];
+    let mut groups: Vec<WordGroup> = Vec::new();
+    let mut group_index: HashMap<(char, char), usize> = HashMap::new();
+    let mut centers: Vec<(f32, f32)> = Vec::with_capacity(18);
+    for (idx, w) in lex.words.iter().enumerate() {
+        centers.clear();
+        let mut ok = true;
+        for &c in &w.chars {
+            match geo.char_centers.get(&c) {
+                Some(&p) => centers.push(p),
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok || centers.len() < 2 {
+            continue;
+        }
+        lengths[idx] = arc_length(&centers);
+        let resampled = resample(&centers, n_points);
+        let normalized = normalize_box(&resampled);
+        let base = idx * n_points;
+        ideal[base..base + n_points].copy_from_slice(&resampled);
+        ideal_norm[base..base + n_points].copy_from_slice(&normalized);
+        let first = centers[0];
+        let last = centers[centers.len() - 1];
+        let chord = ((last.0 - first.0).powi(2) + (last.1 - first.1).powi(2)).sqrt();
+        if chord < 0.05 {
+            continue;
+        }
+        let key = (w.chars[0], *w.chars.last().unwrap());
+        let gi = match group_index.get(&key).copied() {
+            Some(i) => i,
+            None => {
+                let i = groups.len();
+                groups.push(WordGroup {
+                    first,
+                    last,
+                    mid: ((first.0 + last.0) * 0.5, (first.1 + last.1) * 0.5),
+                    chord,
+                    members: Vec::new(),
+                });
+                group_index.insert(key, i);
+                i
+            }
+        };
+        groups[gi].members.push(idx as u32);
+    }
+    PreparedLang { ideal, ideal_norm, lengths, groups }
 }
 
 fn build_first_index(lex: &LangLex) -> HashMap<char, Vec<u32>> {
@@ -377,12 +538,19 @@ mod tests {
         let ru = Geometry::build("ru", &model.keyboard.ru, &model.keyboard);
         let en = Geometry::build("en", &model.keyboard.en, &model.keyboard);
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/lexicon.bin");
-        let lex = match std::fs::read(path) {
-            Ok(b) => Lexicon::from_bytes(&b).expect("lexicon"),
-            Err(_) => Lexicon::default(),
-        };
+        let bytes = std::fs::read(path).expect("data/lexicon.bin must be present for tests");
+        let lex = Lexicon::from_bytes(&bytes).expect("lexicon");
         let dec = Decoder::new(lex, model.heatmap.clone(), model.decoder.points as usize, &ru, &en);
         Fixture { dec, ru, en }
+    }
+
+    /// Apply `x' = scale*x + dx`, `y' = scale*y + dy` to a synthetic gesture.
+    fn affine(mut pts: Vec<(f32, f32)>, scale: f32, dx: f32, dy: f32) -> Vec<(f32, f32)> {
+        for p in &mut pts {
+            p.0 = p.0 * scale + dx;
+            p.1 = p.1 * scale + dy;
+        }
+        pts
     }
 
     /// Synthesise a swipe through key centres in canonical coordinates with
@@ -396,7 +564,9 @@ mod tests {
         for (i, c) in centers.iter().enumerate() {
             if i > 0 {
                 let prev = centers[i - 1];
-                let steps = 6;
+                // Collinear intermediate points keep key centres as exact
+                // vertices (resampling a resampled polyline would cut corners).
+                let steps = 16;
                 for s in 1..steps {
                     let f = s as f32 / steps as f32;
                     raw.push((prev.0 + (c.0 - prev.0) * f, prev.1 + (c.1 - prev.1) * f));
@@ -404,18 +574,20 @@ mod tests {
             }
             raw.push(*c);
         }
-        // Dense polyline with a gentle perpendicular wobble (grows mid-path,
-        // zero at endpoints like a real finger stroke).
-        let dense = resample(&raw, 48);
-        let n = dense.len();
-        dense
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let k = (i as f32 / (n - 1) as f32 * std::f32::consts::PI).sin();
-                (p.0 + wobble.0 * k, p.1 + wobble.1 * k)
-            })
-            .collect()
+        // Gentle perpendicular wobble along arc length (zero at endpoints,
+        // grows mid-path like a real finger stroke).
+        let total = arc_length(&raw).max(1e-6);
+        let mut out: Vec<(f32, f32)> = Vec::with_capacity(raw.len());
+        let mut walked = 0.0f32;
+        for (i, &p) in raw.iter().enumerate() {
+            if i > 0 {
+                let prev = raw[i - 1];
+                walked += ((p.0 - prev.0).powi(2) + (p.1 - prev.1).powi(2)).sqrt();
+            }
+            let k = ((walked / total).clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+            out.push((p.0 + wobble.0 * k, p.1 + wobble.1 * k));
+        }
+        out
     }
 
     fn top(fx: &Fixture, word: &str, geo: &Geometry, lang: &str, wobble: (f32, f32)) -> Vec<Candidate> {
@@ -449,20 +621,20 @@ mod tests {
     #[test]
     fn synthetic_swipes_decode_ru_and_en() {
         let fx = load();
-        if fx.dec.lex.ru.len() < 1000 {
-            return; // lexicon not generated yet
-        }
         for w in [
             "привет", "спасибо", "пожалуйста", "дела", "завтра", "хорошо", "который", "андрей",
-            "привет", "сегодня", "встреча", "сообщение", "телефон", "работа", "машина",
+            "сегодня", "встреча", "сообщение", "телефон", "работа", "машина",
         ] {
             let top = top(&fx, w, &fx.ru, "ru", (0.0, 0.0));
             assert!(!top.is_empty(), "no candidates for {w}");
             assert_eq!(top[0].word, w, "top for {w}: {:?}", &top[..top.len().min(3)]);
         }
+        // English layout: common words, short words and words with repeated
+        // letters (double-l / double-e collapse to the same key centre).
         for w in [
-            "hello", "thanks", "please", "tomorrow", "morning", "keyboard", "swipe", "tomorrow",
-            "message", "meeting", "computer", "window", "screen", "people", "really",
+            "the", "and", "you", "that", "what", "hello", "thanks", "please", "tomorrow",
+            "morning", "keyboard", "swipe", "message", "meeting", "computer", "window", "screen",
+            "people", "really", "level", "letter", "coffee", "good", "look", "book",
         ] {
             let top = top(&fx, w, &fx.en, "en", (0.0, 0.0));
             assert!(!top.is_empty(), "no candidates for {w}");
@@ -475,6 +647,8 @@ mod tests {
             ("дела", (0.10, 0.06)),
             ("hello", (0.08, 0.10)),
             ("thanks", (-0.10, -0.06)),
+            ("keyboard", (0.07, -0.09)),
+            ("the", (0.05, 0.06)),
         ] {
             let (geo, lang) = if w.is_ascii() { (&fx.en, "en") } else { (&fx.ru, "ru") };
             let top = top(&fx, w, geo, lang, wob);
@@ -483,11 +657,86 @@ mod tests {
     }
 
     #[test]
+    fn english_affine_swipes_decode_after_scale_and_shift() {
+        let fx = load();
+        // Real fingers often swipe only part of the touchpad and/or start
+        // between keys. Pure QWERTY-mental placement must survive that.
+        let transforms = [
+            (1.0f32, 0.35f32, 0.25f32),   // translated
+            (0.85, 0.60, 0.40),           // 15% smaller, shifted
+            (0.75, 0.90, 0.45),           // 25% smaller, shifted diagonally
+            (0.70, 0.30, 0.30),           // 30% smaller
+        ];
+        let words = [
+            "hello", "thanks", "please", "tomorrow", "morning", "keyboard", "message",
+            "meeting", "computer", "window", "screen", "people", "really", "the", "what", "about",
+        ];
+        for (scale, dx, dy) in transforms {
+            for w in words {
+                let pts = affine(synth(w, &fx.en, (0.0, 0.0)), scale, dx, dy);
+                let top = fx.dec.decode(&pts, "en", &fx.en);
+                // Affine fallback must keep the intended word selectable in
+                // the visible candidate strip (very common short words can
+                // legitimately win the frequency tie-break).
+                assert!(
+                    top.iter().take(3).any(|c| c.word == w),
+                    "top3 scale={scale} shift=({dx},{dy}) word={w} top={:?}",
+                    top.iter().take(4).map(|c| (&c.word, c.score)).collect::<Vec<_>>()
+                );
+            }
+        }
+        // With finger wobble the right word must stay in the visible top-3.
+        for (scale, dx, dy) in transforms {
+            for w in ["hello", "thanks", "please", "tomorrow", "keyboard", "message", "computer"] {
+                let pts = affine(synth(w, &fx.en, (0.04, -0.03)), scale, dx, dy);
+                let top = fx.dec.decode(&pts, "en", &fx.en);
+                assert!(
+                    top.iter().take(3).any(|c| c.word == w),
+                    "wobble scale={scale} shift=({dx},{dy}) word={w} top={:?}",
+                    top.iter().take(4).map(|c| (&c.word, c.score)).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn russian_affine_swipes_stay_decodable() {
+        let fx = load();
+        for (w, scale, dx, dy) in [
+            ("привет", 0.80, 0.70, 0.40),
+            ("спасибо", 0.75, 0.90, 0.45),
+            ("пожалуйста", 0.85, 0.50, 0.30),
+            ("сообщение", 0.75, 0.80, 0.50),
+        ] {
+            let pts = affine(synth(w, &fx.ru, (0.05, -0.04)), scale, dx, dy);
+            let top = fx.dec.decode(&pts, "ru", &fx.ru);
+            assert!(
+                top.iter().take(3).any(|c| c.word == w),
+                "scale={scale} word={w} top={:?}",
+                top.iter().take(4).map(|c| (&c.word, c.score)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn frequency_prior_is_not_flat_for_top_english_words() {
+        let fx = load();
+        let find = |word: &str| fx.dec.lex.en.words.iter().find(|w| w.text == word).expect(word);
+        let you = find("you");
+        let please = find("please");
+        let hello = find("hello");
+        assert!(you.logfreq > 6.5, "top words must extend past the old 6.5 cap");
+        assert!(
+            fx.dec.frequency_cost(you.logfreq) < fx.dec.frequency_cost(please.logfreq),
+            "more frequent words must receive a strictly better prior cost"
+        );
+        assert!(fx.dec.frequency_cost(please.logfreq) < fx.dec.frequency_cost(hello.logfreq));
+        assert!(fx.dec.frequency_cost(0.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn adapt_shifts_heatmap_toward_systematic_offset() {
         let mut fx = load();
-        if fx.dec.lex.ru.len() < 1000 {
-            return;
-        }
         let pts = synth("привет", &fx.ru, (0.25, 0.0));
         let before = fx.dec.decode(&pts, "ru", &fx.ru);
         let ideal = synth("привет", &fx.ru, (0.0, 0.0));
@@ -507,9 +756,6 @@ mod tests {
     #[test]
     fn decode_speed_is_reasonable() {
         let fx = load();
-        if fx.dec.lex.ru.len() < 1000 {
-            return;
-        }
         let pts = synth("пожалуйста", &fx.ru, (0.04, 0.04));
         let t0 = std::time::Instant::now();
         for _ in 0..20 {

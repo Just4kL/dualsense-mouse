@@ -27,8 +27,11 @@ mod uia;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+use crate::shm::InputFrame;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -91,20 +94,28 @@ fn exe_dir() -> PathBuf {
 }
 
 /// Find a resource bundled with the extension (`model.json`, `lexicon.bin`).
+/// Only the extension's own folder and the host's bundled extensions folder
+/// are trusted; cwd and loose user-data files are deliberately not consulted.
 fn find_resource(args: &Args, name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     candidates.push(exe_dir().join(name));
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join(name));
-    }
     if let Some(app) = &args.app_dir {
         candidates.push(app.join("extensions").join("swipe-keypad").join(name));
     }
-    if let Some(data) = &args.data_dir {
-        candidates.push(data.join("extensions").join("swipe-keypad").join(name));
-        candidates.push(data.join(name));
-    }
+    let _ = &args.data_dir; // kept in the CLI for host compatibility
     candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Read a data file with a size cap so a corrupt/huge file cannot exhaust RAM.
+fn read_limited(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let meta = std::fs::metadata(path)?;
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("файл больше допустимого размера ({} байт)", max_bytes),
+        ));
+    }
+    std::fs::read(path)
 }
 
 fn parent_alive(pid: u32) -> bool {
@@ -200,8 +211,14 @@ fn main() {
         eprintln!("swipe-keypad: не найден lexicon.bin рядом с расширением");
         std::process::exit(4);
     };
-    let model_text = match std::fs::read_to_string(&model_path) {
-        Ok(t) => t,
+    let model_text = match read_limited(&model_path, 1024 * 1024) {
+        Ok(b) => match String::from_utf8(b) {
+            Ok(t) => t,
+            Err(_) => {
+                eprintln!("swipe-keypad: {} не является UTF-8", model_path.display());
+                std::process::exit(4);
+            }
+        },
         Err(e) => {
             eprintln!("swipe-keypad: {} не читается: {e}", model_path.display());
             std::process::exit(4);
@@ -217,7 +234,7 @@ fn main() {
     let geo_ru = model::Geometry::build("ru", &model.keyboard.ru, &model.keyboard);
     let geo_en = model::Geometry::build("en", &model.keyboard.en, &model.keyboard);
     let geo_sym = model::Geometry::build("sym", &model.keyboard.sym, &model.keyboard);
-    let lex_bytes = match std::fs::read(&lex_path) {
+    let lex_bytes = match read_limited(&lex_path, 8 * 1024 * 1024) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("swipe-keypad: {} не читается: {e}", lex_path.display());
@@ -259,7 +276,13 @@ fn main() {
         "swipe-keypad {VERSION}: запущен, канал {shm_name}, ru={ru_n} en={en_n} слов, прозрачность {transparency}% (альфа {})",
         app.overlay.alpha()
     );
+    // 1 ms timer resolution so the deadline-scheduled loop really runs at
+    // 125–250 Hz instead of the default ~15.6 ms sleep granularity.
+    unsafe {
+        timeBeginPeriod(1);
+    }
     let mut last_parent_check = Instant::now();
+    let mut next = Instant::now();
     loop {
         if let Some(pid) = args.parent_pid {
             if last_parent_check.elapsed() >= Duration::from_millis(500) {
@@ -271,12 +294,36 @@ fn main() {
             }
         }
         app.pump_messages();
-        let frame = shm.read_input().unwrap_or_default();
+        let tick_now = unsafe { GetTickCount() };
+        // A missing or stale host frame (seqlock failure, host stalled >150 ms)
+        // is treated as "no controller/capture": any open overlay closes and
+        // capture is released instead of acting on stale held buttons.
+        let frame = match shm.read_input() {
+            Some(f) if tick_now.wrapping_sub(f.tick_ms) <= 150 => f,
+            _ => InputFrame {
+                tick_ms: tick_now,
+                ..InputFrame::default()
+            },
+        };
         let now = Instant::now();
         app.tick(frame, now);
         let (capture, visible, status) = app.control();
         shm.write_control(capture, visible, status);
-        std::thread::sleep(Duration::from_millis(5));
+        let interval = if app.wants_fast_poll() {
+            Duration::from_millis(4)
+        } else {
+            Duration::from_millis(8)
+        };
+        next += interval;
+        let after = Instant::now();
+        if next > after {
+            std::thread::sleep(next - after);
+        } else if after.saturating_duration_since(next) > Duration::from_millis(40) {
+            next = after;
+        }
+    }
+    unsafe {
+        timeEndPeriod(1);
     }
     let _ = Path::new("");
 }

@@ -30,6 +30,9 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::Cryptography::{
+    BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
@@ -59,7 +62,7 @@ const KNOWN_CAPS: &[&str] = &[
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_EXTENSION_FOLDERS: usize = 64;
-const HOST_TICK: Duration = Duration::from_millis(30);
+const HOST_TICK: Duration = Duration::from_millis(16);
 const RESCAN_EVERY: Duration = Duration::from_millis(350);
 const HEARTBEAT_STALE_MS: u32 = 1000;
 const SPAWN_RETRY: Duration = Duration::from_secs(3);
@@ -139,18 +142,40 @@ pub struct ExtLink {
     handle: HANDLE,
     ptr: *mut ExtShared,
     writer: Mutex<u32>,
+    name: String,
 }
 
 unsafe impl Send for ExtLink {}
 unsafe impl Sync for ExtLink {}
 
+fn shm_nonce() -> u32 {
+    let mut b = [0u8; 4];
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            b.as_mut_ptr(),
+            b.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status == 0 {
+        u32::from_le_bytes(b)
+    } else {
+        // Never reuse the deterministic legacy name if the CSPRNG is missing.
+        unsafe { GetTickCount() }.rotate_left(13) ^ (std::process::id().wrapping_mul(0x9E37_79B9))
+    }
+}
+
 impl ExtLink {
-    pub fn shm_name(id: &str) -> String {
-        format!("{EXT_SHM_PREFIX}{id}.v1")
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn create(id: &str) -> Result<Arc<Self>, String> {
-        let name: Vec<u16> = Self::shm_name(id).encode_utf16().chain(std::iter::once(0)).collect();
+        // Per-spawn random suffix prevents another same-user process from
+        // pre-creating ("squatting") a predictable shared-memory name.
+        let name_str = format!("{EXT_SHM_PREFIX}{id}.{:08x}.v1", shm_nonce());
+        let name: Vec<u16> = name_str.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             let handle = CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
@@ -162,6 +187,12 @@ impl ExtLink {
             );
             if handle.is_null() {
                 return Err(format!("CreateFileMappingW: код {}", GetLastError()));
+            }
+            if GetLastError() == 183 {
+                // ERROR_ALREADY_EXISTS — should be practically impossible with
+                // a random nonce; refuse to reuse somebody else's mapping.
+                CloseHandle(handle);
+                return Err("канал расширения уже существует".into());
             }
             let view = MapViewOfFile(
                 handle,
@@ -185,6 +216,7 @@ impl ExtLink {
                 handle,
                 ptr,
                 writer: Mutex::new(0),
+                name: name_str,
             }))
         }
     }
@@ -578,20 +610,28 @@ pub fn validate_package(folder: &Path) -> ExtensionPackage {
 /// dir, folder next to the exe, working directory (debug builds only).
 pub fn extension_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Ok(v) = std::env::var("DUALSENSE_MOUSE_EXTENSIONS") {
-        for part in v.split(';') {
-            let p = part.trim();
-            if !p.is_empty() {
-                roots.push(PathBuf::from(p));
+    // Environment override is a developer/QA seam only; a release build must
+    // not execute arbitrary extensions from an env-supplied folder.
+    let dev_root_allowed = cfg!(debug_assertions)
+        || std::env::var("DSM_TEST_HOOKS").map(|v| v == "1").unwrap_or(false);
+    if dev_root_allowed {
+        if let Ok(v) = std::env::var("DUALSENSE_MOUSE_EXTENSIONS") {
+            for part in v.split(';') {
+                let p = part.trim();
+                if !p.is_empty() {
+                    roots.push(PathBuf::from(p));
+                }
             }
         }
     }
-    roots.push(v2config::data_dir().join("extensions"));
+    // Bundled extensions shipped with the app win ties; a newer copy installed
+    // by the verified updater in the user-data folder still takes precedence.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             roots.push(dir.join("extensions"));
         }
     }
+    roots.push(v2config::data_dir().join("extensions"));
     if cfg!(debug_assertions) {
         if let Ok(cwd) = std::env::current_dir() {
             roots.push(cwd.join("extensions"));
@@ -625,24 +665,26 @@ pub fn discover_in_roots(roots: &[PathBuf]) -> Vec<ExtensionPackage> {
             dirs_scanned += 1;
             let key = name.to_string();
             let existing = index.get(&key).copied();
-            if let Some(i) = existing {
-                // A valid higher-priority copy wins. A broken copy must not
-                // hide a valid lower-priority one (e.g. stale user-data folder
-                // shadowing the bundled extension); keep the first invalid one
-                // only if nothing valid is found in lower-priority roots.
-                if out.get(i).map(|p| p.valid).unwrap_or(true) {
-                    continue;
-                }
-            }
             let pkg = validate_package(&folder);
-            if pkg.valid {
-                if let Some(i) = existing {
-                    out[i] = pkg;
+            if let Some(i) = existing {
+                // A broken copy never hides a valid one. Between two valid
+                // copies only a strictly newer version may replace the current
+                // winner; equal/older user-folder copies cannot shadow bundled.
+                let current = &out[i];
+                let replace = if !current.valid {
+                    pkg.valid
+                } else if pkg.valid {
+                    match (parse_version(&pkg.version), parse_version(&current.version)) {
+                        (Some(new_v), Some(old_v)) => new_v > old_v,
+                        _ => false,
+                    }
                 } else {
-                    index.insert(key, out.len());
-                    out.push(pkg);
+                    false
+                };
+                if replace {
+                    out[i] = pkg;
                 }
-            } else if existing.is_none() {
+            } else {
                 index.insert(key, out.len());
                 out.push(pkg);
             }
@@ -763,7 +805,7 @@ struct ChildRun {
     started: Instant,
 }
 
-fn spawn_extension(pkg: &ExtensionPackage) -> Result<Child, String> {
+fn spawn_extension(pkg: &ExtensionPackage, shm_name: &str) -> Result<Child, String> {
     let entry = pkg.entry.as_ref().ok_or_else(|| "нет entry".to_string())?;
     let data_dir = v2config::data_dir();
     let exe_dir = std::env::current_exe()
@@ -773,7 +815,7 @@ fn spawn_extension(pkg: &ExtensionPackage) -> Result<Child, String> {
     let mut cmd = Command::new(entry);
     cmd.current_dir(&pkg.folder)
         .arg("--shm")
-        .arg(ExtLink::shm_name(&pkg.id))
+        .arg(shm_name)
         .arg("--api")
         .arg(EXT_API.to_string())
         .arg("--parent-pid")
@@ -910,7 +952,7 @@ pub fn run(shared: Arc<Shared>) {
                 continue;
             }
             match ExtLink::create(&pkg.id) {
-                Ok(link) => match spawn_extension(pkg) {
+                Ok(link) => match spawn_extension(pkg, link.name()) {
                     Ok(child) => {
                         spawn_failures.remove(&pkg.id);
                         logged_errors.remove(&format!("spawn:{}", pkg.id));

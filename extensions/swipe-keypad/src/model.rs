@@ -81,8 +81,12 @@ pub struct DefaultSuggestions {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct QuickReplies {
+    /// Russian/default quick replies (kept under the historical key name).
     #[serde(default)]
     pub default: Vec<String>,
+    /// English quick replies shown for the EN layout.
+    #[serde(default)]
+    pub en_default: Vec<String>,
     #[serde(default)]
     pub after: HashMap<String, Vec<String>>,
 }

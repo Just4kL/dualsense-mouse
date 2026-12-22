@@ -13,6 +13,7 @@ use crate::log;
 use crate::state::Shared;
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -150,21 +151,69 @@ enum ReadEnd {
     SwitchToUsb,
 }
 
-fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool, api: &mut HidApi) -> ReadEnd {
+/// Dedicated USB-cable probe used while connected over Bluetooth. HID
+/// enumeration can block for tens of milliseconds; doing it on a helper
+/// thread keeps the 500 Hz controller read loop free of stalls.
+struct UsbCableProbe {
+    found: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl UsbCableProbe {
+    fn spawn() -> Self {
+        let found = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let found2 = found.clone();
+        let stop2 = stop.clone();
+        let _ = std::thread::Builder::new()
+            .name("dsm-usb-probe".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let Ok(mut api) = HidApi::new() else { return };
+                while !stop2.load(Ordering::Relaxed) {
+                    if usb_candidate_present(&mut api) {
+                        found2.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    let slices = (USB_PROBE_INTERVAL.as_millis() / 50).max(1) as usize;
+                    for _ in 0..slices {
+                        if stop2.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            });
+        Self { found, stop }
+    }
+}
+
+impl Drop for UsbCableProbe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool) -> ReadEnd {
     let mut buf = [0u8; 78];
     let mut last_valid = Instant::now();
     let mut last_tickle = Instant::now();
-    let mut last_usb_probe = Instant::now();
     let mut unknown: u64 = 0;
+    let usb_probe = if bt { Some(UsbCableProbe::spawn()) } else { None };
     let mut tickle_warned = false;
+    let mut feedback_warned = false;
+    let mut effects = crate::feedback::Runtime::new(if bt {
+        dualsense::Transport::Bluetooth
+    } else {
+        dualsense::Transport::Usb
+    });
 
     loop {
         if !shared.is_running() {
             return ReadEnd::Stopped;
         }
-        if bt && last_usb_probe.elapsed() >= USB_PROBE_INTERVAL {
-            last_usb_probe = Instant::now();
-            if usb_candidate_present(api) {
+        if let Some(probe) = &usb_probe {
+            if probe.found.load(Ordering::Relaxed) {
                 return ReadEnd::SwitchToUsb;
             }
         }
@@ -207,6 +256,23 @@ fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool, api: &mut HidApi) -> Re
                         live.full_mode = state.full;
                         live.battery = if state.full { state.battery } else { None };
                         live.error = None;
+                    }
+                    // Power-aware lightbar / player LED / rumble / trigger
+                    // feedback. The runtime throttles itself (~25 Hz) and emits
+                    // packets only on scene changes, so USB gets rich effects
+                    // while Bluetooth stays silent except one battery-saving
+                    // LED-off report and restores.
+                    let now = Instant::now();
+                    if effects.due(now) {
+                        let fb_input = crate::feedback::FeedbackInput::from_shared(shared, &state);
+                        for packet in effects.poll(now, &fb_input) {
+                            if let Err(e) = dev.write(&packet) {
+                                if !feedback_warned {
+                                    feedback_warned = true;
+                                    log::debug(format!("Эффекты геймпада не отправлены: {e}"));
+                                }
+                            }
+                        }
                     }
                 }
                 None => {
@@ -261,12 +327,7 @@ pub fn run(shared: Arc<Shared>) {
                     let features = request_enhanced_reports(&dev);
                     log::info(format!("Bluetooth: {features}; ожидаем полный отчёт 0x31"));
                 }
-                let end = read_loop(
-                    &shared,
-                    &dev,
-                    bt,
-                    api.as_mut().expect("hidapi initialized"),
-                );
+                let end = read_loop(&shared, &dev, bt);
                 drop(dev);
                 match end {
                     ReadEnd::SwitchToUsb => {

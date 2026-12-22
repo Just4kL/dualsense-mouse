@@ -672,6 +672,25 @@ impl Default for UpdateChannel {
     }
 }
 
+/// Gamepad lightbar/rumble/trigger feedback policy.
+/// * `Auto` (default): USB gets rich effects; Bluetooth uses a battery-saving
+///   mode (no periodic writes, lightbar/player LEDs off) — real battery saving.
+/// * `Full`: rich effects on both USB and Bluetooth (event-only on BT).
+/// * `Off`: no effects at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GamepadFeedbackMode {
+    Off,
+    Auto,
+    Full,
+}
+
+impl Default for GamepadFeedbackMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -703,6 +722,9 @@ pub struct AppSettings {
     pub auto_update: bool,
     /// Which GitHub releases are offered by the updater.
     pub update_channel: UpdateChannel,
+    /// Gamepad lightbar/rumble/adaptive-trigger effects. `Auto` = rich on USB,
+    /// battery-saving (LEDs off, no periodic reports) on Bluetooth.
+    pub gamepad_feedback: GamepadFeedbackMode,
 }
 
 impl Default for AppSettings {
@@ -722,6 +744,7 @@ impl Default for AppSettings {
             anticheat_action: AntiCheatAction::Passive,
             auto_update: true,
             update_channel: UpdateChannel::Prerelease,
+            gamepad_feedback: GamepadFeedbackMode::Auto,
         }
     }
 }

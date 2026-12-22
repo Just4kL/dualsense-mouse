@@ -17,17 +17,33 @@ pub struct Injector {
     sent_fail: u32,
     /// Dry-run mode for unit tests: records calls instead of calling SendInput.
     dry_run: bool,
+    /// Test-only: dry-run SendInput calls fail with this Win32 error code.
+    dry_fail_code: u32,
     pub record: Vec<String>,
 }
 
 impl Injector {
     pub fn new() -> Self {
-        Self { last_error: 0, sent_ok: 0, sent_fail: 0, dry_run: false, record: Vec::new() }
+        Self { last_error: 0, sent_ok: 0, sent_fail: 0, dry_run: false, dry_fail_code: 0, record: Vec::new() }
     }
 
     /// Injector that never touches the real input queue (unit tests).
     pub fn dry_run() -> Self {
-        Self { last_error: 0, sent_ok: 0, sent_fail: 0, dry_run: true, record: Vec::new() }
+        Self { last_error: 0, sent_ok: 0, sent_fail: 0, dry_run: true, dry_fail_code: 0, record: Vec::new() }
+    }
+
+    /// Dry-run injector that simulates an access-denied SendInput failure
+    /// (e.g. an elevated foreground window, UIPI error 5).
+    #[cfg(test)]
+    pub fn dry_run_failing(code: u32) -> Self {
+        Self {
+            last_error: 0,
+            sent_ok: 0,
+            sent_fail: 0,
+            dry_run: true,
+            dry_fail_code: code,
+            record: Vec::new(),
+        }
     }
 
     pub fn last_error(&self) -> u32 {
@@ -35,7 +51,9 @@ impl Injector {
     }
 
     pub fn had_failure(&self) -> bool {
-        self.last_error == 5 || (self.sent_fail > 0 && self.sent_ok == 0)
+        // Any failed SendInput call since the last clear_failure() counts,
+        // even if another character in the same action succeeded.
+        self.last_error != 0
     }
 
     pub fn clear_failure(&mut self) {
@@ -46,6 +64,11 @@ impl Injector {
 
     fn send(&mut self, ki: KEYBDINPUT) -> bool {
         if self.dry_run {
+            if self.dry_fail_code != 0 {
+                self.sent_fail = self.sent_fail.saturating_add(1);
+                self.last_error = self.dry_fail_code;
+                return false;
+            }
             if ki.dwFlags & KEYEVENTF_UNICODE != 0 && ki.dwFlags & KEYEVENTF_KEYUP == 0 {
                 if let Some(ch) = char::from_u32(ki.wScan as u32) {
                     self.record.push(ch.to_string());
@@ -143,6 +166,7 @@ impl Injector {
 /// Injected Unicode events do not change these key states; `VK_BACK`/`VK_RETURN`
 /// taps are the only VK injections and are masked by a short ignore window.
 pub const WATCH_VKS: &[u16] = &[
+    0x01, 0x02, 0x04, 0x05, 0x06, // mouse buttons: clicking elsewhere closes the overlay
     0x08, // backspace
     0x09, // tab
     0x0D, // enter

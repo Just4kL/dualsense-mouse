@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,29 @@ const APP_JS: &str = include_str!("ui/app.js");
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(6);
+/// Bounded thread/connection budget: a local process cannot exhaust threads by
+/// opening many slow or streaming loopback connections.
+const MAX_HTTP_CONNECTIONS: usize = 48;
+const MAX_STREAM_CLIENTS: usize = 4;
+static STREAM_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+fn try_acquire_stream_slot() -> bool {
+    let mut cur = STREAM_CLIENTS.load(Ordering::Acquire);
+    loop {
+        if cur >= MAX_STREAM_CLIENTS {
+            return false;
+        }
+        match STREAM_CLIENTS.compare_exchange_weak(
+            cur,
+            cur + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => cur = actual,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct WebInfo {
@@ -99,27 +122,25 @@ fn asset(name: &'static str) -> Option<Arc<Vec<u8>>> {
     Some(arc)
 }
 
-fn random_token() -> String {
+fn random_token() -> Result<String, String> {
     use windows_sys::Win32::Security::Cryptography::{
         BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     };
     let mut buf = [0u8; 32];
-    let ok = unsafe {
+    let status = unsafe {
         BCryptGenRandom(
             std::ptr::null_mut(),
             buf.as_mut_ptr(),
             buf.len() as u32,
             BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         )
-    } == 0;
-    if !ok {
-        // Extremely unlikely fallback; still unpredictable enough for loopback.
-        let t = Instant::now();
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = (t.elapsed().as_nanos() as u8).wrapping_mul((i as u8).wrapping_add(17)) ^ (std::process::id() as u8);
-        }
+    };
+    if status != 0 {
+        // Fail closed: a predictable bearer token would defeat the loopback
+        // API protection, so do not start the web server without CSPRNG.
+        return Err(format!("BCryptGenRandom: код 0x{:08X}", status as u32));
     }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub fn open_in_browser() {
@@ -140,15 +161,18 @@ pub fn open_in_browser() {
 pub fn start(shared: Arc<Shared>) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", 0u16)).map_err(|e| format!("Не удалось занять локальный порт: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let token = random_token();
+    let token = random_token()?;
     let _ = WEB_INFO.set(WebInfo { port, token: token.clone() });
     // Test hook: allows automated smoke tests to discover the ephemeral URL.
-    // Not documented for users; only honoured when the variable is explicitly set.
-    if let Ok(path) = std::env::var("DSM_TEST_URL_FILE") {
-        let _ = std::fs::write(
-            path,
-            format!("http://127.0.0.1:{port}/#t={token}\n"),
-        );
+    // Only active together with DSM_TEST_HOOKS=1; never writes the bearer
+    // token to disk in normal builds/runs.
+    if dev_hooks_enabled() {
+        if let Ok(path) = std::env::var("DSM_TEST_URL_FILE") {
+            let _ = std::fs::write(
+                path,
+                format!("http://127.0.0.1:{port}/#t={token}\n"),
+            );
+        }
     }
     let sh = shared.clone();
     std::thread::Builder::new()
@@ -409,6 +433,11 @@ fn live_json(shared: &Shared) -> Value {
             {"active": st.touch[0].active, "x": st.touch[0].x, "y": st.touch[0].y},
             {"active": st.touch[1].active, "x": st.touch[1].x, "y": st.touch[1].y}
         ],
+        "motion": if l.connected && l.has_state {
+            json!({"gyro": st.gyro, "accel": st.accel, "timestamp": st.sensor_timestamp})
+        } else {
+            Value::Null
+        },
         "full": if l.connected && l.has_state { st.full } else { false },
         "has_state": l.has_state,
         "battery": if l.connected { l.battery.map(|b| json!({"percent": b.percent})) } else { None },
@@ -628,19 +657,25 @@ fn stream_live(stream: &mut TcpStream, shared: &Arc<Shared>) -> Result<(), (u16,
         .write_all(HEAD.as_bytes())
         .map_err(|e| (500, format!("Не удалось открыть поток: {e}")))?;
     let _ = stream.flush();
-    let mut last: Option<Vec<u8>> = None;
+    let mut last_full_bytes: Option<Vec<u8>> = None;
+    let mut last_live_bytes: Option<Vec<u8>> = None;
     let mut last_write: Option<Instant> = None;
-    let mut last_full: Option<Instant> = None;
+    let mut last_full_at: Option<Instant> = None;
     while shared.running.load(Ordering::Relaxed) {
-        // Full payload (display + save + live) at ~10 Hz keeps the UI's mode,
-        // profile and battery data current; between those ticks only the tiny
-        // live-input object is serialized, which keeps stick/button tracking at
-        // display refresh rate with modest CPU cost.
-        let full_due = last_full
-            .map(|t| t.elapsed() >= STREAM_FULL_INTERVAL)
+        let now = Instant::now();
+        // Full payload (display + save + live) is considered at ~10 Hz; between
+        // those ticks only the tiny live-input object is serialized. Frames are
+        // sent only when their own content changed, so an unchanged heavy
+        // display payload is not re-sent ten times per second.
+        let full_due = last_full_at
+            .map(|t| now.saturating_duration_since(t) >= STREAM_FULL_INTERVAL)
             .unwrap_or(true);
+        let heartbeat_due = last_write
+            .map(|t| now.saturating_duration_since(t) >= STREAM_HEARTBEAT)
+            .unwrap_or(true);
+        let is_full = full_due;
         let value = if full_due {
-            last_full = Some(Instant::now());
+            last_full_at = Some(now);
             live_payload_json(shared)
         } else {
             let mut compact = json!({ "live": live_json(shared) });
@@ -652,17 +687,29 @@ fn stream_live(stream: &mut TcpStream, shared: &Arc<Shared>) -> Result<(), (u16,
             Err(_) => break,
         };
         bytes.push(b'\n');
-        let heartbeat_due = last_write
-            .map(|t| t.elapsed() >= STREAM_HEARTBEAT)
-            .unwrap_or(true);
-        if last.as_deref() != Some(bytes.as_slice()) || heartbeat_due {
+        let changed = if is_full {
+            last_full_bytes.as_deref() != Some(bytes.as_slice())
+        } else {
+            last_live_bytes.as_deref() != Some(bytes.as_slice())
+        };
+        if changed || heartbeat_due {
             if stream.write_all(&bytes).is_err() || stream.flush().is_err() {
                 break;
             }
-            last = Some(bytes);
             last_write = Some(Instant::now());
+            if is_full {
+                last_full_bytes = Some(bytes);
+                last_live_bytes = None;
+            } else {
+                last_live_bytes = Some(bytes);
+            }
         }
-        std::thread::sleep(STREAM_TICK);
+        // Deadline pacing: no extra fixed sleep after serialization.
+        let after = Instant::now();
+        let next = now + STREAM_TICK;
+        if next > after {
+            std::thread::sleep(next - after);
+        }
     }
     Ok(())
 }
@@ -826,7 +873,12 @@ fn parse_json<T: DeserializeOwned>(req: &Request) -> Result<T, (u16, String)> {
 }
 
 fn handle_conn(mut stream: TcpStream, shared: Arc<Shared>, port: u16, token: String) {
-    shared.http_begin();
+    if !shared.try_http_begin(MAX_HTTP_CONNECTIONS) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+        let _ = api_error(&mut stream, 503, "Слишком много одновременных подключений");
+        return;
+    }
     // Small streamed snapshots should not wait for Nagle on loopback.
     let _ = stream.set_nodelay(true);
     let result = handle_inner(&mut stream, &shared, port, &token);
@@ -893,7 +945,12 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             send_json(stream, 200, &live_payload_json(shared));
         }
         ("GET", "/api/stream") => {
-            return stream_live(stream, shared);
+            if !try_acquire_stream_slot() {
+                return Err((503, "Слишком много открытых потоков состояния".into()));
+            }
+            let res = stream_live(stream, shared);
+            STREAM_CLIENTS.fetch_sub(1, Ordering::AcqRel);
+            return res;
         }
         ("POST", "/api/dev/link") => {
             if !dev_hooks_enabled() {
@@ -997,6 +1054,9 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 battery: None,
                 transport: crate::dualsense::Transport::Usb,
                 counter: 0,
+                gyro: [0; 3],
+                accel: [0; 3],
+                sensor_timestamp: 0,
                 full: true,
             };
             if let Ok(mut g) = shared.dev_pad.lock() {
@@ -1549,10 +1609,10 @@ mod tests {
 
     #[test]
     fn token_is_64_hex_chars() {
-        let t = random_token();
+        let t = random_token().expect("CSPRNG must be available on Windows");
         assert_eq!(t.len(), 64);
         assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(t, random_token());
+        assert_ne!(t, random_token().expect("CSPRNG"));
     }
 
     #[test]

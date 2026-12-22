@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "swipe-keypad",
   "name": "Swipe-KeyPad",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api": 1,
   "min_app": "0.2.0",
   "entry": "swipe-keypad.exe",

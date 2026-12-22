@@ -12,11 +12,63 @@
 и DOOM-компоненте** — единственное исключение — вспомогательные скрипты
 `tests/vm/*.py` для запуска изолированного VM-стенда на хосте (в поставку не входят).
 
-> **Текущая версия: `0.2.0-alpha.3`** (третий prerelease; расширение Swipe-KeyPad —
-> `0.1.0`, пакет драйвера — `1.0.0`). История: `docs/release-notes-0.2.0-alpha.3.md`,
-> `docs/release-notes-0.2.0-alpha.2.md`, `docs/release-notes-0.2.0-alpha.1.md`.
+> **Текущая версия: `0.2.0-alpha.4`** (четвёртый prerelease; расширение Swipe-KeyPad —
+> `0.1.1`, пакет драйвера — `1.0.0`). История: `docs/release-notes-0.2.0-alpha.4.md`,
+> `docs/release-notes-0.2.0-alpha.3.md`, `docs/release-notes-0.2.0-alpha.2.md`,
+> `docs/release-notes-0.2.0-alpha.1.md`.
 >
-> **Что нового в 0.2.0-alpha.3:**
+> **Что нового в 0.2.0-alpha.4:**
+> - **Эффекты геймпада и реальная экономия заряда.** Новый модуль `src/feedback.rs`
+>   строит выходные HID-отчёты DualSense (USB `0x02` / Bluetooth `0x31` с CRC-32
+>   `0xA2`) и включает их только когда управление принадлежит приложению
+>   (`Normal`/`Mismatch`, ввод включён, нет Handoff/Passive/Doom). По **USB**:
+>   цвет подсветки по режиму / античиту / низкому заряду, индикатор игрока по
+>   номеру профиля, короткая вибрация при смене состояния и мягкое сопротивление
+>   L2/R2 (adaptive trigger feedback, режим `0x21`). По **Bluetooth** в режиме
+>   `Auto` (по умолчанию): **экономия заряда** — нет периодических отчётов,
+>   вибрации, триггерных и аудиоэффектов; после завершения связной LED-анимации
+>   (3 с) один раз выключаются светодиоды (`LIGHT_OUT`, player LEDs = 0), а при
+>   передаче управления игре / паузе / отключении вводных эффектов подсветка
+>   восстанавливается. Режим `Off` не отправляет эффектов; `Full` разрешает
+>   событийные эффекты и по Bluetooth (явный выбор пользователя, расходует
+>   батарею сильнее). Микрофон и динамик/аудиопотоки не используются.
+> - **Датчики положения.** `parse_full` декодирует гироскоп, акселерометр и
+>   32-битную метку датчиков (payload 15..31); значения доступны в
+>   `/api/live → live.motion` и в `ControllerState.gyro/accel/sensor_timestamp`.
+>   В движение курсора они намеренно не вмешиваются (нет дрейфа/джиттера).
+> - **Swipe-KeyPad 0.1.1 — фокус на английской раскладке, отзывчивости и
+>   безопасности.** Сквозной тест EN через переключение раскладки и свайп;
+>   аффинное выравнивание для смещённых/уменьшенных свайпов (fallback, когда
+>   обычное попадание неуверенно); частота слов без плоского потолка 6.5;
+>   английские быстрые ответы; выбор только среди 4 видимых кандидатов; ошибка
+>   SendInput больше не перекрывается успехом; переключение раскладки сбрасывает
+>   незавершённый свайп; повторное открытие возвращает буквенную раскладку.
+>   Безопасность: свежий отрицательный ответ UIA (в т.ч. парольные/read-only поля)
+>   окончателен; Win32-фолбэк проверяет `ES_PASSWORD`/`ES_READONLY`/
+>   `EM_GETPASSWORDCHAR`; UIA-свойства проверяются fail-closed; перед `SendInput`
+>   активное окно сверяется с проверенным, смена окна закрывает оверлей; клики
+>   мыши закрывают оверлей; число UIA-потоков ограничено. Скорость: идеальные
+>   жесты слов предвычисляются, оверлей рисует только при изменениях в постоянный
+>   GDI-буфер без создания кистей/перьев на каждую клавишу, цикл — по дедлайну с
+>   разрешением 1 мс, физические клавиши опрашиваются ~30 Гц.
+> - **Безопасность обновлений/расширений/API.** Помощник `--apply-update`
+>   принимает только файл задания `update-job.json` внутри папки обновлений и
+>   повторно сверяет размер+SHA-256 MSI (сырой путь к MSI отклоняется); удаление
+>   `pin.dat` не сбрасывает гейт (маркер `pin.enrolled`); грант PIN не продлевается
+>   при повторном использовании; имена разделяемой памяти расширений получают
+>   случайный nonce; встроенное расширение выигрывает при равной версии;
+>   `DUALSENSE_MOUSE_EXTENSIONS` работает только в debug/QA; при паузе/пассиве
+>   расширению не публикуется сырое состояние кнопок; число HTTP-подключений
+>   (48) и потоков (4) ограничено; без CSPRNG веб-сервер не стартует; тестовый
+>   файл URL пишется только при `DSM_TEST_HOOKS=1`.
+> - **Отзывчивость.** Поток UI не пересылает неизменённый полный снимок 10 раз в
+>   секунду (раздельный дедуп полного/компактного кадра), JSON обновлений
+>   кэшируется, компактные кадры обрабатываются на клиенте без
+>   `JSON.stringify` тяжёлых секций; опрос USB-кабеля при Bluetooth вынесен в
+>   отдельный поток (HID-цикл не блокируется); в движке кэшируется выбранный
+>   профиль; хост расширений опрашивает управление каждые 16 мс.
+>
+> **Сохранено из 0.2.0-alpha.3:**
 > - **Фундамент платёжного слоя (только задел на будущее).** Платёжный
 >   провайдер, бэкенд, сервер активации/отзыва и UI покупки не подключены;
 >   существующие функции, включая Swipe-KeyPad, пока **не гейтятся** по лицензии
@@ -176,7 +228,7 @@
 >   Подробности и порядок команд — в `docs/UPDATES.md` и `docs/release-notes-0.2.0-alpha.2.md`.
 > - **Встроенное опциональное расширение Swipe-KeyPad 0.1.0** (выключено по
 >   умолчанию, включается в «Система → Расширения»; отдельный zip-ассет
->   `swipe-keypad-0.1.0.zip`, в MSI/portable-zip не входит) и загрузчик
+>   `swipe-keypad-0.1.1.zip`, в MSI/portable-zip не входит) и загрузчик
 >   расширений с защитой от crash-loop и битых копий; драйвер мыши 1.0.0
 >   получил PING-контроль ~1 Гц и автоматический возврат на `SendInput` без
 >   потери оставшейся части движения/колеса. Возможности 0.2.0-alpha.1 (два
@@ -226,23 +278,23 @@ dist\
   dsm-security.sig     его подпись RSA-3072 PSS/SHA-256 (домен DSM-SECURITY-MODULE-V1)
   doom.exe             скрытый DOOM, отдельный процесс (doomgeneric, GPL-2.0, ~0.46 МБ)
   doom1.wad            shareware DOOM v1.9 (4.0 МБ)
-  DualSenseMouse-0.2.0-alpha.3-x64.msi   per-user установщик (3 375 104 байта, ~3.2 МиБ; собирается installer\build-msi.ps1)
-  DualSenseMouse-0.2.0-alpha.3-win64.zip portable-сборка (3 109 841 байт, ~3.0 МБ: exe + helper + подписи + DOOM и лицензии)
+  DualSenseMouse-0.2.0-alpha.4-x64.msi   per-user установщик (3 375 104 байта, ~3.2 МиБ; собирается installer\build-msi.ps1)
+  DualSenseMouse-0.2.0-alpha.4-win64.zip portable-сборка (3 109 841 байт, ~3.0 МБ: exe + helper + подписи + DOOM и лицензии)
   extensions\swipe-keypad\   опциональное расширение Swipe-KeyPad 0.1.0: swipe-keypad.exe, extension.json, model.json, lexicon.bin (~1,25 МБ; выключено по умолчанию; в MSI и portable-zip не входит)
   update-manifest.json, update-manifest.json.sig   подписанный манифест обновлений и его подпись (генерируются при сборке релиза)
-  swipe-keypad-0.1.0.zip, dsmvmouse-1.0.0.zip   модульные zip-ассеты обновлений
+  swipe-keypad-0.1.1.zip, dsmvmouse-1.0.0.zip   модульные zip-ассеты обновлений
   SHA256SUMS.txt       контрольные суммы ассетов релиза (включая update-manifest.json.sig)
 ```
 
 Итого дистрибутив приложения + модуль безопасности + DOOM ~7.0 МБ (portable-zip
-`DualSenseMouse-0.2.0-alpha.3-win64.zip`, 3 109 841 байт, ~3.0 МБ); MSI —
-`DualSenseMouse-0.2.0-alpha.3-x64.msi`, 3 375 104 байта (~3.2 МиБ; сжатый CAB
+`DualSenseMouse-0.2.0-alpha.4-win64.zip`, 3 109 841 байт, ~3.0 МБ); MSI —
+`DualSenseMouse-0.2.0-alpha.4-x64.msi`, 3 375 104 байта (~3.2 МиБ; сжатый CAB
 внутри). Расширение Swipe-KeyPad лежит отдельно в
 `dist\extensions\swipe-keypad` (~1,25 МБ) и в MSI/portable-zip не входит (в
-GitHub Release публикуется отдельным ассетом `swipe-keypad-0.1.0.zip`);
+GitHub Release публикуется отдельным ассетом `swipe-keypad-0.1.1.zip`);
 `dist\update-manifest.json` (+ `.sig`), модульные zip и `dist\SHA256SUMS.txt` —
 артефакты модульных обновлений (см. `docs/UPDATES.md`).
-Установка без прав администратора: `DualSenseMouse-0.2.0-alpha.3-x64.msi` (см. «Установщик MSI»).
+Установка без прав администратора: `DualSenseMouse-0.2.0-alpha.4-x64.msi` (см. «Установщик MSI»).
 
 Параметры командной строки:
 
@@ -728,7 +780,7 @@ Telegram Desktop (Qt) игнорирует горизонтальное коле
 `installer\DualSenseMouse.wxs` + `installer\build-msi.ps1` (WiX Toolset 3.14:
 `candle`/`light` скачиваются в `installer\.tools` при первой сборке, ~41 МБ,
 кэшируются; достаточно .NET Framework 4.x, который уже есть в Windows 10/11).
-Артефакт: `dist\DualSenseMouse-0.2.0-alpha.3-x64.msi` (3 375 104 байта, ~3.2 МиБ;
+Артефакт: `dist\DualSenseMouse-0.2.0-alpha.4-x64.msi` (3 375 104 байта, ~3.2 МиБ;
 ProductVersion в ARP — `0.2.0`, полная версия с `-alpha.3` — в имени файла).
 
 - **Per-user, без прав администратора:** `InstallScope="perUser"`,
@@ -769,8 +821,8 @@ ProductVersion в ARP — `0.2.0`, полная версия с `-alpha.3` — �
   поэтому uninstall/repair работают и для изменённой папки.
 - **Тихая установка/удаление:**
   ```powershell
-  msiexec /i dist\DualSenseMouse-0.2.0-alpha.3-x64.msi /qn AUTOSTART=1 TRAYSTART=1
-  msiexec /i dist\DualSenseMouse-0.2.0-alpha.3-x64.msi /qn AUTOSTART=0 TRAYSTART=0 INSTALLDIR="D:\Apps\DualSenseMouse"
+  msiexec /i dist\DualSenseMouse-0.2.0-alpha.4-x64.msi /qn AUTOSTART=1 TRAYSTART=1
+  msiexec /i dist\DualSenseMouse-0.2.0-alpha.4-x64.msi /qn AUTOSTART=0 TRAYSTART=0 INSTALLDIR="D:\Apps\DualSenseMouse"
   msiexec /x {ProductCode} /qn      # ProductCode — из «Установка и удаление программ»
   ```
 - **Сборка MSI:** `powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1`
@@ -1113,19 +1165,24 @@ ProductVersion в ARP — `0.2.0`, полная версия с `-alpha.3` — �
 репозиторий как встроенное, но выключенное по умолчанию: исходники —
 `extensions/swipe-keypad/`, готовая сборка — `dist/extensions/swipe-keypad/`
 (рядом с exe; в MSI/portable-zip не входит; в GitHub Release публикуется
-отдельным ассетом `swipe-keypad-0.1.0.zip`), документация —
+отдельным ассетом `swipe-keypad-0.1.1.zip`), документация —
 `docs/SWIPE-KEYPAD.md`. Ядро полностью работает и без расширений.
 
-- **Поиск и проверка:** папки в `DUALSENSE_MOUSE_EXTENSIONS`, `%LOCALAPPDATA%\DualSenseMouse\extensions`,
-  `<exe_dir>\extensions` (и `<cwd>\extensions` в debug). Манифест
+- **Поиск и проверка:** порядок корней — `DUALSENSE_MOUSE_EXTENSIONS` (только
+  debug/QA, т.е. при `DSM_TEST_HOOKS=1`), `<exe_dir>\extensions` (встроенная
+  копия), `%LOCALAPPDATA%\DualSenseMouse\extensions` (обновления, установленные
+  апдейтером), `<cwd>\extensions` в debug. Манифест
   `extension.json` (≤ 64 КБ) проверяется полностью: `schema = 1`, `api = 1`,
   `id` = имя папки, `min_app`, `entry` — только `.exe` строго внутри папки
   (никаких `..`, абсолютных путей, `CON`/`NUL`, выхода через канонизацию).
-  При дубликате `id` валидная копия из более приоритетного корня побеждает;
-  битая копия из приоритетного корня не скрывает валидную копию из менее
-  приоритетного (битая показывается, только если валидной нет нигде). Битый
-  манифест или отсутствующая папка не роняют программу: расширение получает
-  статус `invalid`/пропадает из списка, в журнал идёт предупреждение.
+  При дубликате `id` битая копия никогда не скрывает валидную; из двух валидных
+  побеждает строго более новая версия, а при равной версии — встроенная копия
+  (подменённая пользовательская копия той же/старой версии не перекрывает
+  поставку). Битый манифест или отсутствующая папка не роняют программу:
+  расширение получает статус `invalid`/пропадает из списка, в журнал идёт
+  предупреждение. Доверие к пользовательской папке — на уровне текущего
+  пользователя Windows; апдейтер дополнительно проверяет подписанный манифест,
+  SHA-256 и Windows Defender перед установкой новой версии.
 - **Включение:** хранится отдельно в `<data_dir>\extensions.json`
   (`{"enabled":{"swipe-keypad":true}}`), а не в `config.json` (схема конфига
   от этого не зависит; сейчас schema v7). В «Система → Расширения» показывается список найденных
@@ -1141,9 +1198,13 @@ ProductVersion в ARP — `0.2.0`, полная версия с `-alpha.3` — �
 - **Хост и канал:** поток `dsm-ext-host` запускает включённое расширение
   отдельным процессом (`swipe-keypad.exe --shm … --data-dir …`) и публикует
   сырое состояние DualSense (кнопки, стики, L2/R2, две точки тачпада
-  0..1919×0..1079) в общей памяти `Local\DualSenseMouse.Ext.<id>.v1`
-  (seqlock, 96 байт, ~500 Гц). Расширение через свой seqlock пишет
-  `capture_input`, `overlay_visible`, `heartbeat_ms`.
+  0..1919×0..1079) в общей памяти `Local\DualSenseMouse.Ext.<id>.<random8hex>.v1`
+  (seqlock, 96 байт, ~500 Гц; случайный nonce на запуск защищает от подмены
+  заранее созданного имени). Расширение через свой seqlock пишет
+  `capture_input`, `overlay_visible`, `heartbeat_ms`. Когда встроенная политика
+  запрещает ввод (Paused/Passive/Handoff/Doom/guard), расширению публикуется
+  нейтральное состояние, а не сырые зажатые кнопки. Хост опрашивает управление
+  каждые 16 мс.
 - **Захват ввода:** при живом сердцебиении и разрешении хоста
   (`Normal`/`Mismatch`, ввод включён, нет UIPI-guard, DOOM, Handoff, Passive,
   tester-move) движок получает `TickFlags.capture_input` и один раз отпускает
@@ -1155,7 +1216,7 @@ ProductVersion в ARP — `0.2.0`, полная версия с `-alpha.3` — �
   перезапуск выполняется не чаще раза в 3 с (защита от crash-loop).
 - **Swipe-KeyPad** — встроенное опциональное премиум-расширение (исходники —
   `extensions/swipe-keypad/`, готовая сборка — `dist/extensions/swipe-keypad/`,
-  манифест: `id = swipe-keypad`, `version = 0.1.0`, `min_app = 0.2.0`,
+  манифест: `id = swipe-keypad`, `version = 0.1.1`, `min_app = 0.2.0`,
   `premium = true`): виртуальная клавиатура поверх всех окон (35 %
   прозрачности), вызов удержанием □ при активном поле ввода, отмена △,
   повторный вызов ×/ЛКМ, свайпы по тачпаду при удержании □, перебежки D-pad,
@@ -1379,7 +1440,7 @@ exe, иначе `build-update-manifest.ps1` откажется собирать 
    — в подпись обновлений он не входит и в релиз не упаковывается;
 4. подписать бинарники: `scripts\sign-release-binaries.ps1` (появляются
    `dist\DualSenseMouse.exe.sig` и `dist\dsm-security.sig`);
-5. `extensions\swipe-keypad\build.ps1` — тесты (18), сборка и копирование
+5. `extensions\swipe-keypad\build.ps1` — тесты (28), сборка и копирование
    расширения в `dist\extensions\swipe-keypad`;
 6. `installer\build-msi.ps1` — собирает MSI из `dist\DualSenseMouse.exe`,
    `DualSenseMouse.exe.sig`, `dsm-security.exe`, `dsm-security.sig`,
@@ -1400,7 +1461,7 @@ exe, иначе `build-update-manifest.ps1` откажется собирать 
 
 Версии берутся из `Cargo.toml`, `extension.json` и `DriverVer` в INF, записи
 changelog — из `release\update-changelog.json`; подробности, публикация
-(`gh release create v0.2.0-alpha.3 --prerelease ... --notes-file docs\release-notes-0.2.0-alpha.3.md`)
+(`gh release create v0.2.0-alpha.4 --prerelease ... --notes-file docs\release-notes-0.2.0-alpha.4.md`)
 и управление ключом — в `docs/UPDATES.md`.
 
 DOOM-компонент собирается отдельно (тоже без Python, MinGW gcc + mingw32-make):
@@ -1420,12 +1481,12 @@ mingw32-make -f Makefile.mingw
 
 Компоновка `dist`: `DualSenseMouse.exe`, `DualSenseMouse.exe.sig`,
 `dsm-security.exe`, `dsm-security.sig`, `doom.exe`, `doom1.wad`,
-`DualSenseMouse-0.2.0-alpha.3-x64.msi` (собирается `installer\build-msi.ps1`;
-`.wixpdb` остаётся в `installer\obj`), `DualSenseMouse-0.2.0-alpha.3-win64.zip`
+`DualSenseMouse-0.2.0-alpha.4-x64.msi` (собирается `installer\build-msi.ps1`;
+`.wixpdb` остаётся в `installer\obj`), `DualSenseMouse-0.2.0-alpha.4-win64.zip`
 (portable-сборка: exe + helper + подписи + DOOM и его лицензии),
-`extensions\swipe-keypad\` (готовая сборка опционального расширения 0.1.0),
+`extensions\swipe-keypad\` (готовая сборка опционального расширения 0.1.1),
 `update-manifest.json`, `update-manifest.json.sig`, `SHA256SUMS.txt`,
-`swipe-keypad-0.1.0.zip`, `dsmvmouse-1.0.0.zip` (собираются
+`swipe-keypad-0.1.1.zip`, `dsmvmouse-1.0.0.zip` (собираются
 `scripts\build-update-manifest.ps1`).
 
 ## Что проверено
@@ -1618,7 +1679,7 @@ mingw32-make -f Makefile.mingw
     (`tpm_present=False`, `tpm_ready=False`). Последний прогон —
     **`FINAL RESULT: PASS`**, полный лог: `tests/vm/last-run-serial.txt`.
   - Что подтверждено в VM: тихая установка подписанного
-    `DualSenseMouse-0.2.0-alpha.3-x64.msi` (exit 0; `DualSenseMouse.exe`,
+    `DualSenseMouse-0.2.0-alpha.4-x64.msi` (exit 0; `DualSenseMouse.exe`,
     `DualSenseMouse.exe.sig`, `dsm-security.exe`, `dsm-security.sig`, `doom.exe`,
     `doom1.wad`); `dsm-security.exe selftest` (PIN enroll/verify/неверный
     PIN/подмена шифротекста; ключ устройства `backend=software`, thumbprint

@@ -19,6 +19,7 @@ mod driver;
 mod dualsense;
 mod engine2;
 mod extensions;
+mod feedback;
 mod hid;
 mod inject2;
 mod license;
@@ -309,6 +310,10 @@ fn engine_worker(shared: Arc<Shared>) {
     let mut guard_clean = 0u8;
     let mut next_guard_poll = Instant::now();
     let mut last_unknown_desktop: Option<u32> = None;
+    // Resolved-profile cache for the 500 Hz loop: cloning the whole profile
+    // (dozens of strings/maps) every 2 ms is pure waste while config and the
+    // active profile id are unchanged.
+    let mut profile_cache: Option<(u64, Option<String>, Option<crate::model::Profile>)> = None;
 
     while shared.running.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -476,8 +481,17 @@ fn engine_worker(shared: Arc<Shared>) {
         } else {
             raw_state
         };
-        let profile = if mode == Mode::Normal {
-            profile_id.as_deref().and_then(|id| cfg.find_profile(id)).cloned()
+        let profile: Option<&crate::model::Profile> = if mode == Mode::Normal {
+            let seq = shared.cfg_seq();
+            let hit = matches!(
+                &profile_cache,
+                Some((s, k, _)) if *s == seq && *k == profile_id
+            );
+            if !hit {
+                let resolved = profile_id.as_deref().and_then(|id| cfg.find_profile(id)).cloned();
+                profile_cache = Some((seq, profile_id.clone(), resolved));
+            }
+            profile_cache.as_ref().and_then(|(_, _, p)| p.as_ref())
         } else {
             None
         };
@@ -507,7 +521,11 @@ fn engine_worker(shared: Arc<Shared>) {
             if input_allowed {
                 flags |= extensions::IN_INPUT_ALLOWED;
             }
-            link.publish_input(raw_state.as_ref(), flags);
+            // Never leak live held buttons/touch to an extension while the
+            // built-in policy has paused/blocked input (paused, passive,
+            // handoff/doom): publish a neutral state instead of raw_state.
+            let ext_state = if input_allowed { raw_state } else { None };
+            link.publish_input(ext_state.as_ref(), flags);
         }
         let capture_input = shared.extension_capture.load(Ordering::Relaxed);
 
@@ -516,7 +534,7 @@ fn engine_worker(shared: Arc<Shared>) {
             state.as_ref(),
             &cfg,
             mode,
-            profile.as_ref(),
+            profile,
             ui_focused,
             TickFlags {
                 tester_move,

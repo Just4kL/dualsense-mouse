@@ -11,23 +11,24 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
-    GetDC, GetStockObject, PAINTSTRUCT, Polyline, ReleaseDC, RoundRect, SelectObject, SetBkMode,
-    SetWindowRgn, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, HGDIOBJ,
-    NULL_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT,
+    CreateRoundRectRgn, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, GetDC,
+    GetStockObject, PAINTSTRUCT, Polyline, ReleaseDC, RoundRect, SelectObject,
+    SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DC_BRUSH, DC_PEN, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE,
+    FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, LoadCursorW, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, IsWindowVisible, LoadCursorW, PeekMessageW,
     RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW,
     LWA_ALPHA, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW, WM_DISPLAYCHANGE,
-    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_SETTINGCHANGE, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW, WM_DISPLAYCHANGE, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_SETTINGCHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const OVERLAY_CLASS: &str = "DSM_SwipeKeypadOverlay";
@@ -183,6 +184,10 @@ pub struct Overlay {
     alpha: u8,
     visible: bool,
     registered: bool,
+    /// Persistent backbuffer (recreated lazily, never per frame).
+    mem_dc: HDC,
+    mem_bmp: HBITMAP,
+    mem_old: HGDIOBJ,
 }
 
 unsafe impl Send for Overlay {}
@@ -203,7 +208,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_NCHITTEST => HTTRANSPARENT,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-            reposition(hwnd, true);
+            // Reposition only a visible overlay and never show it here: a
+            // system broadcast must not pop a hidden topmost window.
+            if IsWindowVisible(hwnd) != 0 {
+                reposition(hwnd, true);
+            }
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -215,7 +224,8 @@ fn class_wide() -> Vec<u16> {
 }
 
 /// Place the overlay bottom-centre above the work area (above the taskbar).
-/// If `topmost` is true, re-assert topmost z-order without activation.
+/// Moves the window without changing its visibility; `show()` is responsible
+/// for making it visible with SW_SHOWNOACTIVATE.
 fn reposition(hwnd: HWND, topmost: bool) {
     unsafe {
         let mut wa: RECT = std::mem::zeroed();
@@ -232,8 +242,8 @@ fn reposition(hwnd: HWND, topmost: bool) {
         let x = wa.left + ((wa.right - wa.left) - w) / 2;
         let margin = ((wa.bottom - wa.top) as f32 * 0.035).round() as i32;
         let y = wa.bottom - h - margin.max(12);
-        let flags = SWP_NOACTIVATE | if topmost { SWP_SHOWWINDOW } else { 0 };
-        SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+        let after = if topmost { HWND_TOPMOST } else { std::ptr::null_mut() };
+        SetWindowPos(hwnd, after, x, y, w, h, SWP_NOACTIVATE);
     }
 }
 
@@ -300,7 +310,17 @@ impl Overlay {
                 hint: make_font((12.0 * s).round() as i32, FW_NORMAL),
                 hint_small: make_font((11.0 * s).round() as i32, FW_SEMIBOLD),
             };
-            Ok(Overlay { hwnd, metrics, fonts, alpha, visible: false, registered })
+            Ok(Overlay {
+                hwnd,
+                metrics,
+                fonts,
+                alpha,
+                visible: false,
+                registered,
+                mem_dc: std::ptr::null_mut(),
+                mem_bmp: std::ptr::null_mut(),
+                mem_old: std::ptr::null_mut(),
+            })
         }
     }
 
@@ -318,6 +338,14 @@ impl Overlay {
 
     pub fn height(&self) -> i32 {
         self.metrics.h
+    }
+
+    pub fn pad(&self) -> i32 {
+        self.metrics.pad
+    }
+
+    pub fn kbd_width(&self) -> i32 {
+        self.metrics.w - 2 * self.metrics.pad
     }
 
     pub fn is_visible(&self) -> bool {
@@ -404,8 +432,8 @@ impl Overlay {
         POINT { x, y }
     }
 
-    /// Paint the current frame synchronously (double-buffered).
-    pub fn paint(&self, view: &View) {
+    /// Paint the current frame synchronously, reusing a persistent backbuffer.
+    pub fn paint(&mut self, view: &View) {
         if !self.visible {
             return;
         }
@@ -414,16 +442,38 @@ impl Overlay {
         }
     }
 
-    unsafe fn paint_unsafe(&self, view: &View) {
+    unsafe fn paint_unsafe(&mut self, view: &View) {
         let m = &self.metrics;
         let s = m.scale;
         let hdc = GetDC(self.hwnd);
         if hdc.is_null() {
             return;
         }
-        let mem = CreateCompatibleDC(hdc);
-        let bmp = CreateCompatibleBitmap(hdc, m.w, m.h);
-        let old_bmp = SelectObject(mem, bmp);
+        if self.mem_dc.is_null() || self.mem_bmp.is_null() {
+            let dc = CreateCompatibleDC(hdc);
+            let bmp = CreateCompatibleBitmap(hdc, m.w, m.h);
+            if dc.is_null() || bmp.is_null() {
+                if !dc.is_null() {
+                    DeleteDC(dc);
+                }
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                ReleaseDC(self.hwnd, hdc);
+                return;
+            }
+            let old = SelectObject(dc, bmp);
+            self.mem_dc = dc;
+            self.mem_bmp = bmp;
+            self.mem_old = old;
+        }
+        let mem = self.mem_dc;
+        // DC_BRUSH/DC_PEN let us change fill/border colours without creating
+        // and deleting two GDI objects for every key on every frame.
+        let stock_brush = GetStockObject(DC_BRUSH);
+        let stock_pen = GetStockObject(DC_PEN);
+        let old_brush = SelectObject(mem, stock_brush);
+        let old_pen = SelectObject(mem, stock_pen);
         // Background
         fill_round_rect(mem, 0, 0, m.w, m.h, 26, C_BG, C_BG_BORDER, s);
         // ---- suggestion strip ----
@@ -501,42 +551,25 @@ impl Overlay {
         if view.trail.len() >= 2 {
             let pts: Vec<POINT> = view.trail.iter().map(|&p| self.canonical_to_px(p, view.geo)).collect();
             let pen = CreatePen(PS_SOLID, (3.0 * s).round().max(1.0) as i32, C_TRAIL);
-            let old_pen = SelectObject(mem, pen);
-            let old_brush = SelectObject(mem, GetStockObject(NULL_BRUSH));
+            let trail_old_pen = SelectObject(mem, pen);
             Polyline(mem, pts.as_ptr(), pts.len() as i32);
-            let first = pts[0];
             let last = pts[pts.len() - 1];
-            let old_pen2 = SelectObject(mem, pen);
-            let br = CreateSolidBrush(C_TRAIL);
-            let old_br = SelectObject(mem, br);
+            SetDCBrushColor(mem, C_TRAIL);
+            SetDCPenColor(mem, C_TRAIL);
             Ellipse(mem, last.x - 5, last.y - 5, last.x + 5, last.y + 5);
-            SelectObject(mem, old_br);
-            DeleteObject(br);
-            SelectObject(mem, old_pen2);
-            SelectObject(mem, old_pen);
-            SelectObject(mem, old_brush);
+            SelectObject(mem, trail_old_pen);
             DeleteObject(pen);
-            let _ = first;
         }
         // ---- virtual cursor ----
         if let Some((cx, cy)) = view.cursor {
             let r = (11.0 * s).round() as i32;
-            let old_brush = SelectObject(mem, GetStockObject(NULL_BRUSH));
-            let pen = CreatePen(PS_SOLID, (2.5 * s).round().max(1.0) as i32, C_FOCUS_BORDER);
-            let old_pen = SelectObject(mem, pen);
-            let br = CreateSolidBrush(C_CURSOR);
-            let old_br = SelectObject(mem, br);
+            SetDCBrushColor(mem, C_CURSOR);
+            SetDCPenColor(mem, C_FOCUS_BORDER);
             Ellipse(mem, cx - r, cy - r, cx + r, cy + r);
-            SelectObject(mem, old_pen);
-            let inner = CreateSolidBrush(C_FOCUS);
-            SelectObject(mem, inner);
             let ir = (4.0 * s).round() as i32;
+            SetDCBrushColor(mem, C_FOCUS);
+            SetDCPenColor(mem, C_FOCUS);
             Ellipse(mem, cx - ir, cy - ir, cx + ir, cy + ir);
-            SelectObject(mem, old_br);
-            SelectObject(mem, old_brush);
-            DeleteObject(inner);
-            DeleteObject(br);
-            DeleteObject(pen);
         }
         // ---- hint line ----
         let hy = m.hint_y();
@@ -560,11 +593,9 @@ impl Overlay {
         let _ = strip_rects;
         // Present
         BitBlt(hdc, 0, 0, m.w, m.h, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old_bmp);
-        DeleteObject(bmp);
-        DeleteDC(mem);
+        SelectObject(mem, old_pen);
+        SelectObject(mem, old_brush);
         ReleaseDC(self.hwnd, hdc);
-        let _ = UpdateWindow(self.hwnd);
     }
 }
 
@@ -573,6 +604,15 @@ impl Drop for Overlay {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
             windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.hwnd);
+            if !self.mem_dc.is_null() {
+                if !self.mem_old.is_null() {
+                    SelectObject(self.mem_dc, self.mem_old);
+                }
+                DeleteDC(self.mem_dc);
+            }
+            if !self.mem_bmp.is_null() {
+                DeleteObject(self.mem_bmp);
+            }
             DeleteObject(self.fonts.key);
             DeleteObject(self.fonts.special);
             DeleteObject(self.fonts.symbol);
@@ -583,17 +623,11 @@ impl Drop for Overlay {
     }
 }
 
-unsafe fn fill_round_rect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, radius: i32, fill: u32, border: u32, scale: f32) {
-    let _ = scale;
-    let br = CreateSolidBrush(fill);
-    let pen = CreatePen(PS_SOLID, 1, border);
-    let old_br = SelectObject(hdc, br);
-    let old_pen = SelectObject(hdc, pen);
+unsafe fn fill_round_rect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, radius: i32, fill: u32, border: u32, _scale: f32) {
+    // Caller selects the stock DC_BRUSH and DC_PEN once per paint.
+    SetDCBrushColor(hdc, fill);
+    SetDCPenColor(hdc, border);
     RoundRect(hdc, l, t, r, b, radius, radius);
-    SelectObject(hdc, old_br);
-    SelectObject(hdc, old_pen);
-    DeleteObject(br);
-    DeleteObject(pen);
 }
 
 unsafe fn draw_text_in(hdc: HDC, text: &str, rect: (i32, i32, i32, i32), font: HFONT, color: u32, format: u32) {

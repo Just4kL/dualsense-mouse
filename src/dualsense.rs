@@ -107,6 +107,15 @@ pub struct ControllerState {
     /// Payload byte that increments on every report (diagnostics/change detection).
     pub counter: u8,
 
+    /// Raw motion sensors (full reports only): gyroscope XYZ and accelerometer
+    /// XYZ as signed 16-bit little-endian values straight from the HID report.
+    /// They are exposed as telemetry and intentionally not mapped to cursor
+    /// movement (no drift/jitter in the mouse engine).
+    pub gyro: [i16; 3],
+    pub accel: [i16; 3],
+    /// 32-bit controller sensor timestamp (also used as the BT LED-ready gate).
+    pub sensor_timestamp: u32,
+
     /// True for full reports; false for Bluetooth simple reports (no touchpad/battery).
     pub full: bool,
 }
@@ -197,6 +206,12 @@ fn parse_full(p: &[u8], transport: Transport) -> ControllerState {
     // Touch points: payload bytes 32..36 and 36..40 (USB raw 33..37 / 37..41).
     st.touch[0] = decode_touch(&p[32..36]);
     st.touch[1] = decode_touch(&p[36..40]);
+
+    // Motion sensors (payload bytes 15..27; 32-bit sensor timestamp 27..31).
+    let le16 = |i: usize| i16::from_le_bytes([p[i], p[i + 1]]);
+    st.gyro = [le16(15), le16(17), le16(19)];
+    st.accel = [le16(21), le16(23), le16(25)];
+    st.sensor_timestamp = u32::from_le_bytes([p[27], p[28], p[29], p[30]]);
 
     // Battery/status byte: payload byte 52 (USB raw 53 / BT raw 54).
     st.battery = decode_battery(p[52]);
@@ -306,6 +321,20 @@ pub fn verify_bt_crc(raw: &[u8]) -> bool {
     crc = !crc;
     let expected = u32::from_le_bytes([raw[74], raw[75], raw[76], raw[77]]);
     crc == expected
+}
+
+/// Fill bytes 74..78 of a Bluetooth output `0x31` effects packet with its
+/// CRC-32: standard CRC over HID output header byte `0xA2` followed by
+/// `raw[..74]` (matches SDL `HIDAPI_DriverPS5_InternalSendJoystickEffect`).
+pub fn sign_bt_output(raw: &mut [u8]) {
+    if raw.len() < 78 {
+        return;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    crc = crc32_update(crc, &[0xA2]);
+    crc = crc32_update(crc, &raw[..74]);
+    crc = !crc;
+    raw[74..78].copy_from_slice(&crc.to_le_bytes());
 }
 
 /// Fill bytes 74..78 of a 78-byte Bluetooth `0x31` packet with its CRC.
@@ -438,6 +467,24 @@ mod tests {
             assert_eq!(b.state, state, "byte {byte:#04x}");
             assert_eq!(b.percent, percent, "byte {byte:#04x}");
         }
+    }
+
+    #[test]
+    fn usb_motion_sensors_decode_signed_16bit_and_timestamp() {
+        let p = usb_packet(|p| {
+            // payload 15..27 == raw 16..28.
+            p[16..18].copy_from_slice(&(-1234i16).to_le_bytes());
+            p[18..20].copy_from_slice(&(2345i16).to_le_bytes());
+            p[20..22].copy_from_slice(&(-32768i16).to_le_bytes());
+            p[22..24].copy_from_slice(&(100i16).to_le_bytes());
+            p[24..26].copy_from_slice(&(-200i16).to_le_bytes());
+            p[26..28].copy_from_slice(&(300i16).to_le_bytes());
+            p[28..32].copy_from_slice(&0x0102_0304u32.to_le_bytes());
+        });
+        let st = parse_report(&p).expect("USB report");
+        assert_eq!(st.gyro, [-1234, 2345, i16::MIN]);
+        assert_eq!(st.accel, [100, -200, 300]);
+        assert_eq!(st.sensor_timestamp, 0x0102_0304);
     }
 
     /// Build a Bluetooth 0x31 report by shifting a USB payload by +1 in the

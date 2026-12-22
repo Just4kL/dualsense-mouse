@@ -42,7 +42,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -1235,9 +1235,65 @@ fn installed_version(shared: &Shared, id: &str, driver_version: Option<&str>) ->
 // ---------------------------------------------------------------------------
 
 pub fn json(shared: &Shared) -> Value {
-    let st = shared.update.lock().map(|g| g.clone()).unwrap_or_default();
+    // The update snapshot (including per-version changelogs) is embedded in
+    // the 10 Hz display stream. Cache it by a cheap state key so unchanged
+    // update state is not rebuilt ten times per second.
+    static JSON_CACHE: OnceLock<Mutex<Option<(String, Value)>>> = OnceLock::new();
+    let st_guard = match shared.update.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let st: &UpdateState = &st_guard;
     let cfg = shared.cfg_arc();
     let channel = cfg.app.update_channel;
+    let ext_installed = installed_version(shared, EXT_MODULE_ID, None);
+    let app_installed = installed_version(shared, APP_MODULE_ID, None);
+    let pin_configured = crate::secure_pin::is_configured(&v2config::data_dir());
+    let key = format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}",
+        st.checking,
+        st.checked_at,
+        st.error,
+        st.release.as_ref().map(|r| (&r.tag, &r.html_url, &r.published_at)),
+        st.release.as_ref().map(|r| r
+            .manifest
+            .modules
+            .iter()
+            .map(|(k, m)| (
+                k.clone(),
+                m.version.clone(),
+                m.asset.clone(),
+                m.sha256.clone(),
+                m.size,
+                m.min_app.clone(),
+                m.changelog.len()
+            ))
+            .collect::<Vec<_>>()),
+        st.busy_module,
+        st.busy_stage,
+        st.results
+            .iter()
+            .map(|(k, r)| (k.clone(), r.ok, r.message.clone()))
+            .collect::<Vec<_>>(),
+        st.driver_installed_version,
+        ext_installed,
+        app_installed,
+        cfg.app.auto_update,
+        channel_str(channel),
+        pin_configured,
+        env!("CARGO_PKG_VERSION"),
+        shared.cfg_seq(),
+        st.auto_halted
+    );
+    if let Some(cache) = JSON_CACHE.get() {
+        if let Ok(g) = cache.lock() {
+            if let Some((cached_key, value)) = g.as_ref() {
+                if *cached_key == key {
+                    return value.clone();
+                }
+            }
+        }
+    }
     let mut modules = Vec::new();
     let mut any_available = false;
     for (id, title, kind) in MODULES {
@@ -1364,7 +1420,7 @@ pub fn json(shared: &Shared) -> Value {
         }));
     }
     let source_url = format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases");
-    json!({
+    let built = json!({
         "source": st.release.as_ref().map(|r| r.source.as_str()).unwrap_or(SOURCE_GITHUB),
         "source_title": "GitHub Releases",
         "source_url": source_url,
@@ -1387,10 +1443,15 @@ pub fn json(shared: &Shared) -> Value {
         "any_available": any_available,
         "security": {
             "pin_required": true,
-            "pin_configured": crate::secure_pin::is_configured(&v2config::data_dir()),
+            "pin_configured": pin_configured,
         },
         "modules": modules,
-    })
+    });
+    let cache = JSON_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = cache.lock() {
+        *g = Some((key, built.clone()));
+    }
+    built
 }
 
 /// Queue an install request. The actual work happens on `dsm-updater`.
@@ -1944,17 +2005,13 @@ fn install_from_release(
     // One successful prompt covers all modules installed within the same
     // check for up to 5 minutes (e.g. extension + driver after an app update).
     let now = Instant::now();
+    // The grant has a fixed 5-minute deadline from the PIN confirmation: using
+    // it for another module must NOT slide the expiry forward (a drawn-out
+    // install must not keep the authorization alive indefinitely).
     let already_granted = shared
         .update
         .lock()
-        .map(|mut st| {
-            if st.pin_grant_until.map(|t| t > now).unwrap_or(false) {
-                st.pin_grant_until = Some(now + Duration::from_secs(300));
-                true
-            } else {
-                false
-            }
-        })
+        .map(|st| st.pin_grant_until.map(|t| t > now).unwrap_or(false))
         .unwrap_or(false);
     if !already_granted {
         set_stage(shared, "Подтверждение PIN-кода…");
@@ -2077,6 +2134,8 @@ fn system32_exe(name: &str) -> PathBuf {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HelperArgs {
+    #[allow(dead_code)]
+    job: PathBuf,
     msi: PathBuf,
     parent_pid: u32,
     open_ui: bool,
@@ -2084,34 +2143,95 @@ struct HelperArgs {
     tray: bool,
 }
 
-/// Arguments of `--apply-update <msi> <parent_pid> <open_ui> <autostart> <tray>`.
-fn parse_helper_args(args: &[String]) -> Result<HelperArgs, String> {
-    if args.len() != 5 {
-        return Err("helper: неверное число аргументов".into());
+const HELPER_JOB_SCHEMA: u32 = 1;
+const HELPER_JOB_FILE: &str = "update-job.json";
+
+/// Signed-manifest-derived install job written by the verified updater inside
+/// its own module folder. The detached helper accepts only such a job (never a
+/// raw MSI path) and re-checks the expected size + SHA-256 before msiexec.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HelperJob {
+    schema: u32,
+    msi: String,
+    sha256: String,
+    size: u64,
+    parent_pid: u32,
+    open_ui: bool,
+    autostart: bool,
+    tray: bool,
+}
+
+/// Parse and validate a helper job under `root` (unit-testable with a temp root).
+fn parse_helper_job(job_path: &Path, root: &Path) -> Result<HelperArgs, String> {
+    let root_canon = fs::canonicalize(root).map_err(|_| "helper: папка обновлений недоступна".to_string())?;
+    let job_canon = fs::canonicalize(job_path).map_err(|_| "helper: файл задания не найден".to_string())?;
+    if !job_canon.starts_with(&root_canon) || job_canon == root_canon {
+        return Err("helper: задание вне папки обновлений".into());
     }
-    let msi = PathBuf::from(&args[0]);
-    if !msi
+    if job_canon.file_name().and_then(|s| s.to_str()) != Some(HELPER_JOB_FILE)
+        || job_canon.parent() == Some(root_canon.as_path())
+    {
+        return Err("helper: недопустимое имя или место файла задания".into());
+    }
+    let meta = fs::metadata(&job_canon).map_err(|_| "helper: задание не читается".to_string())?;
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return Err("helper: файл задания некорректен".into());
+    }
+    let text = fs::read_to_string(&job_canon).map_err(|_| "helper: задание не читается".to_string())?;
+    let job: HelperJob = serde_json::from_str(&text).map_err(|_| "helper: битый файл задания".to_string())?;
+    if job.schema != HELPER_JOB_SCHEMA
+        || job.parent_pid == 0
+        || job.size == 0
+        || job.sha256.len() != 64
+        || !job.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("helper: некорректные поля задания".into());
+    }
+    let msi_path = PathBuf::from(&job.msi);
+    if !msi_path.is_absolute() {
+        return Err("helper: путь к MSI должен быть абсолютным".into());
+    }
+    let msi_canon = fs::canonicalize(&msi_path)
+        .map_err(|_| "helper: MSI-файл не найден".to_string())?;
+    // The MSI must live in the same module folder as the job file (never an
+    // arbitrary path elsewhere on disk).
+    if msi_canon.parent() != job_canon.parent() {
+        return Err("helper: MSI вне папки задания".into());
+    }
+    if !msi_canon
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("msi"))
         .unwrap_or(false)
-        || !msi.is_file()
     {
-        return Err("helper: MSI-файл не найден".into());
+        return Err("helper: файл не является MSI".into());
     }
-    let parent_pid: u32 = args[1].parse().map_err(|_| "helper: неверный PID".to_string())?;
-    let bit = |s: &str| match s {
-        "1" => Ok(true),
-        "0" => Ok(false),
-        _ => Err("helper: ожидается 0 или 1".to_string()),
-    };
+    let msi_meta = fs::metadata(&msi_canon).map_err(|_| "helper: MSI-файл не найден".to_string())?;
+    if !msi_meta.is_file() || msi_meta.len() != job.size {
+        return Err("helper: размер MSI не совпадает с заданием".into());
+    }
+    let hash = sha256_file(&msi_canon)?;
+    if !hash.eq_ignore_ascii_case(&job.sha256) {
+        return Err("helper: SHA-256 MSI не совпадает с заданием".into());
+    }
     Ok(HelperArgs {
-        msi,
-        parent_pid,
-        open_ui: bit(&args[2])?,
-        autostart: bit(&args[3])?,
-        tray: bit(&args[4])?,
+        job: job_canon,
+        // Keep the original absolute path (no \\?\ verbatim prefix from
+        // canonicalize): msiexec does not reliably accept extended-length paths.
+        msi: msi_path,
+        parent_pid: job.parent_pid,
+        open_ui: job.open_ui,
+        autostart: job.autostart,
+        tray: job.tray,
     })
+}
+
+/// Arguments of `--apply-update <job-file>` (one path, inside updates_root).
+fn parse_helper_args(args: &[String]) -> Result<HelperArgs, String> {
+    if args.len() != 1 {
+        return Err("helper: ожидается путь к файлу задания".into());
+    }
+    parse_helper_job(Path::new(&args[0]), &updates_root())
 }
 
 fn wait_for_pid_exit(pid: u32, timeout: Duration) {
@@ -2239,16 +2359,25 @@ fn install_app_update(
     let helper = module_dir.join("dsm-update-helper.exe");
     fs::copy(&current, &helper).map_err(|e| format!("не удалось подготовить помощник обновления: {e}"))?;
     let au = crate::win::autostart_query();
-    let auto_arg = if au.enabled { "1" } else { "0" };
-    let tray_arg = if au.enabled && au.tray { "1" } else { "0" };
     let open_ui = shared.ui_active() || shared.http_clients.load(Ordering::Relaxed) > 0;
+    let job = HelperJob {
+        schema: HELPER_JOB_SCHEMA,
+        msi: msi.to_string_lossy().into_owned(),
+        sha256: module.sha256.clone(),
+        size: module.size,
+        parent_pid: std::process::id(),
+        open_ui,
+        autostart: au.enabled,
+        tray: au.enabled && au.tray,
+    };
+    let job_path = module_dir.join(HELPER_JOB_FILE);
+    let job_json = serde_json::to_vec(&job)
+        .map_err(|e| format!("не удалось сформировать задание обновления: {e}"))?;
+    fs::write(&job_path, job_json)
+        .map_err(|e| format!("не удалось сохранить задание обновления: {e}"))?;
     let mut cmd = Command::new(&helper);
     cmd.arg(HELPER_FLAG)
-        .arg(msi)
-        .arg(std::process::id().to_string())
-        .arg(if open_ui { "1" } else { "0" })
-        .arg(auto_arg)
-        .arg(tray_arg)
+        .arg(&job_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -3060,31 +3189,68 @@ mod tests {
     }
 
     #[test]
-    fn helper_args_are_parsed_strictly() {
+    fn helper_job_is_confined_and_hash_checked() {
         let dir = std::env::temp_dir().join(format!("dsm_upd_helper_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let msi = dir.join("update.msi");
-        fs::write(&msi, b"msi").unwrap();
-        let args = vec![
-            msi.to_string_lossy().to_string(),
-            "4242".into(),
-            "1".into(),
-            "0".into(),
-            "1".into(),
-        ];
-        let a = parse_helper_args(&args).expect("valid args");
-        assert_eq!(a.msi, msi);
+        let root = dir.join("updates");
+        let module = root.join("app-0.2.0");
+        fs::create_dir_all(&module).unwrap();
+        let msi = module.join("update.msi");
+        fs::write(&msi, b"msi-package-bytes").unwrap();
+        let size = fs::metadata(&msi).unwrap().len();
+        let hash = sha256_file(&msi).unwrap();
+        let job_path = module.join(HELPER_JOB_FILE);
+        let job = HelperJob {
+            schema: HELPER_JOB_SCHEMA,
+            msi: msi.to_string_lossy().into_owned(),
+            sha256: hash.clone(),
+            size,
+            parent_pid: 4242,
+            open_ui: true,
+            autostart: false,
+            tray: true,
+        };
+        fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
+        let a = parse_helper_job(&job_path, &root).expect("valid job");
+        assert_eq!(a.msi, msi, "msiexec must receive the original non-verbatim path");
+        assert!(!a.msi.to_string_lossy().starts_with(r"\\?\"));
         assert_eq!(a.parent_pid, 4242);
         assert!(a.open_ui && !a.autostart && a.tray);
-        assert!(parse_helper_args(&args[..4]).is_err());
-        let mut wrong_ext = args.clone();
-        wrong_ext[0] = dir.join("update.exe").to_string_lossy().to_string();
-        fs::write(dir.join("update.exe"), b"x").unwrap();
-        assert!(parse_helper_args(&wrong_ext).is_err());
-        let mut bad_bit = args.clone();
-        bad_bit[2] = "2".into();
-        assert!(parse_helper_args(&bad_bit).is_err());
+
+        // Raw MSI paths are no longer accepted as helper arguments.
+        let raw = vec![msi.to_string_lossy().to_string()];
+        assert!(parse_helper_args(&raw).is_err());
+        // Jobs/executables outside the allowed folder are rejected.
+        assert!(parse_helper_job(&msi, &root).is_err());
+        let other_msi = root.join("other.msi");
+        fs::write(&other_msi, b"msi-package-bytes").unwrap();
+        let mut other_job = job.clone();
+        other_job.msi = other_msi.to_string_lossy().into_owned();
+        let other_job_path = module.join("other-job.json");
+        fs::write(&other_job_path, serde_json::to_vec(&other_job).unwrap()).unwrap();
+        assert!(parse_helper_job(&other_job_path, &root).is_err());
+        // A valid file name in the wrong folder is rejected.
+        fs::write(&other_job_path, serde_json::to_vec(&other_job).unwrap()).unwrap();
+        let fake_job = root.join(HELPER_JOB_FILE);
+        fs::write(&fake_job, serde_json::to_vec(&other_job).unwrap()).unwrap();
+        assert!(parse_helper_job(&fake_job, &root).is_err());
+        // Wrong hash, size or schema are rejected.
+        let mut wrong = job.clone();
+        wrong.sha256 = "0".repeat(64);
+        fs::write(&job_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(parse_helper_job(&job_path, &root).is_err());
+        let mut wrong = job.clone();
+        wrong.size += 1;
+        fs::write(&job_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(parse_helper_job(&job_path, &root).is_err());
+        let mut wrong = job.clone();
+        wrong.schema = 99;
+        fs::write(&job_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(parse_helper_job(&job_path, &root).is_err());
+        // Restore the valid job, then tamper with the MSI after the fact.
+        fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
+        fs::write(&msi, b"tampered-package").unwrap();
+        assert!(parse_helper_job(&job_path, &root).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

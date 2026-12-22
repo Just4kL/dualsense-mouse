@@ -78,7 +78,7 @@ try {
 $installDir = 'C:\DsmApp'
 $helperExe = Join-Path $installDir 'dsm-security.exe'
 $appExe = Join-Path $installDir 'DualSenseMouse.exe'
-$msi = Join-Path $testDir 'DualSenseMouse-0.2.0-alpha.3-x64.msi'
+$msi = Join-Path $testDir 'DualSenseMouse-0.2.0-alpha.4-x64.msi'
 
 # 1) Silent MSI install of the signed build.
 $msiLog = Join-Path $testDir 'msi-install.log'
@@ -87,6 +87,12 @@ Assert 'msi_install_exit0' ($p.ExitCode -eq 0) ("exit=" + $p.ExitCode)
 foreach ($f in @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')) {
     Assert ("installed_" + $f) (Test-Path -LiteralPath (Join-Path $installDir $f))
 }
+
+# 1b) Update helper must reject a raw MSI path (only confined job files are accepted).
+$dummyMsi = Join-Path $testDir 'dummy-unsigned.msi'
+[IO.File]::WriteAllBytes($dummyMsi, [Text.Encoding]::ASCII.GetBytes('not-an-msi'))
+$rawHelper = Start-Process -FilePath $appExe -ArgumentList @('--apply-update', ('"' + $dummyMsi + '"')) -Wait -PassThru -WindowStyle Hidden
+Assert 'update_helper_rejects_raw_msi_arg' ($rawHelper.ExitCode -eq 2) ("exit=" + $rawHelper.ExitCode)
 
 # 2) Helper selftest: Argon2id/DPAPI PIN store, tamper detection, CNG device key + challenge signature.
 $selfDir = Join-Path $testDir 'selftest-data'
@@ -223,18 +229,28 @@ for ($i = 0; $i -lt 40; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot)
 if ($boot) {
-    Assert 'app_version_alpha3' ([string]$boot.version -eq '0.2.0-alpha.3') ("version=" + $boot.version)
+    Assert 'app_version_alpha4' ([string]$boot.version -eq '0.2.0-alpha.4') ("version=" + $boot.version)
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
-    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.1.0')
+    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.1.1')
     Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true)
     Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false)
-    # Disable the background auto-check so an offline GitHub request cannot race the synthetic
-    # dev-release injections used below.
+    Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback)
+    # New feedback setting round-trips through PUT /api/config.
     try {
         $cfg = $boot.config
+        $cfg.app.gamepad_feedback = 'off'
         $cfg.app.auto_update = $false
         [void](Invoke-Api 'PUT' '/api/config' $cfg)
-    } catch { Write-Log ("auto_update_disable_error=" + $_.Exception.Message) }
+        $boot2 = Invoke-Api 'GET' '/api/bootstrap'
+        Assert 'gamepad_feedback_roundtrip_off' ([string]$boot2.config.app.gamepad_feedback -eq 'off') ("value=" + $boot2.config.app.gamepad_feedback)
+        $cfg = $boot2.config
+        $cfg.app.gamepad_feedback = 'auto'
+        [void](Invoke-Api 'PUT' '/api/config' $cfg)
+    } catch { Write-Log ("config_roundtrip_error=" + $_.Exception.Message) }
+    try {
+        $live = Invoke-Api 'GET' '/api/live'
+        Assert 'live_payload_has_motion_field' ($live.live.PSObject.Properties.Name -contains 'motion')
+    } catch { Assert 'live_payload_has_motion_field' $false ("error=" + $_.Exception.Message) }
 }
 
 # 4a) First install attempt: setup PIN in native helper, then fake download -> 404 error (no host network).
@@ -255,7 +271,9 @@ if ($helper) {
 }
 $u = Wait-UpdateResult 'swipe-keypad'
 $pinFile = Join-Path (Join-Path $appData 'security') 'pin.dat'
+$pinMarker = Join-Path (Join-Path $appData 'security') 'pin.enrolled'
 Assert 'pin_file_created' (Test-Path -LiteralPath $pinFile)
+Assert 'pin_marker_created' (Test-Path -LiteralPath $pinMarker)
 $sw = if ($u) { $u.updates.modules | Where-Object { $_.id -eq 'swipe-keypad' } } else { $null }
 Assert 'pin_gate_then_download_attempted' ($sw -and $sw.status -eq 'error' -and $sw.error) ("status=" + $sw.status)
 Assert 'pin_configured_after_setup' ($u -and $u.updates.security.pin_configured -eq $true)

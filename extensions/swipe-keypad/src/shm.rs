@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE,
     MEMORY_MAPPED_VIEW_ADDRESS,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
@@ -142,7 +142,7 @@ impl Shm {
     pub fn open(name: &str) -> Result<Shm, String> {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
-            let handle = OpenFileMappingW(FILE_MAP_ALL_ACCESS, 0, wide.as_ptr());
+            let handle = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr());
             if handle.is_null() {
                 return Err(format!(
                     "OpenFileMappingW({name}): ошибка {}",
@@ -151,7 +151,7 @@ impl Shm {
             }
             let view = MapViewOfFile(
                 handle,
-                FILE_MAP_ALL_ACCESS,
+                FILE_MAP_READ | FILE_MAP_WRITE,
                 0,
                 0,
                 std::mem::size_of::<ExtShared>(),
@@ -199,14 +199,14 @@ impl Shm {
                         Touch {
                             active: std::ptr::read_volatile(std::ptr::addr_of!((*p).touch0_active)) != 0,
                             id: std::ptr::read_volatile(std::ptr::addr_of!((*p).touch0_id)),
-                            x: (*std::ptr::addr_of!((*p).touch_x))[0],
-                            y: (*std::ptr::addr_of!((*p).touch_y))[0],
+                            x: std::ptr::read_volatile(std::ptr::addr_of!(((*p).touch_x[0])) as *const u16),
+                            y: std::ptr::read_volatile(std::ptr::addr_of!(((*p).touch_y[0])) as *const u16),
                         },
                         Touch {
                             active: std::ptr::read_volatile(std::ptr::addr_of!((*p).touch1_active)) != 0,
                             id: std::ptr::read_volatile(std::ptr::addr_of!((*p).touch1_id)),
-                            x: (*std::ptr::addr_of!((*p).touch_x))[1],
-                            y: (*std::ptr::addr_of!((*p).touch_y))[1],
+                            x: std::ptr::read_volatile(std::ptr::addr_of!(((*p).touch_x[1])) as *const u16),
+                            y: std::ptr::read_volatile(std::ptr::addr_of!(((*p).touch_y[1])) as *const u16),
                         },
                     ],
                 };
