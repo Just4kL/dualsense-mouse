@@ -528,13 +528,28 @@ impl Drop for Sha256Ctx {
     }
 }
 
-fn public_key_blob() -> Result<(Vec<u8>, usize), String> {
-    let modulus = from_hex(UPDATE_SIGNING_MODULUS_HEX)
-        .ok_or_else(|| "встроенный ключ обновлений повреждён (modulus)".to_string())?;
-    let exponent = from_hex(UPDATE_SIGNING_EXPONENT_HEX)
-        .ok_or_else(|| "встроенный ключ обновлений повреждён (exponent)".to_string())?;
+/// SHA-256 of arbitrary bytes as lowercase hex (used for device/license IDs).
+pub fn sha256_hex(data: &[u8]) -> Result<String, String> {
+    let mut ctx = Sha256Ctx::new()?;
+    ctx.update(data)?;
+    Ok(to_hex(&ctx.finish()?))
+}
+
+/// SHA-256 of `domain || data` as raw 32 bytes (challenge-response signing).
+pub fn sha256_domain(domain: &[u8], data: &[u8]) -> Result<[u8; 32], String> {
+    let mut ctx = Sha256Ctx::new()?;
+    ctx.update(domain)?;
+    ctx.update(data)?;
+    ctx.finish()
+}
+
+fn public_key_blob(modulus_hex: &str, exponent_hex: &str) -> Result<(Vec<u8>, usize), String> {
+    let modulus = from_hex(modulus_hex)
+        .ok_or_else(|| "встроенный ключ повреждён (modulus)".to_string())?;
+    let exponent = from_hex(exponent_hex)
+        .ok_or_else(|| "встроенный ключ повреждён (exponent)".to_string())?;
     if modulus.is_empty() || exponent.is_empty() || modulus.len() > 1024 {
-        return Err("встроенный ключ обновлений имеет недопустимый размер".into());
+        return Err("встроенный ключ имеет недопустимый размер".into());
     }
     let mut blob = Vec::with_capacity(24 + exponent.len() + modulus.len());
     blob.extend_from_slice(&0x3141_5352u32.to_le_bytes()); // "RSA1"
@@ -549,8 +564,16 @@ fn public_key_blob() -> Result<(Vec<u8>, usize), String> {
     Ok((blob, sig_len))
 }
 
-fn verify_pinned_signature(domain: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
-    let (blob, sig_len) = public_key_blob()?;
+/// Verify an RSA-PSS/SHA-256 (salt 32) detached signature against an
+/// arbitrary pinned RSA public key (modulus/exponent as hex).
+pub fn verify_rsa_pss_signature(
+    modulus_hex: &str,
+    exponent_hex: &str,
+    domain: &[u8],
+    payload: &[u8],
+    signature: &[u8],
+) -> Result<(), String> {
+    let (blob, sig_len) = public_key_blob(modulus_hex, exponent_hex)?;
     if signature.len() != sig_len {
         return Err("некорректная длина подписи".into());
     }
@@ -599,6 +622,16 @@ fn verify_pinned_signature(domain: &[u8], payload: &[u8], signature: &[u8]) -> R
         }
     }
     Ok(())
+}
+
+fn verify_pinned_signature(domain: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
+    verify_rsa_pss_signature(
+        UPDATE_SIGNING_MODULUS_HEX,
+        UPDATE_SIGNING_EXPONENT_HEX,
+        domain,
+        payload,
+        signature,
+    )
 }
 
 /// Verify the detached signature of `update-manifest.json`.
@@ -1012,12 +1045,12 @@ fn show_error_dialog(message: &str) {
     }
 }
 
-/// Entry point of `dsm-security.exe`. Expected arguments:
-///   authorize-update --data-dir <path>
-/// Exit codes: 0 = PIN verified/created, 1 = cancelled, 2 = storage/usage
-/// error, 5 = locked after too many wrong attempts.
-pub fn run_security_helper(args: &[String]) -> i32 {
-    if args.len() != 3 || args[0] != "authorize-update" || args[1] != "--data-dir" {
+fn write_output_file(path: &str, bytes: &[u8]) -> bool {
+    std::fs::write(path, bytes).is_ok()
+}
+
+fn authorize_update_prompt(args: &[String]) -> i32 {
+    if args.len() != 3 || args[1] != "--data-dir" {
         return HELPER_EXIT_ERROR;
     }
     let data_dir = PathBuf::from(&args[2]);
@@ -1044,6 +1077,150 @@ pub fn run_security_helper(args: &[String]) -> i32 {
             show_error_dialog(&format!("Не удалось открыть защищённое окно PIN: {e}"));
             HELPER_EXIT_ERROR
         }
+    }
+}
+
+fn run_selftest(data_dir: &Path) -> (bool, String) {
+    let mut out = String::new();
+    let mut ok = true;
+    let sub = data_dir.join("pin-selftest");
+    let _ = std::fs::remove_dir_all(&sub);
+    let _ = std::fs::create_dir_all(&sub);
+    match enroll_pin(&sub, "4821", false) {
+        Ok(()) => out.push_str("PASS pin_enroll\n"),
+        Err(e) => {
+            ok = false;
+            out.push_str(&format!("FAIL pin_enroll: {e}\n"));
+        }
+    }
+    match verify_pin(&sub, "4821") {
+        Ok(PinVerify::Ok) => out.push_str("PASS pin_verify\n"),
+        other => {
+            ok = false;
+            out.push_str(&format!("FAIL pin_verify: {other:?}\n"));
+        }
+    }
+    match verify_pin(&sub, "0000") {
+        Ok(PinVerify::Wrong { remaining: 4 }) => out.push_str("PASS pin_wrong_counted\n"),
+        other => {
+            ok = false;
+            out.push_str(&format!("FAIL pin_wrong_counted: {other:?}\n"));
+        }
+    }
+    // Tamper one ciphertext byte and make sure it is rejected (DPAPI integrity).
+    if let Ok(mut raw) = std::fs::read(pin_store_path(&sub)) {
+        if let Some(last) = raw.last_mut() {
+            *last ^= 0x01;
+        }
+        let _ = std::fs::write(pin_store_path(&sub), &raw);
+        if load_record(&sub).is_err() {
+            out.push_str("PASS pin_tamper_detected\n");
+        } else {
+            ok = false;
+            out.push_str("FAIL pin_tamper_detected\n");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&sub);
+
+    match crate::device_key::DeviceKey::open_or_create() {
+        Ok(key) => {
+            let thumb = key.thumbprint().unwrap_or_default();
+            if valid_pin_format("0000") && thumb.len() == 64 && key.public_blob.len() > 64 {
+                out.push_str(&format!("PASS device_key backend={} thumbprint={}\n", key.backend, thumb));
+            } else {
+                ok = false;
+                out.push_str("FAIL device_key shape\n");
+            }
+            let challenge = b"dsm-selftest-challenge-v1";
+            match key.sign_challenge(challenge) {
+                Ok(sig) => {
+                    if crate::device_key::verify_challenge_signature(&key.public_blob, challenge, &sig).is_ok() {
+                        out.push_str("PASS device_challenge_sign_verify\n");
+                    } else {
+                        ok = false;
+                        out.push_str("FAIL device_challenge_sign_verify\n");
+                    }
+                    if crate::device_key::verify_challenge_signature(&key.public_blob, b"other-challenge", &sig).is_err() {
+                        out.push_str("PASS device_challenge_wrong_rejected\n");
+                    } else {
+                        ok = false;
+                        out.push_str("FAIL device_challenge_wrong_rejected\n");
+                    }
+                }
+                Err(e) => {
+                    ok = false;
+                    out.push_str(&format!("FAIL device_challenge_sign: {e}\n"));
+                }
+            }
+        }
+        Err(e) => {
+            ok = false;
+            out.push_str(&format!("FAIL device_key: {e}\n"));
+        }
+    }
+    out.push_str(if ok { "RESULT PASS\n" } else { "RESULT FAIL\n" });
+    (ok, out)
+}
+
+/// Entry point of `dsm-security.exe`. Supported commands:
+///   authorize-update --data-dir <path>          (PIN prompt; exit 0/1/2/5)
+///   device-info --out <file>                    (CNG device key JSON)
+///   sign-challenge --challenge-hex <hex> --out <file>
+///   verify-license --data-dir <path> --out <file>
+///   selftest --data-dir <path> --out <file>
+/// Exit codes: 0 = success, 1 = cancelled/invalid license, 2 = error.
+pub fn run_security_helper(args: &[String]) -> i32 {
+    match args.first().map(|s| s.as_str()) {
+        Some("authorize-update") => authorize_update_prompt(args),
+        Some("device-info") => {
+            if args.len() != 3 || args[1] != "--out" {
+                return HELPER_EXIT_ERROR;
+            }
+            match crate::device_key::device_info_json() {
+                Ok(json) => {
+                    if write_output_file(&args[2], json.as_bytes()) { HELPER_EXIT_OK } else { HELPER_EXIT_ERROR }
+                }
+                Err(_) => HELPER_EXIT_ERROR,
+            }
+        }
+        Some("sign-challenge") => {
+            if args.len() != 5 || args[1] != "--challenge-hex" || args[3] != "--out" {
+                return HELPER_EXIT_ERROR;
+            }
+            match crate::device_key::sign_challenge_hex(&args[2]) {
+                Ok(sig) => {
+                    if write_output_file(&args[4], &sig) { HELPER_EXIT_OK } else { HELPER_EXIT_ERROR }
+                }
+                Err(_) => HELPER_EXIT_ERROR,
+            }
+        }
+        Some("verify-license") => {
+            if args.len() != 5 || args[1] != "--data-dir" || args[3] != "--out" {
+                return HELPER_EXIT_ERROR;
+            }
+            let data_dir = PathBuf::from(&args[2]);
+            match crate::license::installed_license_json(&data_dir) {
+                Ok(json) => {
+                    let valid = json.contains("\"valid\":true");
+                    if !write_output_file(&args[4], json.as_bytes()) {
+                        return HELPER_EXIT_ERROR;
+                    }
+                    if valid { HELPER_EXIT_OK } else { HELPER_EXIT_CANCEL }
+                }
+                Err(_) => HELPER_EXIT_ERROR,
+            }
+        }
+        Some("selftest") => {
+            if args.len() != 5 || args[1] != "--data-dir" || args[3] != "--out" {
+                return HELPER_EXIT_ERROR;
+            }
+            let (ok, text) = run_selftest(Path::new(&args[2]));
+            if !write_output_file(&args[4], text.as_bytes()) {
+                return HELPER_EXIT_ERROR;
+            }
+            if ok { HELPER_EXIT_OK } else { HELPER_EXIT_ERROR }
+        }
+        _ => HELPER_EXIT_ERROR,
     }
 }
 

@@ -13,6 +13,7 @@
 
 mod anticheat;
 mod audio;
+mod device_key;
 mod doom;
 mod driver;
 mod dualsense;
@@ -20,6 +21,7 @@ mod engine2;
 mod extensions;
 mod hid;
 mod inject2;
+mod license;
 mod log;
 mod memtrim;
 mod model;

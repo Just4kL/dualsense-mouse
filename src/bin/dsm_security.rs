@@ -8,6 +8,10 @@
 
 #[path = "../secure_pin.rs"]
 mod secure_pin;
+#[path = "../device_key.rs"]
+mod device_key;
+#[path = "../license.rs"]
+mod license;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
