@@ -459,14 +459,61 @@ mod tests {
 
     #[test]
     fn protocol_constants_match_driver_header() {
-        // Must match driver/dsm_vmouse_ioctl.h.
+        // Must match driver/dsm_vmouse_ioctl.h — parse the actual header so
+        // the two sides cannot drift silently.
         assert_eq!(IOCTL_DSM_VMOUSE_PING, 0x0022_2000);
         assert_eq!(IOCTL_DSM_VMOUSE_INPUT, 0x0022_2004);
         assert_eq!(IOCTL_DSM_VMOUSE_RESET, 0x0022_2008);
         assert_eq!(std::mem::size_of::<DsmMouseInput>(), 12);
         assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data1, 0x6b1f9c2e);
-        assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data4[7], 0x41);
+        assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data2, 0x3d4a);
+        assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data3, 0x4c8b);
+        assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data4, [0x9f, 0x61, 0x2a, 0x7d, 0x5e, 0x0c, 0x8a, 0x41]);
         assert_eq!(DRIVER_ABI_VERSION, 1);
+
+        let header = include_str!("../driver/dsm_vmouse_ioctl.h");
+        let flat = header.replace("\\\r\n", " ").replace("\\\n", " ");
+        let norm: String = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(norm.contains("0x6b1f9c2e, 0x3d4a, 0x4c8b, 0x9f, 0x61, 0x2a, 0x7d, 0x5e, 0x0c, 0x8a, 0x41"), "header GUID differs");
+        assert!(norm.contains("#define DSM_VMOUSE_ABI_VERSION 1u"));
+        assert!(norm.contains("#define DSM_VMOUSE_CTL_CODE(function) (((0x22u) << 16) | (((function) & 0x0FFFu) << 2))"));
+        assert!(norm.contains("#define IOCTL_DSM_VMOUSE_PING DSM_VMOUSE_CTL_CODE(0x800)"));
+        assert!(norm.contains("#define IOCTL_DSM_VMOUSE_INPUT DSM_VMOUSE_CTL_CODE(0x801)"));
+        assert!(norm.contains("#define IOCTL_DSM_VMOUSE_RESET DSM_VMOUSE_CTL_CODE(0x802)"));
+        for (name, bit) in [
+            ("DSM_BTN_LEFT", "0x01u"),
+            ("DSM_BTN_RIGHT", "0x02u"),
+            ("DSM_BTN_MIDDLE", "0x04u"),
+            ("DSM_BTN_BACK", "0x08u"),
+            ("DSM_BTN_FORWARD", "0x10u"),
+        ] {
+            assert!(norm.contains(&format!("#define {name} {bit}")), "header missing {name}");
+        }
+        // Packed 12-byte structure with the same field order as DsmMouseInput.
+        let packed = norm.contains("#pragma pack(push, 1) typedef struct _DSM_VMOUSE_INPUT { /* Relative movement in HID units (the driver clamps each report to +-32767). */ INT32 dx; INT32 dy; /* Absolute button state: a bit set = button held, clear = released. */ UINT8 buttons; /* Wheel / horizontal wheel in WHEEL_DELTA units (typically +-120 per notch). */ INT8 wheel; INT8 hwheel; /* Reserved, must be 0. */ UINT8 flags; } DSM_VMOUSE_INPUT");
+        assert!(packed, "header struct layout changed");
+        // Sizes: 4 + 4 + 1 + 1 + 1 + 1 = 12 bytes.
+        assert_eq!(4 + 4 + 1 + 1 + 1 + 1, std::mem::size_of::<DsmMouseInput>());
+        // Driver source must use the shared header and the report ID 1.
+        let drv = include_str!("../driver/vmouse/dsmvmouse.c");
+        assert!(drv.contains("#include \"..\\dsm_vmouse_ioctl.h\""));
+        assert!(drv.contains("#define DSM_VMOUSE_REPORT_ID 1u"));
+        assert!(drv.contains("VHF_CONFIG_INIT(&vhfConfig, fileHandle"));
+        // The fixed driver submits HID reports with the VHF handle guarded by
+        // the same wait-lock that ReleaseHardware uses before VhfDelete.
+        assert!(drv.contains("VhfReadReportSubmit(ctx->VhfHandle, &packet)"));
+        assert!(drv.contains("WdfWaitLockAcquire(ctx->Lock, NULL)"));
+        for io in ["IOCTL_DSM_VMOUSE_PING", "IOCTL_DSM_VMOUSE_INPUT", "IOCTL_DSM_VMOUSE_RESET"] {
+            assert!(drv.contains(io), "driver does not handle {io}");
+        }
+        let inf = include_str!("../driver/vmouse/dsmvmouse.inf");
+        assert!(inf.contains("ROOT\\DSMVMOUSE"));
+        assert!(inf.contains("dsmvmouse.dll"));
+        assert!(inf.contains("LowerFilters"));
+        assert!(inf.contains("UmdfKernelModeClientPolicy = RejectKernelModeClients"));
+        assert!(inf.contains("HKR,,\"Security\",0x00000000,\"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-4)\""));
+        assert!(inf.contains("UmdfLibraryVersion = 2.15.0"));
+        assert!(inf.contains("ServiceBinary      = %12%\\UMDF\\dsmvmouse.dll"));
     }
 
     #[test]

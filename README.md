@@ -1648,11 +1648,21 @@ mingw32-make -f Makefile.mingw
     (`%LOCALAPPDATA%\DualSenseMouse\release-signing\license-signing-key.xml`).
     Путь TPM в VM не проверялся (в VM нет TPM); реальная загрузка обновлений,
     Windows Defender, цикл `dsm-update-helper.exe` → `msiexec /passive` и UAC
-    для `pnputil` в этот прогон не входят. Новые счётчики `cargo test` на
-    хосте для alpha.3 не заявляются: добавлены unit-тесты валидации лицензий
-    (`thumbprint_validation`,
-    `claims_validation_rejects_expired_and_foreign_device`), а чувствительные
-    к безопасности интеграционные проверки выполнены в VM.
+    для `pnputil` в этот прогон не входят. Счётчики `cargo test` на хосте
+    (обновлено после релиза): основная программа — **159 passed, 0 failed,
+    4 ignored**, helper-харнесс `dsm-security` — **8 passed, 0 failed,
+    1 ignored**. При этом исправлены два устаревших теста `updater`
+    (`json_reports_available_update_and_not_installed_module`,
+    `auto_update_candidate_updates_only_installed_modules_and_does_not_retry_failures`):
+    их фикстура использовала версию, равную текущей `0.2.0-alpha.3`, из-за чего
+    после бампа версии они падали; теперь фикстура берёт строго более новую
+    версию (`newer_app_fixture_version()`). Тест
+    `driver::tests::protocol_constants_match_driver_header` дополнительно сверяет
+    `src/driver.rs` с актуальными `driver/dsm_vmouse_ioctl.h`,
+    `driver/vmouse/dsmvmouse.c` (wait-lock, VHF, все три IOCTL) и
+    `driver/vmouse/dsmvmouse.inf` (`ROOT\DSMVMOUSE`, ACL `Security` как REG_SZ,
+    `RejectKernelModeClients`, UMDF 2.15). Чувствительные к безопасности
+    интеграционные проверки выполнены в VM (см. выше).
 - **Модульные обновления и PIN-гейт (0.2.0-alpha.2; историческая запись):** на
   момент релиза alpha.2 `cargo test` основной программы — 157 passed, 0 failed,
   4 ignored; отдельный

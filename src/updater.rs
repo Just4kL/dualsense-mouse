@@ -2744,6 +2744,19 @@ mod tests {
         assets
     }
 
+    /// An app version strictly newer than the running package, so "update
+    /// available" tests stay valid after every version bump (e.g. when
+    /// CARGO_PKG_VERSION becomes 0.2.0-alpha.4, this yields 0.2.0-alpha.5).
+    fn newer_app_fixture_version() -> String {
+        let cur = env!("CARGO_PKG_VERSION");
+        if let Some((core, pre)) = cur.split_once("-alpha.") {
+            if let Ok(n) = pre.parse::<u64>() {
+                return format!("{core}-alpha.{}", n + 1);
+            }
+        }
+        "99.0.0".to_string()
+    }
+
     fn fixture_release(app_ver: &str, ext_ver: &str, driver_ver: &str) -> RemoteRelease {
         build_remote_release(
             SOURCE_GITHUB,
@@ -2912,9 +2925,10 @@ mod tests {
             true,
             None,
         );
+        let newer = newer_app_fixture_version();
         {
             let mut st = shared.update.lock().unwrap();
-            st.release = Some(fixture_release("0.2.0-alpha.3", "0.2.0", "1.0.1"));
+            st.release = Some(fixture_release(&newer, "0.2.0", "1.0.1"));
             st.checked_at = Some("12:00:00".into());
         }
         let j = json(&shared);
@@ -2927,7 +2941,7 @@ mod tests {
         assert_eq!(mods[0]["id"], "app");
         assert_eq!(mods[0]["status"], "available");
         assert_eq!(mods[0]["installed_version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(mods[0]["latest_version"], "0.2.0-alpha.3");
+        assert_eq!(mods[0]["latest_version"], newer);
         assert_eq!(mods[0]["available"], true);
         assert_eq!(mods[0]["installable"], true);
         assert!(!mods[0]["changelog"].as_array().unwrap().is_empty());
@@ -3082,9 +3096,10 @@ mod tests {
             false,
             None,
         );
+        let newer = newer_app_fixture_version();
         {
             let mut st = shared.update.lock().unwrap();
-            st.release = Some(fixture_release("0.2.0-alpha.3", "0.2.0", "1.0.1"));
+            st.release = Some(fixture_release(&newer, "0.2.0", "1.0.1"));
         }
         // App is always installed -> updated first. Extension/driver are not
         // installed -> never auto-installed from scratch.
