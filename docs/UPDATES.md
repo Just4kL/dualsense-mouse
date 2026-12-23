@@ -1,8 +1,12 @@
 # Модульные обновления DualSense Mouse
 
-Модульные автообновления позволяют независимо обновлять три компонента:
-основную программу (`app`), расширение Swipe-KeyPad (`swipe-keypad`) и
-необязательный драйвер виртуальной мыши (`hid-driver`). Реализация —
+Модульные автообновления позволяют независимо обновлять основную программу
+(`app`), расширения (`swipe-keypad`, `stt`/голосовой ввод и любые другие
+расширения из подписанного манифеста) и необязательный драйвер виртуальной
+мыши (`hid-driver`). С версии **0.2.2** список расширений не зашит в код:
+`src/updater.rs` принимает любой валидный id расширения из манифеста,
+`scripts\build-update-manifest.ps1` обнаруживает папки в `dist\extensions\*`
+и собирает их zip по списку `package` из `extension.json`. Реализация —
 `src/updater.rs` (фоновый поток `dsm-updater`), модуль безопасности
 `src/secure_pin.rs` (компилируется и в основное приложение, и в отдельный
 бинарник `src/bin/dsm_security.rs` → `dsm-security.exe`). Источник обновлений
@@ -93,23 +97,24 @@ Windows Defender…», «Проверка пакета и установка…�
 | ID | Модуль | Формат | Установленная версия | Версия в релизе |
 | --- | --- | --- | --- | --- |
 | `app` | Основная программа | `.msi` | `CARGO_PKG_VERSION` запущенного exe | `Cargo.toml` (`package.version`) |
-| `swipe-keypad` | Расширение Swipe-KeyPad | `.zip` | `version` из `extension.json` найденной валидной копии (загрузчик расширений) | `dist\extensions\swipe-keypad\extension.json` |
+| `<id>` расширения (например, `swipe-keypad`, `stt`) | Расширение из `dist\extensions\<id>` | `.zip` | `version` из `extension.json` найденной валидной копии (загрузчик расширений) | `dist\extensions\<id>\extension.json` |
 | `hid-driver` | Драйвер HID для мыши | `.zip` | наличие устройства (PING) + `<data_dir>\modules.json`, иначе `1.0.0` | `DriverVer` из `driver\vmouse\x64\Release\dsmvmouse.inf` (хвостовой `.0` отбрасывается: `1.0.0.0` → `1.0.0`) |
 
 - **app** установлена всегда; обновление доступно, если версия в манифесте
   новее текущей.
-- **swipe-keypad** ищется загрузчиком по приоритету: `DUALSENSE_MOUSE_EXTENSIONS`
-  (только debug/QA, т.е. при `DSM_TEST_HOOKS=1`), затем `<папка exe>\extensions`
-  (встроенная сборка `dist\extensions\swipe-keypad`), затем
-  `%LOCALAPPDATA%\DualSenseMouse\extensions` (там же `extensions.json`; сюда
-  ставит обновления апдейтер; копия с той же или старой версией не перекрывает
-  встроенную), затем `<cwd>\extensions` только в debug; подробности приоритетов —
-  `docs/EXTENSIONS.md`. Если расширение не найдено,
-  его можно **установить** из релиза (кнопка «Установить»), после чего оно
-  окажется в `<data_dir>\extensions\swipe-keypad`. Если расширение установлено и
-  включено, обновление сохраняет флаг включения. Для установки/обновления
-  проверяется `min_app`: при версии приложения ниже требуемой кнопка
-  блокируется с пояснением.
+- **расширения** (`swipe-keypad`, `stt`, …) ищутся загрузчиком по приоритету:
+  `DUALSENSE_MOUSE_EXTENSIONS` (только debug/QA, т.е. при `DSM_TEST_HOOKS=1`),
+  затем `<папка exe>\extensions` (встроенная сборка `dist\extensions\<id>`),
+  затем `%LOCALAPPDATA%\DualSenseMouse\extensions` (там же `extensions.json`;
+  сюда ставит обновления апдейтер; копия с той же или старой версией не
+  перекрывает встроенную), затем `<cwd>\extensions` только в debug; подробности
+  приоритетов — `docs/EXTENSIONS.md`. Если расширение не найдено, его можно
+  **установить** из релиза (кнопка «Установить»), после чего оно окажется в
+  `<data_dir>\extensions\<id>`. Если расширение установлено и включено,
+  обновление сохраняет флаг включения. Для установки/обновления проверяется
+  `min_app`: при версии приложения ниже требуемой кнопка блокируется с
+  пояснением. Автообновление (`app.auto_update`) ставит только уже
+  установленные расширения; отсутствующие — по кнопке.
 - **hid-driver** считается установленным, если устройство драйвера отвечает на
   `IOCTL_DSM_VMOUSE_PING` (или устройство существует, но не запускается —
   «сломанный, но установленный» драйвер тоже можно обновить). Версия пакета
@@ -422,31 +427,31 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
    Enterprise Evaluation 24H2 (QEMU + WHPX, офлайн `-nic none`, без TPM),
    гоняет `dsm-security.exe selftest` / `device-info` / `sign-challenge` /
    `verify-license`, реальное нативное окно PIN, подмену подписи helper и его
-   отсутствие. Последний прогон 0.2.1 (Бета) — **`FINAL RESULT: PASS`**
+   отсутствие. Последний прогон 0.2.2 (Бета) — **`FINAL RESULT: PASS`**
    (`tests\vm\last-run-serial.txt`). Для стенда нужны Python с
    `pycdlib`/`Pillow` (в `%LOCALAPPDATA%\Temp\opencode\vm\pylibs`), QEMU и ISO
    Windows 11 24H2 в `%LOCALAPPDATA%\Temp\opencode\vm`, MSI в `dist\` и
    локальный ключ лицензий вне репозитория (подробности —
    `tests\vm\README.md`).
 4. **Публикация.** Создайте GitHub Release с тегом, равным версии приложения
-   (например, `v0.2.1`), и загрузите **все** ассеты: манифест, его
-   подпись, MSI, оба модульных zip, portable zip, `SHA256SUMS.txt` и
-   необязательный скриншот замера памяти. Alpha/beta-релизы помечайте
-   `--prerelease` (их видят только пользователи канала «Пре-релизы»; канал
-   «Стабильные» их пропускает). Название релиза всегда содержит продукт и
-   версию: `DualSense Mouse <версия>`; для беты добавляется метка «Бета».
-   Пример:
+   (например, `v0.2.2`), и загрузите **все** ассеты: манифест, его
+   подпись, MSI, все модульные zip из манифеста, portable zip и
+   `SHA256SUMS.txt` (необязательный скриншот замера памяти — по желанию).
+   Alpha/beta-релизы помечайте `--prerelease` (их видят только пользователи
+   канала «Пре-релизы»; канал «Стабильные» их пропускает). Название релиза
+   всегда содержит продукт и версию: `DualSense Mouse <версия>`; для беты
+   добавляется метка «Бета». Пример:
    ```powershell
-   gh release create v0.2.1 `
+   gh release create v0.2.2 `
      dist\update-manifest.json `
      dist\update-manifest.json.sig `
-     dist\DualSenseMouse-0.2.1-x64.msi `
+     dist\DualSenseMouse-0.2.2-x64.msi `
      dist\swipe-keypad-0.2.0.zip `
+     dist\stt-0.1.0.zip `
      dist\dsmvmouse-1.0.0.zip `
-     dist\DualSenseMouse-0.2.1-win64.zip `
+     dist\DualSenseMouse-0.2.2-win64.zip `
      dist\SHA256SUMS.txt `
-     docs\memory-0.2.1.png `
-     --title "DualSense Mouse 0.2.1 — Бета" --notes-file docs\release-notes-0.2.1.md --prerelease
+     --title "DualSense Mouse 0.2.2 — Бета" --notes-file docs\release-notes-0.2.2.md --prerelease
    ```
    Черновики (draft) апдейтер пропускает. Публиковать нужно все ассеты из
    манифеста: без какого-либо файла или при расхождении размера/SHA-256 релиз

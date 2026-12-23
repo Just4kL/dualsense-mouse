@@ -9,6 +9,9 @@ $repo = (Resolve-Path $RepoRoot).Path
 if (-not $Exe) { $Exe = Join-Path $repo 'dist\DualSenseMouse.exe' }
 $sttDir = Join-Path $repo 'dist\extensions\stt'
 $sttExe = Join-Path $sttDir 'stt.exe'
+$cargo = Get-Content (Join-Path $repo 'extensions\stt\Cargo.toml') -Raw -Encoding UTF8
+$ver = ''
+if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') { $ver = $Matches[1] }
 $models = @('stt.tzf', 'silero_vad.onnx', 'tinypar.tpar')
 $hasModels = $true
 foreach ($m in $models) { if (-not (Test-Path -LiteralPath (Join-Path $sttDir $m))) { $hasModels = $false } }
@@ -16,12 +19,37 @@ foreach ($m in $models) { if (-not (Test-Path -LiteralPath (Join-Path $sttDir $m
 try {
     Assert-Qa -Name 'stt_extension_dir_present' -Condition (Test-Path -LiteralPath $sttExe) -Detail $sttDir -Severity 'severe' -Category 'stt'
     if (-not $hasModels) {
-        Add-QaResult -Name 'stt_models_available' -Ok $true -Severity 'low' -Detail 'skipped: models not fetched (run extensions\stt\fetch-models.ps1)' -Category 'stt' | Out-Null
+        Assert-Qa -Name 'stt_models_available' -Condition $false -Detail 'models missing in dist\extensions\stt (run extensions\stt\fetch-models.ps1)' -Severity 'severe' -Category 'stt'
     } else {
         Assert-Qa -Name 'stt_models_available' -Condition $true -Detail ("stt.tzf=" + (Get-Item (Join-Path $sttDir 'stt.tzf')).Length) -Severity 'severe' -Category 'stt'
-        $cargo = Get-Content (Join-Path $repo 'extensions\stt\Cargo.toml') -Raw -Encoding UTF8
-        $ver = ''
-        if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') { $ver = $Matches[1] }
+        $licOk = (Test-Path -LiteralPath (Join-Path $sttDir 'LICENSE')) -and (Test-Path -LiteralPath (Join-Path $sttDir 'THIRD_PARTY_NOTICES.txt')) -and (Test-Path -LiteralPath (Join-Path $sttDir 'README.md'))
+        Assert-Qa -Name 'stt_license_notices_present' -Condition $licOk -Detail 'LICENSE / THIRD_PARTY_NOTICES.txt / README.md' -Severity 'moderate' -Category 'stt'
+        $zipPath = Join-Path $repo ("dist\stt-" + $ver + ".zip")
+        $zipOk = $false; $zipDetail = 'missing'
+        if (Test-Path -LiteralPath $zipPath) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $za = [IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+                $names = @($za.Entries | ForEach-Object { $_.FullName })
+                $want = @('stt.exe', 'extension.json', 'stt.tzf', 'silero_vad.onnx', 'tinypar.tpar', 'LICENSE', 'THIRD_PARTY_NOTICES.txt')
+                $missing = @($want | Where-Object { $names -notcontains $_ })
+                $zipOk = ($missing.Count -eq 0) -and ($names.Count -le 32)
+                $zipDetail = ("entries=" + $names.Count + " missing=" + ($missing -join ','))
+            } finally { $za.Dispose() }
+        }
+        Assert-Qa -Name 'stt_package_zip_flat_and_complete' -Condition $zipOk -Detail $zipDetail -Severity 'severe' -Category 'stt'
+        $manifestPath = Join-Path $repo 'dist\update-manifest.json'
+        $manOk = $false; $manDetail = 'no manifest'
+        if (Test-Path -LiteralPath $manifestPath) {
+            $um = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $sm = $um.modules.stt
+            if ($sm) {
+                $zh = if (Test-Path -LiteralPath $zipPath) { (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }
+                $manOk = ([string]$sm.version -eq $ver) -and ([string]$sm.asset -eq ("stt-" + $ver + ".zip")) -and ([string]$sm.sha256 -eq $zh)
+                $manDetail = ("version=" + $sm.version + " asset=" + $sm.asset)
+            } else { $manDetail = 'stt module missing from manifest' }
+        }
+        Assert-Qa -Name 'stt_in_signed_manifest' -Condition $manOk -Detail $manDetail -Severity 'severe' -Category 'stt'
         $manifest = Get-Content (Join-Path $sttDir 'extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert-Qa -Name 'stt_manifest_valid' -Condition ([string]$manifest.id -eq 'stt' -and [string]$manifest.version -eq $ver -and [int]$manifest.api -eq 2 -and [string]$manifest.entry -eq 'stt.exe' -and [string]$manifest.min_app -eq '0.2.1') -Detail ("id=" + $manifest.id + " version=" + $manifest.version + " api=" + $manifest.api) -Severity 'severe' -Category 'stt'
 

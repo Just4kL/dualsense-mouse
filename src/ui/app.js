@@ -308,7 +308,7 @@
     extensions: [],
     extBusyId: '',
     _extSig: '',
-    // Modular auto-updater state (main app, swipe-keypad, HID driver)
+    // Modular auto-updater state (main app, extensions from the signed manifest, HID driver)
     updates: null,
     _updSig: '',
     updCheckBusy: false,
@@ -3040,7 +3040,7 @@
     if (state.screen === 'simple') updateSimpleDom();
   }
 
-  /* ---- Modular auto-updates (main app, swipe-keypad, HID driver) ---- */
+  /* ---- Modular auto-updates (main app, manifest-driven extensions, HID driver) ---- */
   function updateModuleTitle(m) {
     if (m.kind === 'extension') return 'Модуль ' + (m.title || m.id || 'расширение');
     return m.title || m.id || 'Модуль';
@@ -3389,7 +3389,7 @@
       '</section>' +
       '<section class="card simple-updates" id="simple-updates-card">' +
         '<div class="card-head"><div><div class="eyebrow">Обновления</div><h2 class="card-title">Программа, модули и драйвер</h2>' +
-          '<p class="card-desc">Проверка новых версий на GitHub Releases. Swipe-KeyPad и драйвер мыши необязательны — обновляйте только то, что используете.</p></div></div>' +
+          '<p class="card-desc">Проверка новых версий на GitHub Releases. Расширения (Swipe-KeyPad, голосовой ввод) и драйвер мыши необязательны — обновляйте только то, что используете.</p></div></div>' +
         '<div id="simple-updates-body"></div>' +
       '</section>' +
       '<section class="card simple-extra">' +
@@ -5674,7 +5674,7 @@
 
         '<div class="card sys-card sys-span2 upd-card" id="sys-updates-card">' +
           '<div class="card-head"><div><div class="eyebrow">Обновления</div><h2 class="card-title">Программа, модули и драйвер</h2>' +
-            '<p class="card-desc">Модульные обновления из GitHub Releases: основная программа, расширение Swipe-KeyPad и драйвер HID для мыши. Для каждого модуля показаны установленная и новая версии, список изменений и кнопка установки.</p></div></div>' +
+            '<p class="card-desc">Модульные обновления из GitHub Releases: основная программа, расширения (например, Swipe-KeyPad и голосовой ввод) и драйвер HID для мыши. Для каждого модуля показаны установленная и новая версии, список изменений и кнопка установки.</p></div></div>' +
           '<div id="sys-updates-body">' + updatesBodyHtml('advanced') + '</div>' +
         '</div>' +
       '</div>';

@@ -37,9 +37,27 @@ try {
     $models = @('stt.tzf', 'silero_vad.onnx', 'tinypar.tpar')
     $missing = @($models | Where-Object { -not (Test-Path (Join-Path $dist $_)) })
     if ($missing.Count -gt 0) {
-        Write-Warning ("models missing in " + $dist + ": " + ($missing -join ', ') + ' — run extensions\stt\fetch-models.ps1 before packaging the zip')
+        throw ("models missing in " + $dist + ": " + ($missing -join ', ') + ' — run extensions\stt\fetch-models.ps1 first')
     }
+    $pkgFiles = @($manifest.package)
+    if ($pkgFiles.Count -eq 0) { throw 'extension.json has no package file list' }
+    foreach ($f in $pkgFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dist $f) -PathType Leaf)) { throw ("package file missing in dist: " + $f) }
+    }
+    $zip = Join-Path $repo ("dist\stt-" + $cargoVer + ".zip")
+    Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+    $stage = Join-Path $env:TEMP ("dsm-stt-pkg-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+    try {
+        foreach ($f in $pkgFiles) { Copy-Item -LiteralPath (Join-Path $dist $f) -Destination (Join-Path $stage $f) -Force }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Output ("Voice Input extension built -> " + $dist)
+    Write-Output ("package: " + $zip + " (" + (Get-Item -LiteralPath $zip).Length + " bytes, sha256 " + $zipHash + ")")
     Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.exe','.json','.tzf','.onnx','.tpar','.txt' } | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Output
 } finally {
     Pop-Location

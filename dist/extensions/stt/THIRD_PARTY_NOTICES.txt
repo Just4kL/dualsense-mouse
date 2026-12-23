@@ -22,7 +22,7 @@ linked into the DualSense Mouse host executable.
      tinypar.tpar     (sha256 0a1d94dd...896ac9)
    Model card / evaluation: https://dkaraush.github.io/tinyasr/benchmark.html
 
-3. Silero VAD v5/v6 ONNX model (silero_vad.onnx, embedded in the pack above)
+3. Silero VAD v5/v6 ONNX model (separate file silero_vad.onnx in the model pack)
    Source:  https://github.com/snakers4/silero-vad
    License: MIT
 

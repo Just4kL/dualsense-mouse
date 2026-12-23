@@ -8,5 +8,6 @@
   "entry": "swipe-keypad.exe",
   "premium": true,
   "description": "Виртуальная клавиатура для геймпада: свайпы по тачпаду с тепловой картой и словарём, перебежки D-pad, курсор левым стиком, подсказки слов и быстрые ответы.",
-  "capabilities": ["input.raw", "input.capture", "overlay", "uia.probe", "text.inject", "swipe"]
+  "capabilities": ["input.raw", "input.capture", "overlay", "uia.probe", "text.inject", "swipe"],
+  "package": ["swipe-keypad.exe", "extension.json", "model.json", "lexicon.bin"]
 }

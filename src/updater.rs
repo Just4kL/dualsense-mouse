@@ -71,7 +71,52 @@ pub const GITHUB_REPO: &str = "dualsense-mouse";
 
 pub const APP_MODULE_ID: &str = "app";
 pub const EXT_MODULE_ID: &str = "swipe-keypad";
+pub const STT_MODULE_ID: &str = "stt";
 pub const DRIVER_MODULE_ID: &str = "hid-driver";
+
+/// Display-name fallbacks for well-known extension modules; any other valid
+/// extension id from a signed manifest or an installed package is supported
+/// without code changes (title comes from the manifest or extension.json).
+const KNOWN_EXTENSION_TITLES: &[(&str, &str)] = &[
+    (EXT_MODULE_ID, "Swipe-KeyPad"),
+    (STT_MODULE_ID, "Голосовой ввод"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModuleKind {
+    App,
+    Extension,
+    Driver,
+}
+
+impl ModuleKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Extension => "extension",
+            Self::Driver => "driver",
+        }
+    }
+}
+
+/// Reserved (non-extension) module ids.
+fn is_builtin_module_id(id: &str) -> bool {
+    matches!(id, APP_MODULE_ID | DRIVER_MODULE_ID)
+}
+
+/// True for any well-formed extension module id (not reserved for app/driver).
+pub fn is_extension_module_id(id: &str) -> bool {
+    !is_builtin_module_id(id) && crate::extensions::valid_extension_id(id)
+}
+
+fn module_kind(id: &str) -> Option<ModuleKind> {
+    match id {
+        APP_MODULE_ID => Some(ModuleKind::App),
+        DRIVER_MODULE_ID => Some(ModuleKind::Driver),
+        _ if is_extension_module_id(id) => Some(ModuleKind::Extension),
+        _ => None,
+    }
+}
 
 /// Version of the driver package shipped in `driver/vmouse/x64/Release`.
 /// The driver ABI does not carry a package semver, so the updater tracks the
@@ -103,12 +148,6 @@ const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const DRIVER_PROBE_INTERVAL: Duration = Duration::from_secs(5);
 const DRIVER_INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-const MODULES: [(&str, &str, &str); 3] = [
-    (APP_MODULE_ID, "Основная программа", "app"),
-    (EXT_MODULE_ID, "Swipe-KeyPad", "extension"),
-    (DRIVER_MODULE_ID, "Драйвер HID для мыши", "driver"),
-];
 
 // ---------------------------------------------------------------------------
 // Public state (stored in Shared::update)
@@ -168,6 +207,8 @@ pub struct ModuleRelease {
     #[serde(default)]
     pub size: u64,
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
     pub min_app: Option<String>,
     #[serde(default)]
     pub changelog: Vec<ChangelogEntry>,
@@ -191,7 +232,64 @@ pub struct RemoteRelease {
 }
 
 pub fn is_valid_module_id(id: &str) -> bool {
-    MODULES.iter().any(|(mid, _, _)| *mid == id)
+    module_kind(id).is_some()
+}
+
+/// Ordered module catalog for the UI / auto-update scheduler: app first, then
+/// extension modules (installed packages and modules offered by the loaded
+/// release manifest), then the HID driver. Extensions are manifest-driven;
+/// no extension id is hardcoded into the pipeline.
+fn module_catalog(shared: &Shared, release: Option<&RemoteRelease>) -> Vec<(String, String, ModuleKind)> {
+    let mut extensions: Vec<(String, String)> = Vec::new();
+    let push_ext = |id: &str, title: Option<String>, extensions: &mut Vec<(String, String)>| {
+        if !is_extension_module_id(id) || extensions.iter().any(|(eid, _)| eid == id) {
+            return;
+        }
+        let title = title
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                KNOWN_EXTENSION_TITLES
+                    .iter()
+                    .find(|(kid, _)| *kid == id)
+                    .map(|(_, t)| (*t).to_string())
+            })
+            .unwrap_or_else(|| id.to_string());
+        extensions.push((id.to_string(), title));
+    };
+    if let Ok(list) = shared.extensions.lock() {
+        for e in list.iter() {
+            push_ext(&e.id, Some(e.name.clone()), &mut extensions);
+        }
+    }
+    if let Some(rel) = release {
+        for (id, m) in &rel.manifest.modules {
+            push_ext(id, m.title.clone(), &mut extensions);
+        }
+    }
+    // Stable, familiar order: Swipe-KeyPad, then STT, then any other extension.
+    extensions.sort_by(|a, b| {
+        let rank = |id: &str| match id {
+            EXT_MODULE_ID => 0u8,
+            STT_MODULE_ID => 1,
+            _ => 2,
+        };
+        (rank(&a.0), a.0.clone()).cmp(&(rank(&b.0), b.0.clone()))
+    });
+    let mut out = Vec::with_capacity(extensions.len() + 2);
+    out.push((
+        APP_MODULE_ID.to_string(),
+        "Основная программа".to_string(),
+        ModuleKind::App,
+    ));
+    for (id, title) in extensions {
+        out.push((id, title, ModuleKind::Extension));
+    }
+    out.push((
+        DRIVER_MODULE_ID.to_string(),
+        "Драйвер HID для мыши".to_string(),
+        ModuleKind::Driver,
+    ));
+    out
 }
 
 fn channel_str(ch: UpdateChannel) -> &'static str {
@@ -457,11 +555,17 @@ fn validate_module_release(id: &str, m: &ModuleRelease) -> Result<ModuleRelease,
             m.version
         ));
     }
+    let title = m
+        .title
+        .as_ref()
+        .map(|s| s.trim().chars().take(64).collect::<String>())
+        .filter(|s| !s.is_empty());
     Ok(ModuleRelease {
         version: m.version.trim().to_string(),
         asset: m.asset.clone(),
         sha256: m.sha256.to_ascii_lowercase(),
         size: m.size,
+        title,
         min_app: m.min_app.as_ref().map(|s| s.trim().to_string()),
         changelog,
     })
@@ -498,7 +602,7 @@ pub fn build_remote_release(
     let mut clean = BTreeMap::new();
     for (id, raw) in &manifest.modules {
         if !is_valid_module_id(id) {
-            continue;
+            return Err(format!("модуль {id}: недопустимый идентификатор модуля"));
         }
         let m = validate_module_release(id, raw)?;
         let Some(asset) = assets.get(&m.asset) else {
@@ -1218,14 +1322,14 @@ fn probe_driver_version(meta: &InstalledModules) -> Option<String> {
 fn installed_version(shared: &Shared, id: &str, driver_version: Option<&str>) -> Option<String> {
     match id {
         APP_MODULE_ID => Some(env!("CARGO_PKG_VERSION").to_string()),
-        EXT_MODULE_ID => shared
+        DRIVER_MODULE_ID => driver_version.map(|s| s.to_string()),
+        _ if is_extension_module_id(id) => shared
             .extensions
             .lock()
             .ok()?
             .iter()
-            .find(|e| e.id == EXT_MODULE_ID && e.installed && e.valid)
+            .find(|e| e.id == id && e.installed && e.valid)
             .map(|e| e.version.clone()),
-        DRIVER_MODULE_ID => driver_version.map(|s| s.to_string()),
         _ => None,
     }
 }
@@ -1246,11 +1350,23 @@ pub fn json(shared: &Shared) -> Value {
     let st: &UpdateState = &st_guard;
     let cfg = shared.cfg_arc();
     let channel = cfg.app.update_channel;
+    let catalog = module_catalog(shared, st.release.as_ref());
     let ext_installed = installed_version(shared, EXT_MODULE_ID, None);
     let app_installed = installed_version(shared, APP_MODULE_ID, None);
+    let catalog_sig: Vec<(String, String, Option<String>, &'static str)> = catalog
+        .iter()
+        .map(|(id, title, kind)| {
+            (
+                id.clone(),
+                title.clone(),
+                installed_version(shared, id, st.driver_installed_version.as_deref()),
+                kind.as_str(),
+            )
+        })
+        .collect();
     let pin_configured = crate::secure_pin::is_configured(&v2config::data_dir());
     let key = format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         st.checking,
         st.checked_at,
         st.error,
@@ -1265,6 +1381,7 @@ pub fn json(shared: &Shared) -> Value {
                 m.asset.clone(),
                 m.sha256.clone(),
                 m.size,
+                m.title.clone(),
                 m.min_app.clone(),
                 m.changelog.len()
             ))
@@ -1283,7 +1400,8 @@ pub fn json(shared: &Shared) -> Value {
         pin_configured,
         env!("CARGO_PKG_VERSION"),
         shared.cfg_seq(),
-        st.auto_halted
+        st.auto_halted,
+        catalog_sig
     );
     if let Some(cache) = JSON_CACHE.get() {
         if let Ok(g) = cache.lock() {
@@ -1296,12 +1414,12 @@ pub fn json(shared: &Shared) -> Value {
     }
     let mut modules = Vec::new();
     let mut any_available = false;
-    for (id, title, kind) in MODULES {
-        let installed = installed_version(shared, id, st.driver_installed_version.as_deref());
+    for (id, title, kind) in catalog {
+        let installed = installed_version(shared, &id, st.driver_installed_version.as_deref());
         let rel_mod = st
             .release
             .as_ref()
-            .and_then(|r| r.manifest.modules.get(id));
+            .and_then(|r| r.manifest.modules.get(&id));
         let target = rel_mod.map(|m| m.version.clone());
         let target_v = target.as_deref().and_then(|v| Version::parse(v));
         let inst_v = installed.as_deref().and_then(Version::parse);
@@ -1310,8 +1428,8 @@ pub fn json(shared: &Shared) -> Value {
             (Some(_), None) => true,
             _ => false,
         };
-        let is_busy = st.busy_module.as_deref() == Some(id);
-        let result = st.results.get(id);
+        let is_busy = st.busy_module.as_deref() == Some(id.as_str());
+        let result = st.results.get(&id);
         let mut note = String::new();
         let mut error: Option<String> = None;
         let mut status = "idle";
@@ -1363,7 +1481,7 @@ pub fn json(shared: &Shared) -> Value {
             && (installed.is_none() || newer)
             && status != "done";
         if let Some(m) = rel_mod {
-            if id == EXT_MODULE_ID {
+            if kind == ModuleKind::Extension {
                 if let Some(min) = &m.min_app {
                     let cur = installed_version(shared, APP_MODULE_ID, None)
                         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
@@ -1375,15 +1493,15 @@ pub fn json(shared: &Shared) -> Value {
                     }
                 }
             }
-            if id == DRIVER_MODULE_ID && installed.is_none() {
+            if kind == ModuleKind::Driver && installed.is_none() {
                 can_install = false;
                 note = "Драйвер не установлен. Установите его вручную (driver\\install.ps1) — автоматические обновления работают для уже установленного драйвера.".into();
             }
-            if id == APP_MODULE_ID && !m.asset.to_ascii_lowercase().ends_with(".msi") {
+            if kind == ModuleKind::App && !m.asset.to_ascii_lowercase().ends_with(".msi") {
                 can_install = false;
                 note = "В релизе нет MSI-установщика основной программы.".into();
             }
-            if id != APP_MODULE_ID && !m.asset.to_ascii_lowercase().ends_with(".zip") {
+            if kind != ModuleKind::App && !m.asset.to_ascii_lowercase().ends_with(".zip") {
                 can_install = false;
                 note = "Модуль должен распространяться как .zip.".into();
             }
@@ -1406,7 +1524,7 @@ pub fn json(shared: &Shared) -> Value {
         modules.push(json!({
             "id": id,
             "title": title,
-            "kind": kind,
+            "kind": kind.as_str(),
             "installed_version": installed,
             "latest_version": target,
             "available": available,
@@ -1499,6 +1617,10 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
         .get("ext_version")
         .and_then(Value::as_str)
         .unwrap_or("0.2.1");
+    let stt_v = body
+        .get("stt_version")
+        .and_then(Value::as_str)
+        .unwrap_or("0.1.1");
     let drv_v = body
         .get("driver_version")
         .and_then(Value::as_str)
@@ -1514,6 +1636,7 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
         .unwrap_or_else(|| format!("v{app_v}"));
     let app_asset = format!("DualSenseMouse-{app_v}-x64.msi");
     let ext_asset = format!("swipe-keypad-{ext_v}.zip");
+    let stt_asset = format!("stt-{stt_v}.zip");
     let drv_asset = format!("dsmvmouse-{drv_v}.zip");
     let manifest = json!({
         "schema": 1,
@@ -1526,10 +1649,18 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
                 ]}]
             },
             "swipe-keypad": {
-                "version": ext_v, "asset": ext_asset, "sha256": "b".repeat(64), "size": 1320000, "min_app": "0.2.0",
+                "version": ext_v, "asset": ext_asset, "sha256": "b".repeat(64), "size": 1320000,
+                "title": "Swipe-KeyPad", "min_app": "0.2.0",
                 "changelog": [{"version": ext_v, "date": "2026-12-22", "notes": [
                     "Улучшено распознавание свайпов и предсказание слов.",
                     "Исправлено закрытие оверлея при потере фокуса и зависании UIA."
+                ]}]
+            },
+            "stt": {
+                "version": stt_v, "asset": stt_asset, "sha256": "d".repeat(64), "size": 36593711,
+                "title": "Голосовой ввод", "min_app": "0.2.1",
+                "changelog": [{"version": stt_v, "date": "2026-12-23", "notes": [
+                    "Голосовой ввод: офлайн-распознавание и установка через модульные обновления."
                 ]}]
             },
             "hid-driver": {
@@ -1543,7 +1674,12 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
     })
     .to_string();
     let mut assets = BTreeMap::new();
-    for (name, size) in [(&app_asset, 3010560u64), (&ext_asset, 1320000), (&drv_asset, 78000)] {
+    for (name, size) in [
+        (&app_asset, 3010560u64),
+        (&ext_asset, 1320000),
+        (&stt_asset, 36593711),
+        (&drv_asset, 78000),
+    ] {
         assets.insert(
             name.clone(),
             RemoteAsset {
@@ -1599,14 +1735,15 @@ fn auto_update_candidate(shared: &Shared) -> Option<String> {
         return None;
     }
     let rel = st.release.as_ref()?;
-    for (id, _, _) in MODULES {
-        let Some(m) = rel.manifest.modules.get(id) else { continue };
-        if st.results.contains_key(id) {
+    let catalog = module_catalog(shared, Some(rel));
+    for (id, _, kind) in catalog {
+        let Some(m) = rel.manifest.modules.get(&id) else { continue };
+        if st.results.contains_key(&id) {
             continue;
         }
         // Only update already installed components; installing a missing
         // optional extension/driver stays an explicit user action.
-        let Some(installed) = installed_version(shared, id, st.driver_installed_version.as_deref())
+        let Some(installed) = installed_version(shared, &id, st.driver_installed_version.as_deref())
         else {
             continue;
         };
@@ -1621,21 +1758,21 @@ fn auto_update_candidate(shared: &Shared) -> Option<String> {
             continue;
         }
         let lower_asset = m.asset.to_ascii_lowercase();
-        if id == APP_MODULE_ID {
+        if kind == ModuleKind::App {
             if !lower_asset.ends_with(".msi") {
                 continue;
             }
         } else if !lower_asset.ends_with(".zip") {
             continue;
         }
-        if id == EXT_MODULE_ID {
+        if kind == ModuleKind::Extension {
             if let Some(min) = &m.min_app {
                 if !min_app_satisfied(env!("CARGO_PKG_VERSION"), min) {
                     continue;
                 }
             }
         }
-        return Some(id.to_string());
+        return Some(id);
     }
     None
 }
@@ -1978,7 +2115,7 @@ fn install_from_release(
                 .into(),
         );
     }
-    if id == EXT_MODULE_ID {
+    if is_extension_module_id(id) {
         if let Some(min) = &module.min_app {
             if !min_app_satisfied(env!("CARGO_PKG_VERSION"), min) {
                 return Err(format!(
@@ -2109,13 +2246,15 @@ fn install_from_release(
     set_stage(shared, "Проверка пакета и установка…");
     match id {
         APP_MODULE_ID => install_app_update(shared, module, &dest, &module_dir),
-        EXT_MODULE_ID => install_extension_update(shared, module, &dest, &module_dir),
         DRIVER_MODULE_ID => {
             let msg = install_driver_update(shared, module, &dest, &module_dir)?;
             meta.versions.insert(DRIVER_MODULE_ID.to_string(), module.version.clone());
             let _ = save_modules_meta(meta);
             *driver_installed = Some(module.version.clone());
             Ok(msg)
+        }
+        _ if is_extension_module_id(id) => {
+            install_extension_update(shared, id, module, &dest, &module_dir)
         }
         _ => Err("Неизвестный модуль обновления".into()),
     }
@@ -2529,18 +2668,22 @@ fn remove_dir_all_retry(path: &Path, attempts: usize) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// Extension update (swipe-keypad)
+// Extension update (generic: swipe-keypad, stt, any valid extension id)
 // ---------------------------------------------------------------------------
 
 fn install_extension_update(
     shared: &Shared,
+    id: &str,
     module: &ModuleRelease,
     archive: &Path,
     module_dir: &Path,
 ) -> Result<String, String> {
+    if !is_extension_module_id(id) {
+        return Err("Недопустимый идентификатор расширения".into());
+    }
     let stage_root = module_dir.join("stage");
     // validate_package requires the folder name to equal the extension id.
-    let stage = stage_root.join(EXT_MODULE_ID);
+    let stage = stage_root.join(id);
     let _ = remove_dir_all_retry(&stage_root, 10);
     extract_zip_flat(archive, &stage)?;
     let pkg = crate::extensions::validate_package(&stage);
@@ -2551,36 +2694,36 @@ fn install_extension_update(
             pkg.error.unwrap_or_else(|| "некорректный манифест".into())
         ));
     }
-    if pkg.id != EXT_MODULE_ID || pkg.version != module.version {
+    if pkg.id != id || pkg.version != module.version {
         let _ = remove_dir_all_retry(&stage_root, 3);
         return Err(format!(
-            "Манифест расширения не совпадает с ожидаемым (id {}, версия {})",
-            pkg.id, pkg.version
+            "Манифест расширения не совпадает с ожидаемым (id {id}, версия {})",
+            module.version
         ));
     }
     let target_root = v2config::data_dir().join("extensions");
     fs::create_dir_all(&target_root).map_err(|e| format!("не удалось создать папку расширений: {e}"))?;
-    let target = target_root.join(EXT_MODULE_ID);
+    let target = target_root.join(id);
     let existing = target.exists()
         || shared
             .extensions
             .lock()
-            .map(|l| l.iter().any(|e| e.id == EXT_MODULE_ID && e.installed))
+            .map(|l| l.iter().any(|e| e.id == id && e.installed))
             .unwrap_or(false);
     let was_enabled = shared
         .ext_enabled
         .lock()
-        .map(|m| m.get(EXT_MODULE_ID).copied().unwrap_or(false))
+        .map(|m| m.get(id).copied().unwrap_or(false))
         .unwrap_or(false);
     if was_enabled && existing {
         // Stop the running helper process so the old folder/files can be
         // replaced. Restore the enabled state on any failure below.
-        if let Err(e) = crate::extensions::set_enabled(shared, EXT_MODULE_ID, false) {
+        if let Err(e) = crate::extensions::set_enabled(shared, id, false) {
             return Err(format!("Не удалось остановить расширение перед обновлением: {e}"));
         }
     }
     let swap = (|| -> Result<(), String> {
-        let old = target_root.join(format!(".{EXT_MODULE_ID}.old-{}", std::process::id()));
+        let old = target_root.join(format!(".{id}.old-{}", std::process::id()));
         let _ = remove_dir_all_retry(&old, 3);
         let target_existed = target.exists();
         if target_existed {
@@ -2601,7 +2744,7 @@ fn install_extension_update(
     })();
     if let Err(e) = swap {
         if was_enabled {
-            let _ = crate::extensions::set_enabled(shared, EXT_MODULE_ID, true);
+            let _ = crate::extensions::set_enabled(shared, id, true);
         }
         return Err(e);
     }
@@ -2616,7 +2759,7 @@ fn install_extension_update(
                 .lock()
                 .map(|l| {
                     l.iter()
-                        .any(|e| e.id == EXT_MODULE_ID && e.version == module.version)
+                        .any(|e| e.id == id && e.version == module.version)
                 })
                 .unwrap_or(false);
             if seen {
@@ -2628,7 +2771,7 @@ fn install_extension_update(
     if was_enabled {
         let mut last_err = String::new();
         for _ in 0..20 {
-            match crate::extensions::set_enabled(shared, EXT_MODULE_ID, true) {
+            match crate::extensions::set_enabled(shared, id, true) {
                 Ok(_) => {
                     last_err.clear();
                     break;
@@ -2939,6 +3082,123 @@ mod tests {
         assert_eq!(rel.tag, "v0.2.0-alpha.2");
         assert_eq!(rel.manifest.modules.len(), 3);
         assert_eq!(rel.manifest.modules[EXT_MODULE_ID].min_app.as_deref(), Some("0.2.0"));
+    }
+
+    #[test]
+    fn manifest_accepts_stt_and_rejects_invalid_module_ids() {
+        let base = fixture_manifest("0.2.0-alpha.2", "0.2.0", "1.0.1");
+        let with_stt = base.replace(
+            "\"hid-driver\":{",
+            "\"stt\":{\"version\":\"0.1.1\",\"asset\":\"stt-0.1.1.zip\",\"sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"size\":400,\"title\":\"Голосовой ввод\",\"min_app\":\"0.2.1\",\"changelog\":[{\"version\":\"0.1.1\",\"notes\":[\"Голосовой ввод\"]}]},\"hid-driver\":{",
+        );
+        let mut assets = fixture_assets();
+        assets.insert(
+            "stt-0.1.1.zip".into(),
+            RemoteAsset {
+                url: "https://github.com/Just4kL/dualsense-mouse/releases/download/v1/stt-0.1.1.zip".into(),
+                size: Some(400),
+            },
+        );
+        let rel = build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0-alpha.2",
+            "https://github.com/Just4kL/dualsense-mouse/releases/tag/v0.2.0-alpha.2",
+            None,
+            assets.clone(),
+            &with_stt,
+        )
+        .expect("stt module must be accepted from the signed manifest");
+        assert_eq!(rel.manifest.modules.len(), 4);
+        assert_eq!(rel.manifest.modules[STT_MODULE_ID].version, "0.1.1");
+        assert_eq!(rel.manifest.modules[STT_MODULE_ID].title.as_deref(), Some("Голосовой ввод"));
+        assert!(is_valid_module_id(STT_MODULE_ID));
+        assert!(is_extension_module_id("future-ext"));
+        assert!(!is_valid_module_id("Bad_ID"));
+        assert!(!is_valid_module_id("app\r\n"));
+        assert!(!is_extension_module_id(APP_MODULE_ID));
+
+        // Unknown/ill-formed module ids fail closed instead of being ignored.
+        let bad_id = base.replace("\"hid-driver\":{", "\"../evil\":{\"version\":\"1.0.0\",\"asset\":\"x.zip\",\"sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":1,\"changelog\":[{\"version\":\"1.0.0\",\"notes\":[\"x\"]}]},\"hid-driver\":{");
+        assert!(build_remote_release(
+            SOURCE_GITHUB,
+            "v0.2.0-alpha.2",
+            "https://github.com/x/y/releases/tag/v",
+            None,
+            assets,
+            &bad_id,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn stt_module_is_installable_and_auto_updates_only_when_installed() {
+        let shared = Shared::new(
+            crate::model::ConfigV2::default(),
+            PathBuf::from("unused_test_config.json"),
+            false,
+            None,
+        );
+        // Synthetic release includes STT (0.1.1) next to Swipe-KeyPad (0.2.1).
+        dev_inject(&shared, &json!({ "driver_installed": false })).unwrap();
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.dev_suppress_auto = false;
+        }
+        let j = json(&shared);
+        let mods = j["modules"].as_array().unwrap();
+        let ids: Vec<&str> = mods.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["app", "swipe-keypad", "stt", "hid-driver"]);
+        let stt = mods.iter().find(|m| m["id"] == STT_MODULE_ID).unwrap();
+        assert_eq!(stt["title"], "Голосовой ввод");
+        assert_eq!(stt["status"], "not_installed");
+        assert_eq!(stt["installable"], true);
+        assert_eq!(stt["available"], false);
+        // Not installed -> auto-update must not install STT from scratch.
+        // (App is older in the synthetic release, so no candidate at all.)
+        assert_eq!(auto_update_candidate(&shared), None);
+
+        // Once installed at 0.1.0, STT is offered as an update and picked by
+        // the auto-update scheduler after the app has been handled.
+        {
+            let mut ext = shared.extensions.lock().unwrap();
+            ext.push(crate::extensions::ExtensionInfo {
+                id: STT_MODULE_ID.into(),
+                name: "Голосовой ввод".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                premium: false,
+                installed: true,
+                valid: true,
+                enabled: false,
+                running: false,
+                status: "disabled".into(),
+                error: None,
+                capabilities: vec![],
+            });
+        }
+        let j = json(&shared);
+        let stt = j["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == STT_MODULE_ID)
+            .unwrap();
+        assert_eq!(stt["status"], "available");
+        assert_eq!(stt["installable"], true);
+        assert_eq!(stt["installed_version"], "0.1.0");
+        assert_eq!(stt["latest_version"], "0.1.1");
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.results.insert(
+                APP_MODULE_ID.into(),
+                ModuleResult { ok: false, message: "app handled".into() },
+            );
+            st.results.insert(
+                EXT_MODULE_ID.into(),
+                ModuleResult { ok: false, message: "swipe handled".into() },
+            );
+        }
+        assert_eq!(auto_update_candidate(&shared).as_deref(), Some(STT_MODULE_ID));
     }
 
     #[test]

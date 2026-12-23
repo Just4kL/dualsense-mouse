@@ -16,25 +16,32 @@ $portableName = "DualSenseMouse-$Version-win64.zip"
 $required = @(
     'DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig',
     'doom.exe', 'doom1.wad', $msiName, $portableName,
-    'update-manifest.json', 'update-manifest.json.sig', 'SHA256SUMS.txt',
-    'extensions\swipe-keypad\swipe-keypad.exe', 'extensions\swipe-keypad\extension.json'
+    'update-manifest.json', 'update-manifest.json.sig', 'SHA256SUMS.txt'
 )
+# Every extension package in dist\extensions must contain its manifest and entry exe.
+$extDirs = @(Get-ChildItem -LiteralPath (Join-Path $dist 'extensions') -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'extension.json') -PathType Leaf } | Sort-Object Name)
+foreach ($ed in $extDirs) {
+    $em = Get-Content -LiteralPath (Join-Path $ed.FullName 'extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entry = [string]$em.entry
+    if ($entry) { $required += ("extensions\" + $ed.Name + "\" + $entry) }
+    $required += ("extensions\" + $ed.Name + "\extension.json")
+}
 foreach ($rel in $required) {
     $p = Join-Path $dist $rel
     Assert-Qa -Name ("artifact_exists_" + ($rel -replace '[\\\.]', '_')) -Condition (Test-Path -LiteralPath $p) -Detail $rel -Severity 'severe' -Category 'artifacts'
 }
 
-# Manifest matches files on disk and versions are coherent.
+# Manifest matches files on disk; modules are manifest-driven (app, any
+# extension listed in dist\extensions, hid-driver).
 $manifestPath = Join-Path $dist 'update-manifest.json'
 if (Test-Path -LiteralPath $manifestPath) {
     try {
         $m = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $modIds = @($m.modules.PSObject.Properties.Name)
         $appOk = ($m.modules.app.version -eq $Version) -and (Test-Path -LiteralPath (Join-Path $dist $m.modules.app.asset))
         Assert-Qa -Name 'manifest_app_version_and_asset' -Condition $appOk -Detail ("app=" + $m.modules.app.version) -Severity 'severe' -Category 'artifacts'
-        $extManifest = Get-Content -LiteralPath (Join-Path $repo 'extensions\swipe-keypad\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        $extOk = ($m.modules.'swipe-keypad'.version -eq [string]$extManifest.version) -and (Test-Path -LiteralPath (Join-Path $dist $m.modules.'swipe-keypad'.asset))
-        Assert-Qa -Name 'manifest_extension_version_and_asset' -Condition $extOk -Detail ("ext=" + $m.modules.'swipe-keypad'.version) -Severity 'severe' -Category 'artifacts'
-        foreach ($id in @('app', 'swipe-keypad', 'hid-driver')) {
+        Assert-Qa -Name 'manifest_modules_include_extensions' -Condition (($modIds -contains 'swipe-keypad') -and ($modIds -contains 'stt') -and ($modIds -contains 'hid-driver')) -Detail ($modIds -join ',') -Severity 'severe' -Category 'artifacts'
+        foreach ($id in $modIds) {
             $mod = $m.modules.$id
             $asset = Join-Path $dist ([string]$mod.asset)
             if (Test-Path -LiteralPath $asset) {
@@ -44,7 +51,28 @@ if (Test-Path -LiteralPath $manifestPath) {
             } else {
                 Assert-Qa -Name ("manifest_hash_size_" + $id) -Condition $false -Detail 'asset missing' -Severity 'severe' -Category 'artifacts'
             }
+            if ($id -notin @('app', 'hid-driver')) {
+                $emPath = Join-Path $repo ("extensions\" + $id + "\extension.json")
+                $emVer = ''
+                if (Test-Path -LiteralPath $emPath) {
+                    $em = Get-Content -LiteralPath $emPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $emVer = [string]$em.version
+                }
+                $ok = ($emVer -eq [string]$mod.version) -and ([string]$mod.asset -eq ($id + '-' + $emVer + '.zip')) -and (Test-Path -LiteralPath $asset)
+                Assert-Qa -Name ("manifest_extension_" + ($id -replace '-', '_')) -Condition $ok -Detail ("$id=" + $mod.version + " local=" + $emVer) -Severity 'severe' -Category 'artifacts'
+            }
         }
+        # SHA256SUMS must mention every module asset plus manifest/sig.
+        $sumsText = if (Test-Path -LiteralPath (Join-Path $dist 'SHA256SUMS.txt')) { Get-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Raw } else { '' }
+        $missingSums = @()
+        foreach ($id in $modIds) {
+            $an = [string]$m.modules.$id.asset
+            if ($an -and $sumsText -notmatch [regex]::Escape($an)) { $missingSums += $an }
+        }
+        foreach ($n in @('update-manifest.json', 'update-manifest.json.sig')) {
+            if ($sumsText -notmatch [regex]::Escape($n)) { $missingSums += $n }
+        }
+        Assert-Qa -Name 'sha256sums_lists_all_modules' -Condition ($missingSums.Count -eq 0) -Detail ($missingSums -join ', ') -Severity 'severe' -Category 'artifacts'
     } catch {
         Assert-Qa -Name 'manifest_parse' -Condition $false -Detail $_.Exception.Message -Severity 'severe' -Category 'artifacts'
     }

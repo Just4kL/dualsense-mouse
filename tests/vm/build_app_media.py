@@ -11,7 +11,7 @@ APP = os.path.dirname(os.path.abspath(__file__))
 VM = r"C:\Users\FedorK\AppData\Local\Temp\opencode\vm"
 ISO_DIR = os.path.join(VM, "iso")
 DIST = os.path.join(REPO, "dist")
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 LICENSE_KEY = os.path.join(os.environ["LOCALAPPDATA"], "DualSenseMouse", "release-signing", "license-signing-key.xml")
 
 # 1) autounattend.xml (fresh Windows 11 install, auto-logon as Test, first logon runs stage1.ps1)
@@ -119,7 +119,7 @@ print("wrote", auto_iso)
 bundle = os.path.join(VM, "apptest-bundle")
 if os.path.isdir(bundle):
     shutil.rmtree(bundle)
-for rel in ("extensions/swipe-keypad",):
+for rel in ("extensions/swipe-keypad", "extensions/stt"):
     os.makedirs(os.path.join(bundle, "Test", rel), exist_ok=True)
 
 def copy(src, rel):
@@ -144,6 +144,12 @@ files.append(copy(LICENSE_KEY, "license-signing-key.xml"))
 ext_dir = os.path.join(DIST, "extensions", "swipe-keypad")
 for name in ("swipe-keypad.exe", "extension.json", "model.json", "lexicon.bin"):
     files.append(copy(os.path.join(ext_dir, name), os.path.join("extensions", "swipe-keypad", name)))
+stt_dir = os.path.join(DIST, "extensions", "stt")
+for name in ("stt.exe", "extension.json", "stt.tzf", "silero_vad.onnx", "tinypar.tpar", "LICENSE", "THIRD_PARTY_NOTICES.txt", "README.md"):
+    src = os.path.join(stt_dir, name)
+    if not os.path.isfile(src):
+        raise SystemExit("missing STT extension file: " + src)
+    files.append(copy(src, os.path.join("extensions", "stt", name)))
 
 test_iso = os.path.join(ISO_DIR, "apptest.iso")
 if os.path.exists(test_iso):
@@ -153,11 +159,12 @@ iso.new(interchange_level=3, joliet=3, vol_ident="DSMAPPTEST")
 iso.add_directory("/TEST", joliet_path="/Test")
 iso.add_directory("/TEST/EXTENSIONS", joliet_path="/Test/extensions")
 iso.add_directory("/TEST/EXTENSIONS/SWIPE_KEYPAD", joliet_path="/Test/extensions/swipe-keypad")
+iso.add_directory("/TEST/EXTENSIONS/STT", joliet_path="/Test/extensions/stt")
 
 def iso_name(rel):
     return rel.upper().replace("-", "_").replace(".", "_").replace(" ", "_")
 
-added_dirs = {"/TEST", "/TEST/EXTENSIONS", "/TEST/EXTENSIONS/SWIPE_KEYPAD"}
+added_dirs = {"/TEST", "/TEST/EXTENSIONS", "/TEST/EXTENSIONS/SWIPE_KEYPAD", "/TEST/EXTENSIONS/STT"}
 for rel in files:
     parts = rel.split("/")
     if parts[0] == "Test":

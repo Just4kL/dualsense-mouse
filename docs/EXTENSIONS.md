@@ -52,9 +52,15 @@ Release публикуется отдельным ассетом `swipe-keypad-0
   "entry": "swipe-keypad.exe",
   "premium": true,
   "description": "Виртуальная клавиатура: свайпы по тачпаду и перебежки D-pad",
-  "capabilities": ["input.raw", "input.capture", "overlay", "uia.probe", "text.inject", "swipe"]
+  "capabilities": ["input.raw", "input.capture", "overlay", "uia.probe", "text.inject", "swipe"],
+  "package": ["swipe-keypad.exe", "extension.json", "model.json", "lexicon.bin"]
 }
 ```
+
+`package` — необязательный список файлов (относительно папки расширения) для
+сборки плоского zip модульным апдейтером (`scripts\build-update-manifest.ps1`);
+если поле отсутствует, упаковываются все файлы папки, кроме `.zip`. Сам
+загрузчик расширений это поле не использует.
 
 Проверки (ошибка → расширение получает статус `invalid`, в лог пишется
 предупреждение, остальные расширения и основная программа работают):
@@ -69,6 +75,16 @@ Release публикуется отдельным ассетом `swipe-keypad-0
   канонический путь остаётся внутри канонической папки расширения;
 - `capabilities` фильтруются по белому списку: `input.raw`, `input.capture`,
   `overlay`, `uia.probe`, `text.inject`, `swipe`.
+
+Модульные обновления (хост 0.2.2+) поддерживают **любое** расширение из
+подписанного манифеста: id расширения — допустимый `valid_extension_id`, не
+совпадающий с `app`/`hid-driver`; `scripts\build-update-manifest.ps1`
+обнаруживает расширения в `dist\extensions\*\extension.json`, собирает
+`<id>-<version>.zip` и добавляет их в манифест и `SHA256SUMS.txt`. `title`
+модуля берётся из `name` расширения. Установка идёт в
+`<data_dir>\extensions\<id>` с сохранением флага включения; автообновление —
+только для уже установленных расширений. `app` и `hid-driver` остаются
+встроенными модулями.
 
 ## Включение и «pay-wall»
 

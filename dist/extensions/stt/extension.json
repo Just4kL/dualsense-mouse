@@ -8,5 +8,6 @@
   "entry": "stt.exe",
   "premium": false,
   "description": "Офлайн speech-to-text: удерживайте Ctrl+Alt+Pause, говорите, отпустите — текст вставится в активное поле. Микрофон открыт только во время записи; аудио не сохраняется, сеть не используется.",
-  "capabilities": ["overlay", "uia.probe", "text.inject"]
+  "capabilities": ["overlay", "uia.probe", "text.inject"],
+  "package": ["stt.exe", "extension.json", "stt.tzf", "silero_vad.onnx", "tinypar.tpar", "LICENSE", "THIRD_PARTY_NOTICES.txt", "README.md"]
 }

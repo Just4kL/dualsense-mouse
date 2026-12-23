@@ -9,7 +9,8 @@
   from the "update-manifest.json" asset of a GitHub Release:
 
     dist\DualSenseMouse-<version>-x64.msi    -> module "app"       (must exist)
-    dist\swipe-keypad-<ext version>.zip      -> module "swipe-keypad"
+    dist\extensions\<id>\extension.json      -> module "<id>"      (every extension folder)
+    dist\<id>-<ext version>.zip              -> built flat from extension.json "package"
     dist\dsmvmouse-<driver version>.zip      -> module "hid-driver"
     dist\update-manifest.json                -> upload as a release asset
     dist\update-manifest.json.sig            -> mandatory RSA-3072 PSS signature asset
@@ -19,9 +20,12 @@
   sign-release-binaries.ps1 with the same pinned key. Unsigned/modified
   binaries are rejected.
 
-  Versions are read from Cargo.toml, dist\extensions\swipe-keypad\extension.json
+  Extension modules are discovered from dist\extensions\* (no extension id is
+  hardcoded): Swipe-KeyPad, STT and future extensions are packaged automatically.
+  Versions are read from Cargo.toml, each dist\extensions\<id>\extension.json
   and driver\vmouse\x64\Release\dsmvmouse.inf. Changelog entries come from
-  release\update-changelog.json; every current version must have an entry there.
+  release\update-changelog.json; every current module version must have an
+  entry there.
 
   Typical release sequence:
     cargo build --release
@@ -29,11 +33,12 @@
     copy target\x86_64-pc-windows-gnu\release\dsm-security.exe dist\dsm-security.exe
     powershell -File scripts\sign-release-binaries.ps1
     powershell -File extensions\swipe-keypad\build.ps1
+    powershell -File extensions\stt\fetch-models.ps1 ; extensions\stt\build.ps1
     powershell -File installer\build-msi.ps1
     powershell -File scripts\build-update-manifest.ps1
     gh release create v<version> --prerelease dist\update-manifest.json dist\update-manifest.json.sig `
-       dist\DualSenseMouse-<version>-x64.msi dist\swipe-keypad-<ext>.zip dist\dsmvmouse-<driver>.zip `
-       dist\DualSenseMouse-<version>-win64.zip dist\SHA256SUMS.txt
+       dist\DualSenseMouse-<version>-x64.msi dist\swipe-keypad-<ext>.zip dist\stt-<ext>.zip `
+       dist\dsmvmouse-<driver>.zip dist\DualSenseMouse-<version>-win64.zip dist\SHA256SUMS.txt
 #>
 param(
     [string]$Version = '',
@@ -88,12 +93,56 @@ if (-not $Version) {
     else { throw 'Could not read package version from Cargo.toml; pass -Version.' }
 }
 
-$extSrcDir = Join-Path $root 'dist\extensions\swipe-keypad'
-$extManifestPath = Join-Path $extSrcDir 'extension.json'
-$extManifest = Read-JsonFile $extManifestPath
-$extVersion = [string]$extManifest.version
-if (-not $extVersion) { throw "Missing version in $extManifestPath" }
-$extMinApp = if ($extManifest.min_app) { [string]$extManifest.min_app } else { $null }
+if (-not (Test-Path -LiteralPath $DistDir)) { New-Item -ItemType Directory -Force -Path $DistDir | Out-Null }
+
+function New-FlatZip([string[]]$Files, [string]$ZipPath) {
+    $zipDir = Split-Path -Parent $ZipPath
+    if (-not (Test-Path -LiteralPath $zipDir)) { New-Item -ItemType Directory -Force -Path $zipDir | Out-Null }
+    if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
+    $stage = Join-Path $env:TEMP ("dsm-pkg-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+    try {
+        foreach ($src in $Files) {
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing package file: $src" }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $stage (Split-Path -Leaf $src)) -Force
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($stage, $ZipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Extension modules are discovered from dist\extensions\*\extension.json: no
+# extension id is hardcoded here. Each manifest lists its package files in
+# `package` (relative to its dist folder); future extensions work unchanged.
+$extRoot = Join-Path $root 'dist\extensions'
+$extDirs = @(Get-ChildItem -LiteralPath $extRoot -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'extension.json') -PathType Leaf } | Sort-Object Name)
+if ($extDirs.Count -eq 0) { throw "No extension packages found under $extRoot" }
+$exts = @()
+foreach ($d in $extDirs) {
+    $extManifestPath = Join-Path $d.FullName 'extension.json'
+    $extManifest = Read-JsonFile $extManifestPath
+    $eid = [string]$extManifest.id
+    $ever = [string]$extManifest.version
+    if (-not $eid -or -not $ever) { throw "Missing id/version in $extManifestPath" }
+    if ($d.Name -ne $eid) { throw "Extension folder '$($d.Name)' does not match manifest id '$eid'" }
+    $ename = if ($extManifest.name) { [string]$extManifest.name } else { $eid }
+    $emin = if ($extManifest.min_app) { [string]$extManifest.min_app } else { $null }
+    $pkg = @($extManifest.package)
+    if ($pkg.Count -eq 0) {
+        $pkg = @(Get-ChildItem -LiteralPath $d.FullName -File | Where-Object { $_.Extension -ne '.zip' } | ForEach-Object { $_.Name })
+    }
+    $exts += [pscustomobject]@{
+        Id      = $eid
+        Name    = $ename
+        Version = $ever
+        MinApp  = $emin
+        Dir     = $d.FullName
+        Files   = $pkg
+        Zip     = (Join-Path $DistDir "$eid-$ever.zip")
+    }
+}
 
 $driverSrcDir = Join-Path $root 'driver\vmouse\x64\Release'
 $infPath = Join-Path $driverSrcDir 'dsmvmouse.inf'
@@ -109,21 +158,16 @@ if ($dparts.Count -eq 4 -and $dparts[3] -eq '0') {
     $driverVersion = ($dparts[0..2] -join '.')
 }
 
-$extZip = Join-Path $DistDir "swipe-keypad-$extVersion.zip"
 $drvZip = Join-Path $DistDir "dsmvmouse-$driverVersion.zip"
 if (-not $SkipModuleZips) {
-    if (-not (Test-Path -LiteralPath $DistDir)) { New-Item -ItemType Directory -Force -Path $DistDir | Out-Null }
-    if (Test-Path -LiteralPath $extZip) { Remove-Item -LiteralPath $extZip -Force }
-    $extFiles = @('swipe-keypad.exe', 'extension.json', 'model.json', 'lexicon.bin') | ForEach-Object { Join-Path $extSrcDir $_ }
-    foreach ($p in $extFiles) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing extension file: $p" } }
-    Compress-Archive -LiteralPath $extFiles -DestinationPath $extZip -CompressionLevel Optimal
-
-    if (Test-Path -LiteralPath $drvZip) { Remove-Item -LiteralPath $drvZip -Force }
+    foreach ($e in $exts) {
+        $files = @($e.Files | ForEach-Object { Join-Path $e.Dir $_ })
+        New-FlatZip $files $e.Zip
+    }
     $drvFiles = @('dsmvmouse.inf', 'dsmvmouse.dll', 'dsmvmouse.cat') | ForEach-Object { Join-Path $driverSrcDir $_ }
-    foreach ($p in $drvFiles) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing driver package file: $p" } }
-    Compress-Archive -LiteralPath $drvFiles -DestinationPath $drvZip -CompressionLevel Optimal
+    New-FlatZip $drvFiles $drvZip
 }
-foreach ($z in @($extZip, $drvZip)) {
+foreach ($z in (@($exts | ForEach-Object { $_.Zip }) + @($drvZip))) {
     if (-not (Test-Path -LiteralPath $z -PathType Leaf)) { throw "Missing module archive: $z (omit -SkipModuleZips or build it first)" }
 }
 
@@ -150,7 +194,7 @@ function Get-ModuleChangelog([string]$Id, [string]$CurrentVersion) {
     return $entries
 }
 
-function New-ModuleEntry([string]$Id, [string]$Ver, [string]$AssetPath, [string]$MinApp) {
+function New-ModuleEntry([string]$Id, [string]$Ver, [string]$AssetPath, [string]$MinApp, [string]$Title) {
     $item = Get-Item -LiteralPath $AssetPath
     $ch = @(Get-ModuleChangelog $Id $Ver)
     $entry = [ordered]@{
@@ -160,15 +204,17 @@ function New-ModuleEntry([string]$Id, [string]$Ver, [string]$AssetPath, [string]
         size      = [int64]$item.Length
         changelog = $ch
     }
+    if ($Title) { $entry['title'] = $Title }
     if ($MinApp) { $entry['min_app'] = $MinApp }
     return $entry
 }
 
-$modules = [ordered]@{
-    'app'          = (New-ModuleEntry 'app' $Version $appMsi $null)
-    'swipe-keypad' = (New-ModuleEntry 'swipe-keypad' $extVersion $extZip $extMinApp)
-    'hid-driver'   = (New-ModuleEntry 'hid-driver' $driverVersion $drvZip $null)
+$modules = [ordered]@{}
+$modules['app'] = (New-ModuleEntry 'app' $Version $appMsi $null $null)
+foreach ($e in $exts) {
+    $modules[$e.Id] = (New-ModuleEntry $e.Id $e.Version $e.Zip $e.MinApp $e.Name)
 }
+$modules['hid-driver'] = (New-ModuleEntry 'hid-driver' $driverVersion $drvZip $null $null)
 $manifest = [ordered]@{
     schema  = 1
     modules = $modules
@@ -188,14 +234,9 @@ $signingRsa.Dispose()
 
 # Update SHA256SUMS.txt for the release assets that exist (portable zip is optional).
 $sums = New-Object System.Collections.Generic.List[string]
-$assetNames = @(
-    "DualSenseMouse-$Version-win64.zip",
-    "DualSenseMouse-$Version-x64.msi",
-    "swipe-keypad-$extVersion.zip",
-    "dsmvmouse-$driverVersion.zip",
-    'update-manifest.json',
-    'update-manifest.json.sig'
-)
+$assetNames = @("DualSenseMouse-$Version-win64.zip", "DualSenseMouse-$Version-x64.msi")
+foreach ($e in $exts) { $assetNames += (Split-Path -Leaf $e.Zip) }
+$assetNames += @("dsmvmouse-$driverVersion.zip", 'update-manifest.json', 'update-manifest.json.sig')
 foreach ($n in $assetNames) {
     $p = Join-Path $DistDir $n
     if (Test-Path -LiteralPath $p -PathType Leaf) {
@@ -205,7 +246,8 @@ foreach ($n in $assetNames) {
 Write-Utf8NoBom (Join-Path $DistDir 'SHA256SUMS.txt') (($sums -join "`n") + "`n")
 
 Write-Host "Update manifest built and signed: $manifestPath (+ update-manifest.json.sig)"
-Write-Host ("  app          {0}  {1}  {2:N0} bytes" -f $Version, $modules['app'].sha256.Substring(0, 16), $modules['app'].size)
-Write-Host ("  swipe-keypad {0}  {1}  {2:N0} bytes" -f $extVersion, $modules['swipe-keypad'].sha256.Substring(0, 16), $modules['swipe-keypad'].size)
-Write-Host ("  hid-driver   {0}  {1}  {2:N0} bytes" -f $driverVersion, $modules['hid-driver'].sha256.Substring(0, 16), $modules['hid-driver'].size)
+foreach ($k in $modules.Keys) {
+    $m = $modules[$k]
+    Write-Host ("  {0,-14} {1,-10} {2}  {3:N0} bytes" -f $k, $m.version, $m.sha256.Substring(0, 16), $m.size)
+}
 Write-Host "Upload update-manifest.json and all assets listed in it to the GitHub Release for tag v$Version."

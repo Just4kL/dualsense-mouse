@@ -4,7 +4,7 @@
 параллельная мышь и клавиатура с профилями под активные окна, передачей управления
 играм, оверлеем заряда, веб-UI и необязательными модулями.
 
-**Текущая версия:** `0.2.1` (Бета) · Swipe-KeyPad `0.2.0` · драйвер HID `1.0.0`.
+**Текущая версия:** `0.2.2` (Бета) · Swipe-KeyPad `0.2.0` · голосовой ввод STT `0.1.0` · драйвер HID `1.0.0`.
 Написан на Rust + Win32 API; Python используется только во вспомогательных VM-скриптах
 `tests/vm/*.py` и в поставку не входит.
 
@@ -62,13 +62,13 @@ Working Set / 150.1 МБ Private WS**; вместе — **507.0 МБ Working Set
 
 Готовые файлы — в GitHub Releases (название релиза — `DualSense Mouse <версия>`):
 
-- `DualSenseMouse-0.2.1-x64.msi` — per-user установщик;
-- `DualSenseMouse-0.2.1-win64.zip` — portable-сборка;
-- `swipe-keypad-0.2.0.zip`, `dsmvmouse-1.0.0.zip` — модули;
-- `update-manifest.json` + `.sig`, `SHA256SUMS.txt`, `memory-0.2.1.png` — скриншот замера памяти.
+- `DualSenseMouse-0.2.2-x64.msi` — per-user установщик;
+- `DualSenseMouse-0.2.2-win64.zip` — portable-сборка;
+- `swipe-keypad-0.2.0.zip`, `stt-0.1.0.zip`, `dsmvmouse-1.0.0.zip` — модули (обновления из «Система → Обновления»);
+- `update-manifest.json` + `.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.1-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.2-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -152,5 +152,6 @@ powershell -File scripts\build-update-manifest.ps1
 - `docs/STT.md` — голосовой ввод: стол переговоров, tinyasr, микрофон, лицензии.
 - `docs/SWIPE-KEYPAD.md` — архитектура и декодер Swipe-KeyPad.
 - `docs/EXTENSIONS.md` — контракт расширений и разделяемая память (API 2).
-- `docs/release-notes-0.2.1.md` — изменения текущей версии.
+- `docs/release-notes-0.2.2.md` — изменения текущей версии (манифест-управляемые обновления и STT-модуль).
+- `docs/release-notes-0.2.1.md` — гироскоп-прицеливание, Swipe-KeyPad 0.2.0, замер памяти.
 - `driver/README.md` — драйвер HID, сборка и установка.
