@@ -874,6 +874,10 @@
     if (!b) return 'Батарея';
     return 'Батарея: ' + (typeof b.percent === 'number' ? b.percent + '%' : '—') + ' · ' + batteryStateLabel(b);
   }
+  function controllerName() {
+    const d = state.display || {};
+    return (typeof d.controller_name === 'string' && d.controller_name.trim()) ? d.controller_name.trim() : 'DualSense';
+  }
 
   function updateConnectionHeader() {
     const pill = $('#hdr-conn'); if (!pill) return;
@@ -889,18 +893,19 @@
     const d = state.display;
     if (!d) { pill.dataset.state = 'idle'; setText(txt, 'Ожидание данных…'); return; }
     const conn = !!d.connected;
+    const cn = controllerName();
     const tr = d.transport === 'bluetooth' ? 'Bluetooth' : d.transport === 'usb' ? 'USB' : '';
     if (!conn) {
       pill.dataset.state = 'off';
-      setText(txt, 'DualSense не найден');
-      pill.title = 'Геймпад не подключён. Подключите его по USB или Bluetooth.';
+      setText(txt, cn + ' не найден');
+      pill.title = 'Геймпад не подключён. Подключите DualSense или DualShock 4 по USB или Bluetooth.';
     } else if (tr === 'Bluetooth') {
       pill.dataset.state = 'bt';
-      setText(txt, 'DualSense · Bluetooth');
+      setText(txt, cn + ' · Bluetooth');
       pill.title = (d.has_state && d.full_mode === false) ? 'Подключён по Bluetooth в простом режиме' : 'Подключён по Bluetooth';
     } else {
       pill.dataset.state = 'usb';
-      setText(txt, 'DualSense · ' + (tr || 'подключён'));
+      setText(txt, cn + ' · ' + (tr || 'подключён'));
       pill.title = 'Подключён по USB';
     }
     const b = d.battery;
@@ -1016,7 +1021,7 @@
       list.push({ id: 'dryrun', kind: 'warn', title: 'Проверка (dry-run)', text: 'Ввод не отправляется в Windows: не работают SendInput, запуск Telegram и запуск DOOM. Профили, индикация и оверлей доступны.' });
     }
     if (d.connected === false) {
-      list.push({ id: 'noconn', kind: 'warn', title: 'DualSense не найден', text: 'Подключите геймпад по USB или Bluetooth. Настройки доступны, ввод ждёт контроллер.' });
+      list.push({ id: 'noconn', kind: 'warn', title: controllerName() + ' не найден', text: 'Подключите геймпад по USB или Bluetooth. Настройки доступны, ввод ждёт контроллер.' });
     }
     if (mode === 'paused') {
       list.push({ id: 'paused', kind: 'warn', title: 'Ввод на паузе', text: 'Эмуляция мыши и клавиатуры приостановлена. Нажмите «Продолжить», чтобы вернуть управление.', action: 'resume' });
@@ -1035,7 +1040,7 @@
       });
     }
     if (mode === 'handoff') {
-      list.push({ id: 'handoff', kind: 'violet', title: 'Игра: управление у игры (handoff)', text: 'Эмуляция выключена, DualSense остаётся доступен игре. Работают только системные слоты: L3+R3 и стрелки + свайпы.' });
+      list.push({ id: 'handoff', kind: 'violet', title: 'Игра: управление у игры (handoff)', text: 'Эмуляция выключена, ' + controllerName() + ' остаётся доступен игре. Работают только системные слоты: L3+R3 и стрелки + свайпы.' });
     }
     if (mode === 'mismatch') {
       const cur = d.cursor && d.cursor.exe ? d.cursor.exe : 'окно под курсором';
@@ -2165,10 +2170,10 @@
       secondary.hidden = false;
       if (box) { box.classList.remove('is-usb', 'is-bt'); box.classList.toggle('is-checking', !!ob.checking); }
       setText(kicker, 'ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ');
-      setText(title, 'Подключите DualSense кабелем USB-C');
-      setText(lead, 'Курсор, прокрутка, тачпад и шорткаты — без программ-посредников.');
+      setText(title, 'Подключите DualSense или DualShock 4');
+      setText(lead, 'USB-кабель или Bluetooth. Курсор, прокрутка, тачпад и шорткаты — без программ-посредников.');
       let h;
-      if (ob.checking) h = 'Ищем DualSense…';
+      if (ob.checking) h = 'Ищем DualSense или DualShock 4…';
       else if (ob.hintWarn) h = 'Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.';
       else h = 'Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.';
       setText(hint, h);
@@ -3327,6 +3332,14 @@
     const sec = (u.security && typeof u.security === 'object') ? u.security : {};
     html += '<div class="upd-pin-status"><span class="upd-pin-dot' + (sec.pin_configured ? ' is-on' : '') + '" aria-hidden="true"></span>' +
       '<span>PIN-код обновлений: <b>' + (sec.pin_configured ? 'настроен' : 'ещё не задан — его можно создать в защищённом окне при первом обновлении') + '</b></span></div>';
+    const lastRes = (u.last_result && typeof u.last_result === 'object') ? u.last_result : null;
+    if (lastRes && lastRes.rolled_back) {
+      const fromV = String(lastRes.from_version || '');
+      const toV = String(lastRes.to_version || '');
+      html += '<div class="callout callout-warn upd-rollback" role="status">' + ICON.warn + '<div><b>Предыдущее обновление отменено.</b> ' +
+        (lastRes.module === 'app' ? 'Основная программа ' : '') + (fromV ? esc(fromV) + ' → ' : '') + esc(toV) + ': ' +
+        esc(String(lastRes.reason || 'ошибка')) + (fromV ? '. Автоматически восстановлена версия ' + esc(fromV) + '.' : '.') + '</div></div>';
+    }
     if (u.error) {
       html += '<div class="callout callout-warn upd-error" role="status">' + ICON.warn + '<div><b>Проверка не удалась.</b> ' + esc(String(u.error)) + '</div></div>';
     }
@@ -3342,7 +3355,7 @@
     } else {
       html += '<div class="ext-empty">Проверяем версии… Если список не появился, нажмите «Проверить обновления».</div>';
     }
-    html += '<p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; без подтверждения PIN-кодом ничего не скачивается. При включённом тумблере проверка и установка идут сами, при выключенном — по кнопке. Основная программа обновляется через MSI и перезапускается, расширение — в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Если обновление не установилось, всё продолжает работать как раньше.</p>';
+    html += '<p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; без подтверждения PIN-кодом ничего не скачивается. При включённом тумблере проверка и установка идут сами, при выключенном — по кнопке. Основная программа обновляется через MSI и перезапускается, расширение — в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.</p>';
     return html;
   }
   function updatesUiSig(variant) {
@@ -3681,7 +3694,7 @@
     const connected = d.connected === true;
     const dot = $('#simple-conn-dot');
     if (dot) dot.dataset.state = connected ? 'on' : (d.dry_run ? 'idle' : 'idle');
-    setText($('#simple-conn-title'), connected ? 'DualSense подключён' : 'Геймпад не найден');
+    setText($('#simple-conn-title'), connected ? (controllerName() + ' подключён') : 'Геймпад не найден');
     const tr = d.transport === 'bluetooth' ? 'Bluetooth' : (d.transport === 'usb' ? 'USB' : '');
     const batt = d.battery && typeof d.battery.percent === 'number' ? d.battery.percent + '%' : '';
     setText($('#simple-conn-sub'), connected ? [tr, batt, d.full_mode === false ? 'простой режим BT' : ''].filter(Boolean).join(' · ') : 'Подключите геймпад по USB или Bluetooth — настройки уже доступны.');
@@ -5641,7 +5654,7 @@
       else battText = connected ? 'нет данных' : '—';
     }
     return '<div class="kv-list">' +
-      kvRow('Геймпад', '<span class="kv-dot" aria-hidden="true"></span>' + (connected ? 'DualSense подключён' : 'не найден'), connected ? 'is-ok' : 'is-warn') +
+      kvRow('Геймпад', '<span class="kv-dot" aria-hidden="true"></span>' + (connected ? esc(controllerName() + ' подключён') : 'не найден'), connected ? 'is-ok' : 'is-warn') +
       kvRow('Транспорт', connected ? esc(tr) : '—') +
       kvRow('Режим HID', !connected ? '—' : (d.full_mode === false ? 'простой (BT simple)' : 'полный'), (connected && d.full_mode === false) ? 'is-warn' : '') +
       kvRow('Батарея', esc(battText), (b && typeof b.percent === 'number' && b.percent <= 20) ? 'is-warn' : '') +
@@ -6305,7 +6318,7 @@
           // UI does not flash before the first-run onboarding decides.
           showBootOverlay('loading');
           setText($('#boot-title'), 'Проверяем геймпад…');
-          setText($('#boot-text'), 'Смотрим, подключён ли DualSense по USB или Bluetooth.');
+          setText($('#boot-text'), 'Смотрим, подключён ли геймпад Sony (DualSense или DualShock 4) по USB или Bluetooth.');
         } else {
           hideBootOverlay();
         }

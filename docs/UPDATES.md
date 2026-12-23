@@ -427,14 +427,15 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
    Enterprise Evaluation 24H2 (QEMU + WHPX, офлайн `-nic none`, без TPM),
    гоняет `dsm-security.exe selftest` / `device-info` / `sign-challenge` /
    `verify-license`, реальное нативное окно PIN, подмену подписи helper и его
-   отсутствие. Последний прогон 0.2.3 (Бета) — **`FINAL RESULT: PASS`**
+   отсутствие, а также авто-восстановление при неудачном обновлении
+   (`docs/ROLLBACK.md`). Последний прогон 0.2.4 (Бета) — **`FINAL RESULT: PASS`**
    (`tests\vm\last-run-serial.txt`). Для стенда нужны Python с
    `pycdlib`/`Pillow` (в `%LOCALAPPDATA%\Temp\opencode\vm\pylibs`), QEMU и ISO
    Windows 11 24H2 в `%LOCALAPPDATA%\Temp\opencode\vm`, MSI в `dist\` и
    локальный ключ лицензий вне репозитория (подробности —
    `tests\vm\README.md`).
 4. **Публикация.** Создайте GitHub Release с тегом, равным версии приложения
-   (например, `v0.2.3`), и загрузите **все** ассеты: манифест, его
+   (например, `v0.2.4`), и загрузите **все** ассеты: манифест, его
    подпись, MSI, все модульные zip из манифеста, portable zip и
    `SHA256SUMS.txt` (необязательный скриншот замера памяти — по желанию).
    Alpha/beta-релизы помечайте `--prerelease` (их видят только пользователи
@@ -442,16 +443,16 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
    всегда содержит продукт и версию: `DualSense Mouse <версия>`; для беты
    добавляется метка «Бета». Пример:
    ```powershell
-   gh release create v0.2.3 `
+   gh release create v0.2.4 `
      dist\update-manifest.json `
      dist\update-manifest.json.sig `
-     dist\DualSenseMouse-0.2.3-x64.msi `
+     dist\DualSenseMouse-0.2.4-x64.msi `
      dist\swipe-keypad-0.2.0.zip `
      dist\stt-0.1.0.zip `
      dist\dsmvmouse-1.0.0.zip `
-     dist\DualSenseMouse-0.2.3-win64.zip `
+     dist\DualSenseMouse-0.2.4-win64.zip `
      dist\SHA256SUMS.txt `
-     --title "DualSense Mouse 0.2.3 — Бета" --notes-file docs\release-notes-0.2.3.md --prerelease
+     --title "DualSense Mouse 0.2.4 — Бета" --notes-file docs\release-notes-0.2.4.md --prerelease
    ```
    Черновики (draft) апдейтер пропускает. Публиковать нужно все ассеты из
    манифеста: без какого-либо файла или при расхождении размера/SHA-256 релиз

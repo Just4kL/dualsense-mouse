@@ -173,6 +173,8 @@ fn main() {
     let (cfg, config_path, warning) = v2config::load_settings();
     log::init(&v2config::log_dir(), cfg!(debug_assertions) || cfg!(feature = "console"));
     log::set_level_str(&cfg.app.log_level);
+    updater::recover_interrupted_extension_swaps();
+    updater::log_last_update_result();
     log::info(format!(
         "DualSense Mouse {} запускается (dry_run={}, paused={}, профилей={}), настройки: {}",
         env!("CARGO_PKG_VERSION"),
@@ -252,6 +254,9 @@ fn main() {
         let sh = shared.clone();
         spawn_named(&mut threads, "dsm-tray", 256 * 1024, move || tray::run(sh));
     }
+    // Tell the detached update helper that this version started successfully
+    // (it restores the previous version if this marker does not appear).
+    updater::write_startup_health_marker();
 
     if !cli.no_browser {
         std::thread::Builder::new()

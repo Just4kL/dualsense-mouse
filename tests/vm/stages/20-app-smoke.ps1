@@ -76,7 +76,7 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_3' ([string]$boot.version -eq '0.2.3') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_4' ([string]$boot.version -eq '0.2.4') ("version=" + $boot.version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
     Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.2.0') '' 'severe'
@@ -90,6 +90,7 @@ if ($boot) {
     Assert 'gyro_aim_default_off' ($boot.config.base.gyro_enabled -eq $false) ("value=" + $boot.config.base.gyro_enabled) 'severe'
     Assert 'gyro_default_activation_safe_l3' ([string]$boot.config.base.gyro_activation -eq 'l3') ("value=" + $boot.config.base.gyro_activation) 'moderate'
     Assert 'bootstrap_reports_status' ($null -ne $boot.reports -and $boot.reports.token_configured -eq $true) '' 'moderate'
+    Assert 'display_controller_fields' ($boot.display.PSObject.Properties.Name -contains 'controller_name' -and $boot.display.PSObject.Properties.Name -contains 'controller_kind') ("name=" + $boot.display.controller_name) 'moderate'
     try {
         $cfg = $boot.config
         $cfg.app.gamepad_feedback = 'off'

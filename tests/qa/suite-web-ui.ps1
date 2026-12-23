@@ -26,6 +26,7 @@ try {
             Assert-Qa -Name 'extension_swipe_discovered' -Condition (@($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' -and $_.valid -eq $true -and [string]$_.version -eq $extVersion }).Count -eq 1) -Detail ("ext=" + $extVersion) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'updates_pin_required' -Condition ($boot.updates.security.pin_required -eq $true) -Detail '' -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'feedback_default_auto' -Condition ([string]$boot.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'display_controller_fields' -Condition ([string]$boot.display.controller_name -eq 'DualSense' -and [string]$boot.display.controller_kind -eq 'dualsense') -Detail ("name=" + $boot.display.controller_name + " kind=" + $boot.display.controller_kind) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'bootstrap_reports_status' -Condition ($null -ne $boot.reports -and $boot.reports.PSObject.Properties.Name -contains 'pending') -Detail '' -Severity 'moderate' -Category 'ui'
         }
 
@@ -38,6 +39,7 @@ try {
         Assert-Qa -Name 'static_style_served' -Condition ($css.StatusCode -eq 200 -and $css.Content.Length -gt 1000) -Detail ("len=" + $css.Content.Length) -Severity 'moderate' -Category 'ui'
         Assert-Qa -Name 'simple_gyro_card_js_present' -Condition ($js.Content -match 'simple-gyro-card' -and $js.Content -match 'gyroVerifyHtml') -Detail '' -Severity 'severe' -Category 'ui'
         Assert-Qa -Name 'gyro_safe_default_in_js' -Condition ($js.Content -match "gyro_activation:\s*'l3'") -Detail '' -Severity 'moderate' -Category 'ui'
+        Assert-Qa -Name 'rollback_and_controller_ui_js_present' -Condition ($js.Content -match 'upd-rollback' -and $js.Content -match 'controller_name' -and $js.Content -match 'DualShock 4') -Detail '' -Severity 'moderate' -Category 'ui'
 
         $live = Invoke-QaApi -App $app -Path '/api/live'
         Assert-Qa -Name 'live_payload_has_motion_field' -Condition ($live.live.PSObject.Properties.Name -contains 'motion') -Detail '' -Severity 'moderate' -Category 'ui'

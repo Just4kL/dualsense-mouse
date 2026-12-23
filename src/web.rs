@@ -247,11 +247,20 @@ fn memory_json(m: &MemoryInfo) -> Value {
     json!({ "working_set": m.working_set, "private": m.private })
 }
 
-fn battery_json(shared: &Shared) -> (bool, Value, Value, bool, Value, bool) {
-    use crate::dualsense::{BatteryState, Transport};
+fn battery_json(shared: &Shared) -> (bool, Value, Value, bool, Value, bool, Value, Value) {
+    use crate::dualsense::{BatteryState, ControllerKind, Transport};
     let l = shared.live.lock().ok();
     let Some(l) = l else {
-        return (false, Value::Null, json!("usb"), false, Value::Null, false);
+        return (
+            false,
+            Value::Null,
+            json!("usb"),
+            false,
+            Value::Null,
+            false,
+            json!(ControllerKind::DualSense.name()),
+            json!(ControllerKind::DualSense.as_str()),
+        );
     };
     let transport = match l.transport {
         Transport::Bluetooth => "bluetooth",
@@ -269,7 +278,16 @@ fn battery_json(shared: &Shared) -> (bool, Value, Value, bool, Value, bool) {
         }
         None => Value::Null,
     };
-    (l.connected, battery, json!(transport), l.full_mode, json!(l.error), l.has_state)
+    (
+        l.connected,
+        battery,
+        json!(transport),
+        l.full_mode,
+        json!(l.error),
+        l.has_state,
+        json!(l.state.kind.name()),
+        json!(l.state.kind.as_str()),
+    )
 }
 
 fn doom_json(shared: &Shared) -> Value {
@@ -294,7 +312,8 @@ fn doom_json(shared: &Shared) -> Value {
 
 fn display_json(shared: &Shared) -> Value {
     let rt = shared.runtime.lock().ok().map(|r| r.clone()).unwrap_or_default();
-    let (connected, battery, transport, full_mode, error, has_state) = battery_json(shared);
+    let (connected, battery, transport, full_mode, error, has_state, controller_name, controller_kind) =
+        battery_json(shared);
     let ac = shared.anti_cheat.lock().ok().map(|a| a.clone()).unwrap_or_default();
     let ib = shared
         .input_backend
@@ -337,6 +356,8 @@ fn display_json(shared: &Shared) -> Value {
         "foreground": target_json(&rt.foreground_target),
         "connected": connected,
         "has_state": has_state,
+        "controller_name": controller_name,
+        "controller_kind": controller_kind,
         "transport": transport,
         "battery": battery,
         "full_mode": full_mode,
@@ -1067,6 +1088,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 }
             }
             let st = crate::dualsense::ControllerState {
+                kind: crate::dualsense::ControllerKind::DualSense,
                 lx: num("lx", 128),
                 ly: num("ly", 128),
                 rx: num("rx", 128),
@@ -1827,6 +1849,8 @@ mod tests {
         assert_eq!(v["live"]["aim"]["vy_dps"], 3.21);
         assert_eq!(v["live"]["aim"]["gain"], 18.5);
         assert_eq!(v["display"]["connected"], true);
+        assert_eq!(v["display"]["controller_name"], "DualSense");
+        assert_eq!(v["display"]["controller_kind"], "dualsense");
         assert_eq!(v["display"]["transport"], "usb");
         assert_eq!(v["display"]["battery"]["percent"], 42);
         assert_eq!(v["display"]["battery"]["state"], "discharging");

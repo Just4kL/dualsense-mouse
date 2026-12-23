@@ -58,6 +58,7 @@ const ARROW_DEADZONE_UNITS: f64 = 12.0; // kept for documentation; no separate z
 // per °/s); the sensor timestamp ticks at 3 MHz (3 ticks per µs, 4 ms report =
 // 12000 ticks). Per-unit calibration (feature report 0x05) is not read, so a
 // slow auto-bias removes zero-rate drift and the UI exposes sensitivity.
+#[cfg(test)]
 const GYRO_DPS_PER_LSB: f64 = 2000.0 / 32767.0;
 const GYRO_TICKS_PER_SEC: f64 = 3_000_000.0;
 const GYRO_MAX_REPORT_DT_S: f64 = 0.05;
@@ -1161,8 +1162,10 @@ impl Engine {
         // aim up = cursor -Y), gyro[1] = yaw (raw + = turn left = cursor -X).
         // Both cursor axes are therefore the negated raw axes; invert_x/y and
         // sensitivity are user-adjustable.
-        let raw_x = -(st.gyro[1] as f64) * GYRO_DPS_PER_LSB;
-        let raw_y = -(st.gyro[0] as f64) * GYRO_DPS_PER_LSB;
+        // DualSense: ±2000 °/s over i16; DualShock 4: 16 LSB per °/s.
+        let dps_per_lsb = st.kind.gyro_dps_per_lsb();
+        let raw_x = -(st.gyro[1] as f64) * dps_per_lsb;
+        let raw_y = -(st.gyro[0] as f64) * dps_per_lsb;
 
         // Auto-bias: learn the zero-rate offset only while nearly stationary;
         // frozen during real aiming and clamped to ±5 °/s.
@@ -4714,6 +4717,33 @@ mod tests {
         assert!(r.engine.stats().gyro_vx > 50.0);
         let (dx, _) = sum_moves(&mut r);
         assert!(dx > 0, "held L3 yaw must move cursor right: dx={dx}");
+    }
+
+    #[test]
+    fn gyro_dualshock4_raw_units_produce_same_speed_as_dualsense() {
+        // DS4 reports 16 LSB per °/s; 100 °/s right yaw = raw -1600.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        let mut dx = 0;
+        let mut dy = 0;
+        for ms in (4..=404).step_by(4) {
+            let mut st = gyro_report(ms, [0, -1600, 0]);
+            st.kind = crate::dualsense::ControllerKind::DualShock4;
+            r.tick_at(ms, &st);
+            let (mx, my) = sum_moves(&mut r);
+            dx += mx;
+            dy += my;
+        }
+        assert!((470..=490).contains(&dx), "DS4 dx={dx}");
+        assert_eq!(dy, 0);
+        let stats = r.engine.stats().clone();
+        assert!((stats.gyro_speed - 100.0).abs() < 0.5, "DS4 speed={}", stats.gyro_speed);
+        assert!((stats.gyro_vx - 100.0).abs() < 0.5, "DS4 vx={}", stats.gyro_vx);
     }
 
     #[test]

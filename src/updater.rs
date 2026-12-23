@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
@@ -136,6 +136,25 @@ const MAX_ZIP_UNCOMPRESSED: u64 = 128 * 1024 * 1024;
 const DEFENDER_TIMEOUT: Duration = Duration::from_secs(120);
 const HELPER_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 const HELPER_START_DELAY: Duration = Duration::from_millis(900);
+/// After msiexec succeeds the helper waits for the new app to publish its
+/// startup-health marker, then keeps it alive for a short stability window.
+const HELPER_HEALTH_TIMEOUT: Duration = Duration::from_secs(15);
+const HELPER_HEALTH_STABLE: Duration = Duration::from_secs(2);
+/// Files installed by the MSI (installer/DualSenseMouse.wxs). They are backed
+/// up before msiexec and restored automatically if the update fails or the new
+/// version does not pass the startup health check.
+const APP_MANAGED_FILES: &[&str] = &[
+    "DualSenseMouse.exe",
+    "DualSenseMouse.exe.sig",
+    "dsm-security.exe",
+    "dsm-security.sig",
+    "doom.exe",
+    "doom1.wad",
+];
+const LAST_UPDATE_RESULT_FILE: &str = "last-update-result.json";
+const STARTUP_HEALTH_FILE: &str = "startup-health.json";
+const UPDATE_TX_FILE: &str = "update-state.json";
+const UPDATE_HELPER_LOG: &str = "helper.log";
 /// Command-line flag used by the detached self-update helper (a copy of the
 /// running exe that waits for this process to exit, installs the verified MSI
 /// and restarts the app). Parsed in main() before single-instance handling.
@@ -157,6 +176,28 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct ModuleResult {
     pub ok: bool,
     pub message: String,
+}
+
+/// Persistent result of the last app self-update (written by the detached
+/// helper, read by the restarted app/UI and logged at startup).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LastUpdateResult {
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub module: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub rolled_back: bool,
+    #[serde(default)]
+    pub from_version: String,
+    #[serde(default)]
+    pub to_version: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub at_ms: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1365,6 +1406,7 @@ pub fn json(shared: &Shared) -> Value {
         })
         .collect();
     let pin_configured = crate::secure_pin::is_configured(&v2config::data_dir());
+    let last_result = read_last_update_result();
     let key = format!(
         "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         st.checking,
@@ -1402,6 +1444,11 @@ pub fn json(shared: &Shared) -> Value {
         shared.cfg_seq(),
         st.auto_halted,
         catalog_sig
+    ) + &format!(
+        "|{:?}",
+        last_result
+            .as_ref()
+            .map(|r| (r.at_ms, r.rolled_back, r.ok, r.reason.clone()))
     );
     if let Some(cache) = JSON_CACHE.get() {
         if let Ok(g) = cache.lock() {
@@ -1559,6 +1606,7 @@ pub fn json(shared: &Shared) -> Value {
         "release_url": st.release.as_ref().map(|r| r.html_url.clone()),
         "release_published_at": st.release.as_ref().and_then(|r| r.published_at.clone()),
         "any_available": any_available,
+        "last_result": serde_json::to_value(last_result).unwrap_or(Value::Null),
         "security": {
             "pin_required": true,
             "pin_configured": pin_configured,
@@ -2280,6 +2328,8 @@ struct HelperArgs {
     open_ui: bool,
     autostart: bool,
     tray: bool,
+    from_version: String,
+    target_version: String,
 }
 
 const HELPER_JOB_SCHEMA: u32 = 1;
@@ -2298,6 +2348,10 @@ struct HelperJob {
     open_ui: bool,
     autostart: bool,
     tray: bool,
+    #[serde(default)]
+    from_version: String,
+    #[serde(default)]
+    target_version: String,
 }
 
 /// Parse and validate a helper job under `root` (unit-testable with a temp root).
@@ -2323,6 +2377,11 @@ fn parse_helper_job(job_path: &Path, root: &Path) -> Result<HelperArgs, String> 
         || job.size == 0
         || job.sha256.len() != 64
         || !job.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || job.target_version.is_empty()
+        || job.target_version.len() > 48
+        || !job.target_version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+        || job.from_version.len() > 48
+        || !job.from_version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
     {
         return Err("helper: некорректные поля задания".into());
     }
@@ -2362,6 +2421,8 @@ fn parse_helper_job(job_path: &Path, root: &Path) -> Result<HelperArgs, String> 
         open_ui: job.open_ui,
         autostart: job.autostart,
         tray: job.tray,
+        from_version: job.from_version,
+        target_version: job.target_version,
     })
 }
 
@@ -2440,10 +2501,331 @@ fn installed_app_exe() -> Option<PathBuf> {
     if p.is_file() { Some(p) } else { None }
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn write_json_atomic(path: &Path, value: &Value) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_file_name(format!(
+        ".{}.tmp-{}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        std::process::id()
+    ));
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    if fs::write(&tmp, bytes).is_ok() {
+        if fs::rename(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn helper_log(path: &Path, msg: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "[{}] {}", now_ms(), msg);
+    }
+}
+
+fn updates_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("updates")
+}
+
+fn last_update_result_path(data_dir: &Path) -> PathBuf {
+    updates_dir(data_dir).join(LAST_UPDATE_RESULT_FILE)
+}
+
+fn startup_health_path(data_dir: &Path) -> PathBuf {
+    updates_dir(data_dir).join(STARTUP_HEALTH_FILE)
+}
+
+/// Read the last app self-update result written by the detached helper.
+pub fn read_last_update_result() -> Option<LastUpdateResult> {
+    let path = last_update_result_path(&v2config::data_dir());
+    let text = fs::read_to_string(path).ok()?;
+    let r: LastUpdateResult = serde_json::from_str(&text).ok()?;
+    if r.schema == 1 {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// Log the previous self-update outcome once at app startup (the restarted
+/// app — new or rolled back — is the first process to see the result file).
+pub fn log_last_update_result() {
+    let Some(r) = read_last_update_result() else { return };
+    if r.rolled_back {
+        log::warn(format!(
+            "Предыдущее обновление {} {} → {} не удалось: {}.",
+            r.module, r.from_version, r.to_version, r.reason
+        ));
+    } else if r.ok && r.module == APP_MODULE_ID {
+        log::info(format!(
+            "Предыдущее обновление приложения {} → {} установлено успешно.",
+            r.from_version, r.to_version
+        ));
+    }
+}
+
+/// Publish a startup health marker. The detached update helper waits for this
+/// file with its target version + child PID before treating an app update as
+/// successful; without it the helper restores the previous version.
+pub fn write_startup_health_marker() {
+    let path = startup_health_path(&v2config::data_dir());
+    write_json_atomic(
+        &path,
+        &json!({
+            "schema": 1,
+            "version": env!("CARGO_PKG_VERSION"),
+            "pid": std::process::id(),
+            "at_ms": now_ms(),
+        }),
+    );
+}
+
+fn write_update_tx(data_dir: &Path, stage: &str, a: &HelperArgs, backup_dir: &Path) {
+    write_json_atomic(
+        &updates_dir(data_dir).join(UPDATE_TX_FILE),
+        &json!({
+            "schema": 1,
+            "module": APP_MODULE_ID,
+            "stage": stage,
+            "from_version": a.from_version,
+            "to_version": a.target_version,
+            "msi": a.msi.to_string_lossy(),
+            "backup_dir": backup_dir.to_string_lossy(),
+            "helper_pid": std::process::id(),
+            "updated_at_ms": now_ms(),
+        }),
+    );
+}
+
+fn clear_update_tx(data_dir: &Path) {
+    let _ = fs::remove_file(updates_dir(data_dir).join(UPDATE_TX_FILE));
+}
+
+fn write_last_update_result(
+    data_dir: &Path,
+    ok: bool,
+    rolled_back: bool,
+    from_version: &str,
+    to_version: &str,
+    reason: &str,
+) {
+    let result = LastUpdateResult {
+        schema: 1,
+        module: APP_MODULE_ID.into(),
+        ok,
+        rolled_back,
+        from_version: from_version.into(),
+        to_version: to_version.into(),
+        reason: reason.into(),
+        at_ms: now_ms(),
+    };
+    if let Ok(v) = serde_json::to_value(&result) {
+        write_json_atomic(&last_update_result_path(data_dir), &v);
+    }
+}
+
+fn copy_file_retry(src: &Path, dst: &Path, attempts: usize) -> Result<(), String> {
+    let mut last = String::new();
+    for i in 0..attempts.max(1) {
+        match fs::copy(src, dst) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last = e.to_string();
+                if i + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+/// Copy the MSI-managed files of the currently installed app into `backup_dir`
+/// with size + SHA-256 manifest. Returns Err when no usable backup exists —
+/// the helper then aborts before touching the installation.
+fn backup_app_files(install_dir: &Path, backup_dir: &Path) -> Result<usize, String> {
+    let _ = remove_dir_all_retry(backup_dir, 3);
+    fs::create_dir_all(backup_dir)
+        .map_err(|e| format!("не удалось создать папку резервной копии: {e}"))?;
+    let mut files = Vec::new();
+    for name in APP_MANAGED_FILES {
+        let src = install_dir.join(name);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = backup_dir.join(name);
+        copy_file_retry(&src, &dst, 5)
+            .map_err(|e| format!("не удалось сохранить резервную копию {name}: {e}"))?;
+        let src_size = fs::metadata(&src).map(|m| m.len()).unwrap_or(u64::MAX);
+        let dst_meta = fs::metadata(&dst)
+            .map_err(|e| format!("не удалось проверить резервную копию {name}: {e}"))?;
+        if dst_meta.len() != src_size {
+            return Err(format!("размер резервной копии {name} не совпал с оригиналом"));
+        }
+        let sha = sha256_file(&dst)?;
+        files.push(json!({"name": name, "size": dst_meta.len(), "sha256": sha}));
+    }
+    if files.is_empty() || !backup_dir.join("DualSenseMouse.exe").is_file() {
+        return Err("в папке установки не найдена рабочая версия DualSenseMouse.exe".into());
+    }
+    write_json_atomic(&backup_dir.join("backup.json"), &json!({"schema": 1, "files": files}));
+    Ok(files.len())
+}
+
+fn backup_manifest_entries(backup_dir: &Path) -> Vec<(String, u64, String)> {
+    let mut out = Vec::new();
+    let text = fs::read_to_string(backup_dir.join("backup.json")).unwrap_or_default();
+    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+        if let Some(files) = v.get("files").and_then(|f| f.as_array()) {
+            for f in files {
+                let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                let size = f.get("size").and_then(|n| n.as_u64()).unwrap_or(0);
+                let sha = f.get("sha256").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                if !name.is_empty() && APP_MANAGED_FILES.contains(&name) {
+                    out.push((name.to_string(), size, sha));
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for name in APP_MANAGED_FILES {
+            if backup_dir.join(name).is_file() {
+                let size = fs::metadata(backup_dir.join(name)).map(|m| m.len()).unwrap_or(0);
+                out.push(((*name).to_string(), size, String::new()));
+            }
+        }
+    }
+    out
+}
+
+/// Restore MSI-managed files from the backup and verify size + SHA-256 of
+/// every restored file. Retries tolerate a just-killed process releasing its
+/// image for a few hundred milliseconds.
+fn restore_app_files(backup_dir: &Path, install_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(install_dir).map_err(|e| format!("не удалось открыть папку установки: {e}"))?;
+    let entries = backup_manifest_entries(backup_dir);
+    if entries.is_empty() || !backup_dir.join("DualSenseMouse.exe").is_file() {
+        return Err("резервная копия отсутствует или повреждена".into());
+    }
+    let mut restored = 0usize;
+    for (name, size, sha) in entries {
+        let src = backup_dir.join(&name);
+        let dst = install_dir.join(&name);
+        copy_file_retry(&src, &dst, 25)
+            .map_err(|e| format!("не удалось восстановить {name}: {e}"))?;
+        let got_size = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+        if size != 0 && got_size != size {
+            return Err(format!("размер восстановленного {name} не совпал с резервной копией"));
+        }
+        if !sha.is_empty() {
+            let got_sha = sha256_file(&dst)?;
+            if !got_sha.eq_ignore_ascii_case(&sha) {
+                return Err(format!("SHA-256 восстановленного {name} не совпал с резервной копией"));
+            }
+        }
+        restored += 1;
+    }
+    if restored == 0 || !install_dir.join("DualSenseMouse.exe").is_file() {
+        return Err("восстановленная версия не найдена в папке установки".into());
+    }
+    Ok(())
+}
+
+fn launch_installed_app(open_ui: bool) -> Option<std::process::Child> {
+    let exe = installed_app_exe()?;
+    let mut cmd = Command::new(&exe);
+    if !open_ui {
+        cmd.arg("--tray").arg("--no-shortcuts");
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+fn startup_health_matches(data_dir: &Path, target_version: &str, pid: u32) -> bool {
+    let Ok(text) = fs::read_to_string(startup_health_path(data_dir)) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    v.get("schema").and_then(|x| x.as_u64()) == Some(1)
+        && v.get("version").and_then(|x| x.as_str()) == Some(target_version)
+        && v.get("pid").and_then(|x| x.as_u64()) == Some(pid as u64)
+}
+
+/// Wait for the new app process to write its startup-health marker and stay
+/// alive through a short stability window. On failure the child is killed.
+fn wait_child_healthy(
+    child: &mut std::process::Child,
+    data_dir: &Path,
+    target_version: &str,
+    timeout: Duration,
+    stable: Duration,
+) -> Result<(), String> {
+    let pid = child.id();
+    let started = Instant::now();
+    let mut seen = false;
+    while started.elapsed() < timeout {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "новая версия завершилась при запуске (код {})",
+                status.code().unwrap_or(-1)
+            ));
+        }
+        if startup_health_matches(data_dir, target_version, pid) {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !seen {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!(
+            "новая версия не подтвердила запуск за {} с",
+            timeout.as_secs()
+        ));
+    }
+    let stable_started = Instant::now();
+    while stable_started.elapsed() < stable {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "новая версия аварийно завершилась после запуска (код {})",
+                status.code().unwrap_or(-1)
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 /// Entry point of the detached self-update helper. Runs from a copy of the
 /// currently executing exe inside the update folder (never from a script), so
 /// no interpreter or generated script file is involved. Returns the process
 /// exit code.
+///
+/// Rollback flow:
+/// 1. copy the MSI-managed files of the installed version to `updates\rollback`;
+/// 2. run msiexec; on a non-zero exit restore the backup and relaunch the old app;
+/// 3. on success launch the new app, wait for its startup-health marker (target
+///    version + child PID) and a short stability window; if it exits, times out
+///    or never confirms, kill it, restore the backup and relaunch the old app;
+/// 4. persist the outcome in `updates\last-update-result.json` and remove the
+///    transaction file + backup on success.
 pub fn run_update_helper(args: &[String]) -> i32 {
     let a = match parse_helper_args(args) {
         Ok(a) => a,
@@ -2451,7 +2833,66 @@ pub fn run_update_helper(args: &[String]) -> i32 {
     };
     wait_for_pid_exit(a.parent_pid, HELPER_WAIT_TIMEOUT);
     std::thread::sleep(HELPER_START_DELAY);
-    let log_path = a.msi.with_file_name(format!("msi-install-{}.log", std::process::id()));
+    let data_dir = v2config::data_dir();
+    let hlog_path = updates_dir(&data_dir).join(UPDATE_HELPER_LOG);
+    let hlog = |msg: &str| helper_log(&hlog_path, msg);
+    hlog(&format!(
+        "start {} -> {} msi={}",
+        a.from_version,
+        a.target_version,
+        a.msi.display()
+    ));
+
+    let rollback_root = updates_dir(&data_dir).join("rollback");
+    // Remove leftovers from an older crashed helper (only one update at a time).
+    if let Ok(rd) = fs::read_dir(&rollback_root) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && e.file_name().to_string_lossy().starts_with("app-") {
+                let _ = remove_dir_all_retry(&p, 3);
+            }
+        }
+    }
+    let backup_dir = rollback_root.join(format!(
+        "app-{}-{}",
+        safe_version_tag(&a.from_version),
+        std::process::id()
+    ));
+    write_update_tx(&data_dir, "backup", &a, &backup_dir);
+    let Some(install_dir) = installed_app_exe().and_then(|p| p.parent().map(Path::to_path_buf)) else {
+        hlog("abort: install dir not found");
+        write_last_update_result(
+            &data_dir,
+            false,
+            false,
+            &a.from_version,
+            &a.target_version,
+            "не найдена папка установленной версии для резервной копии",
+        );
+        clear_update_tx(&data_dir);
+        let _ = launch_installed_app(a.open_ui);
+        return 5;
+    };
+    if let Err(e) = backup_app_files(&install_dir, &backup_dir) {
+        hlog(&format!("abort backup: {e}"));
+        write_last_update_result(
+            &data_dir,
+            false,
+            false,
+            &a.from_version,
+            &a.target_version,
+            &format!("обновление отменено до установки: {e}"),
+        );
+        clear_update_tx(&data_dir);
+        let _ = launch_installed_app(a.open_ui);
+        return 5;
+    }
+    hlog(&format!("backup ok: {}", backup_dir.display()));
+    write_update_tx(&data_dir, "installing", &a, &backup_dir);
+
+    let log_path = a
+        .msi
+        .with_file_name(format!("msi-install-{}.log", std::process::id()));
     let status = Command::new(system32_exe("msiexec.exe"))
         .arg("/i")
         .arg(&a.msi)
@@ -2470,20 +2911,110 @@ pub fn run_update_helper(args: &[String]) -> i32 {
         Ok(s) => s.code().unwrap_or(1),
         Err(_) => 1,
     };
+    hlog(&format!("msiexec exit {code}"));
+
+    let rollback_reason: Option<String>;
+    let mut exit_code = code;
     if code == 0 || code == 3010 {
-        if let Some(exe) = installed_app_exe() {
-            let mut cmd = Command::new(&exe);
-            if !a.open_ui {
-                cmd.arg("--tray").arg("--no-shortcuts");
+        write_update_tx(&data_dir, "health_check", &a, &backup_dir);
+        match launch_installed_app(a.open_ui) {
+            Some(mut child) => {
+                let pid = child.id();
+                hlog(&format!("launched new version pid={pid}"));
+                match wait_child_healthy(
+                    &mut child,
+                    &data_dir,
+                    &a.target_version,
+                    HELPER_HEALTH_TIMEOUT,
+                    HELPER_HEALTH_STABLE,
+                ) {
+                    Ok(()) => {
+                        hlog("health check OK");
+                        let _ = remove_dir_all_retry(&backup_dir, 5);
+                        let _ = fs::remove_dir(&rollback_root);
+                        write_last_update_result(
+                            &data_dir,
+                            true,
+                            false,
+                            &a.from_version,
+                            &a.target_version,
+                            "",
+                        );
+                        clear_update_tx(&data_dir);
+                        return 0;
+                    }
+                    Err(e) => {
+                        hlog(&format!("health check FAILED: {e}"));
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        rollback_reason = Some(e);
+                        exit_code = 3;
+                    }
+                }
             }
-            let _ = cmd
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            None => {
+                hlog("launch failed: installed exe missing");
+                rollback_reason = Some("не удалось запустить новую версию".into());
+                exit_code = 3;
+            }
+        }
+    } else {
+        rollback_reason = Some(format!("установщик MSI завершился с кодом {code}"));
+        if exit_code == 0 {
+            exit_code = 4;
         }
     }
-    code
+
+    if let Some(reason) = rollback_reason {
+        write_update_tx(&data_dir, "rolling_back", &a, &backup_dir);
+        hlog(&format!("rollback: {reason}"));
+        std::thread::sleep(Duration::from_millis(300));
+        match restore_app_files(&backup_dir, &install_dir) {
+            Ok(()) => {
+                hlog("rollback restore OK");
+                let relaunched = launch_installed_app(a.open_ui).map(|c| c.id());
+                hlog(&format!("relaunched old version pid={relaunched:?}"));
+                let msg = format!(
+                    "{reason}; автоматически восстановлена предыдущая версия {}",
+                    if a.from_version.is_empty() { "(резервная копия)" } else { a.from_version.as_str() }
+                );
+                write_last_update_result(
+                    &data_dir,
+                    false,
+                    true,
+                    &a.from_version,
+                    &a.target_version,
+                    &msg,
+                );
+                let _ = remove_dir_all_retry(&backup_dir, 5);
+                let _ = fs::remove_dir(&rollback_root);
+                clear_update_tx(&data_dir);
+                if exit_code == 0 {
+                    exit_code = 3;
+                }
+                exit_code
+            }
+            Err(e) => {
+                hlog(&format!("rollback restore FAILED: {e}"));
+                write_last_update_result(
+                    &data_dir,
+                    false,
+                    false,
+                    &a.from_version,
+                    &a.target_version,
+                    &format!(
+                        "{reason}; откат не удался: {e}; резервная копия: {}",
+                        backup_dir.display()
+                    ),
+                );
+                // Keep the backup and transaction file for manual recovery.
+                let _ = launch_installed_app(a.open_ui);
+                6
+            }
+        }
+    } else {
+        exit_code
+    }
 }
 
 fn install_app_update(
@@ -2508,6 +3039,8 @@ fn install_app_update(
         open_ui,
         autostart: au.enabled,
         tray: au.enabled && au.tray,
+        from_version: env!("CARGO_PKG_VERSION").to_string(),
+        target_version: module.version.clone(),
     };
     let job_path = module_dir.join(HELPER_JOB_FILE);
     let job_json = serde_json::to_vec(&job)
@@ -2671,6 +3204,267 @@ fn remove_dir_all_retry(path: &Path, attempts: usize) -> Result<(), String> {
 // Extension update (generic: swipe-keypad, stt, any valid extension id)
 // ---------------------------------------------------------------------------
 
+fn extension_rollback_backup_path(target_root: &Path, id: &str) -> PathBuf {
+    // Leading dot + rollback prefix: discovery ignores hidden folders, and the
+    // name can never collide with a valid extension id.
+    target_root.join(format!(".rollback-{id}"))
+}
+
+struct ExtensionSwap {
+    target_root: PathBuf,
+    id: String,
+    target: PathBuf,
+    backup: PathBuf,
+    had_target: bool,
+}
+
+impl ExtensionSwap {
+    fn commit(&self) {
+        let _ = remove_dir_all_retry(&self.backup, 5);
+    }
+
+    /// Remove the failed new folder and restore the previous version. The
+    /// backup is kept if restoring fails so a retry/manual recovery is possible.
+    fn rollback(&self) -> Result<(), String> {
+        if self.target.exists() {
+            let failed = self
+                .target_root
+                .join(format!(".failed-{}-{}", self.id, std::process::id()));
+            let _ = remove_dir_all_retry(&failed, 3);
+            let mut moved = false;
+            for i in 0..20 {
+                if fs::rename(&self.target, &failed).is_ok() {
+                    moved = true;
+                    break;
+                }
+                if i + 1 < 20 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            if moved {
+                let _ = remove_dir_all_retry(&failed, 8);
+            } else {
+                // Last resort: delete in place (handles a process that ignored stop).
+                remove_dir_all_retry(&self.target, 15).map_err(|e| {
+                    format!("не удалось убрать папку неудачной версии расширения: {e}")
+                })?;
+            }
+        }
+        if self.had_target {
+            if !self.backup.is_dir() {
+                return Err("резервная копия предыдущей версии расширения не найдена".into());
+            }
+            let mut last_err = String::new();
+            for i in 0..25 {
+                match fs::rename(&self.backup, &self.target) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        last_err = e.to_string();
+                        if i + 1 < 25 {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                }
+            }
+            return Err(format!("не удалось вернуть папку предыдущей версии: {last_err}"));
+        }
+        Ok(())
+    }
+}
+
+/// Atomically swap a validated staging folder into `<target_root>/<id>`,
+/// keeping the previous version in `<target_root>/.rollback-<id>` until the
+/// caller commits or rolls back. A crash between the two renames is repaired
+/// on the next start by `recover_interrupted_extension_swaps`.
+fn swap_extension_stage(
+    target_root: &Path,
+    id: &str,
+    stage: &Path,
+) -> Result<ExtensionSwap, String> {
+    let target = target_root.join(id);
+    let backup = extension_rollback_backup_path(target_root, id);
+    if backup.exists() {
+        remove_dir_all_retry(&backup, 10)?;
+    }
+    let had_target = target.exists();
+    if had_target {
+        fs::rename(&target, &backup).map_err(|e| {
+            format!("не удалось освободить папку расширения (возможно, процесс ещё выполняется): {e}")
+        })?;
+    }
+    if let Err(e) = fs::rename(stage, &target) {
+        if had_target {
+            let _ = fs::rename(&backup, &target);
+        }
+        return Err(format!("не удалось установить новую версию расширения: {e}"));
+    }
+    Ok(ExtensionSwap {
+        target_root: target_root.to_path_buf(),
+        id: id.to_string(),
+        target,
+        backup,
+        had_target,
+    })
+}
+
+/// Startup recovery for a power loss/crash between the two renames of
+/// `swap_extension_stage`: restore any `.rollback-<id>` backup over a missing
+/// or half-installed target. Returns the number of recovered extensions.
+pub fn recover_interrupted_extension_swaps() -> usize {
+    recover_interrupted_extension_swaps_in(&v2config::data_dir().join("extensions"))
+}
+
+fn recover_interrupted_extension_swaps_in(root: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    let mut recovered = 0usize;
+    for backup in entries {
+        let Some(name) = backup.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(id) = name.strip_prefix(".rollback-") else {
+            continue;
+        };
+        if !crate::extensions::valid_extension_id(id) || !backup.is_dir() {
+            continue;
+        }
+        let target = root.join(id);
+        let failed = root.join(format!(".failed-{id}-recover-{}", std::process::id()));
+        if target.exists() {
+            let _ = remove_dir_all_retry(&failed, 3);
+            if fs::rename(&target, &failed).is_err() && remove_dir_all_retry(&target, 10).is_err() {
+                log::error(format!(
+                    "Прерванное обновление расширения {id}: не удалось убрать незавершённую версию"
+                ));
+                continue;
+            }
+        }
+        match fs::rename(&backup, &target) {
+            Ok(()) => {
+                let _ = remove_dir_all_retry(&failed, 8);
+                log::warn(format!(
+                    "Обнаружено прерванное обновление расширения {id}: автоматически восстановлена предыдущая версия"
+                ));
+                recovered += 1;
+            }
+            Err(e) => {
+                log::error(format!(
+                    "Прерванное обновление расширения {id}: не удалось восстановить резервную копию: {e}"
+                ));
+            }
+        }
+    }
+    recovered
+}
+
+fn extension_snapshot(shared: &Shared, id: &str) -> Option<(String, bool, bool, Option<String>)> {
+    let l = shared.extensions.lock().ok()?;
+    let e = l.iter().find(|e| e.id == id)?;
+    Some((e.version.clone(), e.valid, e.running, e.error.clone()))
+}
+
+fn wait_extension_stopped(shared: &Shared, id: &str) {
+    for _ in 0..12 {
+        let running = shared
+            .extensions
+            .lock()
+            .map(|l| l.iter().any(|e| e.id == id && e.running))
+            .unwrap_or(false);
+        if !running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+/// Wait until the new extension package is discovered with the expected
+/// version and (if it was enabled before the update) is running without
+/// errors for a short stability window. Any error/timeout triggers rollback.
+fn wait_extension_healthy(
+    shared: &Shared,
+    id: &str,
+    version: &str,
+    want_running: bool,
+    timeout: Duration,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let mut running_since: Option<Instant> = None;
+    let mut enable_attempt: Option<Instant> = None;
+    let mut last_note = String::new();
+    while started.elapsed() < timeout {
+        if want_running {
+            match extension_snapshot(shared, id) {
+                Some((ver, valid, running, err)) => {
+                    if valid && ver == version && running && err.is_none() {
+                        let since = *running_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= Duration::from_millis(700) {
+                            return Ok(());
+                        }
+                    } else {
+                        running_since = None;
+                        if let Some(e) = err {
+                            last_note = e;
+                        } else if !valid {
+                            last_note = "пакет не прошёл проверку".into();
+                        } else if ver != version {
+                            last_note = format!("ожидается версия {version}, найдена {ver}");
+                        } else {
+                            last_note = "процесс расширения не запущен".into();
+                        }
+                        if valid && ver == version && !running {
+                            if enable_attempt
+                                .map(|t| t.elapsed() >= Duration::from_millis(450))
+                                .unwrap_or(true)
+                            {
+                                enable_attempt = Some(Instant::now());
+                                if let Err(e) = crate::extensions::set_enabled(shared, id, true) {
+                                    last_note = e;
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {
+                    running_since = None;
+                    last_note = "расширение не найдено после установки".into();
+                }
+            }
+        } else {
+            match extension_snapshot(shared, id) {
+                Some((ver, valid, _, err)) => {
+                    if valid && ver == version {
+                        return Ok(());
+                    }
+                    last_note = err.unwrap_or_else(|| format!("версия {ver}"));
+                }
+                None => last_note = "расширение не найдено после установки".into(),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(if last_note.is_empty() {
+        "истекло время проверки".into()
+    } else {
+        last_note
+    })
+}
+
+fn reenable_restored_extension(shared: &Shared, id: &str) -> bool {
+    for _ in 0..35 {
+        let valid_old = extension_snapshot(shared, id)
+            .map(|(_, valid, _, _)| valid)
+            .unwrap_or(false);
+        if valid_old && crate::extensions::set_enabled(shared, id, true).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 fn install_extension_update(
     shared: &Shared,
     id: &str,
@@ -2702,7 +3496,8 @@ fn install_extension_update(
         ));
     }
     let target_root = v2config::data_dir().join("extensions");
-    fs::create_dir_all(&target_root).map_err(|e| format!("не удалось создать папку расширений: {e}"))?;
+    fs::create_dir_all(&target_root)
+        .map_err(|e| format!("не удалось создать папку расширений: {e}"))?;
     let target = target_root.join(id);
     let existing = target.exists()
         || shared
@@ -2715,94 +3510,90 @@ fn install_extension_update(
         .lock()
         .map(|m| m.get(id).copied().unwrap_or(false))
         .unwrap_or(false);
+    let old_version = shared
+        .extensions
+        .lock()
+        .map(|l| {
+            l.iter()
+                .find(|e| e.id == id && e.installed && e.valid)
+                .map(|e| e.version.clone())
+        })
+        .unwrap_or(None);
     if was_enabled && existing {
         // Stop the running helper process so the old folder/files can be
         // replaced. Restore the enabled state on any failure below.
         if let Err(e) = crate::extensions::set_enabled(shared, id, false) {
+            let _ = remove_dir_all_retry(&stage_root, 3);
             return Err(format!("Не удалось остановить расширение перед обновлением: {e}"));
         }
+        wait_extension_stopped(shared, id);
     }
-    let swap = (|| -> Result<(), String> {
-        let old = target_root.join(format!(".{id}.old-{}", std::process::id()));
-        let _ = remove_dir_all_retry(&old, 3);
-        let target_existed = target.exists();
-        if target_existed {
-            fs::rename(&target, &old).map_err(|e| {
-                format!("не удалось освободить папку расширения (возможно, процесс ещё выполняется): {e}")
-            })?;
-        }
-        if let Err(e) = fs::rename(&stage, &target) {
-            if target_existed {
-                let _ = fs::rename(&old, &target);
+    let swap = match swap_extension_stage(&target_root, id, &stage) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = remove_dir_all_retry(&stage_root, 3);
+            if was_enabled {
+                let _ = reenable_restored_extension(shared, id);
             }
-            return Err(format!("не удалось установить новую версию расширения: {e}"));
-        }
-        // Old process should be gone; a locked leftover is hidden (dot prefix)
-        // and ignored by discovery, so cleanup failure is not fatal.
-        let _ = remove_dir_all_retry(&old, 5);
-        Ok(())
-    })();
-    if let Err(e) = swap {
-        if was_enabled {
-            let _ = crate::extensions::set_enabled(shared, id, true);
-        }
-        return Err(e);
-    }
-    let _ = remove_dir_all_retry(&stage_root, 3);
-    // Wait for the extension host to rescan (~350 ms) so the UI reports the
-    // new installed version as soon as the install result appears.
-    let wait_for_new_version = |max_ms: u64| {
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(max_ms) {
-            let seen = shared
-                .extensions
-                .lock()
-                .map(|l| {
-                    l.iter()
-                        .any(|e| e.id == id && e.version == module.version)
-                })
-                .unwrap_or(false);
-            if seen {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            return Err(e);
         }
     };
-    if was_enabled {
-        let mut last_err = String::new();
-        for _ in 0..20 {
-            match crate::extensions::set_enabled(shared, id, true) {
-                Ok(_) => {
-                    last_err.clear();
-                    break;
-                }
-                Err(e) => {
-                    last_err = e;
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+    let health_timeout = if was_enabled {
+        Duration::from_secs(8)
+    } else {
+        Duration::from_secs(4)
+    };
+    if let Err(health_err) =
+        wait_extension_healthy(shared, id, &module.version, was_enabled, health_timeout)
+    {
+        // Health/start check failed: stop the new version, restore the backup
+        // and re-enable the previous version if it had been enabled.
+        let _ = crate::extensions::set_enabled(shared, id, false);
+        wait_extension_stopped(shared, id);
+        let rollback_result = swap.rollback();
+        let mut reenable_note = String::new();
+        if rollback_result.is_ok() && was_enabled && swap.had_target {
+            if !reenable_restored_extension(shared, id) {
+                reenable_note = " Предыдущая версия восстановлена, но автоматически включить её не удалось — включите расширение вручную.".into();
             }
         }
-        if !last_err.is_empty() {
-            return Ok(format!(
-                "Расширение обновлено до {}, но автоматически включить его не удалось ({last_err}). Включите его в разделе «Расширения».",
+        let _ = remove_dir_all_retry(&stage_root, 3);
+        return match rollback_result {
+            Ok(()) => {
+                let restored = if swap.had_target {
+                    format!(
+                        "Автоматически восстановлена предыдущая версия {}.",
+                        old_version.unwrap_or_else(|| "(резервная копия)".into())
+                    )
+                } else {
+                    "Установка отменена, файлы новой версии удалены.".into()
+                };
+                Err(format!(
+                    "Обновление расширения {id} до {} не прошло проверку ({health_err}). {restored}{reenable_note}",
+                    module.version
+                ))
+            }
+            Err(rb_err) => Err(format!(
+                "Обновление расширения {id} до {} не прошло проверку ({health_err}); откат не удался: {rb_err}",
                 module.version
-            ));
-        }
-        wait_for_new_version(2000);
+            )),
+        };
+    }
+    // Healthy: remove the rollback backup and staging leftovers.
+    swap.commit();
+    let _ = remove_dir_all_retry(&stage_root, 3);
+    if was_enabled {
         Ok(format!("Расширение обновлено до {} и включено", module.version))
+    } else if existing {
+        Ok(format!(
+            "Расширение обновлено до {} (осталось выключенным)",
+            module.version
+        ))
     } else {
-        wait_for_new_version(2000);
-        if existing {
-            Ok(format!(
-                "Расширение обновлено до {} (осталось выключенным)",
-                module.version
-            ))
-        } else {
-            Ok(format!(
-                "Расширение {} установлено. Включите его в разделе «Расширения».",
-                module.version
-            ))
-        }
+        Ok(format!(
+            "Расширение {} установлено. Включите его в разделе «Расширения».",
+            module.version
+        ))
     }
 }
 
@@ -3469,6 +4260,8 @@ mod tests {
             open_ui: true,
             autostart: false,
             tray: true,
+            from_version: "0.2.3".into(),
+            target_version: "0.2.4".into(),
         };
         fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
         let a = parse_helper_job(&job_path, &root).expect("valid job");
@@ -3651,6 +4444,151 @@ mod tests {
         let broken = dir.join("broken.zip");
         fs::write(&broken, b"not a zip at all").unwrap();
         assert!(extract_zip_flat(&broken, &dir.join("broken_out")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extension_swap_rollback_restores_previous_version_and_commit_cleans_backup() {
+        let dir = std::env::temp_dir().join(format!("dsm_ext_swap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("extensions");
+        fs::create_dir_all(root.join("swipe-keypad")).unwrap();
+        fs::write(root.join("swipe-keypad/extension.json"), b"old-manifest").unwrap();
+        fs::write(root.join("swipe-keypad/swipe-keypad.exe"), b"old-exe").unwrap();
+
+        // Stage a newer version outside the target root and swap it in.
+        let stage = dir.join("stage/swipe-keypad");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("extension.json"), b"new-manifest").unwrap();
+        fs::write(stage.join("swipe-keypad.exe"), b"new-exe").unwrap();
+        let swap = swap_extension_stage(&root, "swipe-keypad", &stage).expect("swap");
+        assert_eq!(fs::read(root.join("swipe-keypad/extension.json")).unwrap(), b"new-manifest");
+        assert!(root.join(".rollback-swipe-keypad").is_dir());
+        // Discovery must ignore hidden rollback folders.
+        let found = crate::extensions::discover_in_roots(std::slice::from_ref(&root));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].version, ""); // fake manifest is invalid, but single non-hidden entry
+
+        // Failure after swap: rollback restores the previous files and removes
+        // the failed replacement + backup marker.
+        swap.rollback().expect("rollback");
+        assert_eq!(fs::read(root.join("swipe-keypad/extension.json")).unwrap(), b"old-manifest");
+        assert_eq!(fs::read(root.join("swipe-keypad/swipe-keypad.exe")).unwrap(), b"old-exe");
+        assert!(!root.join(".rollback-swipe-keypad").exists());
+
+        // Successful update: commit removes the backup and keeps the new files.
+        let stage_ok = dir.join("stage_ok/swipe-keypad");
+        fs::create_dir_all(&stage_ok).unwrap();
+        fs::write(stage_ok.join("extension.json"), b"new-ok").unwrap();
+        let swap_ok = swap_extension_stage(&root, "swipe-keypad", &stage_ok).expect("swap ok");
+        swap_ok.commit();
+        assert_eq!(fs::read(root.join("swipe-keypad/extension.json")).unwrap(), b"new-ok");
+        assert!(!root.join(".rollback-swipe-keypad").exists());
+
+        // Fresh install that fails health check is removed completely.
+        let fresh_stage = dir.join("stage_fresh/brand-new");
+        fs::create_dir_all(&fresh_stage).unwrap();
+        fs::write(fresh_stage.join("extension.json"), b"fresh").unwrap();
+        let fresh = swap_extension_stage(&root, "brand-new", &fresh_stage).expect("swap fresh");
+        assert!(root.join("brand-new").is_dir());
+        fresh.rollback().expect("rollback fresh");
+        assert!(!root.join("brand-new").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interrupted_extension_swap_is_recovered_on_start() {
+        let dir = std::env::temp_dir().join(format!("dsm_ext_recover_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("extensions");
+        // Crash after the new folder was renamed in but before commit: both
+        // the half-installed target and the rollback backup exist.
+        fs::create_dir_all(root.join("stt")).unwrap();
+        fs::write(root.join("stt/extension.json"), b"half-new").unwrap();
+        fs::create_dir_all(root.join(".rollback-stt")).unwrap();
+        fs::write(root.join(".rollback-stt/extension.json"), b"previous-good").unwrap();
+        // Crash after the old folder was renamed to backup but before the new
+        // folder was renamed in: only the backup exists.
+        fs::create_dir_all(root.join(".rollback-swipe-keypad")).unwrap();
+        fs::write(root.join(".rollback-swipe-keypad/extension.json"), b"swipe-good").unwrap();
+        // A stray hidden folder with an invalid id is ignored.
+        fs::create_dir_all(root.join(".rollback-Bad_ID")).unwrap();
+
+        let n = recover_interrupted_extension_swaps_in(&root);
+        assert_eq!(n, 2);
+        assert_eq!(fs::read(root.join("stt/extension.json")).unwrap(), b"previous-good");
+        assert_eq!(
+            fs::read(root.join("swipe-keypad/extension.json")).unwrap(),
+            b"swipe-good"
+        );
+        assert!(!root.join(".rollback-stt").exists());
+        assert!(!root.join(".rollback-swipe-keypad").exists());
+        // Re-running is idempotent.
+        assert_eq!(recover_interrupted_extension_swaps_in(&root), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_backup_and_restore_roundtrip_verifies_hashes() {
+        let dir = std::env::temp_dir().join(format!("dsm_app_backup_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let install = dir.join("install");
+        let backup = dir.join("backup");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("DualSenseMouse.exe"), b"old-exe").unwrap();
+        fs::write(install.join("DualSenseMouse.exe.sig"), b"old-sig").unwrap();
+        fs::write(install.join("dsm-security.exe"), b"old-helper").unwrap();
+        fs::write(install.join("dsm-security.sig"), b"old-helper-sig").unwrap();
+        fs::write(install.join("doom.exe"), b"old-doom").unwrap();
+        fs::write(install.join("doom1.wad"), b"old-wad").unwrap();
+        // User extensions are NOT part of the MSI backup/restore set.
+        fs::create_dir_all(install.join("extensions/stt")).unwrap();
+        fs::write(install.join("extensions/stt/extension.json"), b"keep-me").unwrap();
+
+        assert_eq!(backup_app_files(&install, &backup).unwrap(), 6);
+        assert!(backup.join("backup.json").is_file());
+        // Simulate a failed MSI: new binary, missing files.
+        fs::write(install.join("DualSenseMouse.exe"), b"broken-new-exe").unwrap();
+        fs::remove_file(install.join("doom1.wad")).unwrap();
+        fs::remove_file(install.join("dsm-security.exe")).unwrap();
+        restore_app_files(&backup, &install).expect("restore");
+        assert_eq!(fs::read(install.join("DualSenseMouse.exe")).unwrap(), b"old-exe");
+        assert_eq!(fs::read(install.join("DualSenseMouse.exe.sig")).unwrap(), b"old-sig");
+        assert_eq!(fs::read(install.join("dsm-security.exe")).unwrap(), b"old-helper");
+        assert_eq!(fs::read(install.join("dsm-security.sig")).unwrap(), b"old-helper-sig");
+        assert_eq!(fs::read(install.join("doom.exe")).unwrap(), b"old-doom");
+        assert_eq!(fs::read(install.join("doom1.wad")).unwrap(), b"old-wad");
+        assert_eq!(fs::read(install.join("extensions/stt/extension.json")).unwrap(), b"keep-me");
+
+        // Tampered backup is detected by the SHA-256 manifest check and the
+        // restore reports an error instead of accepting corrupt files.
+        fs::write(backup.join("doom.exe"), b"tampered").unwrap();
+        let err = restore_app_files(&backup, &install).unwrap_err();
+        assert!(err.contains("SHA-256"), "unexpected error: {err}");
+
+        // Missing backup is rejected.
+        assert!(restore_app_files(&dir.join("missing-backup"), &install).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_health_marker_matches_version_and_pid() {
+        let dir = std::env::temp_dir().join(format!("dsm_health_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!startup_health_matches(&dir, "0.2.4", 1234));
+        write_json_atomic(
+            &startup_health_path(&dir),
+            &json!({"schema": 1, "version": "0.2.4", "pid": 1234, "at_ms": 1}),
+        );
+        assert!(startup_health_matches(&dir, "0.2.4", 1234));
+        assert!(!startup_health_matches(&dir, "0.2.4", 1235));
+        assert!(!startup_health_matches(&dir, "0.2.5", 1234));
+        // Old markers from a previous run must not satisfy a new version.
+        write_json_atomic(
+            &startup_health_path(&dir),
+            &json!({"schema": 1, "version": "0.2.3", "pid": 1234}),
+        );
+        assert!(!startup_health_matches(&dir, "0.2.4", 1234));
         let _ = fs::remove_dir_all(&dir);
     }
 

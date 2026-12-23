@@ -1,14 +1,15 @@
-//! HID worker thread: enumerates DualSense (USB or Bluetooth), reads reports,
-//! keeps the shared live state updated and reconnects automatically.
+//! HID worker thread: enumerates Sony controllers (DualSense, DualSense Edge,
+//! DualShock 4 over USB or Bluetooth), reads reports, keeps the shared live
+//! state updated and reconnects automatically.
 //!
-//! Bluetooth notes: feature reports 0x05/0x09/0x20 are requested to coax the
-//! controller into the full 78-byte 0x31 report (touchpad + battery). When the
-//! link is silent for > 500 ms SDL-style dummy output packets (0x31, magic 0x02,
-//! no CRC — no effect on LEDs/rumble) are written to tickle the Bluetooth stack.
+//! Bluetooth notes: DualSense feature reports 0x05/0x09/0x20 coerce the
+//! controller into the full 78-byte 0x31 report (touchpad + battery);
+//! DualShock 4 gets an all-zero 0x11 effects packet to switch into enhanced
+//! reports. When the link is silent for > 500 ms SDL-style dummy output
+//! packets (DualSense 0x31/0x02, DualShock 4 0x11/0xC0 — no CRC, no effect)
+//! tickle the Bluetooth stack.
 
-use crate::dualsense::{
-    self, DUALSENSE_EDGE_PRODUCT_ID, DUALSENSE_PRODUCT_ID, SONY_VENDOR_ID,
-};
+use crate::dualsense::{self, ControllerKind, Ds4Timestamp, SONY_VENDOR_ID};
 use crate::log;
 use crate::state::Shared;
 use hidapi::{DeviceInfo, HidApi, HidDevice};
@@ -29,38 +30,35 @@ const TICKLE_SILENCE: Duration = Duration::from_millis(500);
 /// plugged in. A cable always wins over Bluetooth.
 const USB_PROBE_INTERVAL: Duration = Duration::from_millis(700);
 
-fn is_dualsense(info: &DeviceInfo) -> bool {
-    info.vendor_id() == SONY_VENDOR_ID
-        && matches!(info.product_id(), DUALSENSE_PRODUCT_ID | DUALSENSE_EDGE_PRODUCT_ID)
-        && info.usage_page() == 0x01
-        && info.usage() == 0x05
+fn controller_kind(info: &DeviceInfo) -> Option<ControllerKind> {
+    if info.vendor_id() != SONY_VENDOR_ID || info.usage_page() != 0x01 || info.usage() != 0x05 {
+        return None;
+    }
+    ControllerKind::from_product_id(info.product_id())
 }
 
 fn is_bluetooth(info: &DeviceInfo) -> bool {
     matches!(info.bus_type(), hidapi::BusType::Bluetooth)
 }
 
-fn device_label(info: &DeviceInfo) -> String {
-    let name = if info.product_id() == DUALSENSE_EDGE_PRODUCT_ID {
-        "DualSense Edge"
-    } else {
-        "DualSense"
-    };
+fn device_label(info: &DeviceInfo, kind: ControllerKind) -> String {
     let bus = match info.bus_type() {
         hidapi::BusType::Bluetooth => "Bluetooth",
         _ => "USB",
     };
-    format!("{name}, {bus}, интерфейс {}", info.interface_number())
+    format!("{}, {bus}, интерфейс {}", kind.name(), info.interface_number())
 }
 
-fn find_and_open(api: &mut HidApi) -> Result<(HidDevice, String, bool), Option<String>> {
+fn find_and_open(
+    api: &mut HidApi,
+) -> Result<(HidDevice, String, bool, ControllerKind), Option<String>> {
     api.refresh_devices()
         .map_err(|e| Some(format!("Не удалось перечислить HID-устройства: {e}")))?;
-    let mut candidates: Vec<(CString, String, bool)> = Vec::new();
+    let mut candidates: Vec<(CString, String, bool, ControllerKind)> = Vec::new();
     for info in api.device_list() {
-        if is_dualsense(info) {
+        if let Some(kind) = controller_kind(info) {
             let bt = is_bluetooth(info);
-            candidates.push((info.path().to_owned(), device_label(info), bt));
+            candidates.push((info.path().to_owned(), device_label(info, kind), bt, kind));
         }
     }
     if candidates.is_empty() {
@@ -70,27 +68,44 @@ fn find_and_open(api: &mut HidApi) -> Result<(HidDevice, String, bool), Option<S
     // transport with the full report (touchpad + battery) and the wired
     // onboarding/HUD relies on noticing the cable immediately. Bluetooth is the
     // fallback when no USB interface is present.
-    candidates.sort_by_key(|(_, _, bt)| *bt);
+    candidates.sort_by_key(|(_, _, bt, _)| *bt);
     let mut last_err = None;
-    for (path, label, bt) in &candidates {
+    for (path, label, bt, kind) in &candidates {
         match api.open_path(path) {
-            Ok(dev) => return Ok((dev, label.clone(), *bt)),
+            Ok(dev) => return Ok((dev, label.clone(), *bt, *kind)),
             Err(e) => last_err = Some(format!("Не удалось открыть {label}: {e}")),
         }
     }
     Err(last_err)
 }
 
-/// True when a DualSense USB gamepad collection is present in the HID list.
+/// True when a supported Sony controller USB gamepad collection is present.
 fn usb_candidate_present(api: &mut HidApi) -> bool {
     if api.refresh_devices().is_err() {
         return false;
     }
     api.device_list()
-        .any(|info| is_dualsense(info) && !is_bluetooth(info))
+        .any(|info| controller_kind(info).is_some() && !is_bluetooth(info))
 }
 
-fn request_enhanced_reports(dev: &HidDevice) -> String {
+fn request_enhanced_reports(dev: &HidDevice, kind: ControllerKind, bt: bool) -> String {
+    if kind.is_dualshock4() {
+        if !bt {
+            return "USB: полный отчёт".into();
+        }
+        // Switch an official DualShock 4 over Bluetooth into enhanced reports
+        // (IDs 0x11..0x19) by sending an all-zero effects packet with magic
+        // 0xC4 and mask 0 (SDL `HIDAPI_DriverPS4_UpdateEffects(ctx, 0, false)`).
+        let mut pkt = [0u8; 78];
+        pkt[0] = 0x11;
+        pkt[1] = 0xC0 | 0x04;
+        dualsense::sign_bt_output(&mut pkt);
+        return match dev.write(&pkt) {
+            Ok(n) if n > 0 => "запрошен расширенный отчёт 0x11".into(),
+            Ok(_) => "запрос расширенного отчёта не принят".into(),
+            Err(e) => format!("расширенный отчёт недоступен ({e})"),
+        };
+    }
     let mut ok = Vec::new();
     for id in [0x05u8, 0x09u8, 0x20u8] {
         let mut buf = [0u8; 64];
@@ -132,7 +147,12 @@ fn set_disconnected(shared: &Shared, error: Option<String>) {
     }
 }
 
-fn set_connected_initial(shared: &Shared, transport: dualsense::Transport, label: &str) {
+fn set_connected_initial(
+    shared: &Shared,
+    transport: dualsense::Transport,
+    label: &str,
+    kind: ControllerKind,
+) {
     if let Ok(mut live) = shared.live.lock() {
         live.connected = true;
         live.has_state = false;
@@ -141,6 +161,7 @@ fn set_connected_initial(shared: &Shared, transport: dualsense::Transport, label
         live.battery = None;
         live.last_report = None;
         live.error = None;
+        live.state.kind = kind;
     }
     log::info(format!("Контроллер открыт: {label}"));
 }
@@ -194,19 +215,23 @@ impl Drop for UsbCableProbe {
     }
 }
 
-fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool) -> ReadEnd {
-    let mut buf = [0u8; 78];
+fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool, kind: ControllerKind) -> ReadEnd {
+    // 128 bytes: DualShock 4 v2 over Bluetooth can emit 0x01 reports padded to
+    // 128 bytes; DualSense reports are 64/78 bytes.
+    let mut buf = [0u8; 128];
     let mut last_valid = Instant::now();
     let mut last_tickle = Instant::now();
     let mut unknown: u64 = 0;
     let usb_probe = if bt { Some(UsbCableProbe::spawn()) } else { None };
     let mut tickle_warned = false;
     let mut feedback_warned = false;
-    let mut effects = crate::feedback::Runtime::new(if bt {
+    let transport = if bt {
         dualsense::Transport::Bluetooth
     } else {
         dualsense::Transport::Usb
-    });
+    };
+    let mut effects = crate::feedback::Runtime::new(kind, transport);
+    let mut ds4_ts = Ds4Timestamp::default();
 
     loop {
         if !shared.is_running() {
@@ -233,8 +258,13 @@ fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool) -> ReadEnd {
                 let mode = shared.runtime.lock().map(|r| r.mode).unwrap_or(crate::state::Mode::Normal);
                 if bt && keepalive && mode != crate::state::Mode::Handoff && last_tickle.elapsed() >= TICKLE_SILENCE {
                     let mut dummy = [0u8; 78];
-                    dummy[0] = 0x31;
-                    dummy[1] = 0x02; // magic value, intentionally no CRC -> no effect
+                    if kind.is_dualshock4() {
+                        dummy[0] = 0x11;
+                        dummy[1] = 0xC0; // DS4 BT magic, intentionally no CRC -> no effect
+                    } else {
+                        dummy[0] = 0x31;
+                        dummy[1] = 0x02; // magic value, intentionally no CRC -> no effect
+                    }
                     if let Err(e) = dev.write(&dummy) {
                         if !tickle_warned {
                             tickle_warned = true;
@@ -244,8 +274,17 @@ fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool) -> ReadEnd {
                     last_tickle = Instant::now();
                 }
             }
-            Ok(n) => match dualsense::parse_report(&buf[..n]) {
-                Some(state) => {
+            Ok(n) => match dualsense::parse_report_for(kind, bt, &buf[..n]) {
+                Some(mut state) => {
+                    if kind.is_dualshock4() {
+                        // DS4 full reports carry a wrapping 16-bit sensor tick;
+                        // extend it into the monotonic 1/3 µs timebase.
+                        state.sensor_timestamp = if state.full {
+                            ds4_ts.unwrap(state.sensor_timestamp as u16)
+                        } else {
+                            0
+                        };
+                    }
                     last_valid = Instant::now();
                     last_tickle = Instant::now();
                     if let Ok(mut live) = shared.live.lock() {
@@ -316,7 +355,7 @@ pub fn run(shared: Arc<Shared>) {
         }
         let opened = find_and_open(api.as_mut().expect("hidapi initialized"));
         match opened {
-            Ok((dev, label, bt)) => {
+            Ok((dev, label, bt, kind)) => {
                 ever_opened = true;
                 last_status = None;
                 let transport = if bt {
@@ -324,12 +363,13 @@ pub fn run(shared: Arc<Shared>) {
                 } else {
                     dualsense::Transport::Usb
                 };
-                set_connected_initial(&shared, transport, &label);
+                set_connected_initial(&shared, transport, &label, kind);
                 if bt {
-                    let features = request_enhanced_reports(&dev);
-                    log::info(format!("Bluetooth: {features}; ожидаем полный отчёт 0x31"));
+                    let features = request_enhanced_reports(&dev, kind, bt);
+                    let expected = if kind.is_dualshock4() { "0x11..0x19" } else { "0x31" };
+                    log::info(format!("Bluetooth: {features}; ожидаем полный отчёт {expected}"));
                 }
-                let end = read_loop(&shared, &dev, bt);
+                let end = read_loop(&shared, &dev, bt, kind);
                 drop(dev);
                 match end {
                     ReadEnd::SwitchToUsb => {
@@ -364,9 +404,9 @@ pub fn run(shared: Arc<Shared>) {
                     }
                 } else if last_status.is_none() {
                     if ever_opened {
-                        log::info("DualSense отключён — ожидание подключения");
+                        log::info("Контроллер отключён — ожидание подключения");
                     } else {
-                        log::info("DualSense не найден — ожидание подключения (USB или Bluetooth)");
+                        log::info("DualSense/DualShock 4 не найден — ожидание подключения (USB или Bluetooth)");
                     }
                     last_status = Some("not-found".into());
                 }

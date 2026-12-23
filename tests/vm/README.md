@@ -9,13 +9,14 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
 - `stage2.ps1` — оркестратор: общие функции (`Assert`, `Invoke-Api`, окно PIN),
   запуск stage-файлов, структурированные строки `QA_RESULT|...`, итоговый
   `C:\Test\qa-report.json`, `FINAL RESULT`.
-- `stages/10-install-security.ps1` — установка MSI `0.2.3`, отклонение
+- `stages/10-install-security.ps1` — установка MSI `0.2.4`, отклонение
   сырого пути MSI помощником, `selftest`, device key, лицензии.
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
-  `0.2.3` с меткой «Бета», Swipe-KeyPad `0.2.0` API 2, STT `0.1.0` в
+  `0.2.4` с меткой «Бета», Swipe-KeyPad `0.2.0` API 2, STT `0.1.0` в
   расширениях и в модулях обновлений, `gamepad_feedback`, гироскоп выключен
   и безопасная активация `l3` по умолчанию, roundtrip настроек гироскопа,
-  `reports`, `live.motion`/`live.aim` с `vx_dps`/`vy_dps`), запуск Swipe-KeyPad
+  `reports`, `display.controller_name/controller_kind`,
+  `live.motion`/`live.aim` с `vx_dps`/`vy_dps`), запуск Swipe-KeyPad
   с gyro-данными через `/api/dev/pad`, `stt.exe --selftest` и `--mic-test` в
   VM без микрофона, запуск/остановка STT в хосте, mock GitHub endpoint, кнопки
   паузы/возобновления ввода, античит-предохранитель, watchdog потоков.
@@ -24,6 +25,11 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   helper.
 - `stages/40-reporter-smoke.ps1` — отправка тестового отчёта в локальный mock
   GitHub Issues, проверка заголовка/тела, редакции путей и токенов, дедупликации.
+- `stages/50-rollback.ps1` — сценарий авто-восстановления: detached-помощник с
+  заведомо плохим MSI, резервная копия управляемых файлов, ошибка msiexec,
+  восстановление с проверкой SHA-256, перезапуск прежнего приложения,
+  `last-update-result.json` (`rolled_back = true`), очистка `update-state.json`
+  и резервной копии, запись причины в `helper.log`.
 - `build_app_media.py`, `run_app_vm.py` — сборка ISO и запуск QEMU.
 - `last-run-serial.txt` — последний структурированный serial-лог.
 

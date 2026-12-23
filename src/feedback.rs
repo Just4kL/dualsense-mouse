@@ -22,7 +22,7 @@
 //! costs battery). `Off` sends no effects at all. Microphone capture and audio
 //! playback/haptics are deliberately never touched (privacy and BT power).
 
-use crate::dualsense::{sign_bt_output, BatteryState, ControllerState, Transport};
+use crate::dualsense::{sign_bt_output, BatteryState, ControllerKind, ControllerState, Transport};
 use crate::model::GamepadFeedbackMode;
 use crate::state::{Mode, Shared};
 use std::sync::atomic::Ordering;
@@ -123,6 +123,61 @@ pub fn encode(transport: Transport, fx: &Effects) -> Vec<u8> {
         sign_bt_output(&mut raw);
     }
     raw
+}
+
+/// DualShock 4 output report (lightbar RGB + rumble; no adaptive triggers or
+/// player LEDs). Layout follows SDL `SDL_hidapi_ps4.c`:
+/// * USB: report ID `0x05`, 32 bytes; byte 1 = effect mask (1 rumble, 2 LED),
+///   struct at offset 4: [rumbleRight, rumbleLeft, R, G, B, ...].
+/// * Bluetooth: report ID `0x11`, 78 bytes; byte 1 = `0xC0 | interval`,
+///   byte 3 = mask, struct at offset 6, CRC-32 at bytes 74..78.
+pub fn encode_ds4(transport: Transport, fx: &Effects) -> Vec<u8> {
+    let (len, offset) = match transport {
+        Transport::Usb => (32usize, 4usize),
+        Transport::Bluetooth => (78usize, 6usize),
+    };
+    let led_requested = fx.lightbar_color.is_some() || fx.lightbar_setup.is_some();
+    let rgb = match (fx.lightbar_setup, fx.lightbar_color) {
+        (Some(0x02), _) => (0, 0, 0), // LIGHT_OUT / battery saving
+        (_, Some(c)) => c,
+        (Some(_), None) => LED_BLUE,
+        _ => (0, 0, 0),
+    };
+    // Always include the rumble mask with explicit zeroes when idle, so a
+    // finished pulse is actively stopped instead of lingering in the motors.
+    let mask = 0x01 | if led_requested { 0x02 } else { 0x00 };
+    let mut raw = vec![0u8; len];
+    match transport {
+        Transport::Usb => {
+            raw[0] = 0x05;
+            raw[1] = mask;
+        }
+        Transport::Bluetooth => {
+            raw[0] = 0x11;
+            raw[1] = 0xC0 | 0x04; // magic + 4 ms report interval
+            raw[3] = mask;
+        }
+    }
+    raw[offset] = fx.rumble_right;
+    raw[offset + 1] = fx.rumble_left;
+    if led_requested {
+        raw[offset + 2] = rgb.0;
+        raw[offset + 3] = rgb.1;
+        raw[offset + 4] = rgb.2;
+    }
+    if transport == Transport::Bluetooth {
+        sign_bt_output(&mut raw);
+    }
+    raw
+}
+
+/// Encode one output report for the given controller family.
+pub fn encode_for(kind: ControllerKind, transport: Transport, fx: &Effects) -> Vec<u8> {
+    if kind.is_dualshock4() {
+        encode_ds4(transport, fx)
+    } else {
+        encode(transport, fx)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,6 +332,7 @@ enum Applied {
 /// Stateful scheduler driven by the HID read loop. It emits output reports
 /// only on scene changes, one-shot event rumble and restore transitions.
 pub struct Runtime {
+    kind: ControllerKind,
     transport: Transport,
     first_full_at: Option<Instant>,
     last_poll: Option<Instant>,
@@ -285,8 +341,9 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(transport: Transport) -> Self {
+    pub fn new(kind: ControllerKind, transport: Transport) -> Self {
         Self {
+            kind,
             transport,
             first_full_at: None,
             last_poll: None,
@@ -324,7 +381,7 @@ impl Runtime {
             input.app_enabled && matches!(input.mode, Mode::Normal | Mode::Mismatch);
         if !app_owned || pol == FeedbackPolicy::Off {
             if self.applied.is_some() {
-                out.push(encode(self.transport, &restore_effects(self.transport)));
+                out.push(encode_for(self.kind, self.transport, &restore_effects(self.transport)));
                 self.applied = None;
                 self.rumble_until = None;
             }
@@ -342,7 +399,7 @@ impl Runtime {
                 }
                 if !matches!(self.applied, Some(Applied::PowerSave)) {
                     // One single report per connection/scene transition.
-                    out.push(encode(self.transport, &power_save_effects()));
+                    out.push(encode_for(self.kind, self.transport, &power_save_effects()));
                     self.applied = Some(Applied::PowerSave);
                     self.rumble_until = None;
                 }
@@ -355,7 +412,8 @@ impl Runtime {
                 if let Some(until) = self.rumble_until {
                     if now >= until {
                         if prev == Some(want) {
-                            out.push(encode(
+                            out.push(encode_for(
+                                self.kind,
                                 self.transport,
                                 &rich_effects(scene, triggers, None, false),
                             ));
@@ -372,7 +430,8 @@ impl Runtime {
                     } else {
                         None
                     };
-                    out.push(encode(
+                    out.push(encode_for(
+                        self.kind,
                         self.transport,
                         &rich_effects(scene, triggers, pulse, setup_on),
                     ));
@@ -458,6 +517,53 @@ mod tests {
     }
 
     #[test]
+    fn ds4_output_packets_use_ps4_report_ids_offsets_and_crc() {
+        let fx = Effects {
+            rumble_left: 96,
+            rumble_right: 48,
+            trigger_left: Some(TRIGGER_OFF),
+            trigger_right: Some(TRIGGER_SOFT_FEEDBACK),
+            lightbar_color: Some((10, 20, 30)),
+            lightbar_setup: None,
+            player_leds: Some(0x24),
+        };
+        // USB: 32 bytes, ID 0x05, mask rumble|LED, struct at offset 4.
+        let raw = encode_for(ControllerKind::DualShock4, Transport::Usb, &fx);
+        assert_eq!(raw.len(), 32);
+        assert_eq!(raw[0], 0x05);
+        assert_eq!(raw[1], 0x03);
+        assert_eq!(raw[4], 48, "rumbleRight first");
+        assert_eq!(raw[5], 96, "rumbleLeft second");
+        assert_eq!(&raw[6..9], &[10, 20, 30]);
+
+        // Bluetooth: 78 bytes, ID 0x11, magic 0xC4, mask at 3, struct at 6, CRC.
+        let raw = encode_for(ControllerKind::DualShock4, Transport::Bluetooth, &fx);
+        assert_eq!(raw.len(), 78);
+        assert_eq!(raw[0], 0x11);
+        assert_eq!(raw[1], 0xC4);
+        assert_eq!(raw[3], 0x03);
+        assert_eq!(raw[6], 48);
+        assert_eq!(raw[7], 96);
+        assert_eq!(&raw[8..11], &[10, 20, 30]);
+        let crc = u32::from_le_bytes([raw[74], raw[75], raw[76], raw[77]]);
+        assert_ne!(crc, 0);
+        let mut again = raw.clone();
+        sign_bt_output(&mut again);
+        assert_eq!(raw, again);
+
+        // LIGHT_OUT (battery saving) turns the RGB off explicitly, mask still
+        // includes rumble so an in-flight pulse is stopped.
+        let off = encode_for(ControllerKind::DualShock4, Transport::Usb, &power_save_effects());
+        assert_eq!(off[0], 0x05);
+        assert_eq!(off[1], 0x03);
+        assert_eq!(&off[4..9], &[0, 0, 0, 0, 0]);
+        // A DS5 effects packet still uses DS5 report IDs.
+        let ds5 = encode_for(ControllerKind::DualSense, Transport::Usb, &fx);
+        assert_eq!(ds5[0], 0x02);
+        assert_eq!(ds5.len(), 48);
+    }
+
+    #[test]
     fn policy_auto_saves_bluetooth_and_enables_usb_rich() {
         assert_eq!(
             policy(GamepadFeedbackMode::Auto, Transport::Usb),
@@ -493,7 +599,7 @@ mod tests {
 
     #[test]
     fn bluetooth_auto_waits_then_switches_leds_off_once_and_restores() {
-        let mut rt = Runtime::new(Transport::Bluetooth);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Bluetooth);
         let input = base_input();
         let t0 = Instant::now();
         assert!(rt.poll(t0, &input).is_empty(), "waits for BT LED animation");
@@ -525,7 +631,7 @@ mod tests {
 
     #[test]
     fn usb_rich_sends_scene_once_then_pulses_rumble_on_change() {
-        let mut rt = Runtime::new(Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
         let input = base_input();
         let t0 = Instant::now();
         let first = rt.poll(t0, &input);
@@ -563,7 +669,7 @@ mod tests {
 
     #[test]
     fn full_bluetooth_uses_event_effects_without_trigger_resistance() {
-        let mut rt = Runtime::new(Transport::Bluetooth);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Bluetooth);
         let mut input = base_input();
         input.feedback_mode = GamepadFeedbackMode::Full;
         let t0 = Instant::now();
@@ -580,7 +686,7 @@ mod tests {
 
     #[test]
     fn off_and_disabled_input_do_not_write() {
-        let mut rt = Runtime::new(Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
         let mut input = base_input();
         input.feedback_mode = GamepadFeedbackMode::Off;
         let t0 = Instant::now();
@@ -591,7 +697,7 @@ mod tests {
             .poll(t0 + Duration::from_millis(100), &input)
             .is_empty());
         // BT simple reports cannot drive effects.
-        let mut rt = Runtime::new(Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
         input = base_input();
         input.has_full_report = false;
         assert!(rt.poll(t0, &input).is_empty());
