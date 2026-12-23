@@ -70,7 +70,11 @@ function Wait-HelperWindow {
     for ($i = 0; $i -lt 100; $i++) {
         Start-Sleep -Milliseconds 150
         $p = Get-Process -Name 'dsm-security' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
-        if ($p) { return $p }
+        if ($p) {
+            # Wait until the dialog's PIN field exists: the window handle can
+            # become non-zero slightly before child controls finish creating.
+            if ([WinMsg]::GetDlgItem($p.MainWindowHandle, 101) -ne [IntPtr]::Zero) { return $p }
+        }
     }
     return $null
 }

@@ -1654,8 +1654,10 @@
       aim: (l.aim && typeof l.aim === 'object') ? {
         active: !!l.aim.active,
         speed_dps: n(l.aim.speed_dps, 0),
+        vx_dps: n(l.aim.vx_dps, 0),
+        vy_dps: n(l.aim.vy_dps, 0),
         gain: n(l.aim.gain, 0),
-      } : { active: false, speed_dps: 0, gain: 0 },
+      } : { active: false, speed_dps: 0, vx_dps: 0, vy_dps: 0, gain: 0 },
       full: l.full !== false,
       has_state: !!l.has_state,
     };
@@ -2909,73 +2911,214 @@
     if (key === 'gyro_accel_exp') return { digits: 2, unit: '' };
     return { digits: 2, unit: '' };
   }
-  function gyroCardBodyHtml() {
-    const base = (state.config && state.config.base) || {};
-    const g = Object.assign({
-      gyro_enabled: false, gyro_activation: 'always', gyro_sensitivity: 12, gyro_deadzone: 0.4,
+  function gyroDefaults() {
+    return {
+      gyro_enabled: false, gyro_activation: 'l3', gyro_sensitivity: 12, gyro_deadzone: 0.4,
       gyro_smoothing_ms: 25, gyro_smooth_threshold: 8, gyro_accel_strength: 0.5, gyro_accel_max: 2,
       gyro_accel_ref: 80, gyro_accel_exp: 1.3, gyro_invert_x: false, gyro_invert_y: false
-    }, base);
-    const actOpts = [
-      ['always', 'Всегда (пока включено)'],
+    };
+  }
+  function gyroState() {
+    return Object.assign(gyroDefaults(), (state.config && state.config.base) || {});
+  }
+  function gyroActivationOpts(cur) {
+    const opts = [
+      ['l3', 'Удержание L3 (рекомендуется)'],
+      ['always', 'Всегда (реагирует на любое движение)'],
       ['l2', 'Удержание L2'],
       ['r2', 'Удержание R2'],
       ['l1', 'Удержание L1'],
       ['r1', 'Удержание R1'],
-      ['l3', 'Удержание L3'],
       ['r3', 'Удержание R3'],
       ['touchpad_click', 'Удержание клика тачпада']
-    ].map(function (o) {
-      return '<option value="' + o[0] + '"' + (g.gyro_activation === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+    ];
+    return opts.map(function (o) {
+      return '<option value="' + o[0] + '"' + (cur === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
     }).join('');
-    const range = function (key, label, min, max, step, digits, unit) {
-      const v = clamp(num(g[key], min), min, max);
-      return '<label class="mini-field"><span class="field-label-line"><span>' + label + '</span><output class="field-output" data-gyro-out="' + key + '">' + fmtNum(v, digits) + (unit ? ' ' + unit : '') + '</output></span>' +
-        '<input type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" data-gyro-range="' + key + '"></label>';
+  }
+  function gyroActivationInfo(mode) {
+    const map = {
+      always: { hold: false, button: '', label: 'Всегда' },
+      l2: { hold: true, button: 'L2', label: 'удерживая L2' },
+      r2: { hold: true, button: 'R2', label: 'удерживая R2' },
+      l1: { hold: true, button: 'L1', label: 'удерживая L1' },
+      r1: { hold: true, button: 'R1', label: 'удерживая R1' },
+      l3: { hold: true, button: 'L3', label: 'удерживая L3' },
+      r3: { hold: true, button: 'R3', label: 'удерживая R3' },
+      touchpad_click: { hold: true, button: 'клик тачпада', label: 'удерживая клик тачпада' }
     };
-    return '<label class="switch-row"><span class="switch"><input type="checkbox" data-gyro-toggle="gyro_enabled"' + (g.gyro_enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-        '<span class="switch-copy"><b>Включить прицеливание гироскопом</b><small>Наклон контроллера двигает курсор как мышь. По умолчанию выключено; в handoff, паузе, пассивном режиме античита и при захвате ввода Swipe-KeyPad прицеливание автоматически замолкает.</small></span></label>' +
-      '<div class="form-grid">' +
-        '<label class="mini-field"><span>Когда работает прицеливание</span><select class="select" data-gyro-select="gyro_activation">' + actOpts + '</select>' +
-          '<span class="hint">«Удержание» включает гироскоп только пока зажата выбранная кнопка (например, L2 для прицеливания). Кнопка при этом продолжает выполнять своё назначение в профиле.</span></label>' +
-        range('gyro_sensitivity', 'Чувствительность', 1, 60, 0.5, 1, 'px/°') +
-        range('gyro_deadzone', 'Мёртвая зона', 0, 5, 0.05, 2, '°/с') +
-        range('gyro_smoothing_ms', 'Сглаживание (медленно)', 0, 150, 5, 0, 'мс') +
-        range('gyro_smooth_threshold', 'Порог сглаживания', 0, 40, 1, 0, '°/с') +
-        range('gyro_accel_strength', 'Динамическое ускорение', 0, 3, 0.05, 2, '×') +
-        range('gyro_accel_max', 'Максимум ускорения', 1, 6, 0.1, 1, '×') +
-        range('gyro_accel_ref', 'Скорость отклика', 10, 300, 5, 0, '°/с') +
-        range('gyro_accel_exp', 'Кривая ускорения', 0.5, 2.5, 0.05, 2, '') +
-      '</div>' +
-      '<div class="pe-toggle-grid">' +
-        '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-gyro-toggle="gyro_invert_x"' + (g.gyro_invert_x ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+    return map[mode] || map.l3;
+  }
+  function gyroRangeHtml(key, label, min, max, step, digits, unit) {
+    const g = gyroState();
+    const v = clamp(num(g[key], min), min, max);
+    return '<label class="mini-field"><span class="field-label-line"><span>' + label + '</span><output class="field-output" data-gyro-out="' + key + '">' + fmtNum(v, digits) + (unit ? ' ' + unit : '') + '</output></span>' +
+      '<input type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" data-gyro-range="' + key + '"></label>';
+  }
+  function gyroVerifyHint(g, live) {
+    if (!g.gyro_enabled) return 'Включите прицеливание, чтобы проверить направление.';
+    const act = gyroActivationInfo(g.gyro_activation);
+    let hint = act.hold
+      ? 'Зажмите ' + act.button + ' и наклоните контроллер вправо — стрелка должна показать «вправо».'
+      : 'Наклоните контроллер вправо — стрелка должна показать «вправо».';
+    hint += ' Если направление обратное, включите инверсию нужной оси.';
+    if (live && live.motion && live.motion.valid === false) hint += ' Нужен полный отчёт (USB или Bluetooth enhanced).';
+    return hint;
+  }
+  function gyroVerifyHtml() {
+    const g = gyroState();
+    return '<div class="gyro-verify" data-gyro-verify="1">' +
+      '<div class="gyro-verify-head"><div><b>Проверка направления</b><small data-gyro-verify-hint>' + esc(gyroVerifyHint(g, state.live || {})) + '</small></div>' +
+        '<div class="gyro-verify-live"><span class="gyro-arrow" data-gyro-arrow aria-hidden="true">•</span><span class="gyro-dir" data-gyro-dir>—</span></div></div>' +
+      '<div class="gyro-verify-stats"><span>Сырые оси X/Y/Z: <b data-gyro-raw>—</b></span><span>Прицеливание: <b data-gyro-aim>—</b></span></div>' +
+      '<div class="pe-toggle-grid gyro-verify-inv">' +
+        '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-gyro-invert="x"' + (g.gyro_invert_x ? ' checked' : '') + '><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>Инвертировать горизонталь</b><small>Поменять местами поворот влево/вправо.</small></span></label>' +
-        '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-gyro-toggle="gyro_invert_y"' + (g.gyro_invert_y ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-gyro-invert="y"' + (g.gyro_invert_y ? ' checked' : '') + '><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>Инвертировать вертикаль</b><small>Поменять местами наклон вверх/вниз.</small></span></label>' +
       '</div>' +
-      '<div class="stat-grid driver-stats">' +
-        '<div class="stat"><span class="stat-label">Гироскоп (сырые оси X/Y/Z)</span><span class="stat-val" id="gyro-live-raw">—</span></div>' +
-        '<div class="stat"><span class="stat-label">Прицеливание</span><span class="stat-val" id="gyro-live-aim">—</span></div>' +
+    '</div>';
+  }
+  function gyroCardBodyHtml() {
+    const g = gyroState();
+    return '<label class="switch-row"><span class="switch"><input type="checkbox" data-gyro-toggle="gyro_enabled"' + (g.gyro_enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Включить прицеливание гироскопом</b><small>Наклон контроллера двигает курсор как мышь. По умолчанию выключено и включается только при удержании L3; в handoff, паузе, пассивном режиме античита и при захвате ввода Swipe-KeyPad прицеливание автоматически замолкает.</small></span></label>' +
+      '<div class="form-grid">' +
+        '<label class="mini-field"><span>Когда работает прицеливание</span><select class="select" data-gyro-select="gyro_activation">' + gyroActivationOpts(g.gyro_activation) + '</select>' +
+          '<span class="hint">«Удержание» включает гироскоп только пока зажата выбранная кнопка (рекомендуется L3 — она не занята в профилях). Кнопка при этом продолжает выполнять своё назначение. «Всегда» двигает курсор при любом движении контроллера.</span></label>' +
+        gyroRangeHtml('gyro_sensitivity', 'Чувствительность', 1, 200, 0.5, 1, 'px/°') +
+        gyroRangeHtml('gyro_deadzone', 'Мёртвая зона', 0, 10, 0.05, 2, '°/с') +
+        gyroRangeHtml('gyro_smoothing_ms', 'Сглаживание (медленно)', 0, 250, 5, 0, 'мс') +
+        gyroRangeHtml('gyro_smooth_threshold', 'Порог сглаживания', 0, 100, 1, 0, '°/с') +
+        gyroRangeHtml('gyro_accel_strength', 'Динамическое ускорение', 0, 6, 0.05, 2, '×') +
+        gyroRangeHtml('gyro_accel_max', 'Максимум ускорения', 1, 8, 0.1, 1, '×') +
+        gyroRangeHtml('gyro_accel_ref', 'Скорость отклика', 10, 600, 5, 0, '°/с') +
+        gyroRangeHtml('gyro_accel_exp', 'Кривая ускорения', 0.3, 3.0, 0.05, 2, '') +
       '</div>' +
-      '<p class="hint">Оси: поворот вправо/влево → курсор X, наклон вверх/вниз → курсор Y. Сглаживание действует на медленных движениях (плавные линии), выше порога скорость проходит без задержки; динамическое ускорение повышает чувствительность на быстрых разворотах. Нулевой дрейф гироскопа подстраивается автоматически, пока контроллер лежит неподвижно. Значения по умолчанию: 12 px/°, мёртвая зона 0.4 °/с, сглаживание 25 мс при пороге 8 °/с, ускорение до 2× на 80 °/с.</p>';
+      gyroVerifyHtml() +
+      '<p class="hint">Оси: поворот вправо/влево → курсор X, наклон вверх/вниз → курсор Y. Сглаживание действует на медленных движениях (плавные линии), выше порога скорость проходит без задержки; динамическое ускорение повышает чувствительность на быстрых разворотах. Нулевой дрейф гироскопа подстраивается автоматически, пока контроллер лежит неподвижно. Значения по умолчанию: 12 px/°, мёртвая зона 0.4 °/с, сглаживание 25 мс при пороге 8 °/с, ускорение до 2× на 80 °/с, активация — удержание L3.</p>';
+  }
+  function gyroSimpleBodyHtml() {
+    const g = gyroState();
+    return '<label class="switch-row"><span class="switch"><input type="checkbox" data-gyro-toggle="gyro_enabled"' + (g.gyro_enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Включить прицеливание движением</b><small>Наклон DualSense двигает курсор как мышь. По умолчанию работает только пока зажата L3, чтобы случайное движение рук не сдвигало курсор; в handoff, паузе, античите и при захвате ввода Swipe-KeyPad прицеливание замолкает.</small></span></label>' +
+      '<div class="form-grid">' +
+        '<label class="mini-field"><span>Когда работает прицеливание</span><select class="select" data-gyro-select="gyro_activation">' + gyroActivationOpts(g.gyro_activation) + '</select></label>' +
+        gyroRangeHtml('gyro_sensitivity', 'Чувствительность', 1, 200, 0.5, 1, 'px/°') +
+      '</div>' +
+      gyroVerifyHtml() +
+      '<div class="gyro-simple-actions"><button type="button" class="btn btn-ghost btn-sm" data-simple-action="gyro-details">Тонкая настройка</button></div>';
+  }
+  function gyroDirection(vx, vy) {
+    const dirs = [
+      ['→', 'вправо'], ['↘', 'вправо и вниз'], ['↓', 'вниз'], ['↙', 'влево и вниз'],
+      ['←', 'влево'], ['↖', 'влево и вверх'], ['↑', 'вверх'], ['↗', 'вправо и вверх']
+    ];
+    let idx = Math.round(Math.atan2(vy, vx) / (Math.PI / 4));
+    idx = ((idx % 8) + 8) % 8;
+    return { arrow: dirs[idx][0], text: dirs[idx][1] };
   }
   function refreshGyroCard() {
-    const raw = $('#gyro-live-raw'), aim = $('#gyro-live-aim');
-    if (!raw && !aim) return;
+    const rawEls = $$('[data-gyro-raw]'), aimEls = $$('[data-gyro-aim]');
+    const arrowEls = $$('[data-gyro-arrow]'), dirEls = $$('[data-gyro-dir]');
+    const hintEls = $$('[data-gyro-verify-hint]');
+    if (!rawEls.length && !aimEls.length && !arrowEls.length) return;
+    const g = gyroState();
+    const enabled = !!g.gyro_enabled;
     const l = state.live || {};
     const m = l.motion;
     const a = l.aim || {};
-    if (raw) {
-      if (m && Array.isArray(m.gyro)) {
-        raw.textContent = m.gyro.join(' / ') + (m.valid === false ? ' · нет IMU (BT simple)' : '');
-      } else raw.textContent = 'нет данных';
+    const rawText = (m && Array.isArray(m.gyro))
+      ? (m.gyro.join(' / ') + (m.valid === false ? ' · нет IMU (BT simple)' : ''))
+      : 'нет данных';
+    let aimText;
+    if (!enabled) aimText = 'выключено';
+    else if (a.active) aimText = fmtNum(num(a.speed_dps, 0), 1) + ' °/с · ' + fmtNum(num(a.gain, 0), 1) + ' px/°';
+    else aimText = 'ожидание движения' + (m && m.valid === false ? ' · нужен полный отчёт (USB/BT enhanced)' : '');
+    let arrow = '•', dir = enabled ? 'ожидание движения' : 'выключено';
+    if (enabled && a.active) {
+      const vx = num(a.vx_dps, 0), vy = num(a.vy_dps, 0);
+      if (Math.hypot(vx, vy) >= 0.05) {
+        const d = gyroDirection(vx, vy);
+        arrow = d.arrow; dir = d.text;
+      } else if (num(a.speed_dps, 0) < 0.05) {
+        dir = 'без движения';
+      }
+    } else if (enabled) {
+      const act = gyroActivationInfo(g.gyro_activation);
+      dir = act.hold ? 'зажмите ' + act.button : 'ожидание';
     }
-    if (aim) {
-      const enabled = !!(state.config && state.config.base && state.config.base.gyro_enabled);
-      if (!enabled) aim.textContent = 'выключено';
-      else if (a.active) aim.textContent = fmtNum(num(a.speed_dps, 0), 1) + ' °/с · ' + fmtNum(num(a.gain, 0), 1) + ' px/°';
-      else aim.textContent = 'ожидание движения' + (m && m.valid === false ? ' · нужен полный отчёт (USB/BT enhanced)' : '');
+    rawEls.forEach(function (el) { el.textContent = rawText; });
+    aimEls.forEach(function (el) { el.textContent = aimText; });
+    arrowEls.forEach(function (el) {
+      el.textContent = arrow;
+      el.classList.toggle('is-active', enabled && !!a.active && arrow !== '•');
+    });
+    dirEls.forEach(function (el) { el.textContent = dir; });
+    const hint = gyroVerifyHint(g, l);
+    hintEls.forEach(function (el) { if (el.textContent !== hint) el.textContent = hint; });
+  }
+  function syncGyroControls() {
+    if (!state.config) return;
+    const g = gyroState();
+    $$('[data-gyro-toggle]').forEach(function (cb) {
+      if (document.activeElement !== cb) cb.checked = !!g[cb.dataset.gyroToggle];
+    });
+    $$('[data-gyro-invert]').forEach(function (cb) {
+      const key = cb.dataset.gyroInvert === 'x' ? 'gyro_invert_x' : 'gyro_invert_y';
+      if (document.activeElement !== cb) cb.checked = !!g[key];
+    });
+    $$('[data-gyro-select]').forEach(function (sel) {
+      if (document.activeElement !== sel) sel.value = g[sel.dataset.gyroSelect] || 'l3';
+    });
+    $$('[data-gyro-range]').forEach(function (el) {
+      const key = el.dataset.gyroRange;
+      const min = num(el.min, 0), max = num(el.max, 100);
+      const v = clamp(num(g[key], min), min, max);
+      if (document.activeElement !== el) el.value = String(v);
+      const meta = gyroRangeMeta(key);
+      const out = el.closest('.mini-field') ? el.closest('.mini-field').querySelector('[data-gyro-out]') : null;
+      if (out) out.textContent = fmtNum(v, meta.digits) + (meta.unit ? ' ' + meta.unit : '');
+      el.style.setProperty('--fill', (max > min ? clamp((v - min) / (max - min) * 100, 0, 100) : 0).toFixed(1) + '%');
+    });
+  }
+  function handleGyroInput(el) {
+    if (!state.config) return;
+    if (!state.config.base || typeof state.config.base !== 'object') state.config.base = {};
+    const key = el.dataset.gyroRange;
+    const v = Number(el.value);
+    if (!isFinite(v)) return;
+    state.config.base[key] = v;
+    const meta = gyroRangeMeta(key);
+    $$('[data-gyro-out="' + key + '"]').forEach(function (out) {
+      out.textContent = fmtNum(v, meta.digits) + (meta.unit ? ' ' + meta.unit : '');
+    });
+    $$('[data-gyro-range="' + key + '"]').forEach(function (other) {
+      if (other !== el && document.activeElement !== other) other.value = String(v);
+      const omin = num(other.min, 0), omax = num(other.max, 100);
+      other.style.setProperty('--fill', (omax > omin ? clamp((v - omin) / (omax - omin) * 100, 0, 100) : 0).toFixed(1) + '%');
+    });
+    refreshGyroCard();
+    scheduleSave();
+  }
+  function handleGyroChange(el) {
+    if (!state.config) return false;
+    if (!state.config.base || typeof state.config.base !== 'object') state.config.base = {};
+    const b = state.config.base;
+    if (el.matches('[data-gyro-select]')) {
+      b[el.dataset.gyroSelect] = el.value;
+    } else if (el.matches('[data-gyro-toggle]')) {
+      b[el.dataset.gyroToggle] = !!el.checked;
+    } else if (el.matches('[data-gyro-invert]')) {
+      b[el.dataset.gyroInvert === 'x' ? 'gyro_invert_x' : 'gyro_invert_y'] = !!el.checked;
+    } else {
+      return false;
     }
+    syncGyroControls();
+    refreshGyroCard();
+    refreshFeedbackCard();
+    scheduleSave();
+    return true;
   }
   function feedbackCardBodyHtml() {
     const app = (state.config && state.config.app) || {};
@@ -3312,6 +3455,14 @@
       announceMode(next);
       const btn = document.querySelector('#ui-mode-switch [data-ui-mode="' + next + '"]');
       if (btn) { try { btn.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }
+      if (opts.scrollTo) {
+        setTimeout(function () {
+          const el = document.querySelector(opts.scrollTo);
+          if (!el) return;
+          try { el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' }); }
+          catch (_) { try { el.scrollIntoView(); } catch (__) { /* ignore */ } }
+        }, 60);
+      }
     };
     const commit = function () {
       const prev = state.screen;
@@ -3375,6 +3526,11 @@
         '<div class="simple-scenario-grid" id="simple-scenarios"></div>' +
         '<div class="simple-browser-picker" id="simple-browser-picker" hidden></div>' +
         '<div class="simple-rec" id="simple-rec" hidden></div>' +
+      '</section>' +
+      '<section class="card simple-gyro" id="simple-gyro-card">' +
+        '<div class="card-head"><div><div class="eyebrow">Гироскоп</div><h2 class="card-title">Прицеливание движением</h2>' +
+          '<p class="card-desc">Наклоняйте DualSense, чтобы двигать курсор. По умолчанию прицеливание работает только при удержании L3 — включите и проверьте направление по стрелке.</p></div></div>' +
+        '<div id="simple-gyro-body">' + gyroSimpleBodyHtml() + '</div>' +
       '</section>' +
       '<section class="card simple-driver-card" id="simple-driver-card" data-state="neutral">' +
         '<span class="simple-driver-icon" aria-hidden="true">' + ICON.info + '</span>' +
@@ -3516,6 +3672,7 @@
     if (!state._simpleBuilt || !$('#simple-enabled', host)) {
       host.innerHTML = simpleScreenHtml();
       state._simpleBuilt = true;
+      syncRanges(host);
     }
     const d = state.display || {};
     const cfg = state.config || {};
@@ -3548,6 +3705,8 @@
     });
     updateSimpleScenarios();
     updateSimpleRec();
+    syncGyroControls();
+    refreshGyroCard();
     const info = driverStatusInfo(d);
     const card = $('#simple-driver-card');
     if (card) {
@@ -3563,6 +3722,7 @@
     if (!state._simpleBuilt || !$('#simple-enabled', host)) {
       host.innerHTML = simpleScreenHtml();
       state._simpleBuilt = true;
+      syncRanges(host);
       $$('#simple-scenarios-more', host);
     }
     updateSimpleDom();
@@ -3600,13 +3760,20 @@
     const act = e.target.closest('[data-simple-action]');
     if (act) {
       if (act.dataset.simpleAction === 'driver-details') switchUiMode('advanced', { screen: 'system' });
+      else if (act.dataset.simpleAction === 'gyro-details') switchUiMode('advanced', { screen: 'system', scrollTo: '#sys-gyro-card' });
       return;
     }
+  }
+  function onSimpleInput(e) {
+    const el = e.target;
+    if (!el || !el.matches || !state.config) return;
+    if (el.matches('[data-gyro-range]')) { handleGyroInput(el); return; }
   }
   function onSimpleChange(e) {
     const el = e.target;
     if (!el || !el.matches || !state.config) return;
     if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
+    if (handleGyroChange(el)) return;
     if (el.matches('[data-simple-app-toggle]')) {
       const a = appCfgMut();
       a[el.dataset.simpleAppToggle] = !!el.checked;
@@ -5662,7 +5829,7 @@
 
         '<div class="card sys-card sys-span2" id="sys-gyro-card">' +
           '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Гироскоп-прицеливание</h2>' +
-            '<p class="card-desc">Наклон DualSense двигает курсор как мышь: плавное сглаживание медленных линий и динамическая скорость на быстрых разворотах. По умолчанию выключено; работает в обычных профилях и замолкает в handoff, паузе, античите и при захвате ввода Swipe-KeyPad.</p></div></div>' +
+            '<p class="card-desc">Наклон DualSense двигает курсор как мышь: плавное сглаживание медленных линий и динамическая скорость на быстрых разворотах. По умолчанию выключено и включается только при удержании L3; работает в обычных профилях и замолкает в handoff, паузе, античите и при захвате ввода Swipe-KeyPad. Блок «Проверка направления» показывает, куда именно пойдёт курсор, и позволяет сразу включить инверсию осей.</p></div></div>' +
           '<div id="sys-gyro-body">' + gyroCardBodyHtml() + '</div>' +
         '</div>' +
 
@@ -5906,19 +6073,7 @@
   function onSystemInput(e) {
     const el = e.target;
     if (el && el.matches && el.matches('[data-gyro-range]')) {
-      if (!state.config) return;
-      if (!state.config.base) state.config.base = {};
-      const key = el.dataset.gyroRange;
-      const v = Number(el.value);
-      if (!isFinite(v)) return;
-      state.config.base[key] = v;
-      const meta = gyroRangeMeta(key);
-      const out = $('#screen-system [data-gyro-out="' + key + '"]');
-      if (out) out.textContent = fmtNum(v, meta.digits) + (meta.unit ? ' ' + meta.unit : '');
-      const min = num(el.min, 0), max = num(el.max, 100);
-      el.style.setProperty('--fill', (max > min ? clamp((v - min) / (max - min) * 100, 0, 100) : 0).toFixed(1) + '%');
-      refreshGyroCard();
-      scheduleSave();
+      handleGyroInput(el);
       return;
     }
     if (el && el.matches && el.matches('[data-doom-range="mouse_sensitivity"]')) {
@@ -6000,21 +6155,7 @@
       scheduleSave();
       return;
     }
-    if (el.matches('[data-gyro-select]')) {
-      if (!state.config.base) state.config.base = {};
-      state.config.base[el.dataset.gyroSelect] = el.value;
-      refreshGyroCard();
-      scheduleSave();
-      return;
-    }
-    if (el.matches('[data-gyro-toggle]')) {
-      if (!state.config.base) state.config.base = {};
-      state.config.base[el.dataset.gyroToggle] = !!el.checked;
-      refreshGyroCard();
-      refreshFeedbackCard();
-      scheduleSave();
-      return;
-    }
+    if (handleGyroChange(el)) return;
     if (el.matches('[data-app-select]')) {
       if (!state.config.app) state.config.app = {};
       state.config.app[el.dataset.appSelect] = el.value;
@@ -6214,6 +6355,7 @@
     const simpleHost = $('#screen-simple');
     if (simpleHost) {
       simpleHost.addEventListener('click', onSimpleClick);
+      simpleHost.addEventListener('input', onSimpleInput);
       simpleHost.addEventListener('change', onSimpleChange);
     }
     const backendChip = $('#hdr-backend');

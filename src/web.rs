@@ -450,6 +450,8 @@ fn live_json(shared: &Shared) -> Value {
         "aim": {
             "active": l.stats.gyro_active,
             "speed_dps": (l.stats.gyro_speed * 100.0).round() / 100.0,
+            "vx_dps": (l.stats.gyro_vx * 100.0).round() / 100.0,
+            "vy_dps": (l.stats.gyro_vy * 100.0).round() / 100.0,
             "gain": (l.stats.gyro_gain * 100.0).round() / 100.0
         },
         "full": if l.connected && l.has_state { st.full } else { false },
@@ -1784,6 +1786,8 @@ mod tests {
             };
             live.stats.gyro_active = true;
             live.stats.gyro_speed = 12.345;
+            live.stats.gyro_vx = -5.678;
+            live.stats.gyro_vy = 3.214;
             live.stats.gyro_gain = 18.5;
             live.battery = Some(Battery { percent: 42, state: BatteryState::Discharging });
             live.full_mode = true;
@@ -1819,6 +1823,8 @@ mod tests {
         assert_eq!(v["live"]["motion"]["valid"], true);
         assert_eq!(v["live"]["aim"]["active"], true);
         assert_eq!(v["live"]["aim"]["speed_dps"], 12.35);
+        assert_eq!(v["live"]["aim"]["vx_dps"], -5.68);
+        assert_eq!(v["live"]["aim"]["vy_dps"], 3.21);
         assert_eq!(v["live"]["aim"]["gain"], 18.5);
         assert_eq!(v["display"]["connected"], true);
         assert_eq!(v["display"]["transport"], "usb");

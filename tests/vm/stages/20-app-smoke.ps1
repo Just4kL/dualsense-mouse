@@ -76,7 +76,7 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_2' ([string]$boot.version -eq '0.2.2') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_3' ([string]$boot.version -eq '0.2.3') ("version=" + $boot.version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
     Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.2.0') '' 'severe'
@@ -88,6 +88,7 @@ if ($boot) {
     Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false) '' 'moderate'
     Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback) 'moderate'
     Assert 'gyro_aim_default_off' ($boot.config.base.gyro_enabled -eq $false) ("value=" + $boot.config.base.gyro_enabled) 'severe'
+    Assert 'gyro_default_activation_safe_l3' ([string]$boot.config.base.gyro_activation -eq 'l3') ("value=" + $boot.config.base.gyro_activation) 'moderate'
     Assert 'bootstrap_reports_status' ($null -ne $boot.reports -and $boot.reports.token_configured -eq $true) '' 'moderate'
     try {
         $cfg = $boot.config
@@ -103,7 +104,7 @@ if ($boot) {
         $cfg = $boot2.config
         $cfg.app.gamepad_feedback = 'auto'
         $cfg.base.gyro_enabled = $false
-        $cfg.base.gyro_activation = 'always'
+        $cfg.base.gyro_activation = 'l3'
         $cfg.base.gyro_sensitivity = 12.0
         [void](Invoke-Api 'PUT' '/api/config' $cfg)
     } catch { Assert 'config_roundtrip_error' $false ($_.Exception.Message) 'moderate' }
@@ -111,6 +112,7 @@ if ($boot) {
         $live = Invoke-Api 'GET' '/api/live'
         Assert 'live_payload_has_motion_field' ($live.live.PSObject.Properties.Name -contains 'motion') '' 'moderate'
         Assert 'live_payload_has_aim_field' ($live.live.PSObject.Properties.Name -contains 'aim') '' 'moderate'
+        Assert 'live_aim_has_direction_fields' ($live.live.aim.PSObject.Properties.Name -contains 'vx_dps' -and $live.live.aim.PSObject.Properties.Name -contains 'vy_dps') '' 'moderate'
     } catch { Assert 'live_payload_has_motion_field' $false ($_.Exception.Message) 'moderate' }
     try {
         [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'swipe-keypad'; enabled = $true })

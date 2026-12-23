@@ -36,9 +36,13 @@ try {
         Assert-Qa -Name 'static_index_served' -Condition ($page.StatusCode -eq 200 -and $page.Content -match 'DualSense Mouse') -Detail ("len=" + $page.Content.Length) -Severity 'severe' -Category 'ui'
         Assert-Qa -Name 'static_app_js_served' -Condition ($js.StatusCode -eq 200 -and $js.Content -match 'feedbackCardBodyHtml') -Detail ("len=" + $js.Content.Length) -Severity 'severe' -Category 'ui'
         Assert-Qa -Name 'static_style_served' -Condition ($css.StatusCode -eq 200 -and $css.Content.Length -gt 1000) -Detail ("len=" + $css.Content.Length) -Severity 'moderate' -Category 'ui'
+        Assert-Qa -Name 'simple_gyro_card_js_present' -Condition ($js.Content -match 'simple-gyro-card' -and $js.Content -match 'gyroVerifyHtml') -Detail '' -Severity 'severe' -Category 'ui'
+        Assert-Qa -Name 'gyro_safe_default_in_js' -Condition ($js.Content -match "gyro_activation:\s*'l3'") -Detail '' -Severity 'moderate' -Category 'ui'
 
         $live = Invoke-QaApi -App $app -Path '/api/live'
         Assert-Qa -Name 'live_payload_has_motion_field' -Condition ($live.live.PSObject.Properties.Name -contains 'motion') -Detail '' -Severity 'moderate' -Category 'ui'
+        $aim = $live.live.aim
+        Assert-Qa -Name 'live_aim_has_direction_fields' -Condition ($null -ne $aim -and $aim.PSObject.Properties.Name -contains 'vx_dps' -and $aim.PSObject.Properties.Name -contains 'vy_dps') -Detail '' -Severity 'moderate' -Category 'ui'
 
         # Config round-trip through the same PUT used by the UI.
         if ($boot) {
@@ -55,6 +59,16 @@ try {
             Assert-Qa -Name 'config_feedback_roundtrip_auto' -Condition ([string]$boot3.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot3.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
         }
 
+        # Put the test profile into Simple mode with onboarding dismissed so the
+        # headless browser renders the Simple screen (including the gyro card).
+        if ($boot) {
+            $b4 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cfg4 = $b4.config
+            $cfg4.app.onboarding = 'done'
+            $cfg4.app.ui_mode = 'simple'
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' $cfg4)
+        }
+
         # Headless Edge: run the real JS application and check that dynamic UI rendered.
         $edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
         if (-not (Test-Path -LiteralPath $edge)) { $edge = 'C:\Program Files\Microsoft\Edge\Application\msedge.exe' }
@@ -67,6 +81,10 @@ try {
             $hasDriverCard = ($dom -match 'Проверка драйвера мыши') -or ($dom -match 'simple-driver-title')
             $hasOnboarding = ($dom -match 'onboarding') -or ($dom -match 'screen-gamepad')
             Assert-Qa -Name 'edge_headless_js_booted' -Condition ($hasDriverCard -or $hasOnboarding) -Detail '' -Severity 'severe' -Category 'ui'
+            $hasGyroCard = ($dom -match 'simple-gyro-card') -and ($dom -match 'gyro-verify') -and ($dom -match 'data-gyro-arrow') -and ($dom -match 'data-gyro-verify-hint')
+            $gyroSafeSel = ($dom -match 'value="l3" selected') -or ($dom -match '<option value="l3"[^>]*selected')
+            Assert-Qa -Name 'edge_simple_gyro_card_rendered' -Condition $hasGyroCard -Detail ("simple-gyro-card=" + ($dom -match 'simple-gyro-card') + " gyro-verify=" + ($dom -match 'gyro-verify') + " arrow=" + ($dom -match 'data-gyro-arrow')) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'edge_gyro_safe_activation_selected' -Condition $gyroSafeSel -Detail '' -Severity 'moderate' -Category 'ui'
         } else {
             Add-QaResult -Name 'edge_headless_ui_rendered' -Ok $true -Severity 'low' -Detail 'Edge not installed; skipped browser DOM check' -Category 'ui' | Out-Null
         }

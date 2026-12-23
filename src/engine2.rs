@@ -179,6 +179,11 @@ pub struct EngineStats {
     pub scroll_v_rate: f64,
     /// Smoothed gyro aim angular speed (degrees/second).
     pub gyro_speed: f64,
+    /// Cursor-space aim velocity components (degrees/second): +X right, +Y
+    /// down; exposed to the UI so the direction check can show where the
+    /// cursor would move after inversion/deadzone/smoothing.
+    pub gyro_vx: f64,
+    pub gyro_vy: f64,
     /// Effective gyro gain (pixels per degree, including dynamic boost).
     pub gyro_gain: f64,
     /// True while gyro aiming is enabled, active and receiving motion.
@@ -514,6 +519,8 @@ impl Engine {
         self.touch_gain = 0.0;
         self.reset_gyro_runtime();
         self.stats.gyro_speed = 0.0;
+        self.stats.gyro_vx = 0.0;
+        self.stats.gyro_vy = 0.0;
         self.stats.gyro_gain = 0.0;
         self.stats.gyro_active = false;
         self.scroll_vx = 0.0;
@@ -887,6 +894,8 @@ impl Engine {
             self.stats.stick_vy = 0.0;
             self.stats.touch_speed = 0.0;
             self.stats.gyro_speed = 0.0;
+            self.stats.gyro_vx = 0.0;
+            self.stats.gyro_vy = 0.0;
             self.stats.gyro_gain = 0.0;
             self.stats.gyro_active = false;
             self.stats.scroll_h_rate = 0.0;
@@ -1096,6 +1105,8 @@ impl Engine {
         self.stats.touch_speed = self.touch_speed;
         self.stats.touch_gain = self.touch_gain;
         self.stats.gyro_speed = self.gyro_speed;
+        self.stats.gyro_vx = if self.gyro_active { self.gyro_x } else { 0.0 };
+        self.stats.gyro_vy = if self.gyro_active { self.gyro_y } else { 0.0 };
         self.stats.gyro_gain = self.gyro_gain;
         self.stats.gyro_active = self.gyro_active;
         self.stats.scroll_h_rate = self.scroll_vx;
@@ -4640,6 +4651,9 @@ mod tests {
 
     fn enable_gyro(r: &mut Rig, f: impl FnOnce(&mut BaseSettings)) {
         r.cfg.base.gyro_enabled = true;
+        // Most motion tests exercise the aiming math directly; the safe
+        // hold-L3 default is covered by its own test.
+        r.cfg.base.gyro_activation = GyroActivation::Always;
         f(&mut r.cfg.base);
     }
 
@@ -4672,11 +4686,34 @@ mod tests {
     #[test]
     fn gyro_is_disabled_by_default_and_moves_nothing() {
         let mut r = Rig::new("desktop");
+        assert!(!r.cfg.base.gyro_enabled);
+        assert_eq!(r.cfg.base.gyro_activation, GyroActivation::L3);
         let raw = [pitch_raw(80.0), yaw_raw(80.0), 500];
         let (dx, dy) = run_yaw(&mut r, raw[1], 4, 404);
         assert_eq!((dx, dy), (0, 0), "gyro must be opt-in");
         assert!(!r.engine.stats().gyro_active);
         assert_eq!(r.engine.stats().gyro_gain, 0.0);
+        assert_eq!(r.engine.stats().gyro_vx, 0.0);
+        assert_eq!(r.engine.stats().gyro_vy, 0.0);
+
+        // Enabling the new default (hold L3) must not move the cursor until L3
+        // is actually held, then aims and stops the moment L3 is released.
+        r.cfg.base.gyro_enabled = true;
+        let (dx, dy) = run_yaw(&mut r, yaw_raw(100.0), 4, 204);
+        assert_eq!((dx, dy), (0, 0), "hold-L3 default must not aim without L3");
+        let mut r = Rig::new("desktop");
+        r.cfg.base.gyro_enabled = true;
+        // L3 is pressed via the pad state; a plain neutral state keeps it up.
+        let mut st = gyro_report(4, [0, yaw_raw(100.0), 0]);
+        st.l3 = true;
+        r.tick_at(4, &st);
+        let mut st = gyro_report(8, [0, yaw_raw(100.0), 0]);
+        st.l3 = true;
+        r.tick_at(8, &st);
+        assert!(r.engine.stats().gyro_active, "held L3 must activate aiming");
+        assert!(r.engine.stats().gyro_vx > 50.0);
+        let (dx, _) = sum_moves(&mut r);
+        assert!(dx > 0, "held L3 yaw must move cursor right: dx={dx}");
     }
 
     #[test]
@@ -4697,6 +4734,8 @@ mod tests {
         assert!(st.gyro_active);
         assert!((st.gyro_speed - 100.0).abs() < 0.5, "speed={}", st.gyro_speed);
         assert!((st.gyro_gain - 12.0).abs() < 0.01, "gain={}", st.gyro_gain);
+        assert!((st.gyro_vx - 100.0).abs() < 0.5, "vx={}", st.gyro_vx);
+        assert!(st.gyro_vy.abs() < 0.01, "vy={}", st.gyro_vy);
 
         // Tilt up -> cursor up (-Y), no X.
         let mut r = Rig::new("desktop");

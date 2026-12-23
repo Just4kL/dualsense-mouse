@@ -19,6 +19,10 @@ function Run-CargoSuite([string]$Name, [string]$Manifest, [string[]]$ExtraArgs =
     $summary = ($lines -join '; ')
     if (-not $summary) { $summary = "exit=$code" }
     $ok = ($code -eq 0) -and ($output -notmatch '(?m)^test result: FAILED')
+    if (-not $ok) {
+        $names = @($output -split "`r?`n" | Where-Object { $_ -match '^\s{4}\S+$' } | Select-Object -First 12 | ForEach-Object { $_.Trim() })
+        if ($names.Count -gt 0) { $summary += '; failed: ' + ($names -join ', ') }
+    }
     Add-QaResult -Name $Name -Ok $ok -Severity $Severity -Detail ("exit=$code; " + $summary + "; " + [int]$sw.Elapsed.TotalSeconds + "s") -Category 'unit'
 }
 

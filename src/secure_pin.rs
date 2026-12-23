@@ -938,7 +938,10 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf) -> Result<i32, Stri
         wc.lpszClassName = class_w.as_ptr();
         RegisterClassExW(&wc);
         let title = wide("DualSense Mouse — защита обновлений");
-        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+        // Not WS_VISIBLE yet: show the window only after all child controls
+        // (fields, buttons) exist, so it never flashes empty and automation
+        // cannot observe a half-built dialog (ShowWindow is called below).
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
         let exstyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME;
         let sw = GetSystemMetrics(SM_CXSCREEN);
         let sh = GetSystemMetrics(SM_CYSCREEN);

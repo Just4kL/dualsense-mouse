@@ -374,6 +374,35 @@ fn migrate_layout_v4(cfg: &mut ConfigV2) -> bool {
     changed
 }
 
+/// v9 migration: safe first-run gyro activation. v8 defaulted `gyro_activation`
+/// to `Always` even for users who never enabled gyro aiming, so enabling it
+/// after upgrading would move the cursor on any hand movement. Untouched v8
+/// configs (gyro disabled, `always`, every other gyro value still default) are
+/// switched to hold-L3, which no bundled profile binds. Enabled gyro aiming and
+/// any customized gyro settings are preserved as-is.
+fn migrate_gyro_v9(cfg: &mut ConfigV2) -> bool {
+    let d = BaseSettings::default();
+    let b = &mut cfg.base;
+    let untouched = !b.gyro_enabled
+        && b.gyro_activation == GyroActivation::Always
+        && b.gyro_sensitivity == d.gyro_sensitivity
+        && b.gyro_deadzone == d.gyro_deadzone
+        && b.gyro_smoothing_ms == d.gyro_smoothing_ms
+        && b.gyro_smooth_threshold == d.gyro_smooth_threshold
+        && b.gyro_accel_strength == d.gyro_accel_strength
+        && b.gyro_accel_max == d.gyro_accel_max
+        && b.gyro_accel_ref == d.gyro_accel_ref
+        && b.gyro_accel_exp == d.gyro_accel_exp
+        && !b.gyro_invert_x
+        && !b.gyro_invert_y;
+    if untouched {
+        b.gyro_activation = GyroActivation::L3;
+        true
+    } else {
+        false
+    }
+}
+
 fn load_from_path(path: &Path) -> (ConfigV2, Option<String>) {
     match fs::read_to_string(path) {
         Ok(text) => {
@@ -420,6 +449,9 @@ fn load_from_path(path: &Path) -> (ConfigV2, Option<String>) {
                             // Existing installations keep the full (advanced)
                             // UI; only brand-new configs start in Simple mode.
                             c.app.ui_mode = UiMode::Advanced;
+                        }
+                        if old_schema < 9 && migrate_gyro_v9(&mut c) {
+                            changed = true;
                         }
                         c.schema_version = SCHEMA_VERSION;
                         let _ = save_settings_at(path, &c);
@@ -518,7 +550,7 @@ mod tests {
         // The migrated v1 config is persisted as current schema (old file backed up).
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 8);
+        assert_eq!(saved["schema_version"], 9);
         assert_eq!(saved["app"]["ui_mode"], "advanced", "migrated configs stay in Advanced mode");
         assert_eq!(
             cfg.find_profile("desktop").unwrap().binding("circle"),
@@ -561,7 +593,7 @@ mod tests {
         assert_eq!(loaded.doom.action_for("cross"), "accept_fire");
         assert_eq!(loaded.doom.action_for("r1"), "run");
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 8);
+        assert_eq!(raw["schema_version"], 9);
         assert_eq!(raw["app"]["ui_mode"], "advanced");
         assert_eq!(raw["app"]["mouse_driver"], true);
         assert_eq!(raw["app"]["anticheat_action"], "passive");
@@ -637,7 +669,7 @@ mod tests {
         // Secret stays hidden until discovered; the file is now schema 6 and idempotent.
         assert!(!loaded.doom.discovered);
         let first = fs::read_to_string(&p).unwrap();
-        assert!(first.contains("\"schema_version\": 8"));
+        assert!(first.contains("\"schema_version\": 9"));
         assert!(first.contains("\"ui_mode\": \"advanced\""));
         let (again, notice2) = load_from_path(&p);
         assert!(notice2.is_none());
@@ -697,7 +729,7 @@ mod tests {
         assert_eq!(chrome.binding("square+dpad_left"), Action::key(0x09, &["ctrl", "shift"]));
         assert_eq!(chrome.binding("square+dpad_right"), Action::key(0x09, &["ctrl"]));
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 8);
+        assert_eq!(raw["schema_version"], 9);
         assert_eq!(raw["app"]["ui_mode"], "advanced");
         // Desktop is migrated to the v6 layout (× LMB, ○ RMB, △ Esc).
         assert_eq!(loaded.find_profile("desktop").unwrap().binding("circle"), Action::mouse(MouseButtonName::Right, MouseMode::Hold));
@@ -737,7 +769,7 @@ mod tests {
     fn fresh_config_starts_simple_and_v6_migrates_to_advanced() {
         // Brand-new config: Simple UI, driver on, anti-cheat action = Passive.
         let fresh = ConfigV2::default();
-        assert_eq!(fresh.schema_version, 8);
+        assert_eq!(fresh.schema_version, 9);
         assert_eq!(fresh.app.ui_mode, UiMode::Simple);
         assert!(fresh.app.mouse_driver);
         assert_eq!(fresh.app.anticheat_action, AntiCheatAction::Passive);
@@ -768,7 +800,7 @@ mod tests {
         fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
-        assert_eq!(loaded.schema_version, 8);
+        assert_eq!(loaded.schema_version, 9);
         assert_eq!(loaded.app.ui_mode, UiMode::Advanced, "existing config must stay advanced");
         assert!(loaded.app.mouse_driver);
         assert_eq!(loaded.app.anticheat_action, AntiCheatAction::Passive);
@@ -777,13 +809,13 @@ mod tests {
             Action::key(0x77, &[])
         );
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 8);
+        assert_eq!(saved["schema_version"], 9);
         assert_eq!(saved["app"]["ui_mode"], "advanced");
         // Idempotent: a second load keeps everything and does not re-migrate.
         let (again, notice2) = load_from_path(&p);
         assert!(notice2.is_none());
         assert_eq!(again.app.ui_mode, UiMode::Advanced);
-        assert_eq!(again.schema_version, 8);
+        assert_eq!(again.schema_version, 9);
 
         // An explicit Simple choice in a v7 config survives a reload untouched.
         let mut simple = ConfigV2::default();
@@ -828,12 +860,13 @@ mod tests {
         fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
-        assert_eq!(loaded.schema_version, 8);
+        assert_eq!(loaded.schema_version, 9);
         assert_eq!(loaded.base.stick_speed, 1777.0);
-        assert_eq!(loaded.app.ui_mode, UiMode::Simple, "v7 Simple choice survives v8");
+        assert_eq!(loaded.app.ui_mode, UiMode::Simple, "v7 Simple choice survives v9");
         // Gyro aiming is opt-in: old configs must never start moving the cursor.
         assert!(!loaded.base.gyro_enabled);
-        assert_eq!(loaded.base.gyro_activation, GyroActivation::Always);
+        // Safe first-run activation: hold L3, not always-on.
+        assert_eq!(loaded.base.gyro_activation, GyroActivation::L3);
         assert_eq!(loaded.base.gyro_sensitivity, 12.0);
         assert_eq!(loaded.base.gyro_deadzone, 0.4);
         assert_eq!(loaded.base.gyro_smoothing_ms, 25.0);
@@ -844,9 +877,9 @@ mod tests {
         assert_eq!(loaded.base.gyro_accel_exp, 1.3);
         assert!(!loaded.base.gyro_invert_x && !loaded.base.gyro_invert_y);
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 8);
+        assert_eq!(saved["schema_version"], 9);
         assert_eq!(saved["base"]["gyro_enabled"], false);
-        assert_eq!(saved["base"]["gyro_activation"], "always");
+        assert_eq!(saved["base"]["gyro_activation"], "l3");
 
         // Clamping protects the engine from absurd persisted values.
         let mut bad = ConfigV2::default();
@@ -867,6 +900,58 @@ mod tests {
         assert_eq!(clean.base.gyro_accel_max, 1.0);
         assert_eq!(clean.base.gyro_accel_ref, 10.0);
         assert_eq!(clean.base.gyro_accel_exp, 3.0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn v8_config_migrates_untouched_gyro_activation_to_hold_l3() {
+        let d = temp_dir("v8v9");
+        let p = d.join("config.json");
+
+        // Untouched v8 config: gyro off, activation "always", all other gyro
+        // values default -> migrated to hold-L3 so first enable is safe.
+        let mut untouched = ConfigV2::default();
+        untouched.schema_version = 8;
+        untouched.base.gyro_enabled = false;
+        untouched.base.gyro_activation = GyroActivation::Always;
+        fs::write(&p, serde_json::to_string(&untouched).unwrap()).unwrap();
+        let (loaded, notice) = load_from_path(&p);
+        assert!(notice.is_none());
+        assert_eq!(loaded.schema_version, 9);
+        assert_eq!(loaded.base.gyro_activation, GyroActivation::L3);
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 9);
+        assert_eq!(saved["base"]["gyro_activation"], "l3");
+
+        // Enabled gyro aiming keeps the user's always-on choice.
+        let mut enabled = ConfigV2::default();
+        enabled.schema_version = 8;
+        enabled.base.gyro_enabled = true;
+        enabled.base.gyro_activation = GyroActivation::Always;
+        fs::write(&p, serde_json::to_string(&enabled).unwrap()).unwrap();
+        let (loaded, _) = load_from_path(&p);
+        assert_eq!(loaded.schema_version, 9);
+        assert!(loaded.base.gyro_enabled);
+        assert_eq!(loaded.base.gyro_activation, GyroActivation::Always);
+
+        // Disabled but customized gyro settings keep activation as configured.
+        let mut custom = ConfigV2::default();
+        custom.schema_version = 8;
+        custom.base.gyro_enabled = false;
+        custom.base.gyro_activation = GyroActivation::Always;
+        custom.base.gyro_sensitivity = 18.0;
+        fs::write(&p, serde_json::to_string(&custom).unwrap()).unwrap();
+        let (loaded, _) = load_from_path(&p);
+        assert_eq!(loaded.schema_version, 9);
+        assert_eq!(loaded.base.gyro_activation, GyroActivation::Always);
+        assert_eq!(loaded.base.gyro_sensitivity, 18.0);
+
+        // A brand-new config starts with hold-L3 too.
+        assert_eq!(
+            ConfigV2::default().base.gyro_activation,
+            GyroActivation::L3
+        );
         let _ = fs::remove_dir_all(&d);
     }
 }

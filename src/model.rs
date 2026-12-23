@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Hard limits for recorded macros (a macro is keyboard-only; mouse clicks
 /// and cursor motion stay ordinary profile actions).
@@ -77,7 +77,9 @@ impl Default for CursorModeV2 {
 
 /// When gyro aiming is allowed to move the cursor. `Always` keeps it active
 /// whenever gyro aiming is enabled; the other variants hold-to-aim with a
-/// button, like ADS in shooters.
+/// button, like ADS in shooters. The default is `L3` (hold-to-aim): L3 is not
+/// bound by any bundled profile or preset, so enabling gyro never moves the
+/// cursor by accident and never presses another action while aiming.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GyroActivation {
@@ -93,7 +95,7 @@ pub enum GyroActivation {
 
 impl Default for GyroActivation {
     fn default() -> Self {
-        Self::Always
+        Self::L3
     }
 }
 
@@ -148,7 +150,7 @@ impl Default for BaseSettings {
             tp_smoothing_ms: 45.0,
             cursor_mode: CursorModeV2::Absolute,
             gyro_enabled: false,
-            gyro_activation: GyroActivation::Always,
+            gyro_activation: GyroActivation::L3,
             gyro_sensitivity: 12.0,
             gyro_deadzone: 0.4,
             gyro_smoothing_ms: 25.0,
