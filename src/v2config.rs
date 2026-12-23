@@ -518,7 +518,7 @@ mod tests {
         // The migrated v1 config is persisted as current schema (old file backed up).
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 7);
+        assert_eq!(saved["schema_version"], 8);
         assert_eq!(saved["app"]["ui_mode"], "advanced", "migrated configs stay in Advanced mode");
         assert_eq!(
             cfg.find_profile("desktop").unwrap().binding("circle"),
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(loaded.doom.action_for("cross"), "accept_fire");
         assert_eq!(loaded.doom.action_for("r1"), "run");
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 7);
+        assert_eq!(raw["schema_version"], 8);
         assert_eq!(raw["app"]["ui_mode"], "advanced");
         assert_eq!(raw["app"]["mouse_driver"], true);
         assert_eq!(raw["app"]["anticheat_action"], "passive");
@@ -637,7 +637,7 @@ mod tests {
         // Secret stays hidden until discovered; the file is now schema 6 and idempotent.
         assert!(!loaded.doom.discovered);
         let first = fs::read_to_string(&p).unwrap();
-        assert!(first.contains("\"schema_version\": 7"));
+        assert!(first.contains("\"schema_version\": 8"));
         assert!(first.contains("\"ui_mode\": \"advanced\""));
         let (again, notice2) = load_from_path(&p);
         assert!(notice2.is_none());
@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(chrome.binding("square+dpad_left"), Action::key(0x09, &["ctrl", "shift"]));
         assert_eq!(chrome.binding("square+dpad_right"), Action::key(0x09, &["ctrl"]));
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 7);
+        assert_eq!(raw["schema_version"], 8);
         assert_eq!(raw["app"]["ui_mode"], "advanced");
         // Desktop is migrated to the v6 layout (× LMB, ○ RMB, △ Esc).
         assert_eq!(loaded.find_profile("desktop").unwrap().binding("circle"), Action::mouse(MouseButtonName::Right, MouseMode::Hold));
@@ -737,7 +737,7 @@ mod tests {
     fn fresh_config_starts_simple_and_v6_migrates_to_advanced() {
         // Brand-new config: Simple UI, driver on, anti-cheat action = Passive.
         let fresh = ConfigV2::default();
-        assert_eq!(fresh.schema_version, 7);
+        assert_eq!(fresh.schema_version, 8);
         assert_eq!(fresh.app.ui_mode, UiMode::Simple);
         assert!(fresh.app.mouse_driver);
         assert_eq!(fresh.app.anticheat_action, AntiCheatAction::Passive);
@@ -768,7 +768,7 @@ mod tests {
         fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
-        assert_eq!(loaded.schema_version, 7);
+        assert_eq!(loaded.schema_version, 8);
         assert_eq!(loaded.app.ui_mode, UiMode::Advanced, "existing config must stay advanced");
         assert!(loaded.app.mouse_driver);
         assert_eq!(loaded.app.anticheat_action, AntiCheatAction::Passive);
@@ -777,13 +777,13 @@ mod tests {
             Action::key(0x77, &[])
         );
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 7);
+        assert_eq!(saved["schema_version"], 8);
         assert_eq!(saved["app"]["ui_mode"], "advanced");
         // Idempotent: a second load keeps everything and does not re-migrate.
         let (again, notice2) = load_from_path(&p);
         assert!(notice2.is_none());
         assert_eq!(again.app.ui_mode, UiMode::Advanced);
-        assert_eq!(again.schema_version, 7);
+        assert_eq!(again.schema_version, 8);
 
         // An explicit Simple choice in a v7 config survives a reload untouched.
         let mut simple = ConfigV2::default();
@@ -795,6 +795,78 @@ mod tests {
         assert_eq!(reloaded.app.ui_mode, UiMode::Simple);
         assert_eq!(reloaded.app.anticheat_action, AntiCheatAction::SendInput);
         assert!(!reloaded.app.mouse_driver);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn v7_config_migrates_to_v8_with_gyro_defaults_off() {
+        let d = temp_dir("v7v8");
+        let p = d.join("config.json");
+        let mut cfg = ConfigV2::default();
+        cfg.schema_version = 7;
+        cfg.base.stick_speed = 1777.0;
+        cfg.app.ui_mode = UiMode::Simple;
+        let mut value = serde_json::to_value(&cfg).unwrap();
+        // A real v7 base block has no gyro keys at all.
+        let base = value["base"].as_object_mut().unwrap();
+        for k in [
+            "gyro_enabled",
+            "gyro_activation",
+            "gyro_sensitivity",
+            "gyro_deadzone",
+            "gyro_smoothing_ms",
+            "gyro_smooth_threshold",
+            "gyro_accel_strength",
+            "gyro_accel_max",
+            "gyro_accel_ref",
+            "gyro_accel_exp",
+            "gyro_invert_x",
+            "gyro_invert_y",
+        ] {
+            assert!(base.remove(k).is_some(), "default config must serialize {k}");
+        }
+        fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
+        let (loaded, notice) = load_from_path(&p);
+        assert!(notice.is_none());
+        assert_eq!(loaded.schema_version, 8);
+        assert_eq!(loaded.base.stick_speed, 1777.0);
+        assert_eq!(loaded.app.ui_mode, UiMode::Simple, "v7 Simple choice survives v8");
+        // Gyro aiming is opt-in: old configs must never start moving the cursor.
+        assert!(!loaded.base.gyro_enabled);
+        assert_eq!(loaded.base.gyro_activation, GyroActivation::Always);
+        assert_eq!(loaded.base.gyro_sensitivity, 12.0);
+        assert_eq!(loaded.base.gyro_deadzone, 0.4);
+        assert_eq!(loaded.base.gyro_smoothing_ms, 25.0);
+        assert_eq!(loaded.base.gyro_smooth_threshold, 8.0);
+        assert_eq!(loaded.base.gyro_accel_strength, 0.5);
+        assert_eq!(loaded.base.gyro_accel_max, 2.0);
+        assert_eq!(loaded.base.gyro_accel_ref, 80.0);
+        assert_eq!(loaded.base.gyro_accel_exp, 1.3);
+        assert!(!loaded.base.gyro_invert_x && !loaded.base.gyro_invert_y);
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 8);
+        assert_eq!(saved["base"]["gyro_enabled"], false);
+        assert_eq!(saved["base"]["gyro_activation"], "always");
+
+        // Clamping protects the engine from absurd persisted values.
+        let mut bad = ConfigV2::default();
+        bad.base.gyro_sensitivity = 99999.0;
+        bad.base.gyro_deadzone = -5.0;
+        bad.base.gyro_smoothing_ms = 9999.0;
+        bad.base.gyro_smooth_threshold = -1.0;
+        bad.base.gyro_accel_strength = -2.0;
+        bad.base.gyro_accel_max = 0.1;
+        bad.base.gyro_accel_ref = 0.0;
+        bad.base.gyro_accel_exp = 99.0;
+        let clean = bad.clamped();
+        assert_eq!(clean.base.gyro_sensitivity, 200.0);
+        assert_eq!(clean.base.gyro_deadzone, 0.0);
+        assert_eq!(clean.base.gyro_smoothing_ms, 250.0);
+        assert_eq!(clean.base.gyro_smooth_threshold, 0.0);
+        assert_eq!(clean.base.gyro_accel_strength, 0.0);
+        assert_eq!(clean.base.gyro_accel_max, 1.0);
+        assert_eq!(clean.base.gyro_accel_ref, 10.0);
+        assert_eq!(clean.base.gyro_accel_exp, 3.0);
         let _ = fs::remove_dir_all(&d);
     }
 }

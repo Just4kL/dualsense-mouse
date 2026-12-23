@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Hard limits for recorded macros (a macro is keyboard-only; mouse clicks
 /// and cursor motion stay ordinary profile actions).
@@ -75,6 +75,28 @@ impl Default for CursorModeV2 {
     }
 }
 
+/// When gyro aiming is allowed to move the cursor. `Always` keeps it active
+/// whenever gyro aiming is enabled; the other variants hold-to-aim with a
+/// button, like ADS in shooters.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GyroActivation {
+    Always,
+    L2,
+    R2,
+    L1,
+    R1,
+    L3,
+    R3,
+    TouchpadClick,
+}
+
+impl Default for GyroActivation {
+    fn default() -> Self {
+        Self::Always
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BaseSettings {
@@ -89,6 +111,26 @@ pub struct BaseSettings {
     pub tp_accel_exp: f32,
     pub tp_smoothing_ms: f32,
     pub cursor_mode: CursorModeV2,
+    /// Gyro aiming is opt-in: when false the gyro/accel telemetry is still
+    /// published in `/api/live`, but cursor motion is untouched.
+    pub gyro_enabled: bool,
+    pub gyro_activation: GyroActivation,
+    /// Cursor pixels per degree of controller rotation at base speed.
+    pub gyro_sensitivity: f32,
+    /// Radial deadzone in degrees/second (drift/noise gating).
+    pub gyro_deadzone: f32,
+    /// Low-pass time constant for slow aiming, milliseconds.
+    pub gyro_smoothing_ms: f32,
+    /// Speed below which gyro smoothing is fully applied; above it the raw
+    /// (fast) motion passes through with no latency. 0 disables smoothing.
+    pub gyro_smooth_threshold: f32,
+    pub gyro_accel_strength: f32,
+    pub gyro_accel_max: f32,
+    /// Reference angular speed (degrees/second) for the dynamic boost curve.
+    pub gyro_accel_ref: f32,
+    pub gyro_accel_exp: f32,
+    pub gyro_invert_x: bool,
+    pub gyro_invert_y: bool,
 }
 
 impl Default for BaseSettings {
@@ -105,6 +147,18 @@ impl Default for BaseSettings {
             tp_accel_exp: 1.15,
             tp_smoothing_ms: 45.0,
             cursor_mode: CursorModeV2::Absolute,
+            gyro_enabled: false,
+            gyro_activation: GyroActivation::Always,
+            gyro_sensitivity: 12.0,
+            gyro_deadzone: 0.4,
+            gyro_smoothing_ms: 25.0,
+            gyro_smooth_threshold: 8.0,
+            gyro_accel_strength: 0.5,
+            gyro_accel_max: 2.0,
+            gyro_accel_ref: 80.0,
+            gyro_accel_exp: 1.3,
+            gyro_invert_x: false,
+            gyro_invert_y: false,
         }
     }
 }
@@ -122,6 +176,14 @@ impl BaseSettings {
         s.tp_accel_ref = s.tp_accel_ref.clamp(200.0, 12000.0);
         s.tp_accel_exp = s.tp_accel_exp.clamp(0.3, 3.0);
         s.tp_smoothing_ms = s.tp_smoothing_ms.clamp(5.0, 250.0);
+        s.gyro_sensitivity = s.gyro_sensitivity.clamp(1.0, 200.0);
+        s.gyro_deadzone = s.gyro_deadzone.clamp(0.0, 10.0);
+        s.gyro_smoothing_ms = s.gyro_smoothing_ms.clamp(0.0, 250.0);
+        s.gyro_smooth_threshold = s.gyro_smooth_threshold.clamp(0.0, 100.0);
+        s.gyro_accel_strength = s.gyro_accel_strength.clamp(0.0, 6.0);
+        s.gyro_accel_max = s.gyro_accel_max.clamp(1.0, 8.0);
+        s.gyro_accel_ref = s.gyro_accel_ref.clamp(10.0, 600.0);
+        s.gyro_accel_exp = s.gyro_accel_exp.clamp(0.3, 3.0);
         s
     }
 }

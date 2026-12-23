@@ -8,7 +8,7 @@
 Swipe-KeyPad — опциональное встроенное расширение: исходники лежат в
 `extensions/swipe-keypad/`, готовая сборка — в `dist/extensions/swipe-keypad/`
 (рядом с `DualSenseMouse.exe`; в MSI и portable-архив не входит, но в GitHub
-Release публикуется отдельным ассетом `swipe-keypad-0.1.3.zip`). Оно
+Release публикуется отдельным ассетом `swipe-keypad-0.2.0.zip`). Оно
 **выключено по умолчанию** и не запускается без явного включения пользователем;
 ядро полностью работает и без него.
 
@@ -46,9 +46,9 @@ Release публикуется отдельным ассетом `swipe-keypad-0
   "schema": 1,
   "id": "swipe-keypad",
   "name": "Swipe-KeyPad",
-  "version": "0.1.0",
-  "api": 1,
-  "min_app": "0.2.0",
+  "version": "0.2.0",
+  "api": 2,
+  "min_app": "0.2.1",
   "entry": "swipe-keypad.exe",
   "premium": true,
   "description": "Виртуальная клавиатура: свайпы по тачпаду и перебежки D-pad",
@@ -61,8 +61,9 @@ Release публикуется отдельным ассетом `swipe-keypad-0
 
 - `extension.json` — файл не больше 64 КБ, корректный JSON, `schema == 1`;
 - `id` — `^[a-z0-9][a-z0-9-]{1,31}$`, совпадает с именем папки;
-- `api == 1`; `version` — `X.Y.Z`; `min_app` (если задан) не новее текущей
-  версии приложения;
+- `api == 2`; `version` — `X.Y.Z`; `min_app` (если задан) не новее текущей
+  версии приложения. Старый API 1 (Swipe-KeyPad 0.1.x) отклоняется как
+  несовместимый: ядро продолжает работать, расширение не запускается;
 - `entry` — **только имя файла** `.exe` внутри папки расширения (без `/`, `\`,
   `:`, `..`, зарезервированных имён `CON`, `NUL`, …), файл существует,
   канонический путь остаётся внутри канонической папки расширения;
@@ -99,7 +100,7 @@ UI; реальной оплаты/биллинга в проекте нет, и 
 
 - валидное и включённое расширение запускается отдельным процессом
   (`CreateProcess`, `CREATE_NO_WINDOW`, `cwd` = папка расширения) с аргументами
-  `--shm <имя> --api 1 --parent-pid <pid> --data-dir <data_dir> --app-dir <exe_dir>`;
+  `--shm <имя> --api 2 --parent-pid <pid> --data-dir <data_dir> --app-dir <exe_dir>`;
 - падение/аварийный выход процесса: запись в лог (однократно на код выхода),
   `capture_input` немедленно снимается, повторный запуск — не чаще раза в 3 с
   (`SPAWN_RETRY = 3 с`); неудачный запуск (spawn) тоже выдерживает паузу 3 с.
@@ -114,13 +115,14 @@ UI; реальной оплаты/биллинга в проекте нет, и 
 - Исходники: `extensions/swipe-keypad/` (отдельный Cargo-крейт), готовая
   сборка: `dist/extensions/swipe-keypad/` (`swipe-keypad.exe`,
   `extension.json`, `model.json`, `lexicon.bin`; ~1,25 МБ).
-- Манифест: `id = swipe-keypad`, `version = 0.1.0`, `api = 1`,
-  `min_app = 0.2.0`, `premium = true`, `entry = swipe-keypad.exe`.
+- Манифест: `id = swipe-keypad`, `version = 0.2.0`, `api = 2`,
+  `min_app = 0.2.1`, `premium = true`, `entry = swipe-keypad.exe`.
 - По умолчанию выключено; включается в «Система → Расширения» или
   `POST /api/extensions/toggle`. Состояние — в `<data_dir>\extensions.json`.
-  В VM-прогоне alpha.3 (`tests/vm/`, `FINAL RESULT: PASS`) `/api/bootstrap`
-  подтвердил, что расширение найдено (`valid=true`, версия `0.1.0`) и
-  выключено (`enabled=false`).
+  В VM-прогоне 0.2.1 (`tests/vm/`, `FINAL RESULT: PASS`) `/api/bootstrap`
+  подтвердил, что расширение найдено (`valid=true`, версия `0.2.0`) и
+  выключено (`enabled=false`); затем оно включалось и получало gyro-данные
+  через канал API 2.
 - **UIA-предохранитель живёт в самом расширении, а не в хосте.** Проба фокуса
   (`extensions/swipe-keypad/src/uia.rs`) вызывает UI Automation в отдельном
   потоке; если ответа нет 450 мс, поток бросается. После 3 таймаутов подряд
@@ -128,7 +130,7 @@ UI; реальной оплаты/биллинга в проекте нет, и 
   провайдер не порождал новый брошенный поток каждые ~600 мс; Win32-fallback
   (`GetGUIThreadInfo` + белый список классов) при этом продолжает работать.
   Хост лишь публикует сырой ввод и снимает захват по heartbeat/guard.
-- Архитектура, управление, декодер, тесты (18 в `cargo test --release`) и
+- Архитектура, управление, декодер, тесты (39 в `cargo test --release`) и
   ограничения — `docs/SWIPE-KEYPAD.md`; краткое описание и размеры —
   `extensions/swipe-keypad/README.md`. Обновление расширения идёт через
   модульный апдейтер (`docs/UPDATES.md`): перед загрузкой zip требуется
@@ -143,17 +145,20 @@ UI; реальной оплаты/биллинга в проекте нет, и 
 
 ## Канал данных (shared memory)
 
-Имя отображения: `Local\DualSenseMouse.Ext.<id>.<random8hex>.v1` (случайный nonce на каждый запуск; `CreateFileMappingW` отклоняет уже существующее имя), размер 96 байт. Расширение открывает канал с `FILE_MAP_READ|FILE_MAP_WRITE`. В командной строке хост также передаёт `--app-version <версия>` для отчётов об ошибках. Хост
+Имя отображения: `Local\DualSenseMouse.Ext.<id>.<random8hex>.v2` (случайный nonce на каждый запуск; `CreateFileMappingW` отклоняет уже существующее имя), размер 112 байт, API 2. Расширение открывает канал с `FILE_MAP_READ|FILE_MAP_WRITE`. В командной строке хост также передаёт `--app-version <версия>` для отчётов об ошибках. Хост
 создаёт его через `CreateFileMappingW`, расширение открывает через
-`OpenFileMappingW`; все поля — `#[repr(C)]`, little-endian x64.
+`OpenFileMappingW`; все поля — `#[repr(C)]`, little-endian x64. Байты 0..96
+побайтно совпадают с API 1 (смещения блока управления не сдвигались), а хвост
+движения дописан в конец.
 
 ```
 offset  size  поле
 0       4     in_seq        seqlock хоста (нечёт = идёт запись)
 4       4     in_magic      0x58534D44 ("DSMX")
-8       4     in_api        1
+8       4     in_api        2
 12      4     in_flags      IN_CONNECTED=1, IN_FULL=2, IN_GUARD_BLOCKED=4,
-                            IN_CAPTURE_GRANTED=8, IN_INPUT_ALLOWED=16
+                            IN_CAPTURE_GRANTED=8, IN_INPUT_ALLOWED=16,
+                            IN_MOTION_VALID=32 (хвост движения валиден)
 16      4     tick_ms       GetTickCount() на момент публикации
 20      4     frame_no      монотонный номер кадра
 24      4     buttons       битовая маска кнопок (см. ниже)
@@ -164,12 +169,15 @@ offset  size  поле
 48      4     pad0
 52      4     ctl_seq       seqlock расширения (нечёт = идёт запись)
 56      4     ctl_magic     "DSMX"
-60      4     ctl_api       1
+60      4     ctl_api       2
 64      4     capture_input 1 = расширение захватывает ввод
 68      4     overlay_visible 1 = оверлей расширения показан
 72      4     heartbeat_ms  GetTickCount(), обновлять не реже 1 раза в 500 мс
 76      4     status_code   произвольный код расширения для отладки
 80      16    ctl_reserved
+96      6     gyro[3]       i16, сырые оси DualSense X/Y/Z (наклон/поворот/крен)
+102     6     accel[3]      i16, сырые оси акселерометра X/Y/Z
+108     4     sensor_timestamp u32, метка датчиков DualSense (3 тика/мкс)
 ```
 
 Биты `buttons`: `0 square, 1 cross, 2 circle, 3 triangle, 4 dpad_up,
@@ -177,7 +185,12 @@ offset  size  поле
 11 r2_digital, 12 create, 13 options, 14 l3, 15 r3, 16 ps, 17 touchpad_click,
 18 mute`. Стики: `0..255`, `128` — нейтраль (как в HID-отчёте DualSense).
 
-Хост пишет входной блок в каждом тике движка (~500 Гц) через seqlock.
+Хост пишет входной блок в каждом тике движка (~500 Гц) через seqlock; хвост
+движения пишется внутри того же окна `in_seq` (нечёт → чёт). `IN_MOTION_VALID`
+выставляется только для полного отчёта при разрешённом вводе; для нейтральных
+кадров (пауза, passive, handoff, guard, DOOM) и простых Bluetooth-отчётов
+(`full=false`) хвост обнуляется, а флаг снимается — устаревшее движение не
+утекает. Расширение обязано читать хвост только при установленном флаге.
 Расширение пишет контроль-блок через собственный seqlock. Сердцебиение
 считается устаревшим через 1000 мс — захват снимается.
 
@@ -214,8 +227,12 @@ enabled, running, status (disabled|starting|running|active|invalid|error),
 error, capabilities`.
 
 Dev/QA-хук `POST /api/dev/pad` (только при `DSM_TEST_HOOKS=1`) дополнительно
-принимает `touch: [{active, id, x, y}, ...]` (0..1919 / 0..1079), чтобы
-проверять свайпы и оверлей без физического тачпада.
+принимает `touch: [{active, id, x, y}, ...]` (0..1919 / 0..1079), а также
+`gyro: [x,y,z]`, `accel: [x,y,z]` (i16) и `sensor_timestamp` (u32), чтобы
+проверять свайпы, оверлей, `/api/live.motion` и передачу движения в расширение
+без физического контроллера. Пока синтетическое состояние активно, блок
+`live.motion` берётся из него; `live.aim` показывает активность и скорость
+гироскоп-прицеливания (`active`, `speed_dps`, `gain`).
 
 ## Сборка и отладка расширения
 

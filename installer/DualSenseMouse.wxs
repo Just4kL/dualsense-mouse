@@ -10,13 +10,13 @@
     [x] Запускать свёрнутым в трей       (property TRAYSTART, default 1)
 
   Silent install:
-    msiexec /i DualSenseMouse-0.2.0-x64.msi /qn AUTOSTART=1 TRAYSTART=1
+    msiexec /i DualSenseMouse-0.2.1-x64.msi /qn AUTOSTART=1 TRAYSTART=1
   Uninstall:
-    msiexec /x DualSenseMouse-0.2.0-x64.msi /qn
+    msiexec /x DualSenseMouse-0.2.1-x64.msi /qn
   User data in %LOCALAPPDATA%\DualSenseMouse (config.json, logs, saves) is never touched.
 -->
 <?ifndef ProductVersion ?>
-  <?define ProductVersion="0.2.0" ?>
+  <?define ProductVersion="0.2.1" ?>
 <?endif?>
 <?ifndef DistDir ?>
   <?define DistDir="..\dist" ?>

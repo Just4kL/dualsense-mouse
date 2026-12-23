@@ -4,7 +4,7 @@
 **опциональное** и **выключенное по умолчанию**: исходники —
 `extensions/swipe-keypad/`, готовая сборка — `dist/extensions/swipe-keypad/`
 (рядом с `DualSenseMouse.exe`; в MSI и portable-архив не входит; в GitHub
-Release публикуется отдельным ассетом `swipe-keypad-0.1.3.zip`). Ядро
+Release публикуется отдельным ассетом `swipe-keypad-0.2.0.zip`). Ядро
 содержит только загрузчик расширений (`src/extensions.rs`, `docs/EXTENSIONS.md`)
 и карточку «Система → Расширения»; без расширения программа работает как
 обычно. Архитектура и проверки — `docs/SWIPE-KEYPAD.md`, обновления —
@@ -13,6 +13,16 @@ Release публикуется отдельным ассетом `swipe-keypad-0
 > Бейдж «Премиум» и `premium: true` — пока только маркер: оплата не подключена,
 > Swipe-KeyPad не гейтится лицензией и включается без оплаты. В 0.2.0-alpha.3
 > добавлен только фундамент лицензий (см. `docs/UPDATES.md`).
+
+## Версия 0.2.0 и гироскоп
+
+Версия 0.2.0 работает по каналу API 2 (112 байт): в конец блока добавлены
+`gyro[3]`, `accel[3]`, `sensor_timestamp` и флаг `IN_MOTION_VALID`. Расширение
+принимает эти данные в `InputFrame` (`motion_valid()`, `motion()`), но не
+использует их для свайпов и курсора. Пока Swipe-KeyPad захватывает ввод,
+гироскоп-прицеливание ядра полностью выключено, поэтому движение контроллера
+не мешает вводу текста. Старые версии 0.1.x (API 1) несовместимы с хостом
+0.2.1 и отклоняются как `invalid`; ядро при этом продолжает работать.
 
 ## Что умеет
 
@@ -88,7 +98,7 @@ Release публикуется отдельным ассетом `swipe-keypad-0
 powershell -ExecutionPolicy Bypass -File extensions\swipe-keypad\build.ps1
 ```
 
-Скрипт запускает `cargo test --release` (36 тестов), `cargo build --release`
+Скрипт запускает `cargo test --release` (39 тестов), `cargo build --release`
 и копирует `swipe-keypad.exe`, `extension.json`, `model.json`, `lexicon.bin`
 в `dist\extensions\swipe-keypad` (готовая сборка уже лежит там в репозитории).
 После этого:
@@ -99,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File extensions\swipe-keypad\build.ps1
    (или `POST /api/extensions/toggle {"id":"swipe-keypad","enabled":true}`);
 3. состояние включённости хранится в `<data_dir>\extensions.json`
    (`{"enabled":{"swipe-keypad":true}}`), а не в `config.json`; схема
-   `config.json` — **v7** (от расширения не зависит). По умолчанию расширение
+   `config.json` — **v8** (от расширения не зависит). По умолчанию расширение
    выключено. Обновление — по кнопке «Обновить» или автоматически при
    `app.auto_update = true` (ставится только уже установленное расширение;
    отсутствующее — по кнопке «Установить») — перед загрузкой запрашивает PIN в

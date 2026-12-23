@@ -1,6 +1,6 @@
 [package]
 name = "dualsense-mouse"
-version = "0.2.0-alpha.6"
+version = "0.2.1"
 edition = "2021"
 description = "DualSense Mouse v2: background DualSense mouse/keyboard profiles, watcher, battery overlay and NuPhy-style browser UI."
 publish = false

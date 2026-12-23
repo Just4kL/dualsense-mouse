@@ -1,0 +1,186 @@
+{
+  "measured_at": "2026-12-23T10:13:37",
+  "sample_seconds": 45,
+  "warmup_seconds": 15,
+  "interval_ms": 2000,
+  "steady_state": {
+    "samples": 17,
+    "app": {
+      "processes": 1,
+      "working_set_mb": {
+        "median": 6.87,
+        "mean": 6.35,
+        "max": 6.89
+      },
+      "private_working_set_mb": {
+        "median": 2.68,
+        "mean": 2.61,
+        "max": 2.7
+      },
+      "private_bytes_mb": {
+        "median": 6.21,
+        "mean": 6.6,
+        "max": 7.5
+      }
+    },
+    "extension": {
+      "processes": 0,
+      "working_set_mb": {
+        "median": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "private_working_set_mb": {
+        "median": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "private_bytes_mb": {
+        "median": 0,
+        "mean": 0,
+        "max": 0
+      }
+    },
+    "chrome_incognito": {
+      "processes": 8,
+      "working_set_mb": {
+        "median": 500.13,
+        "mean": 545.63,
+        "max": 709.1
+      },
+      "private_working_set_mb": {
+        "median": 150.12,
+        "mean": 163.77,
+        "max": 212.89
+      },
+      "private_bytes_mb": {
+        "median": 226.7,
+        "mean": 250.85,
+        "max": 339.04
+      }
+    },
+    "total_app_plus_chrome": {
+      "working_set_mb": {
+        "median": 507.02,
+        "mean": 551.98,
+        "max": 714.82
+      },
+      "private_working_set_mb": {
+        "median": 152.81,
+        "mean": 166.38,
+        "max": 215.45
+      },
+      "private_bytes_mb": {
+        "median": 232.91,
+        "mean": 257.46,
+        "max": 346.54
+      }
+    }
+  },
+  "all_samples": {
+    "samples": 23,
+    "app": {
+      "processes": 1,
+      "working_set_mb": {
+        "median": 5.79,
+        "mean": 6.17,
+        "max": 6.89
+      },
+      "private_working_set_mb": {
+        "median": 2.57,
+        "mean": 2.59,
+        "max": 3.13
+      },
+      "private_bytes_mb": {
+        "median": 7.18,
+        "mean": 6.78,
+        "max": 7.83
+      }
+    },
+    "extension": {
+      "processes": 0,
+      "working_set_mb": {
+        "median": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "private_working_set_mb": {
+        "median": 0,
+        "mean": 0,
+        "max": 0
+      },
+      "private_bytes_mb": {
+        "median": 0,
+        "mean": 0,
+        "max": 0
+      }
+    },
+    "chrome_incognito": {
+      "processes": 8,
+      "working_set_mb": {
+        "median": 546.91,
+        "mean": 600.8,
+        "max": 785.3
+      },
+      "private_working_set_mb": {
+        "median": 165.77,
+        "mean": 181.73,
+        "max": 258.84
+      },
+      "private_bytes_mb": {
+        "median": 251.1,
+        "mean": 280.64,
+        "max": 393.39
+      }
+    },
+    "total_app_plus_chrome": {
+      "working_set_mb": {
+        "median": 552.71,
+        "mean": 606.97,
+        "max": 790.77
+      },
+      "private_working_set_mb": {
+        "median": 168.34,
+        "mean": 184.32,
+        "max": 261.16
+      },
+      "private_bytes_mb": {
+        "median": 258.5,
+        "mean": 287.43,
+        "max": 400.57
+      }
+    }
+  },
+  "chrome_breakdown_steady": {
+    "browser": {
+      "processes": 1,
+      "working_set_mb": 161.45,
+      "private_working_set_mb": 45.66,
+      "private_bytes_mb": 55.31
+    },
+    "crashpad-handler": {
+      "processes": 1,
+      "working_set_mb": 10.04,
+      "private_working_set_mb": 1.51,
+      "private_bytes_mb": 2.53
+    },
+    "gpu-process": {
+      "processes": 1,
+      "working_set_mb": 96.27,
+      "private_working_set_mb": 41.53,
+      "private_bytes_mb": 72.25
+    },
+    "renderer": {
+      "processes": 3,
+      "working_set_mb": 173.83,
+      "private_working_set_mb": 49.92,
+      "private_bytes_mb": 74.27
+    },
+    "utility": {
+      "processes": 2,
+      "working_set_mb": 58.55,
+      "private_working_set_mb": 11.5,
+      "private_bytes_mb": 22.34
+    }
+  }
+}

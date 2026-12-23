@@ -2432,4 +2432,53 @@ mod tests {
         );
         assert!(app.active);
     }
+
+    #[test]
+    fn gyro_motion_frame_is_received_and_does_not_disturb_swipe_typing() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        f.flags |= IN_MOTION_VALID;
+        f.gyro = [111, -222, 333];
+        f.accel = [-444, 555, -666];
+        f.sensor_timestamp = 123_456_789;
+        tick(&mut app, &mut c, f, 16);
+        assert!(app.frame.motion_valid());
+        assert_eq!(app.frame.gyro, [111, -222, 333]);
+        assert_eq!(app.frame.accel, [-444, 555, -666]);
+        assert_eq!(app.frame.sensor_timestamp, 123_456_789);
+        assert_eq!(
+            app.frame.motion(),
+            Some(([111, -222, 333], [-444, 555, -666], 123_456_789))
+        );
+
+        // Open the overlay and swipe a word while motion data keeps arriving:
+        // gyro telemetry must not disturb capture, touchpad strokes or typing.
+        open_by_square(&mut app, &mut c);
+        assert!(app.active && app.control().0);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert!(!app.injector.record.is_empty(), "swipe must still commit with motion present");
+        assert!(app.frame.motion_valid());
+
+        // A frame without IN_MOTION_VALID exposes no motion.
+        f.flags &= !IN_MOTION_VALID;
+        f.gyro = [0; 3];
+        f.accel = [0; 3];
+        f.sensor_timestamp = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert!(!app.frame.motion_valid());
+        assert_eq!(app.frame.motion(), None);
+
+        // Close the overlay so this test does not leave a foreground window
+        // behind for other parallel tests.
+        f.buttons = BTN_TRIANGLE;
+        tick(&mut app, &mut c, f, 16);
+        assert!(!app.active);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+    }
 }

@@ -383,6 +383,14 @@ fn display_json(shared: &Shared) -> Value {
 }
 
 fn live_json(shared: &Shared) -> Value {
+    // QA/dev synthetic pad (DSM_TEST_HOOKS=1) overrides hardware motion for the
+    // live.motion block; read it before locking `live` (lock order: dev_pad→live).
+    let dev_motion = shared
+        .dev_pad
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .and_then(|(st, until)| if Instant::now() <= until { Some(st) } else { None });
     let l = shared.live.lock().ok();
     let Some(l) = l else {
         return Value::Null;
@@ -433,10 +441,16 @@ fn live_json(shared: &Shared) -> Value {
             {"active": st.touch[0].active, "x": st.touch[0].x, "y": st.touch[0].y},
             {"active": st.touch[1].active, "x": st.touch[1].x, "y": st.touch[1].y}
         ],
-        "motion": if l.connected && l.has_state {
-            json!({"gyro": st.gyro, "accel": st.accel, "timestamp": st.sensor_timestamp})
+        "motion": if dev_motion.is_some() || (l.connected && l.has_state) {
+            let m = dev_motion.unwrap_or(st);
+            json!({"gyro": m.gyro, "accel": m.accel, "timestamp": m.sensor_timestamp, "valid": m.full})
         } else {
             Value::Null
+        },
+        "aim": {
+            "active": l.stats.gyro_active,
+            "speed_dps": (l.stats.gyro_speed * 100.0).round() / 100.0,
+            "gain": (l.stats.gyro_gain * 100.0).round() / 100.0
         },
         "full": if l.connected && l.has_state { st.full } else { false },
         "has_state": l.has_state,
@@ -714,11 +728,17 @@ fn stream_live(stream: &mut TcpStream, shared: &Arc<Shared>) -> Result<(), (u16,
     Ok(())
 }
 
+/// Human-readable release label shown next to the version in the UI. The
+/// 0.2.1 release is a beta (GitHub release is marked prerelease); keep the
+/// machine version plain semver so the updater/tag/manifest stay aligned.
+const RELEASE_LABEL: &str = "Бета";
+
 fn bootstrap_json(shared: &Shared) -> Value {
     let cfg = shared.cfg_arc();
     let cfg_val = serde_json::to_value(&*cfg).unwrap_or(Value::Null);
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "version_label": RELEASE_LABEL,
         "config": cfg_val,
         "save": save_json(shared),
         "display": display_json(shared),
@@ -1011,6 +1031,25 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 b.get(k).and_then(|v| v.as_u64()).map(|v| v.min(255) as u8).unwrap_or(d)
             };
             let flag = |k: &str| b.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+            let i16_triplet = |k: &str| -> [i16; 3] {
+                let mut out = [0i16; 3];
+                if let Some(arr) = b.get(k).and_then(|v| v.as_array()) {
+                    for (i, v) in arr.iter().take(3).enumerate() {
+                        out[i] = v
+                            .as_i64()
+                            .unwrap_or(0)
+                            .clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+                    }
+                }
+                out
+            };
+            let gyro = i16_triplet("gyro");
+            let accel = i16_triplet("accel");
+            let sensor_timestamp = b
+                .get("sensor_timestamp")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .min(u32::MAX as u64) as u32;
             let ttl = b
                 .get("ttl_ms")
                 .and_then(|v| v.as_u64())
@@ -1055,9 +1094,9 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 battery: None,
                 transport: crate::dualsense::Transport::Usb,
                 counter: 0,
-                gyro: [0; 3],
-                accel: [0; 3],
-                sensor_timestamp: 0,
+                gyro,
+                accel,
+                sensor_timestamp,
                 full: true,
             };
             if let Ok(mut g) = shared.dev_pad.lock() {
@@ -1737,9 +1776,15 @@ mod tests {
                     TouchPoint { active: true, id: 1, x: 960, y: 540 },
                     TouchPoint::default(),
                 ],
+                gyro: [123, -456, 789],
+                accel: [-100, 200, -300],
+                sensor_timestamp: 987654,
                 full: true,
                 ..ControllerState::default()
             };
+            live.stats.gyro_active = true;
+            live.stats.gyro_speed = 12.345;
+            live.stats.gyro_gain = 18.5;
             live.battery = Some(Battery { percent: 42, state: BatteryState::Discharging });
             live.full_mode = true;
         }
@@ -1768,6 +1813,13 @@ mod tests {
         assert_eq!(v["live"]["touch"][0]["active"], true);
         assert_eq!(v["live"]["touch"][0]["x"], 960);
         assert_eq!(v["live"]["touch"][0]["y"], 540);
+        assert_eq!(v["live"]["motion"]["gyro"], serde_json::json!([123, -456, 789]));
+        assert_eq!(v["live"]["motion"]["accel"], serde_json::json!([-100, 200, -300]));
+        assert_eq!(v["live"]["motion"]["timestamp"], 987654);
+        assert_eq!(v["live"]["motion"]["valid"], true);
+        assert_eq!(v["live"]["aim"]["active"], true);
+        assert_eq!(v["live"]["aim"]["speed_dps"], 12.35);
+        assert_eq!(v["live"]["aim"]["gain"], 18.5);
         assert_eq!(v["display"]["connected"], true);
         assert_eq!(v["display"]["transport"], "usb");
         assert_eq!(v["display"]["battery"]["percent"], 42);

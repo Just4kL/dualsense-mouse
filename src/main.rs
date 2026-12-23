@@ -314,6 +314,7 @@ fn engine_worker(shared: Arc<Shared>) {
     let mut engine = Engine::new();
     let mut sink = WinSink::new(!shared.dry_run, shared.clone());
     let mut next = Instant::now();
+    let mut last_stats_publish = Instant::now();
 
     // Windows input guard. SendInput is subject to UIPI and cannot cross into
     // the UAC secure desktop, so instead of failing 500 times a second we
@@ -390,6 +391,9 @@ fn engine_worker(shared: Arc<Shared>) {
                         .unwrap_or((true, false));
                     sink.update_mouse_backend(pref, mode_now, true, ac_active, ac_scan_ok);
                     engine.abort();
+                    if let Ok(mut live) = shared.live.lock() {
+                        live.stats = engine.stats().clone();
+                    }
                     sink.suspend();
                     shared.set_tester_drag(false, 0.0, 0.0);
                     log::warn(match want {
@@ -558,6 +562,14 @@ fn engine_worker(shared: Arc<Shared>) {
             },
             &mut sink,
         );
+        // Publish light engine telemetry (cursor/touch/gyro aim) for the web UI
+        // at ~20 Hz; the 500 Hz loop itself never locks `shared.live` per tick.
+        if last_stats_publish.elapsed() >= Duration::from_millis(50) {
+            last_stats_publish = Instant::now();
+            if let Ok(mut live) = shared.live.lock() {
+                live.stats = engine.stats().clone();
+            }
+        }
 
         next += ENGINE_TICK;
         let after = Instant::now();

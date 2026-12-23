@@ -422,27 +422,31 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
    Enterprise Evaluation 24H2 (QEMU + WHPX, офлайн `-nic none`, без TPM),
    гоняет `dsm-security.exe selftest` / `device-info` / `sign-challenge` /
    `verify-license`, реальное нативное окно PIN, подмену подписи helper и его
-   отсутствие. Последний прогон alpha.3 — **`FINAL RESULT: PASS`**
+   отсутствие. Последний прогон 0.2.1 (Бета) — **`FINAL RESULT: PASS`**
    (`tests\vm\last-run-serial.txt`). Для стенда нужны Python с
    `pycdlib`/`Pillow` (в `%LOCALAPPDATA%\Temp\opencode\vm\pylibs`), QEMU и ISO
    Windows 11 24H2 в `%LOCALAPPDATA%\Temp\opencode\vm`, MSI в `dist\` и
    локальный ключ лицензий вне репозитория (подробности —
    `tests\vm\README.md`).
 4. **Публикация.** Создайте GitHub Release с тегом, равным версии приложения
-   (например, `v0.2.0-alpha.3`), и загрузите **все** ассеты: манифест, его
-   подпись, MSI, оба модульных zip, portable zip и `SHA256SUMS.txt`.
-   Alpha/beta-релизы помечайте `--prerelease` (их видят только пользователи
-   канала «Пре-релизы»; канал «Стабильные» их пропускает). Пример:
+   (например, `v0.2.1`), и загрузите **все** ассеты: манифест, его
+   подпись, MSI, оба модульных zip, portable zip, `SHA256SUMS.txt` и
+   необязательный скриншот замера памяти. Alpha/beta-релизы помечайте
+   `--prerelease` (их видят только пользователи канала «Пре-релизы»; канал
+   «Стабильные» их пропускает). Название релиза всегда содержит продукт и
+   версию: `DualSense Mouse <версия>`; для беты добавляется метка «Бета».
+   Пример:
    ```powershell
-   gh release create v0.2.0-alpha.3 `
+   gh release create v0.2.1 `
      dist\update-manifest.json `
      dist\update-manifest.json.sig `
-     dist\DualSenseMouse-0.2.0-alpha.3-x64.msi `
-     dist\swipe-keypad-0.1.0.zip `
+     dist\DualSenseMouse-0.2.1-x64.msi `
+     dist\swipe-keypad-0.2.0.zip `
      dist\dsmvmouse-1.0.0.zip `
-     dist\DualSenseMouse-0.2.0-alpha.3-win64.zip `
+     dist\DualSenseMouse-0.2.1-win64.zip `
      dist\SHA256SUMS.txt `
-     --title "DualSense Mouse 0.2.0-alpha.6" --notes-file docs\release-notes-0.2.0-alpha.6.md --prerelease
+     docs\memory-0.2.1.png `
+     --title "DualSense Mouse 0.2.1 — Бета" --notes-file docs\release-notes-0.2.1.md --prerelease
    ```
    Черновики (draft) апдейтер пропускает. Публиковать нужно все ассеты из
    манифеста: без какого-либо файла или при расхождении размера/SHA-256 релиз

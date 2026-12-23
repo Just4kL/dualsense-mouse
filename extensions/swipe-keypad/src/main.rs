@@ -7,8 +7,8 @@
 //! text injection) lives inside this process and works only while it runs.
 //!
 //! Usage (normally spawned by the host):
-//!   swipe-keypad.exe --shm Local\DualSenseMouse.Ext.swipe-keypad.v1
-//!                    [--api 1] [--parent-pid N] [--data-dir DIR] [--app-dir DIR]
+//!   swipe-keypad.exe --shm Local\DualSenseMouse.Ext.swipe-keypad.<nonce>.v2
+//!                    [--api 2] [--parent-pid N] [--data-dir DIR] [--app-dir DIR]
 //! Diagnostics:
 //!   swipe-keypad.exe --probe-focus [ms]   print focus-probe result and exit
 //!   swipe-keypad.exe --version
@@ -52,7 +52,7 @@ struct Args {
 fn parse_args() -> Args {
     let mut a = Args {
         shm: None,
-        api: 1,
+        api: shm::EXT_API,
         parent_pid: None,
         data_dir: None,
         app_dir: None,

@@ -137,6 +137,9 @@ pub struct LiveInput {
     pub battery: Option<Battery>,
     pub full_mode: bool,
     pub error: Option<String>,
+    /// Light engine telemetry published by the engine loop (~20 Hz): cursor
+    /// stick/touchpad rates and gyro aim speed/gain for the web UI.
+    pub stats: crate::engine2::EngineStats,
 }
 
 impl Default for LiveInput {
@@ -150,6 +153,7 @@ impl Default for LiveInput {
             battery: None,
             full_mode: false,
             error: None,
+            stats: crate::engine2::EngineStats::default(),
         }
     }
 }

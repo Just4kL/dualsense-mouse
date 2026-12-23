@@ -76,28 +76,52 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_alpha6' ([string]$boot.version -eq '0.2.0-alpha.6') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_1' ([string]$boot.version -eq '0.2.1') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
-    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.1.3') '' 'severe'
+    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.2.0') '' 'severe'
     Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true) '' 'severe'
     Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false) '' 'moderate'
     Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback) 'moderate'
+    Assert 'gyro_aim_default_off' ($boot.config.base.gyro_enabled -eq $false) ("value=" + $boot.config.base.gyro_enabled) 'severe'
     Assert 'bootstrap_reports_status' ($null -ne $boot.reports -and $boot.reports.token_configured -eq $true) '' 'moderate'
     try {
         $cfg = $boot.config
         $cfg.app.gamepad_feedback = 'off'
         $cfg.app.auto_update = $false
+        $cfg.base.gyro_enabled = $true
+        $cfg.base.gyro_activation = 'l2'
+        $cfg.base.gyro_sensitivity = 15.5
         [void](Invoke-Api 'PUT' '/api/config' $cfg)
         $boot2 = Invoke-Api 'GET' '/api/bootstrap'
         Assert 'gamepad_feedback_roundtrip_off' ([string]$boot2.config.app.gamepad_feedback -eq 'off') ("value=" + $boot2.config.app.gamepad_feedback) 'moderate'
+        Assert 'gyro_config_roundtrip' ($boot2.config.base.gyro_enabled -eq $true -and [string]$boot2.config.base.gyro_activation -eq 'l2' -and [math]::Abs([double]$boot2.config.base.gyro_sensitivity - 15.5) -lt 0.01) '' 'moderate'
         $cfg = $boot2.config
         $cfg.app.gamepad_feedback = 'auto'
+        $cfg.base.gyro_enabled = $false
+        $cfg.base.gyro_activation = 'always'
+        $cfg.base.gyro_sensitivity = 12.0
         [void](Invoke-Api 'PUT' '/api/config' $cfg)
     } catch { Assert 'config_roundtrip_error' $false ($_.Exception.Message) 'moderate' }
     try {
         $live = Invoke-Api 'GET' '/api/live'
         Assert 'live_payload_has_motion_field' ($live.live.PSObject.Properties.Name -contains 'motion') '' 'moderate'
+        Assert 'live_payload_has_aim_field' ($live.live.PSObject.Properties.Name -contains 'aim') '' 'moderate'
     } catch { Assert 'live_payload_has_motion_field' $false ($_.Exception.Message) 'moderate' }
+    try {
+        [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'swipe-keypad'; enabled = $true })
+        $extRun = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/extensions'; $e = @($d.extensions | Where-Object { $_.id -eq 'swipe-keypad' }); if ($e.Count -eq 1 -and $e[0].valid -eq $true -and $e[0].running -eq $true -and $null -eq $e[0].error) { $d } else { $null } } 12
+        Assert 'extension_swipe_runs_api2' ($null -ne $extRun) '' 'severe'
+        [void](Invoke-Api 'POST' '/api/dev/pad' @{ ttl_ms = 4000; gyro = @(111, -222, 333); accel = @(-444, 555, -666); sensor_timestamp = 123456789 })
+        $motionLive = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/live'; $m = $d.live.motion; if ($m -and $m.gyro[0] -eq 111 -and $m.gyro[1] -eq -222 -and $m.gyro[2] -eq 333 -and $m.accel[0] -eq -444 -and $m.timestamp -eq 123456789) { $d } else { $null } } 6
+        Assert 'dev_pad_gyro_motion_in_live' ($null -ne $motionLive) '' 'moderate'
+        Start-Sleep -Milliseconds 700
+        $extAfter = Invoke-Api 'GET' '/api/extensions'
+        $e2 = @($extAfter.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
+        Assert 'extension_alive_with_gyro_data' ($e2.Count -eq 1 -and $e2[0].running -eq $true -and $null -eq $e2[0].error -and -not $app.HasExited) '' 'severe'
+        [void](Invoke-Api 'POST' '/api/dev/pad' @{ clear = $true })
+        [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'swipe-keypad'; enabled = $false })
+    } catch { Assert 'extension_gyro_smoke_exception' $false ($_.Exception.Message) 'moderate' }
 }
 
 # Pause/resume buttons via API (dry input already off in tray? enabled flag still toggles).

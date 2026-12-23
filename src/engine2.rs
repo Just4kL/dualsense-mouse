@@ -15,8 +15,8 @@ use crate::dualsense::{ControllerState, TouchPoint};
 use crate::inject2::mod_vk;
 use crate::log;
 use crate::model::{
-    Action, AppSettings, BaseSettings, ConfigV2, CursorModeV2, DoomSettings, HWheelMode, MacroStep,
-    MouseButtonName, MouseMode, MouseStick, Profile, ProfileKind, ScrollMode,
+    Action, AppSettings, BaseSettings, ConfigV2, CursorModeV2, DoomSettings, GyroActivation,
+    HWheelMode, MacroStep, MouseButtonName, MouseMode, MouseStick, Profile, ProfileKind, ScrollMode,
 };
 use crate::state::Mode;
 use std::collections::BTreeMap;
@@ -53,6 +53,19 @@ const ZIGZAG_SEGMENT: f64 = 320.0;
 const ZIGZAG_MAX_MS: u64 = 800;
 const ZIGZAG_FIRST_MAX_MS: u64 = 450;
 const ARROW_DEADZONE_UNITS: f64 = 12.0; // kept for documentation; no separate zoned pad
+
+// Gyro aiming. DualSense raw gyro is ±2000 °/s over i16 (nominal 16.384 LSB
+// per °/s); the sensor timestamp ticks at 3 MHz (3 ticks per µs, 4 ms report =
+// 12000 ticks). Per-unit calibration (feature report 0x05) is not read, so a
+// slow auto-bias removes zero-rate drift and the UI exposes sensitivity.
+const GYRO_DPS_PER_LSB: f64 = 2000.0 / 32767.0;
+const GYRO_TICKS_PER_SEC: f64 = 3_000_000.0;
+const GYRO_MAX_REPORT_DT_S: f64 = 0.05;
+const GYRO_STALE_S: f64 = 0.05;
+const GYRO_BIAS_TAU_MS: f64 = 1000.0;
+const GYRO_BIAS_STILL_DPS: f64 = 1.5;
+const GYRO_BIAS_MAX_DPS: f64 = 5.0;
+const GYRO_MIN_SPEED_DPS: f64 = 0.02;
 
 // Browser gesture detector (hold □ + move the cursor stick). The algorithm is
 // all-or-nothing: a malformed sequence fires nothing (never a degraded
@@ -164,6 +177,12 @@ pub struct EngineStats {
     pub touch_gain: f64,
     pub scroll_h_rate: f64,
     pub scroll_v_rate: f64,
+    /// Smoothed gyro aim angular speed (degrees/second).
+    pub gyro_speed: f64,
+    /// Effective gyro gain (pixels per degree, including dynamic boost).
+    pub gyro_gain: f64,
+    /// True while gyro aiming is enabled, active and receiving motion.
+    pub gyro_active: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -322,6 +341,19 @@ pub struct Engine {
     touch_anchor: Option<TouchAnchor>,
     touch_speed: f64,
     touch_gain: f64,
+    // gyro aiming (cursor-space degrees/second, after bias/deadzone/smoothing)
+    gyro_x: f64,
+    gyro_y: f64,
+    gyro_ema_x: f64,
+    gyro_ema_y: f64,
+    gyro_speed: f64,
+    gyro_gain: f64,
+    gyro_active: bool,
+    gyro_last_ts: u32,
+    gyro_ts_valid: bool,
+    gyro_no_report_s: f64,
+    gyro_bias_x: f64,
+    gyro_bias_y: f64,
     scroll_vx: f64,
     scroll_vy: f64,
     acc_h: f64,
@@ -395,6 +427,18 @@ impl Engine {
             touch_anchor: None,
             touch_speed: 0.0,
             touch_gain: 0.0,
+            gyro_x: 0.0,
+            gyro_y: 0.0,
+            gyro_ema_x: 0.0,
+            gyro_ema_y: 0.0,
+            gyro_speed: 0.0,
+            gyro_gain: 0.0,
+            gyro_active: false,
+            gyro_last_ts: 0,
+            gyro_ts_valid: false,
+            gyro_no_report_s: 0.0,
+            gyro_bias_x: 0.0,
+            gyro_bias_y: 0.0,
             scroll_vx: 0.0,
             scroll_vy: 0.0,
             acc_h: 0.0,
@@ -468,6 +512,10 @@ impl Engine {
         self.touch_anchor = None;
         self.touch_speed = 0.0;
         self.touch_gain = 0.0;
+        self.reset_gyro_runtime();
+        self.stats.gyro_speed = 0.0;
+        self.stats.gyro_gain = 0.0;
+        self.stats.gyro_active = false;
         self.scroll_vx = 0.0;
         self.scroll_vy = 0.0;
         self.acc_h = 0.0;
@@ -475,6 +523,31 @@ impl Engine {
         self.scroll_idle_h = 0.0;
         self.scroll_idle_v = 0.0;
         self.last_wheel_emit = None;
+    }
+
+    /// Drop transient gyro motion state (sub-pixel filters, timestamp anchor
+    /// and stats). The learned zero-rate bias survives profile switches,
+    /// pauses and stalls; it is reset by `abort` (guard/stop) and `Engine::new`.
+    fn zero_gyro_motion(&mut self) {
+        self.gyro_x = 0.0;
+        self.gyro_y = 0.0;
+        self.gyro_ema_x = 0.0;
+        self.gyro_ema_y = 0.0;
+        self.gyro_speed = 0.0;
+        self.gyro_gain = 0.0;
+        self.gyro_active = false;
+    }
+
+    fn reset_gyro_runtime(&mut self) {
+        self.zero_gyro_motion();
+        self.gyro_last_ts = 0;
+        self.gyro_ts_valid = false;
+        self.gyro_no_report_s = 0.0;
+    }
+
+    fn reset_gyro_bias(&mut self) {
+        self.gyro_bias_x = 0.0;
+        self.gyro_bias_y = 0.0;
     }
 
     fn clear_system_state(&mut self) {
@@ -521,6 +594,7 @@ impl Engine {
     /// The caller must also publish `tester_drag(false, 0, 0)`.
     pub fn abort(&mut self) {
         self.clear_profile_state();
+        self.reset_gyro_bias();
         self.clear_system_state();
         self.last_tick = None;
         self.arrows_now = [false; 4];
@@ -808,9 +882,13 @@ impl Engine {
                 self.clear_dynamics();
             }
             self.gesture.feed(now, normalize_axis(st.lx), normalize_axis(st.ly));
+            self.reset_gyro_runtime();
             self.stats.stick_vx = 0.0;
             self.stats.stick_vy = 0.0;
             self.stats.touch_speed = 0.0;
+            self.stats.gyro_speed = 0.0;
+            self.stats.gyro_gain = 0.0;
+            self.stats.gyro_active = false;
             self.stats.scroll_h_rate = 0.0;
             self.stats.scroll_v_rate = 0.0;
             return;
@@ -913,6 +991,11 @@ impl Engine {
             self.touch_gain = base_gain;
         }
 
+        // ---- gyro -> smoothed dynamic cursor aim ----
+        // Runs after stick/touchpad so all cursor sources share the sub-pixel
+        // accumulator and a single move_cursor emission per tick.
+        self.process_gyro_aim(dt, &st, base, p);
+
         // Emit accumulated cursor pixels once per tick.
         let dx = self.fx.trunc();
         let dy = self.fy.trunc();
@@ -1012,8 +1095,140 @@ impl Engine {
         self.stats.stick_vy = self.stick_vy;
         self.stats.touch_speed = self.touch_speed;
         self.stats.touch_gain = self.touch_gain;
+        self.stats.gyro_speed = self.gyro_speed;
+        self.stats.gyro_gain = self.gyro_gain;
+        self.stats.gyro_active = self.gyro_active;
         self.stats.scroll_h_rate = self.scroll_vx;
         self.stats.scroll_v_rate = self.scroll_vy;
+    }
+
+    /// Gyro aiming: raw DualSense gyro -> cursor-space degrees/second ->
+    /// auto-bias -> radial deadzone -> tiered low-pass smoothing -> dynamic
+    /// acceleration boost -> accumulator `fx/fy`. Integration is report-
+    /// accurate: the previous report's velocity is applied over the sensor-
+    /// timestamp delta of the new report, so the 500 Hz engine ticking on a
+    /// ~250 Hz controller report never double-counts or drifts.
+    fn process_gyro_aim(&mut self, dt: f64, st: &ControllerState, base: &BaseSettings, p: &Profile) {
+        if !base.gyro_enabled || !st.full {
+            self.reset_gyro_runtime();
+            return;
+        }
+        let ts = st.sensor_timestamp;
+        let new_report = !self.gyro_ts_valid || ts != self.gyro_last_ts;
+        let held = gyro_activation_held(st, base.gyro_activation, p);
+        if !new_report {
+            self.gyro_no_report_s += dt.max(0.0);
+            if !held {
+                self.reset_gyro_runtime();
+            } else if self.gyro_no_report_s > GYRO_STALE_S {
+                // Keep the timestamp anchor so the repeated stale report is not
+                // mistaken for a fresh one; just stop all motion until the
+                // controller timestamp advances again.
+                self.zero_gyro_motion();
+            }
+            return;
+        }
+
+        // Elapsed sensor time since the previous full report (0 on the first
+        // report, after a reconnect or on an implausible timestamp jump).
+        let dt_s = if self.gyro_ts_valid {
+            let ticks = ts.wrapping_sub(self.gyro_last_ts);
+            let s = ticks as f64 / GYRO_TICKS_PER_SEC;
+            if s > 0.0 && s <= GYRO_MAX_REPORT_DT_S {
+                s
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        self.gyro_last_ts = ts;
+        self.gyro_ts_valid = true;
+        self.gyro_no_report_s = 0.0;
+
+        // Raw cursor-space rotation: gyro[0] = pitch (raw + = far edge rises =
+        // aim up = cursor -Y), gyro[1] = yaw (raw + = turn left = cursor -X).
+        // Both cursor axes are therefore the negated raw axes; invert_x/y and
+        // sensitivity are user-adjustable.
+        let raw_x = -(st.gyro[1] as f64) * GYRO_DPS_PER_LSB;
+        let raw_y = -(st.gyro[0] as f64) * GYRO_DPS_PER_LSB;
+
+        // Auto-bias: learn the zero-rate offset only while nearly stationary;
+        // frozen during real aiming and clamped to ±5 °/s.
+        if raw_x.hypot(raw_y) < GYRO_BIAS_STILL_DPS {
+            let dt_b = if dt_s > 0.0 { dt_s } else { dt.clamp(0.0, GYRO_MAX_REPORT_DT_S) };
+            let a = smoothing_alpha(dt_b, GYRO_BIAS_TAU_MS);
+            self.gyro_bias_x += (raw_x - self.gyro_bias_x) * a;
+            self.gyro_bias_y += (raw_y - self.gyro_bias_y) * a;
+            self.gyro_bias_x = self.gyro_bias_x.clamp(-GYRO_BIAS_MAX_DPS, GYRO_BIAS_MAX_DPS);
+            self.gyro_bias_y = self.gyro_bias_y.clamp(-GYRO_BIAS_MAX_DPS, GYRO_BIAS_MAX_DPS);
+        }
+
+        if !held {
+            self.reset_gyro_runtime();
+            return;
+        }
+
+        // Apply the previous report's smoothed velocity over the interval that
+        // just elapsed (only if that report was actively aiming as well).
+        if self.gyro_active && dt_s > 0.0 {
+            self.fx += self.gyro_x * self.gyro_gain * dt_s;
+            self.fy += self.gyro_y * self.gyro_gain * dt_s;
+        }
+
+        let sign_x = if base.gyro_invert_x { -1.0 } else { 1.0 };
+        let sign_y = if base.gyro_invert_y { -1.0 } else { 1.0 };
+        let mut tx = (raw_x - self.gyro_bias_x) * sign_x;
+        let mut ty = (raw_y - self.gyro_bias_y) * sign_y;
+
+        // Radial deadzone: subtract along the vector so the output is
+        // continuous at the boundary and the direction is preserved.
+        let dz = base.gyro_deadzone.max(0.0) as f64;
+        let mag = tx.hypot(ty);
+        if mag <= dz || mag <= 0.0 {
+            tx = 0.0;
+            ty = 0.0;
+        } else {
+            let k = (mag - dz) / mag;
+            tx *= k;
+            ty *= k;
+        }
+        let target_speed = tx.hypot(ty);
+
+        // Tiered smoothing: full EMA at slow speeds (soft, even aim lines),
+        // fading to raw passthrough above `gyro_smooth_threshold` so fast
+        // turns stay responsive. threshold <= 0 disables smoothing entirely.
+        let dt_f = if dt_s > 0.0 { dt_s } else { dt.clamp(0.0, GYRO_MAX_REPORT_DT_S) };
+        let theta = base.gyro_smooth_threshold.max(0.0) as f64;
+        if theta <= 0.0 || base.gyro_smoothing_ms <= 0.0 {
+            self.gyro_ema_x = tx;
+            self.gyro_ema_y = ty;
+            self.gyro_x = tx;
+            self.gyro_y = ty;
+        } else {
+            let alpha = smoothing_alpha(dt_f, base.gyro_smoothing_ms as f64);
+            self.gyro_ema_x += (tx - self.gyro_ema_x) * alpha;
+            self.gyro_ema_y += (ty - self.gyro_ema_y) * alpha;
+            let w = ((target_speed - theta * 0.5) / (theta * 0.5)).clamp(0.0, 1.0);
+            self.gyro_x = tx * w + self.gyro_ema_x * (1.0 - w);
+            self.gyro_y = ty * w + self.gyro_ema_y * (1.0 - w);
+            if target_speed == 0.0 && self.gyro_x.hypot(self.gyro_y) < GYRO_MIN_SPEED_DPS {
+                self.gyro_x = 0.0;
+                self.gyro_y = 0.0;
+            }
+        }
+
+        let speed = self.gyro_x.hypot(self.gyro_y);
+        let boost = accel_boost(
+            speed,
+            base.gyro_accel_ref as f64,
+            base.gyro_accel_strength as f64,
+            base.gyro_accel_max as f64,
+            base.gyro_accel_exp as f64,
+        );
+        self.gyro_gain = base.gyro_sensitivity.max(0.0) as f64 * boost;
+        self.gyro_speed = speed;
+        self.gyro_active = true;
     }
 
     // ------------------------------------------------------------------
@@ -2261,6 +2476,21 @@ fn axis_shape(n: f64, dz: f64, exp: f64) -> f64 {
     }
     let scaled = ((a - dz) / (1.0 - dz)).clamp(0.0, 1.0);
     n.signum() * scaled.powf(exp.max(0.1))
+}
+
+/// Whether the gyro activation control is held for the active profile.
+/// Digital trigger thresholds follow the profile's own L2/R2 thresholds.
+fn gyro_activation_held(st: &ControllerState, activation: GyroActivation, p: &Profile) -> bool {
+    match activation {
+        GyroActivation::Always => true,
+        GyroActivation::L2 => st.l2 >= p.l2_threshold || st.l2_digital,
+        GyroActivation::R2 => st.r2 >= p.r2_threshold || st.r2_digital,
+        GyroActivation::L1 => st.l1,
+        GyroActivation::R1 => st.r1,
+        GyroActivation::L3 => st.l3,
+        GyroActivation::R3 => st.r3,
+        GyroActivation::TouchpadClick => st.touchpad_click,
+    }
 }
 
 pub fn accel_boost(speed: f64, ref_speed: f64, strength: f64, max_boost: f64, exp: f64) -> f64 {
@@ -4383,5 +4613,496 @@ mod tests {
         r.engine.tick_ex(now, None, &cfg, Mode::Doom, None, false, TickFlags::default(), &mut r.sink);
         let out = last_doom(&r.take());
         assert!(!out.active && out.held.is_empty() && out.taps.is_empty(), "{out:?}");
+    }
+
+    // ---- Gyro aiming ----
+
+    /// Full HID report with motion at `ms` (sensor timestamp = 3 ticks/µs).
+    fn gyro_report(ms: u64, raw: [i16; 3]) -> ControllerState {
+        let mut st = neutral();
+        st.gyro = raw;
+        st.sensor_timestamp = (ms as u32).wrapping_mul(3000);
+        st.counter = ((ms / 4) & 0xff) as u8;
+        st
+    }
+
+    /// Raw gyro[1] (yaw) for a desired cursor-right speed in °/s: raw +yaw
+    /// turns left, so cursor-right is a negative raw yaw.
+    fn yaw_raw(right_dps: f64) -> i16 {
+        -(right_dps / GYRO_DPS_PER_LSB).round() as i16
+    }
+
+    /// Raw gyro[0] (pitch) for a desired aim-up speed in °/s: raw +pitch
+    /// tilts the far edge up, which moves the cursor up (-Y).
+    fn pitch_raw(up_dps: f64) -> i16 {
+        (up_dps / GYRO_DPS_PER_LSB).round() as i16
+    }
+
+    fn enable_gyro(r: &mut Rig, f: impl FnOnce(&mut BaseSettings)) {
+        r.cfg.base.gyro_enabled = true;
+        f(&mut r.cfg.base);
+    }
+
+    fn sum_moves(r: &mut Rig) -> (i32, i32) {
+        let mut dx = 0;
+        let mut dy = 0;
+        for e in r.take() {
+            if let Ev::Move(x, y, _) = e {
+                dx += x;
+                dy += y;
+            }
+        }
+        (dx, dy)
+    }
+
+    /// Run `ms` from `4..=end` at 4 ms report spacing, returning (dx, dy).
+    fn run_yaw(r: &mut Rig, raw_yaw: i16, start_ms: u64, end_ms: u64) -> (i32, i32) {
+        let mut total = (0, 0);
+        let mut ms = start_ms;
+        while ms <= end_ms {
+            r.tick_at(ms, &gyro_report(ms, [0, raw_yaw, 0]));
+            let (dx, dy) = sum_moves(r);
+            total.0 += dx;
+            total.1 += dy;
+            ms += 4;
+        }
+        total
+    }
+
+    #[test]
+    fn gyro_is_disabled_by_default_and_moves_nothing() {
+        let mut r = Rig::new("desktop");
+        let raw = [pitch_raw(80.0), yaw_raw(80.0), 500];
+        let (dx, dy) = run_yaw(&mut r, raw[1], 4, 404);
+        assert_eq!((dx, dy), (0, 0), "gyro must be opt-in");
+        assert!(!r.engine.stats().gyro_active);
+        assert_eq!(r.engine.stats().gyro_gain, 0.0);
+    }
+
+    #[test]
+    fn gyro_maps_yaw_to_x_and_pitch_to_y_with_expected_signs() {
+        // Cursor-right yaw -> +X only.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        // 100 °/s for 400 ms of integrated sensor time -> ~480 px.
+        let (dx, dy) = run_yaw(&mut r, yaw_raw(100.0), 4, 404);
+        assert!((470..=490).contains(&dx), "dx={dx}");
+        assert_eq!(dy, 0, "pure yaw must not move Y");
+        let st = r.engine.stats().clone();
+        assert!(st.gyro_active);
+        assert!((st.gyro_speed - 100.0).abs() < 0.5, "speed={}", st.gyro_speed);
+        assert!((st.gyro_gain - 12.0).abs() < 0.01, "gain={}", st.gyro_gain);
+
+        // Tilt up -> cursor up (-Y), no X.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        for ms in (4..=404).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, [pitch_raw(100.0), 0, 0]));
+        }
+        let (dx, dy) = sum_moves(&mut r);
+        assert_eq!(dx, 0, "pure pitch must not move X");
+        assert!((-490..=-470).contains(&dy), "dy={dy}");
+
+        // Inversion flags flip the corresponding axis only.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_invert_x = true;
+            b.gyro_invert_y = true;
+        });
+        for ms in (4..=204).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, [pitch_raw(50.0), yaw_raw(50.0), 0]));
+        }
+        let (dx, dy) = sum_moves(&mut r);
+        assert!(dx < -100, "inverted X must move left: dx={dx}");
+        assert!(dy > 100, "inverted Y must move down: dy={dy}");
+    }
+
+    #[test]
+    fn gyro_fast_turn_gets_dynamic_speed_boost() {
+        fn run(dps: f64) -> (i32, f64, f64) {
+            let mut r = Rig::new("desktop");
+            enable_gyro(&mut r, |b| {
+                b.gyro_deadzone = 0.0;
+                b.gyro_smooth_threshold = 0.0;
+                b.gyro_sensitivity = 12.0;
+                // Defaults: strength 0.5, max 2.0, ref 80, exp 1.3.
+            });
+            let (dx, dy) = run_yaw(&mut r, yaw_raw(dps), 4, 404);
+            assert_eq!(dy, 0);
+            let st = r.engine.stats().clone();
+            (dx, st.gyro_speed, st.gyro_gain)
+        }
+        let (slow_dx, slow_speed, slow_gain) = run(20.0);
+        let (fast_dx, fast_speed, fast_gain) = run(160.0);
+        assert!(slow_speed > 19.5 && slow_speed < 20.5, "slow={slow_speed}");
+        assert!(fast_speed > 159.0 && fast_speed < 161.0, "fast={fast_speed}");
+        // 20 °/s: 1 + 0.5*(20/80)^1.3 ≈ 1.08; 160 °/s hits the 2.0× cap.
+        assert!(slow_gain > 12.5 && slow_gain < 13.5, "slow_gain={slow_gain}");
+        assert!((fast_gain - 24.0).abs() < 0.05, "fast_gain={fast_gain}");
+        assert!(fast_gain > slow_gain * 1.6);
+        // Effective px per degree is higher for the fast turn too.
+        let slow_per_deg = slow_dx as f64 / (slow_speed * 0.4);
+        let fast_per_deg = fast_dx as f64 / (fast_speed * 0.4);
+        assert!(fast_per_deg > slow_per_deg * 1.6, "slow={slow_per_deg} fast={fast_per_deg}");
+        // And the faster turn covers more pixels.
+        assert!(fast_dx > slow_dx * 5);
+        // boost helper itself: monotonic, capped, strength=0 -> 1.
+        assert_eq!(accel_boost(0.0, 80.0, 0.5, 2.0, 1.3), 1.0);
+        assert_eq!(accel_boost(1000.0, 80.0, 0.5, 2.0, 1.3), 2.0);
+        assert_eq!(accel_boost(160.0, 80.0, 0.0, 2.0, 1.3), 1.0);
+        assert!(accel_boost(40.0, 80.0, 0.5, 2.0, 1.3) < accel_boost(80.0, 80.0, 0.5, 2.0, 1.3));
+    }
+
+    #[test]
+    fn gyro_rest_jitter_is_suppressed_and_auto_bias_stops_drift() {
+        // ±6 counts ≈ ±0.37 °/s sits inside the default 0.4 °/s deadzone.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |_| {});
+        let mut total = (0, 0);
+        for ms in (4..=504).step_by(4) {
+            let jitter = if (ms / 4) % 2 == 0 { 6 } else { -6 };
+            r.tick_at(ms, &gyro_report(ms, [jitter, -jitter, jitter]));
+            let (dx, dy) = sum_moves(&mut r);
+            total.0 += dx;
+            total.1 += dy;
+        }
+        assert_eq!(total, (0, 0), "jitter inside the deadzone must not move the cursor");
+
+        // Constant 1.46 °/s zero-rate bias (24 counts, below the 1.5 °/s
+        // calibration gate): initially creeps, after ~3 s it is learned away.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.4;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+        });
+        let raw = [0, -24, 0];
+        let mut early = 0;
+        let mut late = 0;
+        for ms in (4..=3044).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, raw));
+            let (dx, _) = sum_moves(&mut r);
+            if ms <= 304 {
+                early += dx;
+            } else if ms > 2744 {
+                late += dx;
+            }
+        }
+        assert!(early >= 2, "before learning, bias should creep a little: {early}");
+        assert_eq!(late, 0, "learned bias must stop the drift completely");
+        assert!(r.engine.gyro_bias_x > 1.2, "bias={}", r.engine.gyro_bias_x);
+    }
+
+    #[test]
+    fn gyro_smoothing_softens_slow_lines_and_passes_fast_turns_raw() {
+        fn run(threshold: f32, dps: f64) -> (f64, f64, i32) {
+            let mut r = Rig::new("desktop");
+            enable_gyro(&mut r, |b| {
+                b.gyro_deadzone = 0.0;
+                b.gyro_accel_strength = 0.0;
+                b.gyro_smoothing_ms = 50.0;
+                b.gyro_smooth_threshold = threshold;
+                b.gyro_sensitivity = 12.0;
+            });
+            let raw = yaw_raw(dps);
+            r.tick_at(4, &gyro_report(4, [0, raw, 0]));
+            let first = r.engine.stats().gyro_speed;
+            // ~200 ms of reports, then read the settled speed.
+            let mut total = 0;
+            for ms in (8..=204).step_by(4) {
+                r.tick_at(ms, &gyro_report(ms, [0, raw, 0]));
+                total += sum_moves(&mut r).0;
+            }
+            let settled = r.engine.stats().gyro_speed;
+            (first, settled, total)
+        }
+        // Slow 2 °/s: below threshold/2 -> full EMA (τ = 50 ms): soft start.
+        let (slow_first, slow_settled, slow_px) = run(8.0, 2.0);
+        let (raw_first, raw_settled, raw_px) = run(0.0, 2.0);
+        assert!(raw_first > 1.9, "unsmoothed must respond on the first report: {raw_first}");
+        assert!(slow_first < raw_first * 0.25, "first={slow_first} raw={raw_first}");
+        assert!(slow_settled > 1.85 && slow_settled < 2.05, "settled={slow_settled}");
+        assert!(raw_settled > 1.9);
+        // Over 200 ms the smoothed line travels noticeably less far.
+        assert!(slow_px < raw_px, "slow_px={slow_px} raw_px={raw_px}");
+
+        // Fast 40 °/s: above threshold -> raw passthrough on the first report.
+        let (fast_first, _, _) = run(8.0, 40.0);
+        assert!(fast_first > 39.0, "fast turn must not be slowed: {fast_first}");
+    }
+
+    #[test]
+    fn gyro_reversal_is_symmetric_and_tail_stops() {
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        let mut total = (0, 0);
+        // +60 °/s right for 200 ms, then -60 °/s (left) for 200 ms.
+        for ms in (4..=200).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, [0, yaw_raw(60.0), 0]));
+            let (dx, dy) = sum_moves(&mut r);
+            total.0 += dx;
+            total.1 += dy;
+        }
+        assert!(total.0 > 100, "first half must move right: {total:?}");
+        for ms in (204..=404).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, [0, yaw_raw(-60.0), 0]));
+            let (dx, dy) = sum_moves(&mut r);
+            total.0 += dx;
+            total.1 += dy;
+        }
+        assert!(total.0.abs() <= 3, "equal opposite turns must cancel: {total:?}");
+        assert_eq!(total.1, 0);
+        // Going idle: one tail interval uses the last velocity, then zero.
+        for ms in [408u64, 412, 416, 420, 440, 480] {
+            r.tick_at(ms, &gyro_report(ms, [0, 0, 0]));
+            let _ = sum_moves(&mut r);
+            let st = r.engine.stats();
+            if ms >= 412 {
+                assert_eq!(st.gyro_speed, 0.0, "velocity must be zero at {ms} ms");
+            }
+        }
+        let idle = run_yaw(&mut r, 0, 484, 600);
+        assert_eq!(idle, (0, 0));
+    }
+
+    #[test]
+    fn gyro_activation_button_gates_and_stops_immediately() {
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_activation = GyroActivation::L2;
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        let raw = [0, yaw_raw(100.0), 0];
+        let mut total = (0, 0);
+        for ms in (4..=204).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, raw));
+            let (dx, dy) = sum_moves(&mut r);
+            total.0 += dx;
+            total.1 += dy;
+        }
+        assert_eq!(total, (0, 0), "gyro must wait for L2");
+        assert!(!r.engine.stats().gyro_active);
+
+        for ms in (208..=408).step_by(4) {
+            let mut st = gyro_report(ms, raw);
+            st.l2 = 130;
+            r.tick_at(ms, &st);
+            let (dx, dy) = sum_moves(&mut r);
+            total.0 += dx;
+            total.1 += dy;
+        }
+        assert!(total.0 > 200, "held L2 must aim: {total:?}");
+        assert!(r.engine.stats().gyro_active);
+
+        // Release L2: from that tick on no pixels are emitted (no glide).
+        let mut st = gyro_report(412, raw);
+        st.l2 = 0;
+        r.tick_at(412, &st);
+        assert_eq!(sum_moves(&mut r), (0, 0), "release must stop instantly");
+        assert!(!r.engine.stats().gyro_active);
+        for ms in (416..=600).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, raw));
+            assert_eq!(sum_moves(&mut r), (0, 0), "released L2 must stay silent at {ms}");
+        }
+    }
+
+    #[test]
+    fn gyro_activation_variants_map_to_the_right_controls() {
+        let cfg = ConfigV2::default();
+        let p = cfg.desktop_profile().clone();
+        let mut st = neutral();
+        assert!(gyro_activation_held(&st, GyroActivation::Always, &p));
+        for (act, on) in [
+            (GyroActivation::L2, (|s: &mut ControllerState| s.l2 = 130) as fn(&mut ControllerState)),
+            (GyroActivation::R2, |s| s.r2 = 130),
+            (GyroActivation::L1, |s| s.l1 = true),
+            (GyroActivation::R1, |s| s.r1 = true),
+            (GyroActivation::L3, |s| s.l3 = true),
+            (GyroActivation::R3, |s| s.r3 = true),
+            (GyroActivation::TouchpadClick, |s| s.touchpad_click = true),
+        ] {
+            assert!(!gyro_activation_held(&st, act, &p), "{act:?} must be off initially");
+            on(&mut st);
+            assert!(gyro_activation_held(&st, act, &p), "{act:?} must activate");
+            st = neutral();
+        }
+        // Digital L2 flag also activates without an analog threshold.
+        st.l2_digital = true;
+        assert!(gyro_activation_held(&st, GyroActivation::L2, &p));
+    }
+
+    #[test]
+    fn gyro_is_muted_in_capture_handoff_and_passive_modes() {
+        let raw = [0, yaw_raw(100.0), 0];
+        // Extension capture owns input: no built-in cursor motion at all.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+        });
+        for ms in (4..=104).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, raw));
+        }
+        assert!(r.engine.stats().gyro_active);
+        let _ = r.take(); // drain normal aiming before entering capture
+        let cap = TickFlags { tester_move: false, capture_input: true };
+        for ms in (108..=300).step_by(4) {
+            r.tick_flags(ms, &gyro_report(ms, raw), cap);
+            assert_eq!(sum_moves(&mut r), (0, 0), "capture leaked gyro motion at {ms}");
+        }
+        assert!(!r.engine.stats().gyro_active);
+        // After capture is released the profile re-latches and gyro works again.
+        let mut resumed = 0;
+        for ms in (304..=504).step_by(4) {
+            r.tick_flags(ms, &gyro_report(ms, raw), TickFlags::default());
+            resumed += sum_moves(&mut r).0;
+        }
+        assert!(resumed > 100, "gyro must resume after capture: {resumed}");
+
+        for mode in [Mode::Handoff, Mode::Passive, Mode::Mismatch, Mode::Paused, Mode::Doom] {
+            let mut r = Rig::new("desktop");
+            enable_gyro(&mut r, |b| {
+                b.gyro_deadzone = 0.0;
+                b.gyro_smooth_threshold = 0.0;
+                b.gyro_accel_strength = 0.0;
+            });
+            r.mode = mode;
+            for ms in (4..=300).step_by(4) {
+                r.tick_mode(ms, &gyro_report(ms, raw), mode);
+                let ev = r.take();
+                assert!(
+                    !ev.iter().any(|e| matches!(e, Ev::Move(..))),
+                    "gyro moved cursor in {mode:?} at {ms}: {ev:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gyro_stale_reports_and_timestamp_jumps_do_not_glide() {
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        let raw = [0, yaw_raw(100.0), 0];
+        let mut total = 0;
+        for ms in [4u64, 8] {
+            r.tick_at(ms, &gyro_report(ms, raw));
+            total += sum_moves(&mut r).0;
+        }
+        assert!((4..=6).contains(&total), "one 4 ms interval ≈ 4.8 px: {total}");
+        // Same report repeated for ~100 ms: no integration, stale reset after 50 ms.
+        let frozen = gyro_report(8, raw);
+        for ms in (12..=100).step_by(4) {
+            r.tick_at(ms, &frozen);
+            total += sum_moves(&mut r).0;
+        }
+        assert_eq!(r.engine.stats().gyro_speed, 0.0, "stale motion must reset");
+        assert!(!r.engine.stats().gyro_active);
+        // Fresh report re-anchors: first report has dt=0, the next one +4 ms.
+        r.tick_at(104, &gyro_report(104, raw));
+        total += sum_moves(&mut r).0;
+        assert!(r.engine.stats().gyro_active);
+        r.tick_at(108, &gyro_report(108, raw));
+        total += sum_moves(&mut r).0;
+        assert!((9..=11).contains(&total), "only two 4 ms intervals may move: {total}");
+
+        // Implausible timestamp jump (>50 ms) is re-anchored, not integrated.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        let mut total = 0;
+        for ms in [4u64, 8, 500, 504] {
+            r.tick_at(ms, &gyro_report(ms, raw));
+            total += sum_moves(&mut r).0;
+        }
+        // A 492 ms gap is also a stall (>40 ms), so dynamics reset and only
+        // the two regular 4 ms intervals move (~4.8 px each).
+        assert!((8..=12).contains(&total), "jump must not glide: {total}");
+    }
+
+    #[test]
+    fn gyro_integrates_sensor_time_across_irregular_ticks_and_duplicates() {
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+            b.gyro_sensitivity = 12.0;
+        });
+        let raw = [0, yaw_raw(100.0), 0];
+        // Reports at 4, 8, 10 ms; the 12 ms tick repeats the 10 ms timestamp;
+        // the next new report is at 14 ms. Total sensor time = 10 ms → ~12 px.
+        let mut total = 0;
+        for ms in [4u64, 8, 10, 14] {
+            r.tick_at(ms, &gyro_report(ms, raw));
+            total += sum_moves(&mut r).0;
+        }
+        r.tick_at(12, &gyro_report(10, raw)); // duplicate state: must not double-count
+        total += sum_moves(&mut r).0;
+        assert!((10..=13).contains(&total), "sensor-time total must be 10 ms (~12 px): {total}");
+    }
+
+    #[test]
+    fn gyro_ignores_bt_simple_reports_and_handles_extremes_finitely() {
+        // BT simple report (full = false) has no motion data at all.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+            b.gyro_accel_strength = 0.0;
+        });
+        for ms in (4..=204).step_by(4) {
+            let mut st = gyro_report(ms, [2000, -2000, 2000]);
+            st.full = false;
+            r.tick_at(ms, &st);
+            assert_eq!(sum_moves(&mut r), (0, 0));
+        }
+        assert!(!r.engine.stats().gyro_active);
+
+        // Extreme raw values at ±2000 °/s stay finite and saturate the cap.
+        let mut r = Rig::new("desktop");
+        enable_gyro(&mut r, |b| {
+            b.gyro_deadzone = 0.0;
+            b.gyro_smooth_threshold = 0.0;
+        });
+        for ms in (4..=404).step_by(4) {
+            r.tick_at(ms, &gyro_report(ms, [32767, 32767, i16::MIN]));
+        }
+        let (dx, dy) = sum_moves(&mut r);
+        assert!(dx < -1000 && dy < -1000, "raw +yaw/+pitch should aim left/up: {dx},{dy}");
+        assert!(dx > -30000 && dy > -30000, "movement should stay bounded: {dx},{dy}");
+        let st = r.engine.stats();
+        assert!(st.gyro_speed.is_finite() && st.gyro_gain.is_finite());
+        assert!(st.gyro_speed <= 2900.0, "speed={}", st.gyro_speed);
     }
 }

@@ -9,12 +9,13 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
 - `stage2.ps1` — оркестратор: общие функции (`Assert`, `Invoke-Api`, окно PIN),
   запуск stage-файлов, структурированные строки `QA_RESULT|...`, итоговый
   `C:\Test\qa-report.json`, `FINAL RESULT`.
-- `stages/10-install-security.ps1` — установка MSI `0.2.0-alpha.6`, отклонение
+- `stages/10-install-security.ps1` — установка MSI `0.2.1`, отклонение
   сырого пути MSI помощником, `selftest`, device key, лицензии.
-- `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия,
-  Swipe-KeyPad `0.1.3`, `gamepad_feedback`, `reports`, `live.motion`), mock
-  GitHub endpoint, кнопки паузы/возобновления ввода, античит-предохранитель,
-  watchdog потоков.
+- `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
+  `0.2.1` с меткой «Бета», Swipe-KeyPad `0.2.0` API 2, `gamepad_feedback`,
+  настройки гироскопа, `reports`, `live.motion`/`live.aim`), запуск Swipe-KeyPad
+  с gyro-данными через `/api/dev/pad`, mock GitHub endpoint, кнопки
+  паузы/возобновления ввода, античит-предохранитель, watchdog потоков.
 - `stages/30-updates-pin.ps1` — синтетические обновления, нативное окно PIN
   (создание/неверный/верный), `pin.enrolled`, fail-closed при подмене/удалении
   helper.

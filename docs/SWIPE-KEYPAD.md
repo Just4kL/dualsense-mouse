@@ -13,7 +13,7 @@ Swipe-KeyPad — опциональное встроенное расширен�
 extensions/swipe-keypad/
   Cargo.toml            отдельный крейт (свой [workspace], serde, serde_json, windows-sys)
   Cargo.lock
-  extension.json        манифест (schema 1, api 1, min_app 0.2.0, premium true)
+  extension.json        манифест (schema 1, api 2, min_app 0.2.1, premium true)
   build.ps1             тесты + сборка + копирование в dist\extensions\swipe-keypad
   README.md             краткое описание, управление, сборка
   data/
@@ -22,7 +22,7 @@ extensions/swipe-keypad/
     SOURCES.md          лицензии и источники данных
   src/
     main.rs             CLI хоста, загрузка ресурсов (лимиты размера), цикл по дедлайну 125–250 Гц (timeBeginPeriod(1)), watchdog родителя, --probe-focus
-    shm.rs              клиент seqlock-канала Local\DualSenseMouse.Ext.swipe-keypad.<nonce>.v1 (96 байт)
+    shm.rs              клиент seqlock-канала Local\DualSenseMouse.Ext.swipe-keypad.<nonce>.v2 (112 байт, API 2: кнопки/стики/тачпад + gyro/accel/sensor_timestamp)
     app.rs              конечный автомат: активация, свайп, D-pad, курсор, подсказки, ввод
     decoder.rs          свип-декодер (гауссова тепловая карта + форма + приоры + адаптация)
     lexicon.rs          бинарный формат словаря, чтение/запись, биграммы
@@ -35,7 +35,7 @@ dist/extensions/swipe-keypad/
   swipe-keypad.exe  extension.json  model.json  lexicon.bin   (готовая сборка)
 ```
 
-Готовая сборка 0.1.3 в `dist/extensions/swipe-keypad/`: `swipe-keypad.exe`,
+Готовая сборка 0.2.0 в `dist/extensions/swipe-keypad/`: `swipe-keypad.exe`,
 `lexicon.bin` (758 847 байт), `model.json` (~4,1 КБ), `extension.json`;
 актуальные размеры печатает `build.ps1` (около 1,3 МБ). При запуске из `dist\` хост находит
 расширение рядом с `DualSenseMouse.exe`; обновление (по кнопке или
@@ -61,12 +61,21 @@ DualSenseMouse.exe (ядро)                       swipe-keypad.exe (расши
   └─ TickFlags.capture_input → движок молчит и отпускает всё один раз
 ```
 
-- Канал: `Local\DualSenseMouse.Ext.swipe-keypad.<random8hex>.v1` (уникальный
-  nonce на запуск, `CreateFileMappingW` отклоняет уже существующее имя), 96 байт,
+- Канал: `Local\DualSenseMouse.Ext.swipe-keypad.<random8hex>.v2` (уникальный
+  nonce на запуск, `CreateFileMappingW` отклоняет уже существующее имя), 112 байт,
   два seqlock-блока (см. `docs/EXTENSIONS.md`). Расширение открывает отображение
   через `OpenFileMappingW` с `FILE_MAP_READ|FILE_MAP_WRITE`; хост создаёт его до
   `CreateProcess` и передаёт имя в `--shm`. Кадр старше 150 мс или сбой seqlock
   считается отсутствием ввода: оверлей закрывается, захват снимается.
+- **Гироскоп в Swipe-KeyPad (API 2):** в конец блока добавлен хвост
+  `gyro[3]`, `accel[3]`, `sensor_timestamp` и флаг `IN_MOTION_VALID` (бит 5).
+  Хост заполняет его из полного отчёта DualSense, только пока ввод разрешён;
+  для нейтральных кадров и BT simple хвост обнуляется. Расширение читает хвост
+  в том же seqlock-окне и хранит его в `InputFrame` (`motion_valid()`,
+  `motion()`), но не использует для свайпов/курсора: при захвате ввода
+  (`capture_input = 1`) гироскоп-прицеливание ядра полностью замолкает, поэтому
+  движение контроллера не двигает курсор и не мешает свайп-вводу. Старый API 1
+  (0.1.x) несовместим и отклоняется валидатором; ядро работает без расширения.
 - `capture_input = 1` и `overlay_visible = 1` только пока оверлей открыт и
   хост разрешает захват (`IN_CAPTURE_GRANTED`). Heartbeat обновляется каждые
   ~5 мс; хост игнорирует канал при heartbeat старше 1000 мс, падении процесса,

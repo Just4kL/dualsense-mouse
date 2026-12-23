@@ -39,7 +39,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 
-pub const EXT_API: u32 = 1;
+pub const EXT_API: u32 = 2;
 pub const EXT_MAGIC: u32 = 0x5853_4D44; // "DSMX" little-endian
 pub const EXT_SHM_PREFIX: &str = "Local\\DualSenseMouse.Ext.";
 
@@ -48,6 +48,10 @@ pub const IN_FULL: u32 = 1 << 1;
 pub const IN_GUARD_BLOCKED: u32 = 1 << 2;
 pub const IN_CAPTURE_GRANTED: u32 = 1 << 3;
 pub const IN_INPUT_ALLOWED: u32 = 1 << 4;
+/// The appended motion tail (gyro/accel/sensor_timestamp) is valid for this
+/// frame. Set only for full reports while input is allowed; cleared for
+/// neutral/paused/simple-BT frames so stale motion never leaks.
+pub const IN_MOTION_VALID: u32 = 1 << 5;
 
 pub const EXT_CAP_INPUT_RAW: &str = "input.raw";
 pub const EXT_CAP_INPUT_CAPTURE: &str = "input.capture";
@@ -89,7 +93,9 @@ pub const BTN_TOUCH_CLICK: u32 = 1 << 17;
 pub const BTN_MUTE: u32 = 1 << 18;
 
 /// Shared-memory layout between the host (Rust) and an extension process.
-/// Both sides must keep this `#[repr(C)]` layout identical (96 bytes).
+/// Both sides must keep this `#[repr(C)]` layout identical (112 bytes, API 2).
+/// Bytes 0..96 are byte-identical to API 1; the motion tail is appended after
+/// the control block so existing offsets never move.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct ExtShared {
@@ -125,9 +131,21 @@ struct ExtShared {
     heartbeat_ms: u32,
     status_code: u32,
     ctl_reserved: [u32; 4],
+    // ---- API 2: motion tail (written inside the `in_seq` seqlock) ----
+    gyro: [i16; 3],
+    accel: [i16; 3],
+    sensor_timestamp: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<ExtShared>() == 96);
+const _: () = assert!(std::mem::size_of::<ExtShared>() == 112);
+const _: () = assert!(std::mem::offset_of!(ExtShared, in_api) == 8);
+const _: () = assert!(std::mem::offset_of!(ExtShared, pad0) == 48);
+const _: () = assert!(std::mem::offset_of!(ExtShared, ctl_seq) == 52);
+const _: () = assert!(std::mem::offset_of!(ExtShared, ctl_api) == 60);
+const _: () = assert!(std::mem::offset_of!(ExtShared, ctl_reserved) == 80);
+const _: () = assert!(std::mem::offset_of!(ExtShared, gyro) == 96);
+const _: () = assert!(std::mem::offset_of!(ExtShared, accel) == 102);
+const _: () = assert!(std::mem::offset_of!(ExtShared, sensor_timestamp) == 108);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExtControl {
@@ -174,7 +192,7 @@ impl ExtLink {
     pub fn create(id: &str) -> Result<Arc<Self>, String> {
         // Per-spawn random suffix prevents another same-user process from
         // pre-creating ("squatting") a predictable shared-memory name.
-        let name_str = format!("{EXT_SHM_PREFIX}{id}.{:08x}.v1", shm_nonce());
+        let name_str = format!("{EXT_SHM_PREFIX}{id}.{:08x}.v2", shm_nonce());
         let name: Vec<u16> = name_str.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             let handle = CreateFileMappingW(
@@ -237,6 +255,10 @@ impl ExtLink {
         let mut l2d = 0u8;
         let mut r2d = 0u8;
         let mut touch = [(0u8, 0u8, 0u16, 0u16); 2];
+        let mut gyro = [0i16; 3];
+        let mut accel = [0i16; 3];
+        let mut sensor_timestamp = 0u32;
+        let mut motion_valid = false;
         if let Some(s) = st {
             let bits = [
                 (BTN_SQUARE, s.square),
@@ -275,7 +297,18 @@ impl ExtLink {
             for (i, t) in s.touch.iter().enumerate() {
                 touch[i] = (t.active as u8, t.id, t.x, t.y);
             }
+            if s.full {
+                gyro = s.gyro;
+                accel = s.accel;
+                sensor_timestamp = s.sensor_timestamp;
+                motion_valid = true;
+            }
         }
+        let flags = if motion_valid {
+            flags | IN_MOTION_VALID
+        } else {
+            flags & !IN_MOTION_VALID
+        };
         unsafe {
             let seq = &*(std::ptr::addr_of!((*p).in_seq) as *const AtomicI32);
             let s = seq.fetch_add(1, Ordering::SeqCst);
@@ -302,6 +335,12 @@ impl ExtLink {
             std::ptr::write_volatile(
                 std::ptr::addr_of_mut!((*p).touch_y),
                 [touch[0].3, touch[1].3],
+            );
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).gyro), gyro);
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*p).accel), accel);
+            std::ptr::write_volatile(
+                std::ptr::addr_of_mut!((*p).sensor_timestamp),
+                sensor_timestamp,
             );
             seq.store(s.wrapping_add(2), Ordering::SeqCst);
         }
@@ -345,6 +384,19 @@ impl ExtLink {
             let y = std::ptr::read_volatile(std::ptr::addr_of!((*p).touch_y));
             let lx = std::ptr::read_volatile(std::ptr::addr_of!((*p).lx));
             (flags, buttons, std::ptr::read_volatile(std::ptr::addr_of!((*p).frame_no)), lx, 0, [x, y])
+        }
+    }
+
+    #[cfg(test)]
+    fn test_read_motion(&self) -> ([i16; 3], [i16; 3], u32, u32) {
+        let p = self.ptr;
+        unsafe {
+            (
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).gyro)),
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).accel)),
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).sensor_timestamp)),
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).in_api)),
+            )
         }
     }
 }
@@ -1169,7 +1221,7 @@ mod tests {
     fn manifest_validation_rejects_broken_and_traversal_entries() {
         let d = temp_dir("validate");
         let root = d.join("extensions");
-        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":1,"min_app":"0.2.0","entry":"dummy.exe","description":"test","premium":true,"capabilities":["input.raw","input.capture","bogus"]}"#;
+        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":2,"min_app":"0.2.0","entry":"dummy.exe","description":"test","premium":true,"capabilities":["input.raw","input.capture","bogus"]}"#;
         write_ext(&root, "swipe-keypad", good, Some(b"MZ"));
         let p = validate_package(&root.join("swipe-keypad"));
         assert!(p.valid, "{:?}", p.error);
@@ -1180,7 +1232,7 @@ mod tests {
         // Path traversal / absolute / non-exe entries must never become valid.
         for entry in ["..\\..\\Windows\\System32\\cmd.exe", "C:\\Windows\\System32\\cmd.exe", "sub/dummy.exe", "dummy.txt", "CON.exe", ""] {
             let id = "bad-entry";
-            let m = format!(r#"{{"schema":1,"id":"{id}","name":"Bad","version":"0.1.0","api":1,"entry":"{entry}"}}"#);
+            let m = format!(r#"{{"schema":1,"id":"{id}","name":"Bad","version":"0.1.0","api":2,"entry":"{entry}"}}"#);
             write_ext(&root, id, &m, Some(b"MZ"));
             let p = validate_package(&root.join(id));
             assert!(!p.valid, "entry {entry:?} must be rejected");
@@ -1189,8 +1241,14 @@ mod tests {
         // Wrong id, wrong api, wrong schema, missing exe, broken JSON.
         write_ext(&root, "id-mismatch", &good.replace("swipe-keypad", "other-id"), Some(b"MZ"));
         assert!(!validate_package(&root.join("id-mismatch")).valid);
-        write_ext(&root, "wrong-api", &good.replace("\"api\":1", "\"api\":9").replace("swipe-keypad", "wrong-api"), Some(b"MZ"));
+        write_ext(&root, "wrong-api", &good.replace("\"api\":2", "\"api\":9").replace("swipe-keypad", "wrong-api"), Some(b"MZ"));
         assert!(!validate_package(&root.join("wrong-api")).valid);
+        // API 1 (Swipe-KeyPad 0.1.x) is incompatible with the API 2 host: the
+        // optional extension is reported invalid and never spawned, core works.
+        write_ext(&root, "old-api", &good.replace("\"api\":2", "\"api\":1").replace("swipe-keypad", "old-api"), Some(b"MZ"));
+        let old = validate_package(&root.join("old-api"));
+        assert!(!old.valid);
+        assert!(old.error.unwrap_or_default().contains("API"), "error should mention API");
         write_ext(&root, "no-entry", &good.replace("swipe-keypad", "no-entry"), None);
         assert!(!validate_package(&root.join("no-entry")).valid);
         write_ext(&root, "broken", "{not json", Some(b"MZ"));
@@ -1205,7 +1263,7 @@ mod tests {
         let d = temp_dir("shadow");
         let high = d.join("user-ext");
         let low = d.join("bundled-ext");
-        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":1,"entry":"dummy.exe","capabilities":["input.capture"]}"#;
+        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":2,"entry":"dummy.exe","capabilities":["input.capture"]}"#;
         write_ext(&low, "swipe-keypad", good, Some(b"MZ"));
         write_ext(&high, "swipe-keypad", "{broken", Some(b"MZ"));
         let pkgs = discover_in_roots(&[high.clone(), low.clone()]);
@@ -1235,7 +1293,7 @@ mod tests {
     fn discovery_tolerates_bad_folder_and_keeps_valid_ones() {
         let d = temp_dir("discover");
         let root = d.join("ext");
-        let good = r#"{"schema":1,"id":"good-ext","name":"Good","version":"0.1.0","api":1,"entry":"dummy.exe","capabilities":["input.capture"]}"#;
+        let good = r#"{"schema":1,"id":"good-ext","name":"Good","version":"0.1.0","api":2,"entry":"dummy.exe","capabilities":["input.capture"]}"#;
         write_ext(&root, "good-ext", good, Some(b"MZ"));
         write_ext(&root, "bad-ext", "{oops", Some(b"MZ"));
         let pkgs = discover_in_roots(std::slice::from_ref(&root));
@@ -1263,19 +1321,95 @@ mod tests {
             ..ControllerState::default()
         };
         st.touch[0] = TouchPoint { active: true, id: 7, x: 1234, y: 567 };
+        st.gyro = [123, -456, 789];
+        st.accel = [-1000, 2000, -3000];
+        st.sensor_timestamp = 0x0102_0304;
+        st.full = true;
         link.publish_input(Some(&st), IN_CONNECTED | IN_FULL | IN_CAPTURE_GRANTED);
         let (flags, buttons, frame, lx, _ly, xy) = link.test_write_input_readback();
-        assert_eq!(flags, IN_CONNECTED | IN_FULL | IN_CAPTURE_GRANTED);
+        // publish_input adds IN_MOTION_VALID for full reports.
+        assert_eq!(flags, IN_CONNECTED | IN_FULL | IN_CAPTURE_GRANTED | IN_MOTION_VALID);
         assert_eq!(buttons & (BTN_SQUARE | BTN_CROSS | BTN_DPAD_UP), BTN_SQUARE | BTN_CROSS | BTN_DPAD_UP);
         assert_eq!(buttons & (BTN_CIRCLE | BTN_TRIANGLE), 0);
         assert!(frame >= 1);
         assert_eq!(lx, 10);
         assert_eq!(xy[0][0], 1234);
         assert_eq!(xy[1][0], 567);
+        let (gyro, accel, ts, api) = link.test_read_motion();
+        assert_eq!(api, EXT_API);
+        assert_eq!(api, 2);
+        assert_eq!(gyro, [123, -456, 789]);
+        assert_eq!(accel, [-1000, 2000, -3000]);
+        assert_eq!(ts, 0x0102_0304);
         // No control block written yet: heartbeat 0 is stale, capture is not granted by host code.
         let ctl = link.read_control();
         assert!(ctl.is_none() || ctl.unwrap().capture_input == 0);
         drop(link);
+    }
+
+    #[test]
+    fn ext_link_motion_tail_is_cleared_for_neutral_and_simple_reports() {
+        let link = ExtLink::create("unit-test-motion").expect("mapping");
+        let mut st = ControllerState {
+            gyro: [11, 22, 33],
+            accel: [44, 55, 66],
+            sensor_timestamp: 777,
+            full: true,
+            ..ControllerState::default()
+        };
+        link.publish_input(Some(&st), IN_CONNECTED | IN_FULL);
+        let (flags, _, frame1, _, _, _) = link.test_write_input_readback();
+        assert!(flags & IN_MOTION_VALID != 0);
+        assert_eq!(link.test_read_motion().0, [11, 22, 33]);
+
+        // Neutral frame (paused/passive/handoff/guard): zeros, flag cleared.
+        link.publish_input(None, IN_CONNECTED);
+        let (flags, _, frame2, _, _, _) = link.test_write_input_readback();
+        assert_eq!(flags & IN_MOTION_VALID, 0);
+        assert!(frame2 > frame1, "frame counter keeps incrementing");
+        let (gyro, accel, ts, _) = link.test_read_motion();
+        assert_eq!((gyro, accel, ts), ([0; 3], [0; 3], 0));
+
+        // BT simple report (full=false) with junk motion: zeros, flag cleared.
+        st.full = false;
+        link.publish_input(Some(&st), IN_CONNECTED);
+        let (flags, _, _, _, _, _) = link.test_write_input_readback();
+        assert_eq!(flags & IN_MOTION_VALID, 0);
+        let (gyro, accel, ts, _) = link.test_read_motion();
+        assert_eq!((gyro, accel, ts), ([0; 3], [0; 3], 0));
+        drop(link);
+    }
+
+    #[test]
+    fn bundled_extension_manifest_matches_host_api_and_version() {
+        // The dist copy is what the installer/portable zip ships and what the
+        // manifest script reads; both it and the source manifest must be API 2.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for rel in [
+            "extensions/swipe-keypad/extension.json",
+            "dist/extensions/swipe-keypad/extension.json",
+        ] {
+            let path = root.join(rel);
+            let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["api"], EXT_API, "{rel} api");
+            assert_eq!(v["id"], "swipe-keypad", "{rel} id");
+            let ver = v["version"].as_str().unwrap_or("");
+            assert!(!ver.is_empty(), "{rel} version");
+            let cargo = fs::read_to_string(root.join("extensions/swipe-keypad/Cargo.toml")).unwrap();
+            let cargo_ver = cargo
+                .lines()
+                .find_map(|l| l.strip_prefix("version = \""))
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or("");
+            assert_eq!(ver, cargo_ver, "{rel} version must match Cargo.toml");
+            let min_app = v["min_app"].as_str().unwrap_or("");
+            assert!(
+                version_at_least(env!("CARGO_PKG_VERSION"), min_app),
+                "{rel} min_app {min_app} must be satisfied by app {}",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
     }
 
     #[test]

@@ -1498,7 +1498,7 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
     let ext_v = body
         .get("ext_version")
         .and_then(Value::as_str)
-        .unwrap_or("0.2.0");
+        .unwrap_or("0.2.1");
     let drv_v = body
         .get("driver_version")
         .and_then(Value::as_str)
@@ -3361,7 +3361,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let manifest = json!({
             "schema": 1, "id": "swipe-keypad", "name": "Swipe-KeyPad", "version": "9.9.9",
-            "api": 1, "entry": "swipe-keypad.exe", "capabilities": ["input.raw"]
+            "api": 2, "entry": "swipe-keypad.exe", "capabilities": ["input.raw"]
         })
         .to_string();
         let zip = dir.join("pkg.zip");
