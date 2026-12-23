@@ -1,0 +1,42 @@
+Voice Input (STT) extension — third-party notices
+==================================================
+
+This optional extension is licensed under GNU GPL v3.0 or later (see LICENSE).
+It is a separate process (extension API 2 shared-memory client) and is not
+linked into the DualSense Mouse host executable.
+
+1. tinyasr (vendored under vendor/tinyasr)
+   Source:  https://github.com/dkaraush/tinyasr
+   License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+   Files:   Rust source, C headers, LICENSE, README.md
+   Usage:   on-device speech recognition, Silero VAD integration, punctuation
+            and paragraph formatting.
+
+2. tinyasr model pack (files stt.tzf, silero_vad.onnx, tinypar.tpar,
+   downloaded by fetch-models.ps1 / bundled in stt-<version>.zip)
+   Source:  https://huggingface.co/TelegramMessenger/TinyASR
+   License: GPL-3.0-or-later (models/tinyasr README)
+   Files:
+     stt.tzf          en-ru-uk.tzf (sha256 78ab8bfd...b7ee69)
+     silero_vad.onnx  (sha256 f6f4407b...e09b31)
+     tinypar.tpar     (sha256 0a1d94dd...896ac9)
+   Model card / evaluation: https://dkaraush.github.io/tinyasr/benchmark.html
+
+3. Silero VAD v5/v6 ONNX model (silero_vad.onnx, embedded in the pack above)
+   Source:  https://github.com/snakers4/silero-vad
+   License: MIT
+
+4. Training data attribution (from tinyasr README)
+   Models were trained primarily on YODAS v3
+   (https://huggingface.co/datasets/espnet/yodas3, ESPnet, CC BY 3.0),
+   a corpus of Creative Commons licensed YouTube audio. See the dataset card
+   for per-source attribution. tinyasr's Uzbek model was trained in
+   collaboration with kotib.ai.
+
+5. Windows API bindings
+   windows-sys (MIT OR Apache-2.0), serde/serde_json (MIT OR Apache-2.0),
+   dsm-reporter (project crate, shared queue crate from DualSense Mouse).
+
+No Python is used at build time or at runtime. No network access is performed
+by the extension; models are downloaded only by the maintainer script
+fetch-models.ps1.

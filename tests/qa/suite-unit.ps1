@@ -25,5 +25,6 @@ function Run-CargoSuite([string]$Name, [string]$Manifest, [string[]]$ExtraArgs =
 Run-CargoSuite 'host_and_helper_unit_tests' (Join-Path $repo 'Cargo.toml')
 Run-CargoSuite 'dsm_reporter_unit_tests' (Join-Path $repo 'crates\dsm-reporter\Cargo.toml')
 Run-CargoSuite 'swipe_keypad_unit_tests_release' (Join-Path $repo 'extensions\swipe-keypad\Cargo.toml') @('--release')
+Run-CargoSuite 'stt_unit_tests_release' (Join-Path $repo 'extensions\stt\Cargo.toml') @('--release')
 
 [void](Save-QaReport -Path $OutFile)

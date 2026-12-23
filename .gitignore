@@ -19,3 +19,7 @@
 /tests/qa/reports/
 /crates/dsm-reporter/target/
 /crates/dsm-reporter/Cargo.lock
+# GPL model binaries for the optional STT extension (fetched with pinned hashes; bundled in release zip)
+/dist/extensions/stt/*.tzf
+/dist/extensions/stt/*.onnx
+/dist/extensions/stt/*.tpar
