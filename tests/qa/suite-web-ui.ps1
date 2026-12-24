@@ -23,6 +23,8 @@ try {
         Assert-Qa -Name 'bootstrap_available' -Condition ($null -ne $boot) -Detail '' -Severity 'severe' -Category 'ui'
         if ($boot) {
             Assert-Qa -Name 'bootstrap_version' -Condition ([string]$boot.version -eq $version) -Detail ("version=" + $boot.version) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'license_status_defaults' -Condition ($null -ne $boot.license -and $boot.license.gating_enabled -eq $false -and [string]$boot.license.source -eq 'none' -and $boot.license.active -eq $false) -Detail ("source=" + $boot.license.source) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'battery_residual_status_defaults' -Condition ([string]$boot.battery_health.residual_status -eq 'not_measured' -and [int]$boot.battery_health.measurements_count -eq 0 -and $boot.battery_health.PSObject.Properties.Name -contains 'collector_alive') -Detail ("status=" + $boot.battery_health.residual_status) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'extension_swipe_discovered' -Condition (@($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' -and $_.valid -eq $true -and [string]$_.version -eq $extVersion }).Count -eq 1) -Detail ("ext=" + $extVersion) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'updates_pin_optional_by_default' -Condition ($boot.updates.security.pin_required -eq $false) -Detail ("sec=" + $boot.updates.security.pin_required) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'auto_update_default_off' -Condition ($boot.config.app.auto_update -eq $false -and $boot.updates.auto_update -eq $false) -Detail ("config=" + $boot.config.app.auto_update + " updates=" + $boot.updates.auto_update) -Severity 'severe' -Category 'ui'
@@ -82,11 +84,18 @@ try {
         # 0.2.10-rc1: battery health telemetry + external residual capacity.
         $hasBattUi = ($js.Content -match 'simple-battery-card') -and ($js.Content -match 'sys-battery-card') -and ($js.Content -match '/api/battery/measurement') -and ($js.Content -match 'data-battery-recommendation') -and ($js.Content -match 'Chalmers')
         Assert-Qa -Name 'battery_health_ui_present' -Condition $hasBattUi -Detail '' -Severity 'severe' -Category 'ui'
+        $hasLicUi = ($js.Content -match 'data-license-source') -and ($js.Content -match 'sys-license-card') -and ($js.Content -match 'data-battery-export') -and ($js.Content -match '/api/battery/export.csv') -and ($js.Content -match 'data-battery-residual-status')
+        Assert-Qa -Name 'license_and_battery_rc2_ui_present' -Condition $hasLicUi -Detail '' -Severity 'severe' -Category 'ui'
+        $lic = Invoke-QaApi -App $app -Path '/api/license'
+        $licOk = ($lic.ok -eq $true) -and ($lic.license.gating_enabled -eq $false) -and ([string]$lic.license.source -eq 'none') -and (@($lic.license.products).Count -ge 2) -and ($null -ne $lic.license.steam)
+        Assert-Qa -Name 'license_api_default_none_gating_off' -Condition $licOk -Detail ("source=" + $lic.license.source + " gating=" + $lic.license.gating_enabled) -Severity 'severe' -Category 'ui'
         $bat0 = Invoke-QaApi -App $app -Path '/api/battery'
-        $bat0Ok = ($bat0.ok -eq $true) -and ($bat0.battery.supported -eq $true) -and ($null -ne $bat0.battery.stats) -and ([string]$bat0.battery.recommendation.level -eq 'insufficient') -and ([double]$bat0.battery.stats.cycles_estimate -eq 0) -and ([string]$bat0.battery.method_note -match 'Chalmers') -and ([string]$bat0.battery.level_note -match '10%')
+        $bat0Ok = ($bat0.ok -eq $true) -and ($bat0.battery.supported -eq $true) -and ($null -ne $bat0.battery.stats) -and ([string]$bat0.battery.recommendation.level -eq 'insufficient') -and ([double]$bat0.battery.stats.cycles_estimate -eq 0) -and ([string]$bat0.battery.method_note -match 'Chalmers') -and ([string]$bat0.battery.level_note -match '10%') -and ([string]$bat0.battery.residual_status -eq 'not_measured') -and ([int]$bat0.battery.measurements_count -eq 0) -and ($bat0.battery.PSObject.Properties.Name -contains 'collector_alive')
         Assert-Qa -Name 'battery_health_defaults_honest' -Condition $bat0Ok -Detail ("rec=" + $bat0.battery.recommendation.level + " cycles=" + $bat0.battery.stats.cycles_estimate) -Severity 'severe' -Category 'ui'
         $batBad = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 150; method = 'qa'; note = '' }
         Assert-Qa -Name 'battery_measurement_rejects_out_of_range' -Condition ($batBad.ok -eq $false -and -not [string]::IsNullOrWhiteSpace([string]$batBad.error)) -Detail ("ok=" + $batBad.ok) -Severity 'severe' -Category 'ui'
+        $batTiny = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 0.05; method = 'qa'; note = '' }
+        Assert-Qa -Name 'battery_measurement_rejects_below_min_0_1' -Condition ($batTiny.ok -eq $false) -Detail ("ok=" + $batTiny.ok) -Severity 'severe' -Category 'ui'
         $batSet = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 78.5; method = 'лаборатория'; note = 'QA стенд' }
         $batSetOk = ($batSet.ok -eq $true) -and ($null -ne $batSet.battery.measurement) -and ([double]$batSet.battery.measurement.residual_percent -eq 78.5) -and ([string]$batSet.battery.measurement.method -eq 'лаборатория') -and ([string]$batSet.battery.recommendation.level -eq 'replace')
         Assert-Qa -Name 'battery_measurement_replace_recommendation' -Condition $batSetOk -Detail ("rec=" + $batSet.battery.recommendation.level + " pct=" + $batSet.battery.measurement.residual_percent) -Severity 'severe' -Category 'ui'
@@ -95,6 +104,11 @@ try {
         Assert-Qa -Name 'battery_telemetry_persisted_locally' -Condition $batPersist -Detail ("exists=" + (Test-Path -LiteralPath $batPath)) -Severity 'severe' -Category 'ui'
         $batGet = Invoke-QaApi -App $app -Path '/api/battery'
         Assert-Qa -Name 'battery_measurement_visible_in_api' -Condition ($null -ne $batGet.battery.measurement -and ([string]$batGet.battery.recommendation.level -eq 'replace')) -Detail '' -Severity 'severe' -Category 'ui'
+        $csvResp = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/api/battery/export.csv') -Headers $app.Headers -TimeoutSec 15
+        $csvText = [Text.Encoding]::UTF8.GetString($csvResp.RawContentStream.ToArray())
+        if (-not $csvText -or $csvText -notmatch 'summary,') { $csvText = [string]$csvResp.Content }
+        $csvOk = ($csvResp.StatusCode -eq 200) -and ($csvText -match 'section,key_or_measured_at_unix') -and ($csvText -match 'summary,cycles_estimate,') -and ($csvText -match 'measurement,\d+,78\.5,') -and ($csvText -match 'summary,schema,2')
+        Assert-Qa -Name 'battery_csv_export' -Condition $csvOk -Detail ("len=" + $csvText.Length) -Severity 'severe' -Category 'ui'
 
         # Config round-trip through the same PUT used by the UI.
         if ($boot) {
@@ -240,6 +254,8 @@ try {
             Assert-Qa -Name 'edge_update_banner_and_update_all_rendered' -Condition ($hasBanner -and $hasAllBtn) -Detail ("banner=" + $hasBanner + " allBtn=" + $hasAllBtn) -Severity 'severe' -Category 'ui'
             $hasBattCard = ($dom -match 'simple-battery-card') -and ($dom -match 'data-battery-view') -and ($dom -match 'data-battery-summary') -and ($dom -match 'data-battery-recommendation="replace"') -and ($dom -match 'data-battery-residual="78\.5"') -and ($dom -match 'data-battery-measurement="1"')
             Assert-Qa -Name 'edge_battery_card_renders_external_measurement' -Condition $hasBattCard -Detail ("card=" + ($dom -match 'simple-battery-card') + " rec=" + ($dom -match 'data-battery-recommendation="replace"')) -Severity 'severe' -Category 'ui'
+            $hasLicLine = ($dom -match 'simple-license-line') -and ($dom -match 'data-license-source="none"') -and ($dom -match 'data-license-gating="off"') -and ($dom -match 'data-battery-residual-status="external"') -and ($dom -match 'data-battery-export="1"')
+            Assert-Qa -Name 'edge_license_and_battery_rc2_markers' -Condition $hasLicLine -Detail ("lic=" + ($dom -match 'simple-license-line') + " exp=" + ($dom -match 'data-battery-export="1"')) -Severity 'severe' -Category 'ui'
             # Deep link (#t=...&go=updates) in Advanced mode opens System -> Updates.
             $bAdv = Invoke-QaApi -App $app -Path '/api/bootstrap'
             $cfgAdv = $bAdv.config
@@ -254,6 +270,7 @@ try {
             $bannerHiddenOnView = -not ($domDeep -match 'data-banner="update-available"')
             Assert-Qa -Name 'edge_deeplink_opens_updates_section' -Condition ($sysActive -and $updTab -and $panelVisible -and $bannerHiddenOnView) -Detail ("system=" + $sysActive + " tab=" + $updTab + " panel=" + $panelVisible + " bannerHidden=" + $bannerHiddenOnView + " domLen=" + $domDeep.Length) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_battery_card_present' -Condition ([bool]($domDeep -match 'sys-battery-card') -and [bool]($domDeep -match 'data-battery-recommendation="replace"')) -Detail '' -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'edge_advanced_license_card_present' -Condition ([bool]($domDeep -match 'sys-license-card') -and [bool]($domDeep -match 'data-license-source="none"')) -Detail '' -Severity 'moderate' -Category 'ui'
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })
@@ -270,6 +287,19 @@ try {
             $batClrOk = ($batClr.ok -eq $true) -and ($null -eq $batClr.battery.measurement) -and ([string]$batClr.battery.recommendation.level -eq 'insufficient')
             Assert-Qa -Name 'battery_measurement_cleared' -Condition $batClrOk -Detail ("rec=" + $batClr.battery.recommendation.level) -Severity 'severe' -Category 'ui'
         } catch { Assert-Qa -Name 'battery_measurement_cleared' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+        # 0.2.10-rc2: external measurement history (schema v2) with fallback on DELETE.
+        try {
+            $h1 = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 82; method = 'QA history'; note = 'first' }
+            $h2 = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 78.5; method = 'QA history'; note = 'second' }
+            $hOk1 = ($h1.ok -eq $true) -and ($h2.ok -eq $true) -and ([int]$h2.battery.measurements_count -eq 2) -and ([double]$h2.battery.measurement.residual_percent -eq 78.5)
+            Assert-Qa -Name 'battery_measurement_history_append' -Condition $hOk1 -Detail ("count=" + $h2.battery.measurements_count) -Severity 'severe' -Category 'ui'
+            $hDel1 = Invoke-QaApi -App $app -Method 'DELETE' -Path '/api/battery/measurement'
+            $fallbackOk = ($hDel1.ok -eq $true) -and ([int]$hDel1.battery.measurements_count -eq 1) -and ([double]$hDel1.battery.measurement.residual_percent -eq 82) -and ([string]$hDel1.battery.recommendation.level -eq 'monitor') -and ([string]$hDel1.battery.residual_status -eq 'external')
+            Assert-Qa -Name 'battery_measurement_history_fallback_to_previous' -Condition $fallbackOk -Detail ("count=" + $hDel1.battery.measurements_count + " rec=" + $hDel1.battery.recommendation.level) -Severity 'severe' -Category 'ui'
+            $hDel2 = Invoke-QaApi -App $app -Method 'DELETE' -Path '/api/battery/measurement'
+            $emptyOk = ($hDel2.ok -eq $true) -and ($null -eq $hDel2.battery.measurement) -and ([int]$hDel2.battery.measurements_count -eq 0) -and ([string]$hDel2.battery.recommendation.level -eq 'insufficient') -and ([string]$hDel2.battery.residual_status -eq 'not_measured')
+            Assert-Qa -Name 'battery_measurement_history_cleared' -Condition $emptyOk -Detail ("count=" + $hDel2.battery.measurements_count + " status=" + $hDel2.battery.residual_status) -Severity 'severe' -Category 'ui'
+        } catch { Assert-Qa -Name 'battery_measurement_history_append' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
         # Restore update state after synthetic-release checks.
         try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/updates' -Body @{ clear = $true }) } catch {}
     }

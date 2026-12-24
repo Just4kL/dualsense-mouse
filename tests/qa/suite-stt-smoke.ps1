@@ -56,10 +56,10 @@ try {
         Assert-Qa -Name 'stt_manifest_observes_input_readonly' -Condition (($caps -contains 'input.observe') -and ($caps -notcontains 'input.capture') -and ($caps -notcontains 'input.raw')) -Detail ("caps=" + ($caps -join ',')) -Severity 'severe' -Category 'stt'
 
         $verOut = & $sttExe --version 2>&1 | Out-String
-        Assert-Qa -Name 'stt_version_cli' -Condition ($LASTEXITCODE -eq 0 -and $verOut -match 'Voice Input \(STT\) 0\.2\.1 ' -and $verOut -match 'extension api 2' -and $verOut -match 'tinyasr') -Detail $verOut.Trim() -Severity 'severe' -Category 'stt'
+        Assert-Qa -Name 'stt_version_cli' -Condition ($LASTEXITCODE -eq 0 -and $verOut -match 'Voice Input \(STT\) 0\.2\.2 ' -and $verOut -match 'extension api 2' -and $verOut -match 'tinyasr') -Detail $verOut.Trim() -Severity 'severe' -Category 'stt'
 
         $stOut = & $sttExe --selftest 2>&1 | Out-String
-        $stOk = ($LASTEXITCODE -eq 0) -and ($stOut -match 'STT SELFTEST PASS') -and ($stOut -match 'version=0\.2\.1') -and ($stOut -match 'langs=[^\r\n]*en[^\r\n]*ru')
+        $stOk = ($LASTEXITCODE -eq 0) -and ($stOut -match 'STT SELFTEST PASS') -and ($stOut -match 'version=0\.2\.2') -and ($stOut -match 'langs=[^\r\n]*en[^\r\n]*ru')
         Assert-Qa -Name 'stt_selftest_loads_models' -Condition $stOk -Detail $stOut.Trim() -Severity 'severe' -Category 'stt'
 
         # Voice operator CLI (STT 0.2.1): dry-run routing without microphone or side effects.
@@ -85,9 +85,13 @@ try {
             Assert-Qa -Name 'stt_route_app_alias_dry_run' -Condition ($rAlias.outcomes[0].kind -eq 'done' -and [string]$rAlias.outcomes[0].subtitle -match 'tanki') ($rAlias | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
             $rShellOff = (& $sttExe --route-command 'Jarvis, run cleanup' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             Assert-Qa -Name 'stt_route_shell_disabled_by_default' -Condition ($rShellOff.outcomes[0].kind -eq 'error' -and [string]$rShellOff.outcomes[0].title -match 'disabled') ($rShellOff | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            $chk0 = (& $sttExe --check-config --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_check_config_flags_shell_disabled' -Condition ($chk0.ok -eq $false -and $chk0.shell_enabled -eq $false -and ((@($chk0.errors) -join ' ') -match 'shell_enabled=false')) ($chk0 | ConvertTo-Json -Compress -Depth 6) -Severity 'moderate' -Category 'stt'
             $cfgOn = Get-Content (Join-Path $routeDir 'stt\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             $cfgOn.shell_enabled = $true; $cfgOn.dry_run = $true
             [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgOn | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+            $chk1 = (& $sttExe --check-config --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_check_config_ok_with_shell_enabled' -Condition ($chk1.ok -eq $true -and $chk1.shell_enabled -eq $true -and @($chk1.errors).Count -eq 0 -and [string]$chk1.voice_mode -eq 'auto') ($chk1 | ConvertTo-Json -Compress -Depth 6) -Severity 'moderate' -Category 'stt'
             $rShellOn = (& $sttExe --route-command 'Jarvis, run cleanup' --route-confirm --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             $promptOk = (@($rShellOn.outcomes)[0].kind -eq 'prompt')
             $doneOk = (@($rShellOn.outcomes)[1].kind -eq 'done' -and [string]@($rShellOn.outcomes)[1].subtitle -match 'PowerShell')

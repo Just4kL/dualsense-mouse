@@ -808,6 +808,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "extensions": crate::extensions::list_json(shared),
         "updates": crate::updater::json(shared),
         "battery_health": crate::battery::json(shared),
+        "license": crate::license::status_json(&crate::v2config::data_dir()),
         "reports": crate::reporter::status_json(shared),
         "logs": log::entries(200),
         "notice": shared.notice.lock().ok().and_then(|n| n.clone()),
@@ -1719,6 +1720,28 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         }
         ("GET", "/api/battery") => {
             send_json(stream, 200, &json!({"ok": true, "battery": crate::battery::json(shared)}));
+        }
+        ("GET", "/api/license") => {
+            send_json(
+                stream,
+                200,
+                &json!({"ok": true, "license": crate::license::status_json(&crate::v2config::data_dir())}),
+            );
+        }
+        ("GET", "/api/battery/export.csv") => {
+            // Local CSV export: summary + full external-measurement history
+            // (UTF-8 with BOM for Excel). Requires the usual bearer token.
+            let csv = crate::battery::export_csv(shared);
+            send_response(
+                stream,
+                200,
+                "text/csv; charset=utf-8",
+                csv.as_bytes(),
+                &[
+                    ("Content-Disposition", "attachment; filename=\"battery-telemetry.csv\""),
+                    ("X-Content-Type-Options", "nosniff"),
+                ],
+            );
         }
         ("POST", "/api/battery/measurement") => {
             // External residual-capacity measurement (e.g. lab/service test):

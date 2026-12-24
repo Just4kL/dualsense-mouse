@@ -274,6 +274,64 @@ pub fn trigger_held(cfg: &Config, hotkey: bool, mute_button: bool) -> bool {
     hotkey || (cfg.mute_button && mute_button)
 }
 
+/// Static validator for `--check-config` (STT 0.2.2). Returns human-readable
+/// errors; an empty list means the config is structurally usable.
+pub fn validate(cfg: &Config) -> Vec<String> {
+    fn norm_phrase(s: &str) -> String {
+        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    }
+    let mut errors: Vec<String> = Vec::new();
+    let wake = norm_phrase(&cfg.wake_word);
+    if wake.is_empty() {
+        errors.push("wake_word пуст".into());
+    }
+    let builtin_wakes = ["jarvis", "джарвис", "жарвис"];
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, cmd) in cfg.custom_commands.iter().enumerate() {
+        let kind = cmd.kind.trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "launch" | "powershell" | "cmd") {
+            errors.push(format!(
+                "custom_commands[{i}]: неизвестный type «{}» (ожидается launch, powershell или cmd)",
+                cmd.kind
+            ));
+        }
+        if cmd.target.trim().is_empty() {
+            errors.push(format!("custom_commands[{i}]: пустой target"));
+        }
+        if cmd.phrases.is_empty() {
+            errors.push(format!("custom_commands[{i}]: нет ни одной фразы"));
+        }
+        for phrase in &cmd.phrases {
+            let p = norm_phrase(phrase);
+            if p.is_empty() {
+                errors.push(format!("custom_commands[{i}]: пустая фраза"));
+                continue;
+            }
+            if let Some(prev) = seen.get(&p) {
+                errors.push(format!(
+                    "custom_commands[{i}]: фраза «{phrase}» дублирует команду №{}",
+                    prev + 1
+                ));
+            } else {
+                seen.insert(p.clone(), i);
+            }
+            if !wake.is_empty() && p.contains(&wake)
+                || builtin_wakes.iter().any(|w| p.split(|c: char| !c.is_alphanumeric()).any(|t| t == *w))
+            {
+                errors.push(format!(
+                    "custom_commands[{i}]: фраза «{phrase}» содержит кодовое слово"
+                ));
+            }
+        }
+        if matches!(kind.as_str(), "powershell" | "cmd") && !cfg.shell_enabled {
+            errors.push(format!(
+                "custom_commands[{i}]: shell-команда задана, но shell_enabled=false (она не сработает)"
+            ));
+        }
+    }
+    errors
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +492,44 @@ mod tests {
             ..Config::default()
         };
         assert!(hotkey_held(&bare, held));
+    }
+
+    #[test]
+    fn config_validator_reports_conflicts_unknown_types_and_duplicates() {
+        use crate::config::CustomCommand;
+        let mut c = Config::default();
+        assert!(validate(&c).is_empty(), "default config is valid");
+        c.custom_commands.push(CustomCommand {
+            phrases: vec!["открой блокнот".into()],
+            kind: "launch".into(),
+            target: "notepad.exe".into(),
+            confirm: None,
+        });
+        assert!(validate(&c).is_empty(), "launch command without shell is valid");
+
+        let mut bad = Config::default();
+        bad.shell_enabled = true;
+        bad.custom_commands = vec![
+            CustomCommand { phrases: vec!["проверка".into(), "Проверка".into(), "джаРвис проверка".into()], kind: "powershell".into(), target: "echo ok".into(), confirm: Some(false) },
+            CustomCommand { phrases: vec!["проверка".into()], kind: "powershell".into(), target: "echo dup".into(), confirm: None },
+            CustomCommand { phrases: vec!["".into()], kind: "python".into(), target: "".into(), confirm: None },
+        ];
+        let errs = validate(&bad);
+        let text = errs.join("\n");
+        assert!(text.contains("дублирует"), "duplicate phrase: {text}");
+        assert!(text.contains("содержит кодовое слово"), "wake word in phrase: {text}");
+        assert!(text.contains("неизвестный type"), "unknown type: {text}");
+        assert!(text.contains("пустой target"), "empty target: {text}");
+        assert!(text.contains("пустая фраза"), "empty phrase: {text}");
+
+        // Shell commands with shell_enabled=false are reported as not working.
+        let mut off = Config::default();
+        off.shell_enabled = false;
+        off.custom_commands.push(CustomCommand { phrases: vec!["тест".into()], kind: "cmd".into(), target: "echo hi".into(), confirm: None });
+        assert!(validate(&off).join("\n").contains("shell_enabled=false"));
+        // "Jarvis" in a launch phrase is also rejected (built-in wake form).
+        let mut w = Config::default();
+        w.custom_commands.push(CustomCommand { phrases: vec!["Jarvis открой".into()], kind: "launch".into(), target: "notepad.exe".into(), confirm: None });
+        assert!(validate(&w).join("\n").contains("содержит кодовое слово"));
     }
 }

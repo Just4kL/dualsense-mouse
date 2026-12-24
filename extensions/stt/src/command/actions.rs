@@ -10,7 +10,10 @@ use super::windows::{CloseResult, WindowTarget};
 use super::{tr, Lang};
 use crate::config::Config;
 use crate::inject::Injector;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -229,7 +232,7 @@ fn send_key(lang: Lang, action: &Action, inj: &mut Injector) -> ExecOutcome {
 
 /// Execute one allowlisted action (no confirmation logic here; the router
 /// handles pending confirmation before calling this).
-pub fn execute(action: &Action, cfg: &Config, lang: Lang, alarms: &mut AlarmStore, now_unix: u64) -> ExecOutcome {
+pub fn execute(action: &Action, cfg: &Config, lang: Lang, alarms: &mut AlarmStore, now_unix: u64, journal: Option<&Path>) -> ExecOutcome {
     match action {
         Action::VolumeUp | Action::VolumeDown | Action::VolumeSet(_) => {
             let step = cfg.volume_step as i32;
@@ -415,16 +418,86 @@ pub fn execute(action: &Action, cfg: &Config, lang: Lang, alarms: &mut AlarmStor
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
             match cmd.spawn() {
-                Ok(_child) => done(
-                    lang,
-                    "Команда запущена",
-                    "Command started",
-                    describe(action, cfg, lang),
-                    describe(action, cfg, lang),
-                ),
+                Ok(mut child) => {
+                    // 0.2.2: wait in the background with a timeout and append
+                    // the result (exit code / timeout) to stt/command-journal.log.
+                    let journal: Option<PathBuf> = journal.map(|p| p.to_path_buf());
+                    let kind_s = kind.clone();
+                    let script_s = script.clone();
+                    std::thread::spawn(move || {
+                        const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
+                        let started = Instant::now();
+                        let mut exit: Option<i32> = None;
+                        let mut timed_out = false;
+                        loop {
+                            match child.try_wait() {
+                                Ok(Some(st)) => {
+                                    exit = Some(st.code().unwrap_or(-1));
+                                    break;
+                                }
+                                Ok(None) => {
+                                    if started.elapsed() >= SHELL_TIMEOUT {
+                                        let _ = child.kill();
+                                        let _ = child.wait();
+                                        timed_out = true;
+                                        break;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(50));
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        if let Some(path) = journal {
+                            let line = format_shell_journal_line(&kind_s, &script_s, exit, timed_out, now_unix);
+                            append_journal_line(&path, &line);
+                        }
+                    });
+                    done(
+                        lang,
+                        "Команда запущена",
+                        "Command started",
+                        describe(action, cfg, lang),
+                        describe(action, cfg, lang),
+                    )
+                }
                 Err(e) => fail(lang, "Не удалось запустить команду", "Could not start command", e.to_string()),
             }
         }
+    }
+}
+
+/// One line for `<data_dir>/stt/command-journal.log`: unix seconds, shell
+/// kind, result (`exit:N` / `timeout` / `exit:unknown`) and a sanitized,
+/// truncated script preview (tabs/newlines removed, at most 160 chars).
+pub fn format_shell_journal_line(
+    kind: &str,
+    script: &str,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    now_unix: u64,
+) -> String {
+    let clean: String = script
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .take(160)
+        .collect();
+    let result = if timed_out {
+        "timeout".to_string()
+    } else {
+        match exit_code {
+            Some(c) => format!("exit:{c}"),
+            None => "exit:unknown".to_string(),
+        }
+    };
+    format!("{now_unix}\t{}\t{}\t{}", kind.trim(), result, clean.trim())
+}
+
+fn append_journal_line(path: &Path, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -482,12 +555,32 @@ mod tests {
             Lang::Ru,
             &mut alarms,
             1000,
+            None,
         );
         assert!(!out.ok);
         assert!(out.title.contains("отключены"));
         // Listing the (empty) store is read-only and succeeds without files.
-        let list = execute(&Action::ListAlarms, &cfg, Lang::En, &mut alarms, 1000);
+        let list = execute(&Action::ListAlarms, &cfg, Lang::En, &mut alarms, 1000, None);
         assert!(list.ok);
         assert!(list.subtitle.contains("No alarms"));
+    }
+
+    #[test]
+    fn shell_journal_line_is_sanitized_and_appendable() {
+        let line = format_shell_journal_line("cmd", "echo a\tб\nвторой\r\n", Some(3), false, 1234);
+        assert_eq!(line, "1234\tcmd\texit:3\techo a б второй");
+        let to = format_shell_journal_line("powershell", "Start-Sleep 99", None, true, 99);
+        assert!(to.ends_with("\tpowershell\ttimeout\tStart-Sleep 99"));
+        let p = std::env::temp_dir()
+            .join(format!("dsm_stt_journal_{}", std::process::id()))
+            .join("stt")
+            .join("command-journal.log");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+        append_journal_line(&p, &line);
+        append_journal_line(&p, &to);
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.lines().next().unwrap().contains("exit:3"));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
     }
 }

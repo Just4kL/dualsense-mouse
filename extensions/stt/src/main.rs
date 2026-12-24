@@ -54,6 +54,7 @@ struct Args {
     lang: Option<String>,
     version: bool,
     selftest: bool,
+    check_config: bool,
     feed_wav: Option<PathBuf>,
     mic_test_ms: Option<u64>,
     route_command: Option<String>,
@@ -73,6 +74,7 @@ fn parse_args() -> Args {
         lang: None,
         version: false,
         selftest: false,
+        check_config: false,
         feed_wav: None,
         mic_test_ms: None,
         route_command: None,
@@ -102,6 +104,7 @@ fn parse_args() -> Args {
             "--lang" => a.lang = next(),
             "--version" => a.version = true,
             "--selftest" => a.selftest = true,
+            "--check-config" => a.check_config = true,
             "--feed-wav" => a.feed_wav = next().map(PathBuf::from),
             "--mic-test" => {
                 a.mic_test_ms = Some(next().and_then(|v| v.parse().ok()).unwrap_or(2000).min(30_000))
@@ -304,6 +307,27 @@ fn main() {
     let lang_override = args.lang.clone();
 
     // ---- Standalone diagnostics (no microphone, no host) ----
+    if args.check_config {
+        let data_dir = args.data_dir.clone().unwrap_or_else(exe_dir);
+        let cfg = config::Config::load(&data_dir);
+        let errors = config::validate(&cfg);
+        let report = serde_json::json!({
+            "ok": errors.is_empty(),
+            "version": VERSION,
+            "voice_mode": cfg.voice_mode,
+            "wake_word": cfg.wake_word,
+            "shell_enabled": cfg.shell_enabled,
+            "dry_run": cfg.dry_run,
+            "mute_button": cfg.mute_button,
+            "custom_commands": cfg.custom_commands.len(),
+            "errors": errors,
+        });
+        println!("{report}");
+        if !errors.is_empty() {
+            std::process::exit(2);
+        }
+        return;
+    }
     if args.selftest {
         let lang = lang_override.unwrap_or_else(|| "ru".into());
         match Asr::load(&models_dir, &lang) {

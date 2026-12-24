@@ -14,7 +14,7 @@ use actions::Action;
 use alarm::{Alarm, AlarmStore};
 use apps::{AppCatalog, Resolution};
 use parser::{Parsed, PendingReply};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Seconds a confirmation / application-choice prompt stays valid.
 pub const PENDING_TTL_SECS: u64 = 15;
@@ -119,6 +119,8 @@ pub struct Router {
     alarms: AlarmStore,
     pending: Option<Pending>,
     catalog: Option<AppCatalog>,
+    /// Directory for the local shell-command journal (`<data_dir>/stt/command-journal.log`).
+    data_dir: PathBuf,
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -191,7 +193,7 @@ impl Router {
     /// Start Menu catalog is scanned lazily on first app lookup.
     pub fn new(data_dir: &Path) -> Self {
         let alarms = AlarmStore::load(data_dir.join("stt").join("alarms.json"));
-        Self { alarms, pending: None, catalog: None }
+        Self { alarms, pending: None, catalog: None, data_dir: data_dir.to_path_buf() }
     }
 
     /// Router with an explicit catalog (tests / deterministic diagnostics).
@@ -463,7 +465,8 @@ impl Router {
                 format!("{}: {}", tr(lang, "будет выполнено", "would run"), desc),
             );
         }
-        let out = actions::execute(&action, cfg, lang, &mut self.alarms, now_unix);
+        let journal = self.data_dir.join("stt").join("command-journal.log");
+        let out = actions::execute(&action, cfg, lang, &mut self.alarms, now_unix, Some(journal.as_path()));
         Outcome {
             kind: if out.ok { OutcomeKind::Done } else { OutcomeKind::Error },
             title: out.title,

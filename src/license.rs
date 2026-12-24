@@ -20,6 +20,7 @@
 #![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -224,9 +225,238 @@ pub fn installed_license_json(data_dir: &Path) -> Result<String, String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Entitlement providers (rc2 skeleton; NO gating is enabled)
+// ---------------------------------------------------------------------------
+
+/// Product ids exposed by `/api/license`. Gating stays disabled in rc2.
+pub const PRODUCT_BASE: &str = "base";
+pub const PRODUCT_SWIPE_KEYPAD: &str = "swipe-keypad";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SteamSnapshot {
+    pub running: bool,
+    pub owns_base: bool,
+    pub dlc: Vec<String>,
+}
+
+fn sanitize_id(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-' || *c == '_')
+        .take(48)
+        .collect()
+}
+
+/// Dev/QA-only mock for the future Steamworks provider. The real
+/// `steam_api64.dll` integration is planned for rc3; rc2 only ships this pure
+/// skeleton (the normal build never links or loads the SDK). `DSM_STEAM_MOCK`
+/// values: ""/off, `owned`, `offline`, `owned,swipe-keypad`, `dlc`.
+pub fn parse_steam_mock(raw: &str) -> SteamSnapshot {
+    let mut s = SteamSnapshot::default();
+    for part in raw.split(',') {
+        match part.trim().to_ascii_lowercase().as_str() {
+            "" | "off" | "none" => {}
+            "owned" | "offline" | "steam" => {
+                s.running = true;
+                s.owns_base = true;
+            }
+            "dlc" => {
+                s.running = true;
+                s.owns_base = true;
+                s.dlc.push(PRODUCT_SWIPE_KEYPAD.to_string());
+            }
+            other => {
+                let id = sanitize_id(other);
+                if !id.is_empty() {
+                    s.running = true;
+                    s.dlc.push(id);
+                }
+            }
+        }
+    }
+    s.dlc.sort();
+    s.dlc.dedup();
+    s
+}
+
+pub fn mock_steam_snapshot() -> SteamSnapshot {
+    parse_steam_mock(&std::env::var("DSM_STEAM_MOCK").unwrap_or_default())
+}
+
+fn mock_entitlements() -> Vec<String> {
+    std::env::var("DSM_MOCK_ENTITLEMENTS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| {
+            let id = sanitize_id(p);
+            if id.is_empty() {
+                None
+            } else {
+                Some(id)
+            }
+        })
+        .collect()
+}
+
+/// Compose the non-gating entitlement status from the offline token, the
+/// (mock) Steam snapshot and dev-only mock entitlements. Pure and unit-tested.
+pub fn compose_status(
+    offline: Result<Option<LicenseClaims>, String>,
+    steam: &SteamSnapshot,
+    mock: &[String],
+    now: u64,
+) -> Value {
+    let mut entitlements: Vec<String> = Vec::new();
+    let mut sources: Vec<&str> = Vec::new();
+    let mut offline_json = json!({"valid": false, "error": null, "subject": null, "expires_at": null});
+    match offline {
+        Ok(Some(c)) => {
+            let expired = c.expires_at.map(|e| now >= e).unwrap_or(false);
+            if expired {
+                offline_json = json!({
+                    "valid": false,
+                    "error": "срок действия лицензии истёк",
+                    "subject": c.subject,
+                    "expires_at": c.expires_at,
+                });
+            } else {
+                offline_json = json!({
+                    "valid": true,
+                    "error": null,
+                    "subject": c.subject,
+                    "expires_at": c.expires_at,
+                });
+                sources.push("offline_license");
+                for e in c.entitlements {
+                    if !entitlements.contains(&e) {
+                        entitlements.push(e);
+                    }
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            offline_json = json!({"valid": false, "error": e, "subject": null, "expires_at": null});
+        }
+    }
+    if steam.running && steam.owns_base {
+        sources.push("steam");
+        if !entitlements.iter().any(|e| e == PRODUCT_BASE) {
+            entitlements.push(PRODUCT_BASE.to_string());
+        }
+    }
+    for d in &steam.dlc {
+        if !entitlements.contains(d) {
+            entitlements.push(d.clone());
+        }
+    }
+    if !mock.is_empty() {
+        sources.push("mock");
+        for m in mock {
+            if !entitlements.contains(m) {
+                entitlements.push(m.clone());
+            }
+        }
+    }
+    let source = sources.first().copied().unwrap_or("none");
+    let base_owned = entitlements.iter().any(|e| e == PRODUCT_BASE);
+    let products = json!([
+        {"id": PRODUCT_BASE, "name": "Just4Sense Mouse — база", "owned": base_owned},
+        {"id": PRODUCT_SWIPE_KEYPAD, "name": "Swipe-KeyPad", "owned": entitlements.iter().any(|e| e == PRODUCT_SWIPE_KEYPAD)},
+    ]);
+    json!({
+        "source": source,
+        "sources": sources,
+        "active": !entitlements.is_empty(),
+        "gating_enabled": false,
+        "base": base_owned,
+        "entitlements": entitlements,
+        "products": products,
+        "steam": {"running": steam.running, "owns_base": steam.owns_base, "dlc": steam.dlc},
+        "offline_token": offline_json,
+        "note": "Гейтинг в rc2 не включён: статус носит информационный характер; Steamworks-провайдер — скелет до rc3.",
+    })
+}
+
+/// Status for `/api/license` and `/api/bootstrap`. Opens/loads the device key
+/// (CNG) to verify an installed offline token; errors are reported, not fatal.
+pub fn status_json(data_dir: &Path) -> Value {
+    let now = now_secs();
+    let offline = match crate::device_key::DeviceKey::open_or_create() {
+        Ok(key) => match key.thumbprint() {
+            Ok(thumb) => load_installed(data_dir, &thumb),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(format!("ключ устройства недоступен: {e}")),
+    };
+    compose_status(offline, &mock_steam_snapshot(), &mock_entitlements(), now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entitlement_status_is_informational_and_works_without_licenses() {
+        let none = compose_status(Ok(None), &SteamSnapshot::default(), &[], 100);
+        assert_eq!(none["source"], "none");
+        assert_eq!(none["base"], false);
+        assert_eq!(none["active"], false);
+        assert_eq!(none["gating_enabled"], false);
+        assert_eq!(none["products"][0]["owned"], false);
+
+        let steam = SteamSnapshot { running: true, owns_base: true, dlc: vec!["swipe-keypad".into()] };
+        let st = compose_status(Ok(None), &steam, &[], 100);
+        assert_eq!(st["source"], "steam");
+        assert_eq!(st["base"], true);
+        assert_eq!(st["gating_enabled"], false);
+        assert!(st["entitlements"].as_array().unwrap().iter().any(|v| v == "swipe-keypad"));
+
+        let mock = vec!["base".to_string(), "swipe-keypad".to_string()];
+        let m = compose_status(Ok(None), &SteamSnapshot::default(), &mock, 100);
+        assert_eq!(m["source"], "mock");
+        assert_eq!(m["base"], true);
+        assert_eq!(m["products"][1]["owned"], true);
+
+        let claims = LicenseClaims {
+            schema: 1,
+            license_id: "lic_1".into(),
+            subject: "buyer-1".into(),
+            entitlements: vec!["base".into(), "swipe-keypad".into()],
+            device_thumbprint: "ab".repeat(32),
+            issued_at: 10,
+            expires_at: Some(200),
+            nonce: "n1".into(),
+        };
+        let off = compose_status(Ok(Some(claims.clone())), &steam, &[], 100);
+        assert_eq!(off["source"], "offline_license");
+        assert_eq!(off["base"], true);
+        assert_eq!(off["offline_token"]["valid"], true);
+        assert_eq!(off["gating_enabled"], false);
+        let expired = compose_status(Ok(Some(claims)), &SteamSnapshot::default(), &[], 300);
+        assert_eq!(expired["source"], "none");
+        assert_eq!(expired["offline_token"]["valid"], false);
+        let err = compose_status(Err("bad".into()), &SteamSnapshot::default(), &[], 100);
+        assert_eq!(err["source"], "none");
+        assert_eq!(err["offline_token"]["error"], "bad");
+    }
+
+    #[test]
+    fn steam_mock_parser_is_sanitized() {
+        assert_eq!(parse_steam_mock(""), SteamSnapshot::default());
+        assert_eq!(parse_steam_mock("off"), SteamSnapshot::default());
+        let owned = parse_steam_mock("owned");
+        assert!(owned.running && owned.owns_base && owned.dlc.is_empty());
+        let dlc = parse_steam_mock("dlc");
+        assert_eq!(dlc.dlc, vec!["swipe-keypad"]);
+        let custom = parse_steam_mock("owned, SWIPE-KEYPAD, Bad ID!;DROP");
+        assert!(custom.running && custom.owns_base);
+        assert!(custom.dlc.contains(&"swipe-keypad".to_string()));
+        assert!(custom.dlc.contains(&"badiddrop".to_string()));
+        assert!(custom.dlc.len() <= 3);
+    }
 
     #[test]
     fn thumbprint_validation() {

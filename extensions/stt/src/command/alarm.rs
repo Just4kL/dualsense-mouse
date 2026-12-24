@@ -73,6 +73,9 @@ impl AlarmStore {
             return Self { path, alarms: Vec::new(), next_id: 1 };
         };
         let Ok(file) = serde_json::from_str::<AlarmsFile>(&text) else {
+            // Keep the corrupt file for diagnostics instead of silently
+            // overwriting it on the next save (rc2 alarm robustness).
+            let _ = std::fs::rename(&path, path.with_extension("json.bad"));
             return Self { path, alarms: Vec::new(), next_id: 1 };
         };
         let mut alarms: Vec<Alarm> = file
@@ -120,8 +123,9 @@ impl AlarmStore {
 
     fn push(&mut self, kind: AlarmKind, due_unix: u64, label: String) -> Alarm {
         if self.alarms.len() >= MAX_ALARMS {
-            // Drop the earliest scheduled entry to keep the store bounded.
-            if let Some((idx, _)) = self.alarms.iter().enumerate().min_by_key(|(_, a)| a.due_unix) {
+            // Keep the nearest alarms: drop the farthest scheduled entry, not
+            // the earliest one (rc2: previously the soonest alarm was evicted).
+            if let Some((idx, _)) = self.alarms.iter().enumerate().max_by_key(|(i, a)| (a.due_unix, *i)) {
                 self.alarms.remove(idx);
             }
         }
@@ -217,12 +221,34 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_is_ignored_safely() {
+    fn corrupt_file_is_backed_up_and_ignored_safely() {
         let path = tmp_path("corrupt");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"not json").unwrap();
         let store = AlarmStore::load(path.clone());
         assert_eq!(store.count(), 0);
+        assert!(!path.exists(), "corrupt alarms.json moved aside");
+        let bad = path.with_extension("json.bad");
+        assert!(bad.is_file(), "corrupt backup kept for diagnostics");
+        assert_eq!(std::fs::read(&bad).unwrap(), b"not json");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn overflow_keeps_the_nearest_alarm_and_drops_the_farthest() {
+        let path = tmp_path("overflow");
+        let mut store = AlarmStore::load(path.clone());
+        for i in 1..=(MAX_ALARMS as u64) {
+            store.add_timer(i * 60, 0, format!("t{i}"));
+        }
+        assert_eq!(store.count(), MAX_ALARMS);
+        assert_eq!(store.list()[0].due_unix, 60, "nearest kept");
+        let added = store.add_timer(5, 0, "urgent".into());
+        assert_eq!(store.count(), MAX_ALARMS);
+        assert_eq!(store.list()[0].due_unix, 5, "new nearest alarm kept");
+        assert!(store.list().iter().any(|a| a.id == added.id && a.label == "urgent"));
+        assert!(!store.list().iter().any(|a| a.due_unix == (MAX_ALARMS as u64) * 60), "farthest old alarm dropped");
+        assert!(store.list().iter().any(|a| a.due_unix == 60), "previous nearest still present");
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 }

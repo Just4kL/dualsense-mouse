@@ -1,6 +1,6 @@
 [package]
 name = "dualsense-mouse"
-version = "0.2.10-beta-rc1"
+version = "0.2.10-beta-rc2"
 edition = "2021"
 description = "DualSense Mouse v2: background DualSense mouse/keyboard profiles, watcher, battery overlay and NuPhy-style browser UI."
 publish = false
@@ -17,12 +17,15 @@ path = "src/bin/dsm_security.rs"
 default = []
 # Keeps the console attached in release builds (diagnostics: cargo run --release --features console).
 console = []
+# Skeleton flag for the future Steamworks build (Steam ownership provider).
+# rc2 does not link steam_api64.dll; real integration is planned for rc3.
+steam = []
 
 [dependencies]
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-zip = { version = "0.6.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1"
 dsm-reporter = { path = "crates/dsm-reporter" }

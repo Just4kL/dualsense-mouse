@@ -3319,7 +3319,10 @@ fn extract_zip_flat(archive: &Path, dest: &Path) -> Result<Vec<String>, String> 
                     return Err("архив обновления содержит ссылки или специальные файлы — установка отменена".into());
                 }
             }
-            let name = entry.name().to_string();
+            let name = entry
+                .name()
+                .map_err(|_| "недопустимое имя файла в архиве обновления".to_string())?
+                .to_string();
             if !valid_zip_entry(&name) {
                 return Err(format!("в архиве обновления недопустимое имя файла: «{name}»"));
             }
@@ -3848,10 +3851,10 @@ fn pnputil_failure_message(code: i32) -> String {
     )
 }
 
-/// Run `pnputil /add-driver "<inf>" /install` elevated via ShellExecuteExW
-/// ("runas") and wait for it. No PowerShell/script files are involved; UAC is
-/// the only interactive step. Returns Ok only on exit code 0.
-fn run_elevated_pnputil(shared: &Shared, inf: &Path) -> Result<(), String> {
+/// Run an elevated `pnputil.exe` command via ShellExecuteExW ("runas") and
+/// wait for it. No PowerShell/script files are involved; UAC is the only
+/// interactive step. Returns Ok only on exit code 0.
+fn run_elevated_pnputil_args(shared: &Shared, params_str: &str) -> Result<(), String> {
     const ERROR_CANCELLED: u32 = 1223;
     let exe = system32_exe("pnputil.exe");
     if !exe.is_file() {
@@ -3859,8 +3862,7 @@ fn run_elevated_pnputil(shared: &Shared, inf: &Path) -> Result<(), String> {
     }
     let verb = wide("runas");
     let file = wide(&exe.to_string_lossy());
-    let params_str = format!("/add-driver \"{}\" /install", inf.to_string_lossy());
-    let params = wide(&params_str);
+    let params = wide(params_str);
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -3872,7 +3874,7 @@ fn run_elevated_pnputil(shared: &Shared, inf: &Path) -> Result<(), String> {
     if ok == 0 {
         let code = unsafe { GetLastError() };
         if code == ERROR_CANCELLED {
-            return Err("Запрос прав администратора (UAC) отклонён — обновление драйвера не установлено.".into());
+            return Err("Запрос прав администратора (UAC) отклонён — операция с драйвером не выполнена.".into());
         }
         return Err(format!(
             "не удалось запустить pnputil с правами администратора (код {code})"
@@ -3898,13 +3900,13 @@ fn run_elevated_pnputil(shared: &Shared, inf: &Path) -> Result<(), String> {
             unsafe {
                 CloseHandle(sei.hProcess);
             }
-            return Err("Установка драйвера продолжается в фоне (приложение завершается)".into());
+            return Err("Операция с драйвером продолжается в фоне (приложение завершается)".into());
         }
         if started.elapsed() > DRIVER_INSTALL_TIMEOUT {
             unsafe {
                 CloseHandle(sei.hProcess);
             }
-            return Err("Истекло время ожидания установки драйвера (запрос UAC не подтверждён?)".into());
+            return Err("Истекло время ожидания операции с драйвером (запрос UAC не подтверждён?)".into());
         }
     }
     unsafe {
@@ -3916,6 +3918,95 @@ fn run_elevated_pnputil(shared: &Shared, inf: &Path) -> Result<(), String> {
         Err("не удалось получить код завершения pnputil".into())
     } else {
         Err(pnputil_failure_message(exit_code as i32))
+    }
+}
+
+/// `pnputil /add-driver "<inf>" /install` elevated via UAC.
+fn run_elevated_pnputil(shared: &Shared, inf: &Path) -> Result<(), String> {
+    let params_str = format!("/add-driver \"{}\" /install", inf.to_string_lossy());
+    run_elevated_pnputil_args(shared, &params_str)
+}
+
+/// Driver Store INF directory (`%WINDIR%\INF`).
+fn driver_store_inf_dir() -> std::path::PathBuf {
+    std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("INF")
+}
+
+/// Snapshot of published Driver Store INF names (`oemNN.inf`, lower-case).
+/// Locale-independent: we diff file names instead of parsing localized
+/// `pnputil /enum-drivers` output.
+fn snapshot_oem_infs(dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("oem") && name.ends_with(".inf") {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+/// The newly appeared `oemNN.inf` (deterministic: lexicographically first).
+fn new_oem_inf(
+    before: &std::collections::BTreeSet<String>,
+    after: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    after.iter().find(|n| !before.contains(*n)).cloned()
+}
+
+/// Build safe `pnputil /delete-driver` arguments strictly for `oemNN.inf`.
+fn pnputil_delete_params(oem_inf: &str) -> Option<String> {
+    let name = oem_inf.trim().to_ascii_lowercase();
+    let digits = name.strip_prefix("oem")?.strip_suffix(".inf")?;
+    if digits.is_empty() || digits.len() > 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("/delete-driver {name} /uninstall /force"))
+}
+
+/// Wait until the refreshed driver answers `IOCTL_DSM_VMOUSE_PING` with the
+/// expected ABI. Used as a post-install health check before declaring success.
+fn wait_driver_health(timeout: Duration) -> Result<(), String> {
+    let started = Instant::now();
+    let mut last = String::new();
+    loop {
+        match crate::driver::DriverMouse::open() {
+            Ok(dev) => match dev.ping() {
+                Ok(_) => return Ok(()),
+                Err(e) => last = format!("{e:?}"),
+            },
+            Err(e) => last = format!("{e:?}"),
+        }
+        if started.elapsed() >= timeout {
+            return Err(format!(
+                "драйвер установлен, но устройство не ответило на PING за {} с ({last})",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+/// Rollback attempt after a failed add-driver/health check: delete the newly
+/// appeared Driver Store package so Windows falls back to the previous one.
+/// Returns a human-readable note for the error/log.
+fn try_rollback_new_driver_package(shared: &Shared, before: &std::collections::BTreeSet<String>) -> String {
+    let after = snapshot_oem_infs(&driver_store_inf_dir());
+    let Some(new_inf) = new_oem_inf(before, &after) else {
+        return " Новый пакет драйвера в Driver Store не обнаружен — откат не требовался.".into();
+    };
+    let Some(params) = pnputil_delete_params(&new_inf) else {
+        return format!(" Имя нового пакета ({new_inf}) недопустимо — автоматический откат не выполнялся.");
+    };
+    set_stage(shared, "Откат драйвера (подтвердите запрос UAC)…");
+    match run_elevated_pnputil_args(shared, &params) {
+        Ok(()) => format!(" Новый пакет {new_inf} удалён из Driver Store (откат); прежний пакет сохранён."),
+        Err(e) => format!(" Не удалось удалить новый пакет {new_inf}: {e}"),
     }
 }
 
@@ -3956,10 +4047,25 @@ fn install_driver_update(
     let _ = remove_dir_all_retry(&package, 5);
     fs::rename(&stage, &package).map_err(|e| format!("не удалось подготовить пакет драйвера: {e}"))?;
     let inf = package.join("dsmvmouse.inf");
+    let before = snapshot_oem_infs(&driver_store_inf_dir());
     set_stage(shared, "Установка драйвера (подтвердите запрос UAC)…");
-    run_elevated_pnputil(shared, &inf)?;
+    let install_res = match run_elevated_pnputil(shared, &inf) {
+        Ok(()) => wait_driver_health(Duration::from_secs(15)),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = install_res {
+        // rc2: safe rollback attempt. Deleting the newly added package lets
+        // Windows fall back to the previous driver package in the Driver Store.
+        let note = try_rollback_new_driver_package(shared, &before);
+        crate::log::warn(format!("Обновление драйвера не удалось: {e}.{note}"));
+        return Err(format!("{e}.{note}"));
+    }
+    crate::log::info(format!(
+        "Драйвер обновлён до {} (pnputil + PING health check)",
+        module.version
+    ));
     Ok(format!(
-        "Драйвер обновлён до {} (pnputil). Приложение автоматически переподключит устройство.",
+        "Драйвер обновлён до {} (pnputil, PING подтверждён). Приложение автоматически переподключит устройство.",
         module.version
     ))
 }
@@ -4639,7 +4745,7 @@ mod tests {
         use std::io::Write as _;
         let file = fs::File::create(path).unwrap();
         let mut zw = zip::ZipWriter::new(file);
-        let opts = zip::write::FileOptions::default()
+        let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in entries {
             zw.start_file(*name, opts).unwrap();
@@ -4922,5 +5028,42 @@ mod tests {
         assert!(text.contains("DualSenseMouse"), "unexpected file content: {text:?}");
         assert_eq!(sha256_file(&dest).unwrap().len(), 64);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn driver_rollback_helpers_snapshot_diff_and_validate_names() {
+        use std::collections::BTreeSet;
+        let dir = std::env::temp_dir().join(format!("dsm_oem_snap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("oem12.inf"), b"x").unwrap();
+        fs::write(dir.join("oem3.inf"), b"x").unwrap();
+        fs::write(dir.join("other.inf"), b"x").unwrap();
+        let before = snapshot_oem_infs(&dir);
+        assert_eq!(before.len(), 2);
+        assert!(before.contains("oem12.inf"));
+        assert!(!before.contains("other.inf"));
+        fs::write(dir.join("oem45.inf"), b"x").unwrap();
+        let after = snapshot_oem_infs(&dir);
+        assert_eq!(new_oem_inf(&before, &after).as_deref(), Some("oem45.inf"));
+        assert_eq!(new_oem_inf(&after, &after), None);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            pnputil_delete_params("OEM45.INF").as_deref(),
+            Some("/delete-driver oem45.inf /uninstall /force")
+        );
+        assert_eq!(pnputil_delete_params(" oem007.inf ").as_deref(), Some("/delete-driver oem007.inf /uninstall /force"));
+        for bad in ["", "evil.inf", "oem.inf", "oem45.inf /force", "oem45.inf;calc", "oem123456789.inf", "..\\oem1.inf"] {
+            assert!(pnputil_delete_params(bad).is_none(), "must reject {bad:?}");
+        }
+
+        // `before` is a strict superset check: a pre-existing oem file is not "new".
+        let mut b = BTreeSet::new();
+        b.insert("oem1.inf".to_string());
+        let mut a = b.clone();
+        a.insert("oem2.inf".to_string());
+        assert_eq!(new_oem_inf(&b, &a).as_deref(), Some("oem2.inf"));
+        assert_eq!(new_oem_inf(&a, &b), None);
     }
 }

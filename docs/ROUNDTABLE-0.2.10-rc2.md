@@ -467,3 +467,181 @@ DualSense по USB → BT (Steam запущен) → снова USB; владе�
   магазина, драйвер не в Steam-сборке, собственный GitHub-апдейтер в
   Steam-сборке отключить (обновляет Steam). Нужно закончить фразу
   «Продавать в Steam будем:…» — база / DLC / цена.
+
+---
+
+## 8. Реализация 0.2.10-beta-rc2 (2026-12-25)
+
+Владелец подтвердил состав rc2 и выбрал **проприетарную EULA + нейтральный
+бренд Just4Sense Mouse**. Ветка rc2 реализована и собрана; ниже — что именно
+сделано и результаты проверок.
+
+### 8.1. Батарея — исправления инспекции и план rc2
+
+- **B-1:** `observe()` учитывает шаги 10% и время только между
+  последовательными опросами (`last_poll` не None и разрыв ≤ 30 с) и только
+  на одном транспорте (USB↔BT-скачок уровня — не шаг; добавлено после живого
+  теста rc2, см. §8.6). После
+  разрыва/отключения `last_level` обновляется без начисления шагов. Живой
+  сценарий USB→BT (100%→85% через разрыв) больше не даёт +2 шага/0.2 цикла;
+  unit-тест `gaps_and_disconnects_are_not_counted_as_time_or_steps` обновлён
+  (падение ПОСЛЕ reconnect на следующих опросах считается).
+- **B-2:** `set_measurement` принимает только `0.1..=100` (константа
+  `MIN_RESIDUAL_PERCENT`), ошибка «от 0,1 до 100%»; UI-проверка `< 0.1`.
+- **B-4:** `residual_status: "not_measured" | "external"` в API; в карточке
+  постоянная строка «Остаточная ёмкость: не измерена…» / «X% (внешнее
+  измерение, дата)»; `data-battery-residual-status` для QA.
+- **B-9:** сессией зарядки считается и переход `discharging → charged`.
+- **B-10:** `observe()` возвращает true для каждого подключённого замера
+  (обновляется `last_seen`), поэтому журнал сохраняется периодически (раз в
+  60 с) и в состоянии «заряжен»; при штатном завершении — `maybe_save(true)`.
+- **B-5:** в `json(shared)` добавлено `collector_alive` (последний `last_seen`
+  не старше 15 с).
+- **История измерений:** `BatteryStats.measurements: Vec<ExternalMeasurement>`
+  (до 100 записей), `measurement` = последняя; схема журнала **v2**;
+  `sanitize()` мигрирует v1-поле `measurement` в историю и санирует записи;
+  `DELETE /api/battery/measurement` удаляет последнюю запись и возвращается к
+  предыдущей (рекомендация пересчитывается).
+- **CSV:** `BatteryStats::csv()` + `GET /api/battery/export.csv` (UTF-8 BOM,
+  `Content-Disposition: attachment`); в карточке кнопка «Экспорт CSV»
+  (`data-battery-export`), JS `exportBatteryCsv()`.
+- **Перенесено в rc3:** бенчмарк автономности при фиксированных условиях;
+  полная история в UI (сейчас показывается счётчик и последняя запись, вся
+  история — в CSV/API); тренды.
+
+### 8.2. Лицензия, EULA, бренд и entitlement-скелет
+
+- Корневые файлы: `EULA.md` (черновик проприетарной EULA для юридической
+  проверки, с полями-заглушками), `LICENSE` (проприетарное ядро), 
+  `THIRD-PARTY-NOTICES.md` (GPL STT/tinyasr/модели, Silero VAD MIT, YODAS
+  CC BY 3.0, DOOM GPL-2.0 + shareware WAD, FrequencyWords MIT, FlorisBoard
+  Apache-2.0, Rust-крейты, Steamworks SDK).
+- Бренд **Just4Sense Mouse**: заголовок/бренд в `src/ui/index.html` (подзаголовок
+  «DualSense Mouse v2» сохранён), README, EULA, TRUST, release notes; внутренние
+  имена exe/каталогов/репозитория не менялись, чтобы не ломать обновления.
+- `src/license.rs`: `parse_steam_mock` (`DSM_STEAM_MOCK` = `off|owned|offline|
+  dlc|...`), `compose_status` (офлайн-токен/Steam/mock → `source`, `base`,
+  `entitlements`, `products`, `steam`, `offline_token`, всегда
+  `gating_enabled=false`), `status_json` (CNG-ключ устройства + установленный
+  токен; ошибки не фатальны). Feature `steam = []` в `Cargo.toml`; реальная
+  DLL/SDK не линкуются.
+- Web/UI: `GET /api/license`, поле `license` в `/api/bootstrap`; в простом
+  режиме строка `#simple-license-line` (`data-license-source`,
+  `data-license-gating`), в «Система → …» карточка `#sys-license-card` с
+  `data-license-summary`. Гейтинг не включён.
+- `docs/STEAM-LICENSE.md` обновлён; `docs/STEAM-SALES-ADVISORY.md` — разбор
+  продажника/лицензиата/Steam-советчика/DMCA-рисков.
+
+### 8.3. Драйвер: откат `pnputil`
+
+- `src/updater.rs`: `run_elevated_pnputil_args` (общий elevated-запуск),
+  `snapshot_oem_infs(%WINDIR%\INF)` (без парсинга локализованного вывода
+  `pnputil`), `new_oem_inf`, `pnputil_delete_params` (строго `oem\d{1,8}\.inf`),
+  `wait_driver_health` (PING до 15 с), `try_rollback_new_driver_package`.
+  `install_driver_update`: снимок → add-driver → health-check → при ошибке
+  удаление нового `oemNN.inf` (`/delete-driver … /uninstall /force`, повторный
+  UAC) и заметка в ошибке/логе.
+- Unit-тест `driver_rollback_helpers_snapshot_diff_and_validate_names`
+  (снимок/дифф/валидация имён, отклонение `evil.inf`, `oem45.inf /force`,
+  path traversal и т.п.).
+- Бинарник драйвера 1.0.0 не менялся; реальный откат на живом Driver Store не
+  проверялся (нет подписанного драйвера/стенда) — отражено в документации.
+
+### 8.4. Зависимости и 7-Zip
+
+- `zip` 0.6.6 → **9.10.1** (`default-features = false`, `features =
+  ["deflate-flate2-zlib-rs"]`); `extract_zip_flat` использует
+  `entry.name()?` (Result в 9.x), тестовый `write_test_zip` —
+  `SimpleFileOptions`; zip-тесты проходят.
+- 7-Zip на ПК 26.06 (последний по 7-zip.org на 2026-11-06); в сборках не
+  используется (portable zip — Python `zipfile`, MSI — WiX). «0.6.6» было
+  версией Rust-крейта `zip`, а не 7-Zip.
+
+### 8.5. STT 0.2.2 (ограниченный объём)
+
+- `--check-config [--data-dir]`: JSON-отчёт (`ok`, `voice_mode`, `wake_word`,
+  `shell_enabled`, `dry_run`, `mute_button`, `custom_commands`, `errors`), код 2
+  при ошибках. Валидатор `config::validate`: неизвестный `type`, пустые
+  фразы/target, дубликаты фраз, кодовое слово в фразе, shell-команда при
+  `shell_enabled=false`.
+- Shell-команды `custom_commands`: дочерний процесс ожидается в фоновом потоке
+  до 10 с, затем kill; результат (`exit:N` / `timeout`) дописывается в
+  `<data_dir>/stt/command-journal.log` (`format_shell_journal_line`: unix-время,
+  kind, результат, очищенный и обрезанный до 160 символов скрипт; без
+  stdout/stderr). Подтверждение shell не изменено (всегда требуется).
+- Будильники: при переполнении 64 записей вытесняется самый дальний
+  (`max_by_key(due_unix)`), а не ближайший; повреждённый `alarms.json`
+  переименовывается в `alarms.json.bad`.
+- Дефолты после миграции: STT-конфиг аддитивный (`serde(default)`), тесты
+  `defaults_are_hold_ctrl_alt_pause_auto_language_60s`,
+  `mute_button_combines_with_hotkey_and_can_be_disabled` подтверждают
+  `voice_mode=auto`, `wake_word=jarvis`, `shell_enabled=false`, `dry_run=false`,
+  `volume_step=10`; `Config::clamped()` нормализует значения. Фактический
+  `stt/config.json` на ПК: `voice_mode=auto`, `shell_enabled=false`,
+  `dry_run=false`, `custom_commands=0` — безопасно.
+- Версия STT 0.2.2 (`extensions/stt/Cargo.toml`, `extension.json`,
+  `stt-0.2.2.zip` пересобран), unit-тестов **62**; host QA stt-smoke — 34.
+- **Живой микрофонный тест «голос → подтверждение → отмена» — ПРОЙДЕН**
+  (2026-12-25, владелец, микрофон DualSense по USB, STT 0.2.2 из
+  `dist/extensions/stt`): тестовый конфиг `shell_enabled=true`, `dry_run=false`,
+  `voice_mode=auto`, `toggle=false`, `hotkey_vk=0x78` (F9), команда `cmd`
+  `echo confirmed > confirm-marker.txt` по фразе «тест отмены»; удержание F9 →
+  «Джарвис, тест отмены» → оверлей «Подтвердите: … / отмена»; удержание F9 →
+  «Джарвис, отмена» → оверлей «Отменено»; `confirm-marker.txt` и
+  `command-journal.log` не созданы. Диагностика `stt --mic-test 25000`:
+  `peak=0.806`, `TEXT: Джарвис. Тест отмены.` Первые попытки владельца не
+  дали подтверждения из-за ошибки в **нашем тестовом конфиге** (фраза
+  записалась как `???? ??????` через конвейер PowerShell, команда не
+  находилась); после записи конфига через UTF-8-файл и перехода на удержание
+  F9 тест прошёл. После теста исходный `stt/config.json` и папка расширения
+  0.2.1 восстановлены из резервной копии.
+
+### 8.6. Проверки rc2
+
+- Unit: `dualsense-mouse` **229 passed, 4 ignored**; `dsm-security` **11
+  passed, 1 ignored**; STT **62 passed**; `dsm-reporter` 11; Swipe-KeyPad 43.
+- Host QA (`tests\qa\run-qa.ps1`): **161 passed, 0 failed, 0 critical**
+  (unit 4, artifacts 27, web-ui 73, buttons-smoke 10, reporter-smoke 13,
+  stt-smoke 34); финальный отчёт `tests/qa/reports/qa-20261225-021546/qa-report.md`
+  (перед ним был промежуточный прогон с транзиентным падением 11 тестов
+  Swipe-KeyPad на SendInput/буфере при занятом окружении — повторный прогон и
+  ручной `cargo test` дали 43/43; код Swipe-KeyPad не менялся).
+- VM QA (`-Vm`, Windows 11): **303 passed, 0 failed, 0 critical**
+  (`windows-vm` 141, `FINAL RESULT: PASS`); отчёт
+  `tests/qa/reports/qa-20261225-021630/qa-report.md`; в т.ч.
+  `extension_stt_discovered` (STT 0.2.2), `battery_health_defaults_in_vm`,
+  `license_status_defaults_in_vm`, `stt_selftest_in_vm` (0.2.2).
+- Живой тест батареи rc2 (владелец, USB→BT→USB, Steam запущен):
+  USB 100% «заряжен» → BT 85% «разряжается»: `discharge_steps=0.0`,
+  `cycles_estimate=0.0` (B-1 исправлен; в rc1 было +2 шага/0.2 цикла),
+  `discharge_seconds` 15→56 с при неизменном уровне; возврат на USB 100%
+  «заряжен»: `charge_sessions=1` (B-9), но `charge_steps=2.0` — скачок
+  BT 85% → USB 100% между соседними опросами (1.5 с) засчитался как заряд.
+  **Исправлено после теста:** шаги считаются только при совпадении транспорта
+  (`last_transport == transport`), unit-тест обновлён; артефакты пересобраны.
+  Повторный живой прогон после этой правки не проводился (покрыто unit-тестом
+  и host QA; при желании владельца можно повторить).
+- Ручная проверка финального MSI rc2 на рабочем ПК (установлен поверх rc1,
+  msiexec exit 0, SHA-256 установленных `DualSenseMouse.exe` и
+  `dsm-security.exe` совпадают с `dist`): API `version=0.2.10-beta-rc2` /
+  «Бета», `auto_update=false`, `update_pin_required=false`,
+  `hide_pin_from_capture=false`; `/api/license`: `source=none`,
+  `gating_enabled=false`; `/api/battery`: `collector_alive=true`,
+  `residual_status=not_measured`, `measurements_count=0`,
+  `current=100% charged usb`; STT в пользовательской папке данных пока
+  0.2.1 (обновится из релиза/манифеста; в VM и в комплекте — 0.2.2),
+  Swipe-KeyPad 0.3.0 `running=true`. Процессы остановлены, ПК включён.
+
+### 8.7. Остаётся на rc3/rc4
+
+- Батарея: бенчмарк автономности, тренды/напоминания, отображение всей истории
+  в UI.
+- Драйвер: реальная проверка отката на подписанном драйвере/стенде, стресс
+  сна/`WUDFHost`, сужение lock при необходимости, коммерческая подпись.
+- Лицензия/Steam: реальный Steamworks (`steam_api64.dll`, `SteamAPI_Init`,
+  `BIsSubscribedApp`/`BIsDlcInstalled`, офлайн-режим) при наличии AppID;
+  англоязычная EULA и заполнение реквизитов юристом; генерация notices по
+  `Cargo.lock`.
+- STT: группировка просроченных будильников, остановка сигнала, Планировщик
+  задач, DST, безопасный режим без кодового слова, ENG-локализация UI.
+- Swipe-KeyPad 0.3.1 — полировка/диагностика (если понадобится).

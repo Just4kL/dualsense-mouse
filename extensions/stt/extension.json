@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "stt",
   "name": "Голосовой ввод",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "api": 2,
   "min_app": "0.2.7",
   "entry": "stt.exe",

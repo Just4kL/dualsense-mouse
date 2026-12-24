@@ -319,6 +319,8 @@
     batteryHealth: null,
     batteryBusy: false,
     _battSig: '',
+    // Entitlement provider status (rc2 skeleton; gating is disabled)
+    license: null,
     // UI modes (simple / advanced) + mouse driver status
     advScreen: 'gamepad',
     uiSwitching: false,
@@ -2869,6 +2871,9 @@
       state.batteryHealth = data.battery_health;
       state._battSig = JSON.stringify(data.battery_health);
     }
+    if (data.license && typeof data.license === 'object') {
+      state.license = data.license;
+    }
     if (data.display) state.display = data.display;
     state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
     state._recSig = JSON.stringify(state.recommendations);
@@ -3528,10 +3533,15 @@
     const cur = h.current || null;
     const rec = h.recommendation || { level: 'insufficient', title: '', text: '' };
     const meas = h.measurement || null;
+    const residualStatus = h.residual_status || (meas ? 'external' : 'not_measured');
+    const measCount = Number(h.measurements_count) || (meas ? 1 : 0);
     const curText = cur && typeof cur.percent === 'number'
       ? (cur.percent + '% · ' + batteryStateLabel(cur) + (cur.transport === 'bluetooth' ? ' · Bluetooth' : ' · USB'))
       : 'Геймпад не подключён или уровень заряда не передаётся (в простом режиме Bluetooth заряд не приходит)';
     const cycles = st.cycles_estimate != null ? st.cycles_estimate : 0;
+    const residualText = residualStatus === 'external' && meas
+      ? ('Остаточная ёмкость: ' + String(meas.residual_percent) + '% (внешнее измерение, ' + fmtBatteryDate(meas.measured_at) + ')')
+      : 'Остаточная ёмкость: не измерена — нужен внешний тест (лаборатория/сервис); оценка циклов не является процентом износа';
     const statsHtml =
       '<div class="stat"><span class="stat-label">Эквивалентных циклов (оценка)</span><span class="stat-val">' + esc(String(cycles)) + '</span></div>' +
       '<div class="stat"><span class="stat-label">Оценка автономности</span><span class="stat-val">' + esc(fmtBatteryMinutes(st.runtime_estimate_minutes)) + '</span></div>' +
@@ -3540,8 +3550,9 @@
     let measHtml;
     if (meas) {
       measHtml = '<div class="callout callout-info" data-battery-measurement="1"><div><b>Остаточная ёмкость: ' + esc(String(meas.residual_percent)) + '%</b> (внешнее измерение от ' + esc(fmtBatteryDate(meas.measured_at)) + ', ' + esc(meas.method || 'внешнее измерение') + ')' +
-        (meas.note ? '<br><small>' + esc(meas.note) + '</small>' : '') + '</div></div>' +
-        '<div class="ov-pos-actions"><button type="button" class="btn btn-soft btn-sm" data-battery-clear="1"' + (state.batteryBusy ? ' disabled' : '') + '>Удалить измерение</button></div>';
+        (meas.note ? '<br><small>' + esc(meas.note) + '</small>' : '') +
+        (measCount > 1 ? '<br><small>История измерений: ' + measCount + '</small>' : '') + '</div></div>' +
+        '<div class="ov-pos-actions"><button type="button" class="btn btn-soft btn-sm" data-battery-clear="1"' + (state.batteryBusy ? ' disabled' : '') + '>Удалить последнее измерение</button></div>';
     } else {
       measHtml = '<div data-battery-form="1" class="battery-form">' +
         '<label class="mini-field"><span>Остаточная ёмкость, % от исходной</span><input class="input" type="number" min="0.1" max="100" step="0.1" inputmode="decimal" data-battery-input="residual" placeholder="например, 82"></label>' +
@@ -3551,12 +3562,14 @@
         '</div>';
     }
     const tone = (rec.level === 'replace' || rec.level === 'monitor') ? 'callout-warn' : 'callout-muted';
-    return '<div data-battery-summary="1" data-battery-recommendation="' + escAttr(rec.level || 'insufficient') + '" data-battery-has-measurement="' + (meas ? '1' : '0') + '"' +
+    return '<div data-battery-summary="1" data-battery-recommendation="' + escAttr(rec.level || 'insufficient') + '" data-battery-has-measurement="' + (meas ? '1' : '0') + '" data-battery-residual-status="' + escAttr(residualStatus) + '" data-battery-measurements-count="' + escAttr(String(measCount)) + '"' +
       (meas ? ' data-battery-residual="' + escAttr(String(meas.residual_percent)) + '"' : '') +
       ' data-battery-cycles="' + escAttr(String(cycles)) + '">' +
       '<p class="hint"><b>Сейчас:</b> ' + esc(curText) + '</p>' +
+      '<p class="hint" data-battery-residual-line="1"><b>' + esc(residualText) + '</b></p>' +
       '<div class="stat-grid">' + statsHtml + '</div>' +
       '<div class="callout ' + tone + '">' + ICON.info + '<div><b>' + esc(rec.title || '') + '</b> ' + esc(rec.text || '') + '</div></div>' +
+      '<div class="ov-pos-actions"><button type="button" class="btn btn-soft btn-sm" data-battery-export="1"' + (state.batteryBusy ? ' disabled' : '') + '>Экспорт CSV</button></div>' +
       '<p class="hint">' + esc(h.level_note || '') + '</p>' +
       '<p class="hint">' + esc(h.method_note || '') + '</p>' +
       measHtml +
@@ -3584,7 +3597,7 @@
     const resEl = box.querySelector('[data-battery-input="residual"]');
     const raw = resEl ? String(resEl.value || '').replace(',', '.').trim() : '';
     const residual = parseFloat(raw);
-    if (!raw || !isFinite(residual) || residual <= 0 || residual > 100) {
+    if (!raw || !isFinite(residual) || residual < 0.1 || residual > 100) {
       makeToast('Укажите остаточную ёмкость от 0,1 до 100%', 'error', 4200);
       if (resEl) { try { resEl.focus(); } catch (_) {} }
       return;
@@ -3612,12 +3625,72 @@
     try {
       const data = await api('/api/battery/measurement', { method: 'DELETE' });
       if (data && data.battery) { state.batteryHealth = data.battery; state._battSig = JSON.stringify(data.battery); }
-      makeToast('Внешнее измерение удалено', 'info', 2400);
+      makeToast('Последнее внешнее измерение удалено', 'info', 2400);
     } catch (err) {
       if (!err.unauthorized) makeToast('Не удалось удалить измерение: ' + err.message, 'error', 5000);
     }
     state.batteryBusy = false;
     refreshBatteryDom();
+  }
+  async function exportBatteryCsv() {
+    if (state.batteryBusy || state.sessionExpired) return;
+    state.batteryBusy = true;
+    try {
+      const res = await fetch('/api/battery/export.csv', { headers: { 'X-DSM-Token': state.token || '' }, cache: 'no-store', credentials: 'omit' });
+      if (res.status === 401) { sessionExpired(); throw new Error('Сессия устарела'); }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'battery-telemetry.csv';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (_) {} }, 500);
+      makeToast('CSV с телеметрией батареи сохранён', 'success', 2600);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось экспортировать CSV: ' + err.message, 'error', 5000);
+    }
+    state.batteryBusy = false;
+    refreshBatteryDom();
+  }
+  /* ---------------------------------------------------------------------- *
+   *  License / entitlement status (rc2 skeleton, gating disabled)
+   * ---------------------------------------------------------------------- */
+  function licenseSourceLabel(src) {
+    if (src === 'offline_license') return 'офлайн-лицензия (токен устройства)';
+    if (src === 'steam') return 'Steam (владение подтверждено)';
+    if (src === 'mock') return 'QA/Mock-режим';
+    return 'не активирована';
+  }
+  function licenseStatusText() {
+    const l = state.license;
+    if (!l || typeof l !== 'object') return 'Лицензия: нет данных';
+    const ents = Array.isArray(l.entitlements) && l.entitlements.length ? l.entitlements.join(', ') : 'нет';
+    return 'Лицензия: ' + licenseSourceLabel(l.source) + ' · гейтинг ' + (l.gating_enabled ? 'включён' : 'выключен (rc2)') + ' · доступно: ' + ents;
+  }
+  function licenseBodyHtml() {
+    const l = state.license;
+    if (!l || typeof l !== 'object') return '<p class="hint">Загрузка статуса лицензии…</p>';
+    const products = Array.isArray(l.products) ? l.products : [];
+    const rows = products.map(function (p) {
+      return '<li>' + esc(p.name || p.id) + ' — ' + (p.owned ? 'есть' : 'нет') + '</li>';
+    }).join('');
+    return '<div data-license-summary="1" data-license-source="' + escAttr(String(l.source || 'none')) + '" data-license-gating="' + (l.gating_enabled ? 'on' : 'off') + '">' +
+      '<p class="hint"><b>Статус:</b> ' + esc(licenseSourceLabel(l.source)) + ' · гейтинг функций ' + (l.gating_enabled ? 'включён' : 'не включён (rc2)') + '</p>' +
+      '<ul class="hint">' + rows + '</ul>' +
+      '<p class="hint">' + esc(l.note || '') + '</p></div>';
+  }
+  function updateLicenseDom() {
+    const line = $('#simple-license-line');
+    if (line) {
+      const l = state.license || {};
+      line.textContent = licenseStatusText();
+      line.dataset.licenseSource = String(l.source || 'none');
+      line.dataset.licenseGating = l.gating_enabled ? 'on' : 'off';
+    }
+    const body = $('#sys-license-body');
+    if (body) body.innerHTML = licenseBodyHtml();
   }
   function handleBatteryControlClick(e) {
     const save = e.target.closest('[data-battery-save]');
@@ -3630,6 +3703,8 @@
     }
     const clr = e.target.closest('[data-battery-clear]');
     if (clr) { if (!clr.disabled) clearBatteryMeasurement(); return true; }
+    const exp = e.target.closest('[data-battery-export]');
+    if (exp) { if (!exp.disabled) exportBatteryCsv(); return true; }
     return false;
   }
 
@@ -4053,6 +4128,7 @@
           '<li><b>D-pad</b> — стрелки и навигация, <b>L3 + R3</b> — Alt+Tab.</li>' +
           '<li>Готовые сочетания для браузера, Telegram и других программ включаются кнопкой «Применить» выше.</li>' +
         '</ul></details>' +
+        '<p class="hint" id="simple-license-line" data-license-source="none" data-license-gating="off"></p>' +
       '</section>' +
       '</div>' +
       '<p class="simple-foot">Нужны макросы, слой □, тестер ввода и тонкие настройки? Переключитесь в <b>Продвинутый режим</b> в шапке — все данные сохранятся.</p>' +
@@ -4210,6 +4286,7 @@
     }
     refreshUpdatesDom(false);
     refreshBatteryDom();
+    updateLicenseDom();
   }
   function renderSimpleScreen() {
     if (!state.config) return;
@@ -6382,6 +6459,11 @@
           '<div class="callout callout-muted">' + ICON.info + '<div><b>Ограничение метода.</b> Физические L3/R3 и стрелки игра тоже видит — подавить их без драйвера нельзя. Поэтому L3+R3 и «стрелка + свайп» стоит использовать там, где стрелки не заняты.</div></div>' +
         '</div>' +
 
+        '<div class="card sys-card" id="sys-license-card">' +
+          '<div class="card-head"><div><h2 class="card-title">Лицензия</h2><p class="card-desc">Статус офлайн-токена и будущего Steam-провайдера. В rc2 гейтинг функций не включён.</p></div></div>' +
+          '<div id="sys-license-body"></div>' +
+        '</div>' +
+
         '<div class="card sys-card" id="sys-memory-card">' +
           '<div class="card-head"><div><h2 class="card-title">Память</h2><p class="card-desc">Сервис работает в фоне и освобождает ресурсы, когда вкладка закрыта или UI выгружен в трей.</p></div></div>' +
           '<div class="stat-grid">' +
@@ -6453,6 +6535,7 @@
     updateEnergyDom();
     updateGameHapticsDom();
     refreshBatteryDom();
+    updateLicenseDom();
     loadSttConfig(false);
     refreshSttDom(true);
   }
@@ -6527,11 +6610,11 @@
     fold.id = 'sys-extra-fold';
     fold.open = !!state.sysExtraOpen;
     fold.addEventListener('toggle', function () { state.sysExtraOpen = fold.open; });
-    fold.innerHTML = '<summary><span class="sys-fold-title">Файл настроек, безопасность и память</span>' +
-      '<span class="sys-fold-hint">Путь к config.json, перенос, защита и выгрузка UI — откройте при необходимости</span></summary>' +
+    fold.innerHTML = '<summary><span class="sys-fold-title">Файл настроек, лицензия, безопасность и память</span>' +
+      '<span class="sys-fold-hint">Путь к config.json, перенос, лицензия, защита и выгрузка UI — откройте при необходимости</span></summary>' +
       '<div class="sys-fold-body"></div>';
     const fbody = fold.querySelector('.sys-fold-body');
-    ['sys-file-card', 'sys-security-card', 'sys-memory-card'].forEach(function (id) {
+    ['sys-file-card', 'sys-license-card', 'sys-security-card', 'sys-memory-card'].forEach(function (id) {
       const el = take(id);
       if (el) { el.classList.remove('sys-span2'); fbody.appendChild(el); }
     });
