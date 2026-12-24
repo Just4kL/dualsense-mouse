@@ -6,6 +6,7 @@
 /doom/doomgeneric/doom.exe
 /extensions/*/target/
 /dist/*.zip
+/dist/*.msi
 /dist/SHA256SUMS.txt
 /dist/update-manifest.json
 /dist/update-manifest.json.sig

@@ -114,7 +114,7 @@
 
 ## Потребление памяти
 
-Замер 0.2.1 (Бета): сервис `DualSenseMouse.exe` — **6.9 МБ Working Set /
+Замер 0.2.1 (Бета; исторический — для 0.2.10-beta-rc1 не перепроверялся): сервис `DualSenseMouse.exe` — **6.9 МБ Working Set /
 2.7 МБ Private WS**, веб-UI в Chrome incognito (8 процессов) — **500.1 МБ
 Working Set / 150.1 МБ Private WS**; вместе — **507.0 МБ Working Set /
 152.8 МБ Private WS / 232.9 МБ Private Bytes**. Веб-UI живёт в браузере
@@ -251,11 +251,10 @@ powershell -File scripts\build-update-manifest.ps1
 - `docs/UPDATES.md` — обновления, PIN-гейт, ключи, модель угроз.
 - `docs/GYRO.md` — гироскоп-прицеливание: референсы, оси, скорости, алгоритм.
 - `docs/MEMORY.md` — методика и результаты замера памяти (Chrome incognito).
-- `docs/STT.md` — голосовой ввод: стол переговоров, tinyasr, микрофон, лицензии.
+- `docs/STT.md` — голосовой ввод и оператор Jarvis: архитектура, приватность, tinyasr, микрофон, лицензии, конфиг STT, API настроек и проверки.
 - `docs/SWIPE-KEYPAD.md` — архитектура и декодер Swipe-KeyPad.
 - `docs/EXTENSIONS.md` — контракт расширений и разделяемая память (API 2).
 - `docs/VOICE-OPERATOR.md` — голосовой оператор Jarvis (STT 0.2.1): кодовое слово, режимы, команды RU/EN, адаптивный словарь, `app_aliases`/`custom_commands`, контролируемые PowerShell/cmd, будильники, язык AUTO/РУС/ENG.
-- `docs/STT.md` — голосовой ввод: архитектура, приватность, конфиг STT, API настроек и проверки.
 - `docs/ROUNDTABLE-0.2.9.md` — стол переговоров 0.2.9: PIN по выбору (Telegram-окно), уведомление об обновлениях и «Обновить всё».
 - `docs/release-notes-0.2.9.md` — изменения текущей версии (PIN по выбору, окно PIN в стиле Telegram, фоновая проверка с уведомлением, «Обновить всё»).
 - `docs/ROUNDTABLE-0.2.8.md` — стол переговоров 0.2.8: инцидент PIN-окна, доверие, глубокий аудит STT 0.2.0 и план улучшений.
