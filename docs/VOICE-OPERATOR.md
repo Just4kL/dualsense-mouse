@@ -1,4 +1,4 @@
-# Голосовой оператор Jarvis (STT 0.2.1 / DualSense Mouse 0.2.8)
+# Голосовой оператор Jarvis (STT 0.2.1 / DualSense Mouse 0.2.9)
 
 Локальный офлайн-оператор Windows: **диктовка** работает как раньше, а
 **команды** начинаются с кодового слова **«Jarvis» / «Джарвис»** и проходят
@@ -172,7 +172,7 @@ dist\extensions\stt\stt.exe --route-command "Джарвис, ебани-ка т�
 добавьте `--route-run`; для подтверждений — `--route-confirm`. Пример проверки
 shell-команды: `--route-command "Jarvis, run cleanup" --route-confirm --route-run`.
 
-## Изменения STT 0.2.1 (DualSense Mouse 0.2.8)
+## Изменения STT 0.2.1 (DualSense Mouse 0.2.8 / 0.2.9)
 
 - **Подтверждения «давай»/«ок»/`ok`** теперь срабатывают: pending-ответ
   проверяется по сырому телу команды до удаления слов-паразитов (раньше они

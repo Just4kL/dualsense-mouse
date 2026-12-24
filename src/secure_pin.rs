@@ -33,7 +33,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::fs;
 use std::io::Write;
@@ -47,8 +47,9 @@ use windows_sys::Win32::Foundation::{
     GetLastError, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, DeleteObject, GetMonitorInfoW, GetSysColorBrush, MonitorFromPoint, UpdateWindow,
-    HFONT, CLEARTYPE_QUALITY, DEFAULT_CHARSET, FW_NORMAL, FW_SEMIBOLD, MONITORINFO,
+    CreateFontW, CreateSolidBrush, DeleteObject, GetMonitorInfoW, GetSysColorBrush, InvalidateRect,
+    MonitorFromPoint, SetBkColor, SetTextColor, UpdateWindow, HBRUSH, HDC, HFONT,
+    CLEARTYPE_QUALITY, DEFAULT_CHARSET, FW_NORMAL, FW_SEMIBOLD, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::Security::Cryptography::{
@@ -66,18 +67,20 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwareness, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, PROCESS_PER_MONITOR_DPI_AWARE,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, SetFocus, VK_BACK, VK_ESCAPE, VK_RETURN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, BringWindowToTop, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsDialogMessageW, MessageBoxW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_CENTER,
-    ES_LEFT, ES_NUMBER, ES_PASSWORD, HWND_TOPMOST, MB_ICONERROR, MB_OK, MB_TOPMOST, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SM_REMOTESESSION, SW_SHOW,
-    WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_KEYDOWN,
-    WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
+    IsDialogMessageW, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
+    ES_AUTOHSCROLL, ES_CENTER, ES_NUMBER, ES_PASSWORD, HWND_TOPMOST, MB_ICONERROR,
+    MB_OK, MB_TOPMOST, MSG, SM_CXSCREEN, SM_CYSCREEN, SM_REMOTESESSION, SW_SHOW,
+    WDA_EXCLUDEFROMCAPTURE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_KEYDOWN, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
     WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
     WS_VISIBLE,
 };
@@ -717,8 +720,10 @@ const HELPER_EXIT_CANCEL: i32 = 1;
 const HELPER_EXIT_ERROR: i32 = 2;
 const HELPER_EXIT_LOCKED: i32 = 5;
 
-const ID_EDIT_PIN: i32 = 101;
-const ID_EDIT_CONFIRM: i32 = 102;
+// Telegram-style PIN widgets: 4 separate one-digit boxes per row. Row 1 IDs
+// 101..104 (PIN), row 2 IDs 111..114 (confirmation in Setup).
+const ID_PIN_BOXES: [i32; 4] = [101, 102, 103, 104];
+const ID_CONFIRM_BOXES: [i32; 4] = [111, 112, 113, 114];
 const ID_BTN_OK: i32 = 201;
 const ID_BTN_CANCEL: i32 = 202;
 // IsDialogMessageW translates Enter/Escape into WM_COMMAND with the standard
@@ -726,13 +731,27 @@ const ID_BTN_CANCEL: i32 = 202;
 // automation-friendly button ids 201/202.
 const IDOK: i32 = 1;
 const IDCANCEL: i32 = 2;
+const EN_CHANGE: u32 = 0x0300;
+/// Posted after a PIN row becomes complete (never verify/destroy the window
+/// from inside an EDIT control's EN_CHANGE notification).
+const WM_PROMPT_SUBMIT: u32 = 0x8001;
 
 // Prompt layout is designed in 96-DPI (logical) pixels and scaled by the
 // monitor DPI, then capped to a fraction of the monitor work area so the
 // window can never cover half the screen on high-DPI TVs/laptops.
 const PROMPT_DESIGN_W: i32 = 440;
-const PROMPT_SETUP_CLIENT_H: i32 = 312;
-const PROMPT_VERIFY_CLIENT_H: i32 = 286;
+const PROMPT_SETUP_CLIENT_H: i32 = 390;
+const PROMPT_VERIFY_CLIENT_H: i32 = 308;
+
+const fn rgb(r: u32, g: u32, b: u32) -> u32 {
+    r | (g << 8) | (b << 16)
+}
+const BOX_OK_BG: u32 = rgb(209, 250, 229);
+const BOX_OK_FG: u32 = rgb(6, 95, 70);
+const BOX_ERR_BG: u32 = rgb(254, 226, 226);
+const BOX_ERR_FG: u32 = rgb(153, 27, 27);
+const BOX_FG: u32 = rgb(17, 24, 39);
+const BOX_BG: u32 = rgb(255, 255, 255);
 
 /// Per-monitor-v2 DPI awareness for the helper process. Without this Windows
 /// bitmap-stretches the dialog and virtualizes GetSystemMetrics coordinates.
@@ -759,17 +778,46 @@ enum PromptKind {
 struct PromptUi {
     kind: PromptKind,
     data_dir: PathBuf,
-    edit1: HWND,
-    edit2: HWND,
+    boxes1: [HWND; 4],
+    boxes2: [HWND; 4],
     status: HWND,
     font_header: HFONT,
     font_body: HFONT,
     font_edit: HFONT,
+    brush_ok: HBRUSH,
+    brush_err: HBRUSH,
     result: i32,
+    success: bool,
+    error: bool,
+    submit_pending: bool,
 }
 
 thread_local! {
     static PROMPT_UI: RefCell<Option<PromptUi>> = RefCell::new(None);
+}
+thread_local! {
+    static PROMPT_UI_HWND: RefCell<HWND> = RefCell::new(std::ptr::null_mut());
+}
+/// Re-entrancy guard (depth counter): SetWindowTextW on a PIN box sends
+/// EN_CHANGE synchronously to this same window procedure, so programmatic
+/// edits must be ignored by the input handler.
+thread_local! {
+    static PROMPT_MUTATING: Cell<u32> = Cell::new(0);
+}
+
+fn prompt_mutating() -> bool {
+    PROMPT_MUTATING.with(|c| c.get() > 0)
+}
+fn begin_mutation() {
+    PROMPT_MUTATING.with(|c| c.set(c.get().saturating_add(1)));
+}
+fn end_mutation() {
+    PROMPT_MUTATING.with(|c| {
+        let v = c.get();
+        if v > 0 {
+            c.set(v - 1);
+        }
+    });
 }
 
 unsafe fn set_text(hwnd: HWND, text: &str) {
@@ -815,46 +863,202 @@ unsafe fn create_child(
     hwnd
 }
 
-unsafe fn read_pin_field(hwnd: HWND) -> Option<String> {
-    if hwnd.is_null() || GetWindowTextLengthW(hwnd) != PIN_LEN as i32 {
+unsafe fn create_pin_row(
+    parent: HWND,
+    x0: i32,
+    y: i32,
+    box_w: i32,
+    box_h: i32,
+    gap: i32,
+    ids: &[i32; 4],
+    sc: &impl Fn(i32) -> i32,
+    font: HFONT,
+) -> [HWND; 4] {
+    let box_style = (ES_CENTER | ES_NUMBER | ES_PASSWORD | ES_AUTOHSCROLL) as u32 | WS_TABSTOP;
+    let mut out = [std::ptr::null_mut(); 4];
+    for i in 0..4 {
+        let x = x0 + (i as i32) * (box_w + gap);
+        let h = create_child(
+            parent,
+            "EDIT",
+            "",
+            box_style | WS_BORDER,
+            WS_EX_CLIENTEDGE as u32,
+            sc(x),
+            sc(y),
+            sc(box_w),
+            sc(box_h),
+            ids[i],
+            font,
+        );
+        // Limit 4 allows pasting/automation WM_SETTEXT "4821"; on_box_change
+        // distributes all digits across the four boxes.
+        SendMessageW(h, EM_SETLIMITTEXT, 4, 0);
+        out[i] = h;
+    }
+    out
+}
+
+unsafe fn box_pos(id: i32) -> Option<(usize, usize)> {
+    if let Some(idx) = ID_PIN_BOXES.iter().position(|&x| x == id) {
+        return Some((0, idx));
+    }
+    ID_CONFIRM_BOXES.iter().position(|&x| x == id).map(|idx| (1, idx))
+}
+
+unsafe fn read_raw_box(hwnd: HWND) -> String {
+    if hwnd.is_null() {
+        return String::new();
+    }
+    let len = GetWindowTextLengthW(hwnd);
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len as usize + 1).min(16)];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+unsafe fn read_box_digit(hwnd: HWND) -> Option<char> {
+    let raw = read_raw_box(hwnd);
+    if raw.chars().count() != 1 {
         return None;
     }
-    let mut buf = [0u16; 8];
-    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-    let mut ok = n == PIN_LEN as i32;
-    let mut s = String::new();
-    if ok {
-        for &c in &buf[..PIN_LEN] {
-            if !(0x30..=0x39).contains(&c) {
-                ok = false;
-                break;
-            }
-            s.push(c as u8 as char);
-        }
+    let ch = raw.chars().next()?;
+    if ch.is_ascii_digit() {
+        Some(ch)
+    } else {
+        None
     }
-    for c in buf.iter_mut() {
-        *c = 0;
+}
+
+unsafe fn read_row(boxes: &[HWND; 4]) -> Option<String> {
+    let mut out = String::with_capacity(PIN_LEN);
+    for &b in boxes {
+        out.push(read_box_digit(b)?);
     }
-    if ok { Some(s) } else { None }
+    Some(out)
 }
 
 unsafe fn set_status(text: &str) {
+    let status = PROMPT_UI.with(|cell| cell.borrow().as_ref().map(|ui| ui.status));
+    if let Some(h) = status {
+        if !h.is_null() {
+            set_text(h, text);
+            InvalidateRect(h, std::ptr::null(), 1);
+            UpdateWindow(h);
+        }
+    }
+}
+
+unsafe fn redraw_boxes() {
+    let boxes = PROMPT_UI
+        .with(|cell| {
+            cell.borrow().as_ref().map(|ui| {
+                let mut v: Vec<HWND> = ui.boxes1.iter().copied().collect();
+                v.extend(ui.boxes2.iter().copied());
+                v
+            })
+        })
+        .unwrap_or_default();
+    for b in boxes {
+        if !b.is_null() {
+            InvalidateRect(b, std::ptr::null(), 1);
+            UpdateWindow(b);
+        }
+    }
+}
+
+unsafe fn clear_boxes() {
+    begin_mutation();
     PROMPT_UI.with(|cell| {
         if let Some(ui) = cell.borrow().as_ref() {
-            set_text(ui.status, text);
+            for &b in ui.boxes1.iter().chain(ui.boxes2.iter()) {
+                if !b.is_null() {
+                    set_text(b, "");
+                }
+            }
         }
     });
+    redraw_boxes();
+    end_mutation();
+}
+
+unsafe fn focus_box(row: usize, idx: usize) {
+    let h = PROMPT_UI.with(|cell| {
+        cell.borrow().as_ref().and_then(|ui| {
+            let arr = if row == 0 { &ui.boxes1 } else { &ui.boxes2 };
+            arr.get(idx).copied().filter(|h| !h.is_null())
+        })
+    });
+    if let Some(h) = h {
+        SetFocus(h);
+    }
+}
+
+unsafe fn focused_box() -> Option<(usize, usize, HWND)> {
+    let f = GetFocus();
+    if f.is_null() {
+        return None;
+    }
+    PROMPT_UI.with(|cell| {
+        cell.borrow().as_ref().and_then(|ui| {
+            for (i, &b) in ui.boxes1.iter().enumerate() {
+                if b == f {
+                    return Some((0, i, b));
+                }
+            }
+            for (i, &b) in ui.boxes2.iter().enumerate() {
+                if !b.is_null() && b == f {
+                    return Some((1, i, b));
+                }
+            }
+            None
+        })
+    })
+}
+
+unsafe fn flash_error(ms: u64) {
+    PROMPT_UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            ui.success = false;
+            ui.error = true;
+        }
+    });
+    redraw_boxes();
+    std::thread::sleep(Duration::from_millis(ms));
+    PROMPT_UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            ui.success = false;
+            ui.error = false;
+        }
+    });
+    redraw_boxes();
+}
+
+unsafe fn flash_success(ms: u64) {
+    PROMPT_UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            ui.success = true;
+            ui.error = false;
+        }
+    });
+    redraw_boxes();
+    std::thread::sleep(Duration::from_millis(ms));
 }
 
 unsafe fn finish_prompt(result: i32) {
+    begin_mutation();
     PROMPT_UI.with(|cell| {
         if let Some(ui) = cell.borrow_mut().as_mut() {
             ui.result = result;
-            if !ui.edit1.is_null() {
-                set_text(ui.edit1, "");
-            }
-            if !ui.edit2.is_null() {
-                set_text(ui.edit2, "");
+            for &b in ui.boxes1.iter().chain(ui.boxes2.iter()) {
+                if !b.is_null() {
+                    set_text(b, "");
+                }
             }
             let hwnd = PROMPT_UI_HWND.with(|h| *h.borrow());
             if !hwnd.is_null() {
@@ -862,10 +1066,226 @@ unsafe fn finish_prompt(result: i32) {
             }
         }
     });
+    end_mutation();
 }
 
-thread_local! {
-    static PROMPT_UI_HWND: RefCell<HWND> = RefCell::new(std::ptr::null_mut());
+unsafe fn post_submit(parent: HWND) {
+    let already = PROMPT_UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            let prev = ui.submit_pending;
+            ui.submit_pending = true;
+            prev
+        } else {
+            true
+        }
+    });
+    if !already {
+        PostMessageW(parent, WM_PROMPT_SUBMIT, 0, 0);
+    }
+}
+
+unsafe fn on_box_change(parent: HWND, id: i32) {
+    if prompt_mutating() {
+        return;
+    }
+    let Some((row, idx)) = box_pos(id) else { return };
+    begin_mutation();
+    let info = PROMPT_UI.with(|cell| {
+        cell.borrow().as_ref().map(|ui| {
+            let boxes = if row == 0 { ui.boxes1 } else { ui.boxes2 };
+            (ui.kind, boxes[idx], boxes)
+        })
+    });
+    let Some((kind, hwnd_self, row_boxes)) = info else {
+        end_mutation();
+        return;
+    };
+    if hwnd_self.is_null() {
+        end_mutation();
+        return;
+    }
+    let raw = read_raw_box(hwnd_self);
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() > 1 {
+        // Paste or automation WM_SETTEXT with a full PIN: fill from box 0.
+        for &b in row_boxes.iter() {
+            if !b.is_null() {
+                set_text(b, "");
+            }
+        }
+        for (k, ch) in digits.chars().take(4).enumerate() {
+            let one = ch.to_string();
+            set_text(row_boxes[k], &one);
+        }
+    } else if digits.len() == 1 {
+        if raw != digits {
+            set_text(hwnd_self, &digits);
+        }
+    } else if !raw.is_empty() {
+        set_text(hwnd_self, "");
+    }
+    let row_full = !row_boxes[0].is_null() && read_row(&row_boxes).is_some();
+    if row_full {
+        if kind == PromptKind::Setup && row == 0 {
+            let row2_full = PROMPT_UI.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .map(|ui| read_row(&ui.boxes2).is_some())
+                    .unwrap_or(false)
+            });
+            if row2_full {
+                post_submit(parent);
+            } else {
+                set_status("Повторите новый PIN-код.");
+                focus_box(1, 0);
+            }
+        } else {
+            post_submit(parent);
+        }
+    } else if digits.len() == 1 {
+        if idx < 3 {
+            focus_box(row, idx + 1);
+        }
+    } else if digits.len() > 1 {
+        focus_box(row, digits.len().min(3));
+    }
+    end_mutation();
+}
+
+unsafe fn clear_focused_if_filled() {
+    let Some((_row, _idx, h)) = focused_box() else { return };
+    if GetWindowTextLengthW(h) > 0 {
+        begin_mutation();
+        set_text(h, "");
+        end_mutation();
+    }
+}
+
+unsafe fn handle_backspace() -> bool {
+    let Some((row, idx, h)) = focused_box() else { return false };
+    if idx == 0 || GetWindowTextLengthW(h) > 0 {
+        return false;
+    }
+    begin_mutation();
+    let prev = PROMPT_UI.with(|cell| {
+        cell.borrow().as_ref().and_then(|ui| {
+            let arr = if row == 0 { &ui.boxes1 } else { &ui.boxes2 };
+            let p = arr.get(idx - 1).copied()?;
+            if p.is_null() {
+                None
+            } else {
+                set_text(p, "");
+                Some(p)
+            }
+        })
+    });
+    if let Some(p) = prev {
+        SetFocus(p);
+    }
+    end_mutation();
+    prev.is_some()
+}
+
+unsafe fn try_submit(_parent: HWND) {
+    if prompt_mutating() {
+        return;
+    }
+    begin_mutation();
+    PROMPT_UI.with(|cell| {
+        if let Some(ui) = cell.borrow_mut().as_mut() {
+            ui.submit_pending = false;
+        }
+    });
+    let snapshot = PROMPT_UI.with(|cell| {
+        cell.borrow().as_ref().map(|ui| {
+            (
+                ui.kind,
+                ui.data_dir.clone(),
+                read_row(&ui.boxes1),
+                if ui.kind == PromptKind::Setup {
+                    read_row(&ui.boxes2)
+                } else {
+                    None
+                },
+            )
+        })
+    });
+    let Some((kind, data_dir, r1, r2)) = snapshot else {
+        end_mutation();
+        return;
+    };
+    match kind {
+        PromptKind::Setup => match (r1, r2) {
+            (None, _) => {
+                set_status("Введите PIN-код из 4 цифр в первое поле.");
+                focus_box(0, 0);
+            }
+            (Some(_), None) => {
+                set_status("Повторите новый PIN-код из 4 цифр.");
+                focus_box(1, 0);
+            }
+            (Some(a), Some(b)) if a != b => {
+                set_status("PIN-коды не совпадают. Введите 4 цифры ещё раз.");
+                flash_error(450);
+                clear_boxes();
+                focus_box(0, 0);
+            }
+            (Some(a), Some(_)) => {
+                let mut pin = a;
+                set_status("Сохранение PIN…");
+                let ok = enroll_pin(&data_dir, &pin, false).is_ok();
+                pin.zeroize();
+                if ok {
+                    set_status("PIN сохранён");
+                    flash_success(550);
+                    finish_prompt(HELPER_EXIT_OK);
+                } else {
+                    set_status("Не удалось сохранить PIN (ошибка защищённого хранилища).");
+                    flash_error(450);
+                    finish_prompt(HELPER_EXIT_ERROR);
+                }
+            }
+        },
+        PromptKind::Verify => match r1 {
+            None => {
+                set_status("PIN-код должен состоять ровно из 4 цифр.");
+                focus_box(0, 0);
+            }
+            Some(a) => {
+                let mut pin = a;
+                set_status("Проверка PIN…");
+                let res = verify_pin(&data_dir, &pin);
+                pin.zeroize();
+                match res {
+                    Ok(PinVerify::Ok) => {
+                        set_status("PIN подтверждён");
+                        flash_success(550);
+                        finish_prompt(HELPER_EXIT_OK);
+                    }
+                    Ok(PinVerify::Wrong { remaining }) => {
+                        set_status(&format!("Неверный PIN. Осталось попыток: {remaining}."));
+                        flash_error(450);
+                        clear_boxes();
+                        focus_box(0, 0);
+                    }
+                    Ok(PinVerify::Locked { .. }) => {
+                        set_status("Слишком много неверных попыток. Повторите позже.");
+                        flash_error(450);
+                        finish_prompt(HELPER_EXIT_LOCKED);
+                    }
+                    Ok(PinVerify::NotConfigured) => {
+                        set_status("Хранилище PIN не найдено.");
+                        finish_prompt(HELPER_EXIT_ERROR);
+                    }
+                    Err(_) => {
+                        set_status("Ошибка защищённого хранилища PIN.");
+                        finish_prompt(HELPER_EXIT_ERROR);
+                    }
+                }
+            }
+        },
+    }
+    end_mutation();
 }
 
 unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -873,100 +1293,51 @@ unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             let code = ((wparam >> 16) & 0xFFFF) as u32;
+            if code == EN_CHANGE {
+                if box_pos(id).is_some() {
+                    on_box_change(hwnd, id);
+                }
+                return 0;
+            }
             if code == BN_CLICKED && (id == ID_BTN_CANCEL || id == IDCANCEL) {
                 finish_prompt(HELPER_EXIT_CANCEL);
                 return 0;
             }
             if code == BN_CLICKED && (id == ID_BTN_OK || id == IDOK) {
-                let mut action: Option<(PromptKind, PathBuf, String)> = None;
-                PROMPT_UI.with(|cell| {
-                    if let Some(ui) = cell.borrow().as_ref() {
-                        let p1 = read_pin_field(ui.edit1);
-                        let p2 = read_pin_field(ui.edit2);
-                        match (ui.kind, p1, p2) {
-                            (PromptKind::Setup, Some(a), Some(b)) => {
-                                if a == b && valid_pin_format(&a) {
-                                    action = Some((ui.kind, ui.data_dir.clone(), a));
-                                } else {
-                                    set_text(ui.status, "PIN-коды не совпадают. Введите 4 цифры ещё раз.");
-                                    set_text(ui.edit1, "");
-                                    set_text(ui.edit2, "");
-                                    SetFocus(ui.edit1);
-                                }
-                            }
-                            (PromptKind::Setup, _, _) => {
-                                set_text(ui.status, "Введите PIN из 4 цифр в оба поля.");
-                                SetFocus(ui.edit1);
-                            }
-                            (PromptKind::Verify, Some(a), _) => {
-                                action = Some((ui.kind, ui.data_dir.clone(), a));
-                            }
-                            (PromptKind::Verify, None, _) => {
-                                set_text(ui.status, "PIN-код должен состоять ровно из 4 цифр.");
-                                set_text(ui.edit1, "");
-                                SetFocus(ui.edit1);
-                            }
-                        }
-                    }
-                });
-                if let Some((kind, data_dir, pin)) = action {
-                    let mut pin = pin;
-                    match kind {
-                        PromptKind::Setup => {
-                            set_status("Сохранение PIN…");
-                            UpdateWindow(hwnd);
-                            if enroll_pin(&data_dir, &pin, false).is_ok() {
-                                pin.zeroize();
-                                finish_prompt(HELPER_EXIT_OK);
-                            } else {
-                                pin.zeroize();
-                                set_status("Не удалось сохранить PIN (ошибка защищённого хранилища).");
-                                finish_prompt(HELPER_EXIT_ERROR);
-                            }
-                        }
-                        PromptKind::Verify => {
-                            // Argon2id (64 MiB, t=3) runs synchronously on the UI
-                            // thread; show the status before the short pause.
-                            set_status("Проверка PIN…");
-                            UpdateWindow(hwnd);
-                            let res = verify_pin(&data_dir, &pin);
-                            pin.zeroize();
-                            match res {
-                                Ok(PinVerify::Ok) => finish_prompt(HELPER_EXIT_OK),
-                                Ok(PinVerify::Wrong { remaining }) => {
-                                    set_status(&format!(
-                                        "Неверный PIN. Осталось попыток: {remaining}."
-                                    ));
-                                    PROMPT_UI.with(|cell| {
-                                        if let Some(ui) = cell.borrow().as_ref() {
-                                            set_text(ui.edit1, "");
-                                            SetFocus(ui.edit1);
-                                        }
-                                    });
-                                }
-                                Ok(PinVerify::Locked { .. }) => {
-                                    set_status("Слишком много неверных попыток. Повторите позже.");
-                                    finish_prompt(HELPER_EXIT_LOCKED);
-                                }
-                                Ok(PinVerify::NotConfigured) => {
-                                    set_status("Хранилище PIN не найдено.");
-                                    finish_prompt(HELPER_EXIT_ERROR);
-                                }
-                                Err(_) => {
-                                    set_status("Ошибка защищённого хранилища PIN.");
-                                    finish_prompt(HELPER_EXIT_ERROR);
-                                }
-                            }
-                        }
-                    }
-                }
+                try_submit(hwnd);
                 return 0;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_PROMPT_SUBMIT => {
+            try_submit(hwnd);
+            0
+        }
         WM_CTLCOLORSTATIC => {
             // Static labels/status use the same white brush as the window
             // background instead of the default grey dialog face.
+            GetSysColorBrush(COLOR_WINDOW_INDEX) as LRESULT
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = wparam as HDC;
+            let (success, error, brush_ok, brush_err) = PROMPT_UI.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .map(|ui| (ui.success, ui.error, ui.brush_ok, ui.brush_err))
+                    .unwrap_or((false, false, std::ptr::null_mut(), std::ptr::null_mut()))
+            });
+            if success {
+                SetTextColor(hdc, BOX_OK_FG);
+                SetBkColor(hdc, BOX_OK_BG);
+                return brush_ok as isize as LRESULT;
+            }
+            if error {
+                SetTextColor(hdc, BOX_ERR_FG);
+                SetBkColor(hdc, BOX_ERR_BG);
+                return brush_err as isize as LRESULT;
+            }
+            SetTextColor(hdc, BOX_FG);
+            SetBkColor(hdc, BOX_BG);
             GetSysColorBrush(COLOR_WINDOW_INDEX) as LRESULT
         }
         WM_CLOSE => {
@@ -1131,19 +1502,19 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf, hide_capture: bool)
             CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
         );
         let font_edit = CreateFontW(
-            font_h(22.0), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
+            font_h(26.0), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
             CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
         );
         let style_static = 0u32; // SS_LEFT (wraps at word boundaries)
         let (header, hint, ok_label) = match kind {
             PromptKind::Setup => (
                 "Защита обновлений: новый PIN",
-                "Создайте PIN из 4 цифр для подтверждения обновлений.\nОн не хранится в открытом виде и вводится только в этом окне.",
+                "Создайте PIN-код из 4 цифр.\nОн не хранится в открытом виде и нужен для подтверждения обновлений.",
                 "Сохранить",
             ),
             PromptKind::Verify => (
                 "Подтверждение обновления",
-                "Введите PIN из 4 цифр, чтобы разрешить загрузку,\nпроверку и установку обновления.",
+                "Введите PIN-код из 4 цифр, чтобы разрешить\nзагрузку, проверку и установку обновления.",
                 "Подтвердить",
             ),
         };
@@ -1153,41 +1524,33 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf, hide_capture: bool)
         );
         create_child(
             hwnd, "STATIC", hint, style_static, 0,
-            sc(22), sc(48), sc(396), sc(82), 0, font_body,
+            sc(22), sc(48), sc(396), sc(64), 0, font_body,
         );
         create_child(
-            hwnd, "STATIC", "PIN-код", style_static, 0,
-            sc(22), sc(134), sc(124), sc(22), 0, font_body,
+            hwnd, "STATIC", "Введите PIN-код", style_static, 0,
+            sc(99), sc(118), sc(242), sc(20), 0, font_body,
         );
-        let edit_style =
-            (ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER | ES_PASSWORD | ES_CENTER) as u32 | WS_TABSTOP;
-        let edit1 = create_child(
-            hwnd, "EDIT", "", edit_style | WS_BORDER, WS_EX_CLIENTEDGE as u32,
-            sc(150), sc(128), sc(100), sc(30), ID_EDIT_PIN, font_edit,
+        let boxes1 = create_pin_row(
+            hwnd, 99, 140, 50, 50, 14, &ID_PIN_BOXES, &sc, font_edit,
         );
-        SendMessageW(edit1, EM_SETLIMITTEXT, PIN_LEN as WPARAM, 0);
-        SendMessageW(edit1, EM_SETSEL, 0, 0);
-        let edit2 = if kind == PromptKind::Setup {
+        let boxes2 = if kind == PromptKind::Setup {
             create_child(
-                hwnd, "STATIC", "Повторите PIN", style_static, 0,
-                sc(22), sc(174), sc(128), sc(22), 0, font_body,
+                hwnd, "STATIC", "Повторите новый PIN-код", style_static, 0,
+                sc(99), sc(204), sc(242), sc(20), 0, font_body,
             );
-            let e2 = create_child(
-                hwnd, "EDIT", "", edit_style | WS_BORDER, WS_EX_CLIENTEDGE as u32,
-                sc(150), sc(168), sc(100), sc(30), ID_EDIT_CONFIRM, font_edit,
-            );
-            SendMessageW(e2, EM_SETLIMITTEXT, PIN_LEN as WPARAM, 0);
-            e2
+            create_pin_row(
+                hwnd, 99, 226, 50, 50, 14, &ID_CONFIRM_BOXES, &sc, font_edit,
+            )
         } else {
-            std::ptr::null_mut()
+            [std::ptr::null_mut(); 4]
         };
-        let (status_y, status_h, btn_y) = match kind {
-            PromptKind::Setup => (206, 42, 258),
-            PromptKind::Verify => (172, 46, 232),
+        let (status_y, btn_y) = match kind {
+            PromptKind::Setup => (288, 338),
+            PromptKind::Verify => (204, 256),
         };
         let status = create_child(
             hwnd, "STATIC", "", style_static, 0,
-            sc(22), sc(status_y), sc(396), sc(status_h), 0, font_body,
+            sc(22), sc(status_y), sc(396), sc(42), 0, font_body,
         );
         create_child(
             hwnd, "BUTTON", ok_label, BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, 0,
@@ -1197,39 +1560,60 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf, hide_capture: bool)
             hwnd, "BUTTON", "Отмена", BS_PUSHBUTTON as u32 | WS_TABSTOP, 0,
             sc(318), sc(btn_y), sc(100), sc(32), ID_BTN_CANCEL, font_body,
         );
+        let brush_ok = CreateSolidBrush(BOX_OK_BG);
+        let brush_err = CreateSolidBrush(BOX_ERR_BG);
 
         PROMPT_UI.with(|cell| {
             *cell.borrow_mut() = Some(PromptUi {
                 kind,
                 data_dir,
-                edit1,
-                edit2,
+                boxes1,
+                boxes2,
                 status,
                 font_header,
                 font_body,
                 font_edit,
+                brush_ok,
+                brush_err,
                 result: HELPER_EXIT_CANCEL,
+                success: false,
+                error: false,
+                submit_pending: false,
             });
         });
         PROMPT_UI_HWND.with(|h| *h.borrow_mut() = hwnd);
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
-        activate_prompt(hwnd, edit1);
+        activate_prompt(hwnd, boxes1[0]);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             // Enter/Escape are handled explicitly: this is a custom window
             // class (not a DialogBox resource), so IsDialogMessageW does not
-            // reliably find a default button and Enter did nothing before.
-            // Both PIN fields are single-line, so Enter always means "submit".
-            if msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN as WPARAM {
-                SendMessageW(hwnd, WM_COMMAND, ID_BTN_OK as WPARAM, 0);
-                continue;
+            // reliably find a default button.
+            if msg.message == WM_KEYDOWN {
+                match msg.wParam as u16 {
+                    VK_RETURN => {
+                        SendMessageW(hwnd, WM_COMMAND, ID_BTN_OK as WPARAM, 0);
+                        continue;
+                    }
+                    VK_ESCAPE => {
+                        SendMessageW(hwnd, WM_COMMAND, ID_BTN_CANCEL as WPARAM, 0);
+                        continue;
+                    }
+                    VK_BACK => {
+                        if handle_backspace() {
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            } else if msg.message == WM_CHAR {
+                let ch = msg.wParam as u32;
+                if (0x30..=0x39).contains(&ch) {
+                    clear_focused_if_filled();
+                }
             }
-            if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as WPARAM {
-                SendMessageW(hwnd, WM_COMMAND, ID_BTN_CANCEL as WPARAM, 0);
-                continue;
-            }
-            // Dialog keyboard handling: Tab moves focus between fields/buttons.
+            // Dialog keyboard handling: Tab moves focus between boxes/buttons.
             if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -1245,6 +1629,12 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf, hide_capture: bool)
                 }
                 if !ui.font_edit.is_null() {
                     DeleteObject(ui.font_edit);
+                }
+                if !ui.brush_ok.is_null() {
+                    DeleteObject(ui.brush_ok);
+                }
+                if !ui.brush_err.is_null() {
+                    DeleteObject(ui.brush_err);
                 }
                 ui.result
             })

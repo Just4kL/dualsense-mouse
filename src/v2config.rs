@@ -458,9 +458,15 @@ fn load_from_path(path: &Path) -> (ConfigV2, Option<String>) {
                             // configs, which made the PIN prompt appear right
                             // after launch when a release was published. Make
                             // it an explicit opt-in (once; re-enabling later
-                            // saves schema 10 and is preserved).
+                            // saves a newer schema and is preserved).
                             c.app.auto_update = false;
                             c.app.hide_pin_from_capture = false;
+                        }
+                        if old_schema < 11 {
+                            // 0.2.9: PIN confirmation becomes the user's choice
+                            // and is off by default. 0.2.8 had it on by default,
+                            // so reset it once; explicit re-enable in v11 stays.
+                            c.app.update_pin_required = false;
                         }
                         c.schema_version = SCHEMA_VERSION;
                         let _ = save_settings_at(path, &c);
@@ -559,7 +565,7 @@ mod tests {
         // The migrated v1 config is persisted as current schema (old file backed up).
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 10);
+        assert_eq!(saved["schema_version"], 11);
         assert_eq!(saved["app"]["ui_mode"], "advanced", "migrated configs stay in Advanced mode");
         assert_eq!(
             cfg.find_profile("desktop").unwrap().binding("circle"),
@@ -602,7 +608,7 @@ mod tests {
         assert_eq!(loaded.doom.action_for("cross"), "accept_fire");
         assert_eq!(loaded.doom.action_for("r1"), "run");
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 10);
+        assert_eq!(raw["schema_version"], 11);
         assert_eq!(raw["app"]["ui_mode"], "advanced");
         assert_eq!(raw["app"]["mouse_driver"], true);
         assert_eq!(raw["app"]["anticheat_action"], "passive");
@@ -678,7 +684,7 @@ mod tests {
         // Secret stays hidden until discovered; the file is now schema 6 and idempotent.
         assert!(!loaded.doom.discovered);
         let first = fs::read_to_string(&p).unwrap();
-        assert!(first.contains("\"schema_version\": 10"));
+        assert!(first.contains("\"schema_version\": 11"));
         assert!(first.contains("\"ui_mode\": \"advanced\""));
         let (again, notice2) = load_from_path(&p);
         assert!(notice2.is_none());
@@ -738,7 +744,7 @@ mod tests {
         assert_eq!(chrome.binding("square+dpad_left"), Action::key(0x09, &["ctrl", "shift"]));
         assert_eq!(chrome.binding("square+dpad_right"), Action::key(0x09, &["ctrl"]));
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["schema_version"], 10);
+        assert_eq!(raw["schema_version"], 11);
         assert_eq!(raw["app"]["ui_mode"], "advanced");
         // Desktop is migrated to the v6 layout (× LMB, ○ RMB, △ Esc).
         assert_eq!(loaded.find_profile("desktop").unwrap().binding("circle"), Action::mouse(MouseButtonName::Right, MouseMode::Hold));
@@ -778,7 +784,7 @@ mod tests {
     fn fresh_config_starts_simple_and_v6_migrates_to_advanced() {
         // Brand-new config: Simple UI, driver on, anti-cheat action = Passive.
         let fresh = ConfigV2::default();
-        assert_eq!(fresh.schema_version, 10);
+        assert_eq!(fresh.schema_version, 11);
         assert_eq!(fresh.app.ui_mode, UiMode::Simple);
         assert!(fresh.app.mouse_driver);
         assert_eq!(fresh.app.anticheat_action, AntiCheatAction::Passive);
@@ -809,7 +815,7 @@ mod tests {
         fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
-        assert_eq!(loaded.schema_version, 10);
+        assert_eq!(loaded.schema_version, 11);
         assert_eq!(loaded.app.ui_mode, UiMode::Advanced, "existing config must stay advanced");
         assert!(loaded.app.mouse_driver);
         assert_eq!(loaded.app.anticheat_action, AntiCheatAction::Passive);
@@ -818,13 +824,13 @@ mod tests {
             Action::key(0x77, &[])
         );
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 10);
+        assert_eq!(saved["schema_version"], 11);
         assert_eq!(saved["app"]["ui_mode"], "advanced");
         // Idempotent: a second load keeps everything and does not re-migrate.
         let (again, notice2) = load_from_path(&p);
         assert!(notice2.is_none());
         assert_eq!(again.app.ui_mode, UiMode::Advanced);
-        assert_eq!(again.schema_version, 10);
+        assert_eq!(again.schema_version, 11);
 
         // An explicit Simple choice in a v7 config survives a reload untouched.
         let mut simple = ConfigV2::default();
@@ -869,7 +875,7 @@ mod tests {
         fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
-        assert_eq!(loaded.schema_version, 10);
+        assert_eq!(loaded.schema_version, 11);
         assert_eq!(loaded.base.stick_speed, 1777.0);
         assert_eq!(loaded.app.ui_mode, UiMode::Simple, "v7 Simple choice survives v9");
         // Gyro aiming is opt-in: old configs must never start moving the cursor.
@@ -886,7 +892,7 @@ mod tests {
         assert_eq!(loaded.base.gyro_accel_exp, 1.3);
         assert!(!loaded.base.gyro_invert_x && !loaded.base.gyro_invert_y);
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 10);
+        assert_eq!(saved["schema_version"], 11);
         assert_eq!(saved["base"]["gyro_enabled"], false);
         assert_eq!(saved["base"]["gyro_activation"], "l3");
 
@@ -926,11 +932,11 @@ mod tests {
         fs::write(&p, serde_json::to_string(&untouched).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
-        assert_eq!(loaded.schema_version, 10);
+        assert_eq!(loaded.schema_version, 11);
         assert_eq!(loaded.base.gyro_activation, GyroActivation::L3);
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 10);
+        assert_eq!(saved["schema_version"], 11);
         assert_eq!(saved["base"]["gyro_activation"], "l3");
 
         // Enabled gyro aiming keeps the user's always-on choice.
@@ -940,7 +946,7 @@ mod tests {
         enabled.base.gyro_activation = GyroActivation::Always;
         fs::write(&p, serde_json::to_string(&enabled).unwrap()).unwrap();
         let (loaded, _) = load_from_path(&p);
-        assert_eq!(loaded.schema_version, 10);
+        assert_eq!(loaded.schema_version, 11);
         assert!(loaded.base.gyro_enabled);
         assert_eq!(loaded.base.gyro_activation, GyroActivation::Always);
 
@@ -952,7 +958,7 @@ mod tests {
         custom.base.gyro_sensitivity = 18.0;
         fs::write(&p, serde_json::to_string(&custom).unwrap()).unwrap();
         let (loaded, _) = load_from_path(&p);
-        assert_eq!(loaded.schema_version, 10);
+        assert_eq!(loaded.schema_version, 11);
         assert_eq!(loaded.base.gyro_activation, GyroActivation::Always);
         assert_eq!(loaded.base.gyro_sensitivity, 18.0);
 
@@ -964,30 +970,59 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
     #[test]
-    fn v9_config_turns_auto_update_off_once_and_keeps_explicit_reenable() {
-        let d = temp_dir("v9v10");
+    fn v9_config_turns_auto_update_and_pin_off_and_keeps_explicit_reenable() {
+        let d = temp_dir("v9v11");
         let p = d.join("config.json");
         let mut cfg = ConfigV2::default();
         cfg.schema_version = 9;
         cfg.app.auto_update = true;
         cfg.app.hide_pin_from_capture = true;
+        cfg.app.update_pin_required = true;
         fs::write(&p, serde_json::to_string(&cfg).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
-        assert_eq!(loaded.schema_version, 10);
+        assert_eq!(loaded.schema_version, 11);
         assert!(!loaded.app.auto_update, "auto-update becomes explicit opt-in");
         assert!(!loaded.app.hide_pin_from_capture, "capture exclusion is opt-in too");
+        assert!(!loaded.app.update_pin_required, "PIN confirmation is off by default since 0.2.9");
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 10);
+        assert_eq!(saved["schema_version"], 11);
         assert_eq!(saved["app"]["auto_update"], false);
-        // The user can explicitly re-enable it in schema v10; reload preserves it.
+        assert_eq!(saved["app"]["update_pin_required"], false);
+        // The user can explicitly re-enable everything in schema v11; reload preserves it.
         let mut reenabled = loaded.clone();
         reenabled.app.auto_update = true;
         reenabled.app.hide_pin_from_capture = true;
+        reenabled.app.update_pin_required = true;
         save_settings_at(&p, &reenabled).unwrap();
         let (again, _) = load_from_path(&p);
         assert!(again.app.auto_update);
         assert!(again.app.hide_pin_from_capture);
+        assert!(again.app.update_pin_required);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn v10_config_keeps_explicit_auto_update_but_turns_pin_off_once() {
+        let d = temp_dir("v10v11");
+        let p = d.join("config.json");
+        let mut cfg = ConfigV2::default();
+        cfg.schema_version = 10;
+        // In 0.2.8 auto_update was already opt-in, but update_pin_required was
+        // still on by default (and got persisted on migration/creation).
+        cfg.app.auto_update = true;
+        cfg.app.update_pin_required = true;
+        fs::write(&p, serde_json::to_string(&cfg).unwrap()).unwrap();
+        let (loaded, notice) = load_from_path(&p);
+        assert!(notice.is_none());
+        assert_eq!(loaded.schema_version, 11);
+        assert!(loaded.app.auto_update, "explicit 0.2.8 auto_update choice survives");
+        assert!(!loaded.app.update_pin_required, "PIN confirmation resets to off by default once");
+        let mut reenabled = loaded.clone();
+        reenabled.app.update_pin_required = true;
+        save_settings_at(&p, &reenabled).unwrap();
+        let (again, _) = load_from_path(&p);
+        assert!(again.app.update_pin_required);
         let _ = fs::remove_dir_all(&d);
     }
 }

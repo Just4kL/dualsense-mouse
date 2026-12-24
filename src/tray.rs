@@ -29,6 +29,8 @@ const MENU_EXIT: usize = 6;
 const MENU_SHORTCUT: usize = 7;
 const MENU_TESTER: usize = 8;
 const MENU_TESTER_MOVE: usize = 9;
+const MENU_UPDATES: usize = 10;
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const MF_STRING: u32 = 0;
 const MF_SEPARATOR: u32 = 0x800;
 const MF_CHECKED: u32 = 0x8;
@@ -57,7 +59,11 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     if msg == WM_TRAY && !shared_ptr.is_null() {
         let shared = &*shared_ptr;
         let event = (lparam & 0xFFFF) as u32;
-        if event == 0x0202 {
+        if event == NIN_BALLOONUSERCLICK {
+            // Click on the "update available" (or any tray) balloon: jump
+            // straight to the Updates section of the web UI.
+            crate::web::open_in_browser_to(Some("updates"));
+        } else if event == 0x0202 {
             // WM_LBUTTONUP
             crate::web::open_in_browser();
         } else if event == 0x0205 || event == 0x007B {
@@ -84,6 +90,7 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
             AppendMenuW(menu, flags, id, w.as_ptr());
         };
         append(MF_STRING, MENU_OPEN, "Открыть настройки в браузере");
+        append(MF_STRING, MENU_UPDATES, "Обновления…");
         append(MF_STRING, MENU_SHORTCUT, "Создать ярлык на рабочем столе");
         append(MF_STRING | if !enabled { MF_CHECKED } else { 0 }, MENU_PAUSE, "Пауза ввода");
         append(
@@ -121,6 +128,7 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
 
         match cmd {
             MENU_OPEN => crate::web::open_in_browser(),
+            MENU_UPDATES => crate::web::open_in_browser_to(Some("updates")),
             MENU_SHORTCUT => {
                 let created = crate::shortcut::ensure_shortcuts();
                 let text = if created.is_empty() {
@@ -318,6 +326,7 @@ pub fn run(shared: Arc<Shared>) {
     let mut last_tip = String::new();
     let mut last_percent: Option<u8> = None;
     let mut last_passive = false;
+    let mut last_notice_tag = String::new();
     let mut prev_running = true;
 
     while shared.running.load(Ordering::Relaxed) {
@@ -352,6 +361,23 @@ pub fn run(shared: Arc<Shared>) {
                 }
                 last_tip = tip;
                 last_tip_update = Instant::now();
+            }
+        }
+
+        // "Update available" tray balloon from the background update check
+        // (shown once per release tag; clicking it opens the Updates section).
+        if icon_added {
+            let notice = shared
+                .update_notice
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            if let Some(n) = notice {
+                if n.tag != last_notice_tag {
+                    notify_balloon(hwnd, &n.title, &n.body, false);
+                    last_notice_tag = n.tag;
+                    log::info("Трей: показано уведомление о доступном обновлении");
+                }
             }
         }
 

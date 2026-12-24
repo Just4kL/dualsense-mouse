@@ -203,6 +203,14 @@ pub struct LastUpdateResult {
     pub at_ms: u64,
 }
 
+/// Pending tray balloon about a newly discovered release (one per release tag).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateNotice {
+    pub tag: String,
+    pub title: String,
+    pub body: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UpdateState {
     pub checking: bool,
@@ -1387,6 +1395,11 @@ pub fn json(shared: &Shared) -> Value {
     // the 10 Hz display stream. Cache it by a cheap state key so unchanged
     // update state is not rebuilt ten times per second.
     static JSON_CACHE: OnceLock<Mutex<Option<(String, Value)>>> = OnceLock::new();
+    let queued_count = shared
+        .update_install_queue
+        .lock()
+        .map(|q| q.len())
+        .unwrap_or(0);
     let st_guard = match shared.update.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
@@ -1450,12 +1463,13 @@ pub fn json(shared: &Shared) -> Value {
         st.auto_halted,
         catalog_sig
     ) + &format!(
-        "|{:?}|{}|{}",
+        "|{:?}|{}|{}|{}",
         last_result
             .as_ref()
             .map(|r| (r.at_ms, r.rolled_back, r.ok, r.reason.clone())),
         hide_pin_from_capture,
-        pin_required
+        pin_required,
+        queued_count
     );
     if let Some(cache) = JSON_CACHE.get() {
         if let Ok(g) = cache.lock() {
@@ -1607,6 +1621,7 @@ pub fn json(shared: &Shared) -> Value {
         "error": st.error,
         "busy": st.busy_module,
         "busy_stage": st.busy_stage,
+        "queued": queued_count,
         "auto_update": cfg.app.auto_update,
         "hide_pin_from_capture": hide_pin_from_capture,
         "channel": channel_str(channel),
@@ -1646,8 +1661,74 @@ pub fn request_install(shared: &Shared, id: &str) -> Result<(), String> {
     if let Some(prev) = slot.as_deref() {
         return Err(format!("Установка модуля «{prev}» уже запрошена"));
     }
+    if !shared
+        .update_install_queue
+        .lock()
+        .map_err(|_| "Очередь обновлений недоступна".to_string())?
+        .is_empty()
+    {
+        return Err("Установка обновлений уже запрошена".into());
+    }
     *slot = Some(id.to_string());
     Ok(())
+}
+
+/// Queue every available update of installed components ("Обновить всё").
+/// Non-app modules go first and the main app (MSI, restarts the app) last, so
+/// the in-memory queue is not lost on restart. Returns the queued module ids.
+pub fn request_install_all(shared: &Shared) -> Result<Vec<String>, String> {
+    {
+        let st = shared
+            .update
+            .lock()
+            .map_err(|_| "Состояние обновлений недоступно".to_string())?;
+        if let Some(busy) = &st.busy_module {
+            return Err(format!("Уже выполняется установка модуля «{busy}»"));
+        }
+    }
+    if shared
+        .update_install
+        .lock()
+        .map_err(|_| "Очередь обновлений недоступна".to_string())?
+        .is_some()
+    {
+        return Err("Установка уже запрошена".into());
+    }
+    if !shared
+        .update_install_queue
+        .lock()
+        .map_err(|_| "Очередь обновлений недоступна".to_string())?
+        .is_empty()
+    {
+        return Err("Установка уже запрошена".into());
+    }
+    let snapshot = json(shared);
+    let mut ids: Vec<String> = snapshot["modules"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|m| {
+                    m["available"].as_bool().unwrap_or(false)
+                        && m["installable"].as_bool().unwrap_or(false)
+                        && m["status"].as_str() != Some("done")
+                })
+                .filter_map(|m| m["id"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return Err("Нет доступных обновлений для установки".into());
+    }
+    // Stable sort: keep catalog order for extensions/driver, move app last.
+    ids.sort_by_key(|id| if id == APP_MODULE_ID { 1 } else { 0 });
+    let mut queue = shared
+        .update_install_queue
+        .lock()
+        .map_err(|_| "Очередь обновлений недоступна".to_string())?;
+    for id in &ids {
+        queue.push_back(id.clone());
+    }
+    Ok(ids)
 }
 
 /// QA-only: populate the updater state with a synthetic release so the web UI
@@ -1770,7 +1851,50 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
     st.dev_suppress_auto = true;
     st.pin_grant_until = None;
     st.auto_halted = false;
+    drop(st);
+    if body.get("notify").and_then(Value::as_bool).unwrap_or(false) {
+        queue_update_notice(shared);
+    }
     Ok(())
+}
+
+/// Publish a tray balloon notice if the current (verified) release has
+/// available updates for installed components. Called only for background
+/// checks; manual checks are already visible in the web UI.
+fn queue_update_notice(shared: &Shared) {
+    let snapshot = json(shared);
+    if !snapshot["any_available"].as_bool().unwrap_or(false) {
+        return;
+    }
+    let tag = snapshot["release_tag"].as_str().unwrap_or("").to_string();
+    let mut labels: Vec<String> = Vec::new();
+    if let Some(mods) = snapshot["modules"].as_array() {
+        for m in mods {
+            if m["available"].as_bool().unwrap_or(false) {
+                let title = m["title"].as_str().unwrap_or("компонент");
+                let latest = m["latest_version"].as_str().unwrap_or("");
+                labels.push(if latest.is_empty() {
+                    title.to_string()
+                } else {
+                    format!("{title} v{latest}")
+                });
+            }
+        }
+    }
+    if labels.is_empty() {
+        return;
+    }
+    let body = format!(
+        "{} — нажмите, чтобы открыть раздел «Обновления»",
+        labels.join(", ")
+    );
+    if let Ok(mut notice) = shared.update_notice.lock() {
+        *notice = Some(UpdateNotice {
+            tag,
+            title: "DualSense Mouse: доступно обновление".into(),
+            body,
+        });
+    }
 }
 
 /// Pick the next installed module that should be updated automatically from
@@ -1837,9 +1961,11 @@ fn auto_update_candidate(shared: &Shared) -> Option<String> {
 // Background worker
 // ---------------------------------------------------------------------------
 
-/// Background updater loop. Auto-checks when `app.auto_update` is enabled,
-/// handles manual check/install requests, keeps the installed driver version
-/// fresh and exits promptly when `shared.running` is cleared.
+/// Background updater loop. Checks for a new release at startup and every
+/// 6 hours (always, with a tray notification if updates are available);
+/// `app.auto_update` controls ONLY automatic installation of already installed
+/// modules. Handles manual check/install requests, keeps the installed driver
+/// version fresh and exits promptly when `shared.running` is cleared.
 pub fn run(shared: Arc<Shared>) {
     let mut meta = load_modules_meta();
     let mut driver_installed = probe_driver_version(&meta);
@@ -1862,8 +1988,20 @@ pub fn run(shared: Arc<Shared>) {
             }
         }
 
-        // 1) Manual install requested from the web UI.
-        let install_req = shared.update_install.lock().ok().and_then(|mut g| g.take());
+        // 1) Install requested from the UI: single module or the "Обновить всё"
+        // queue (processed one module per iteration).
+        let install_req = shared
+            .update_install
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .or_else(|| {
+                shared
+                    .update_install_queue
+                    .lock()
+                    .ok()
+                    .and_then(|mut q| q.pop_front())
+            });
         if let Some(id) = install_req {
             if is_valid_module_id(&id) {
                 do_install(&shared, &id, &mut meta, &mut driver_installed);
@@ -1874,26 +2012,33 @@ pub fn run(shared: Arc<Shared>) {
         // 2) Manual check (button / channel change).
         let manual_check = shared.update_check.swap(false, Ordering::Relaxed);
         let cfg = shared.cfg_arc();
-        let auto = cfg.app.auto_update;
         let channel = cfg.app.update_channel;
         drop(cfg);
         if manual_check {
-            do_check(&shared, channel);
+            do_check(&shared, channel, false);
             // A manual check also postpones the next automatic one.
             next_auto_check = Instant::now() + AUTO_CHECK_INTERVAL;
             continue;
         }
 
-        // 3) Periodic automatic check.
-        if auto && Instant::now() >= next_auto_check {
+        // 3) Periodic background check: always on (auto_update only controls
+        // automatic installation). A new release triggers a tray notification
+        // with a deep link to the Updates section. QA synthetic releases
+        // (`dev_inject` sets dev_suppress_auto) are not overwritten by it.
+        let synthetic = shared
+            .update
+            .lock()
+            .map(|st| st.dev_suppress_auto)
+            .unwrap_or(false);
+        if !synthetic && Instant::now() >= next_auto_check {
             next_auto_check = Instant::now() + AUTO_CHECK_INTERVAL;
-            do_check(&shared, channel);
+            do_check(&shared, channel, true);
             continue;
         }
 
-        // 4) Automatic installation of verified updates (no clicks needed
-        // when app.auto_update is enabled; one module at a time; optional
-        // modules only if already installed).
+        // 4) Automatic installation of verified updates (only when the user
+        // explicitly enabled app.auto_update; one module at a time; optional
+        // modules only if already installed; PIN gate if enabled).
         if let Some(id) = auto_update_candidate(&shared) {
             log::info(format!("Автообновление: установка модуля {id}"));
             do_install(&shared, &id, &mut meta, &mut driver_installed);
@@ -1905,7 +2050,7 @@ pub fn run(shared: Arc<Shared>) {
     log::info("Поток обновлений остановлен");
 }
 
-fn do_check(shared: &Shared, channel: UpdateChannel) {
+fn do_check(shared: &Shared, channel: UpdateChannel, notify: bool) {
     if let Ok(mut st) = shared.update.lock() {
         st.checking = true;
         st.error = None;
@@ -1928,11 +2073,22 @@ fn do_check(shared: &Shared, channel: UpdateChannel) {
                 rel.tag,
                 rel.manifest.modules.len()
             ));
+            let mut applied = false;
             if let Ok(mut st) = shared.update.lock() {
                 st.checking = false;
-                st.error = None;
-                st.checked_at = Some(crate::win::now_hms());
-                st.release = Some(rel);
+                if st.dev_suppress_auto {
+                    // A QA synthetic release was injected while this check was
+                    // in flight; keep it instead of overwriting with GitHub.
+                    log::info("Обновления: результат фоновой проверки пропущен (QA synthetic release)");
+                } else {
+                    st.error = None;
+                    st.checked_at = Some(crate::win::now_hms());
+                    st.release = Some(rel);
+                    applied = true;
+                }
+            }
+            if applied && notify {
+                queue_update_notice(shared);
             }
         }
         Err(e) => {
@@ -1941,12 +2097,14 @@ fn do_check(shared: &Shared, channel: UpdateChannel) {
             }
             if let Ok(mut st) = shared.update.lock() {
                 st.checking = false;
-                st.error = Some(e);
-                st.checked_at = Some(crate::win::now_hms());
-                // Never keep offering modules from a stale release after a
-                // failed check (e.g. the user switched to the Stable channel
-                // where no suitable release exists yet).
-                st.release = None;
+                if !st.dev_suppress_auto {
+                    st.error = Some(e);
+                    st.checked_at = Some(crate::win::now_hms());
+                    // Never keep offering modules from a stale release after a
+                    // failed check (e.g. the user switched to the Stable channel
+                    // where no suitable release exists yet).
+                    st.release = None;
+                }
             }
         }
     }
@@ -2007,6 +2165,19 @@ fn do_install(
         if !app_exit {
             st.busy_module = None;
             st.busy_stage = None;
+        }
+    }
+    // A cancelled/failed PIN gate stops automatic retries (auto_halted) and
+    // must also cancel the rest of an "Обновить всё" queue.
+    if result.is_err()
+        && shared
+            .update
+            .lock()
+            .map(|st| st.auto_halted)
+            .unwrap_or(false)
+    {
+        if let Ok(mut q) = shared.update_install_queue.lock() {
+            q.clear();
         }
     }
     match &result {
@@ -4652,6 +4823,78 @@ mod tests {
         );
         assert!(!startup_health_matches(&dir, "0.2.4", 1234));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_all_queues_non_app_first_and_app_last_with_queued_count() {
+        let shared = Shared::new(
+            crate::model::ConfigV2::default(),
+            PathBuf::from("unused_test_config.json"),
+            false,
+            None,
+        );
+        {
+            let mut ext = shared.extensions.lock().unwrap();
+            ext.push(crate::extensions::ExtensionInfo {
+                id: EXT_MODULE_ID.into(),
+                name: "Swipe-KeyPad".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                premium: true,
+                installed: true,
+                valid: true,
+                enabled: true,
+                running: true,
+                status: "running".into(),
+                error: None,
+                capabilities: vec![],
+            });
+        }
+        {
+            let mut st = shared.update.lock().unwrap();
+            st.release = Some(fixture_release("99.0.0", "0.3.1", "1.0.1"));
+        }
+        let queued = request_install_all(&shared).expect("available updates queued");
+        assert_eq!(
+            queued,
+            vec![EXT_MODULE_ID.to_string(), APP_MODULE_ID.to_string()],
+            "extensions first, main app (MSI restart) last"
+        );
+        let j = json(&shared);
+        assert_eq!(j["queued"], 2);
+        assert_eq!(j["auto_update"], false);
+        assert_eq!(j["security"]["pin_required"], false, "PIN off by default");
+        assert_eq!(j["modules"][0]["id"], "app");
+        assert!(request_install_all(&shared).is_err(), "queue already pending");
+        {
+            let mut q = shared.update_install_queue.lock().unwrap();
+            q.clear();
+        }
+        assert_eq!(json(&shared)["queued"], 0, "queued count invalidates JSON cache");
+    }
+
+    #[test]
+    fn background_notice_is_queued_for_available_synthetic_release() {
+        let shared = Shared::new(
+            crate::model::ConfigV2::default(),
+            PathBuf::from("unused_test_config.json"),
+            false,
+            None,
+        );
+        dev_inject(&shared, &json!({"app_version":"99.0.0","notify":true})).unwrap();
+        let n = shared
+            .update_notice
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("notice queued");
+        assert_eq!(n.tag, "v99.0.0");
+        assert!(n.body.contains("99.0.0"), "body={}", n.body);
+        assert!(!n.title.is_empty());
+        *shared.update_notice.lock().unwrap() = None;
+        // No available updates (installed app is newer than the release) -> no notice.
+        dev_inject(&shared, &json!({"app_version":"0.0.1","notify":true})).unwrap();
+        assert!(shared.update_notice.lock().unwrap().is_none());
     }
 
     /// Manual network smoke test (ignored by default): verifies WinHTTP TLS,

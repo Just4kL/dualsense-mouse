@@ -24,9 +24,9 @@ try {
         if ($boot) {
             Assert-Qa -Name 'bootstrap_version' -Condition ([string]$boot.version -eq $version) -Detail ("version=" + $boot.version) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'extension_swipe_discovered' -Condition (@($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' -and $_.valid -eq $true -and [string]$_.version -eq $extVersion }).Count -eq 1) -Detail ("ext=" + $extVersion) -Severity 'severe' -Category 'ui'
-            Assert-Qa -Name 'updates_pin_required' -Condition ($boot.updates.security.pin_required -eq $true) -Detail '' -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'updates_pin_optional_by_default' -Condition ($boot.updates.security.pin_required -eq $false) -Detail ("sec=" + $boot.updates.security.pin_required) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'auto_update_default_off' -Condition ($boot.config.app.auto_update -eq $false -and $boot.updates.auto_update -eq $false) -Detail ("config=" + $boot.config.app.auto_update + " updates=" + $boot.updates.auto_update) -Severity 'severe' -Category 'ui'
-            Assert-Qa -Name 'update_pin_required_default_on' -Condition ($boot.config.app.update_pin_required -eq $true) -Detail ("value=" + $boot.config.app.update_pin_required) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'update_pin_required_default_off' -Condition ($boot.config.app.update_pin_required -eq $false) -Detail ("value=" + $boot.config.app.update_pin_required) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'hide_pin_from_capture_default_off' -Condition ($boot.config.app.hide_pin_from_capture -eq $false -and $boot.updates.hide_pin_from_capture -eq $false) -Detail ("config=" + $boot.config.app.hide_pin_from_capture + " updates=" + $boot.updates.hide_pin_from_capture) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'feedback_default_auto' -Condition ([string]$boot.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'display_controller_fields' -Condition ([string]$boot.display.controller_name -eq 'DualSense' -and [string]$boot.display.controller_kind -eq 'dualsense') -Detail ("name=" + $boot.display.controller_name + " kind=" + $boot.display.controller_kind) -Severity 'moderate' -Category 'ui'
@@ -58,9 +58,12 @@ try {
         # 0.2.7 voice operator (STT 0.2.0): Jarvis card, language/mode/permits.
         $hasSttUi = ($js.Content -match 'sttCardHtml') -and ($js.Content -match 'data-stt-lang') -and ($js.Content -match 'data-stt-mode') -and ($js.Content -match 'data-stt-toggle') -and ($js.Content -match '/api/stt/config') -and ($css.Content -match '\.stt-grid') -and ($css.Content -match '\.stt-examples')
         Assert-Qa -Name 'stt_voice_operator_ui_present' -Condition $hasSttUi -Detail '' -Severity 'severe' -Category 'ui'
-        # 0.2.8 updater safety toggles: auto-update opt-in, PIN opt-out, capture exclusion opt-in.
-        $hasUpdSafetyUi = ($js.Content -match 'auto_update: app\.auto_update === true') -and ($js.Content -match 'data-app-toggle="update_pin_required"|data-simple-app-toggle="update_pin_required"') -and ($js.Content -match 'data-app-toggle="hide_pin_from_capture"|data-simple-app-toggle="hide_pin_from_capture"') -and ($js.Content -match "auto_update: false")
+        # 0.2.8/0.2.9 updater safety toggles: auto-install and PIN are opt-in, capture exclusion opt-in.
+        $hasUpdSafetyUi = ($js.Content -match 'auto_update: app\.auto_update === true') -and ($js.Content -match 'pin_required: app\.update_pin_required === true') -and ($js.Content -match 'data-app-toggle="update_pin_required"|data-simple-app-toggle="update_pin_required"') -and ($js.Content -match 'data-app-toggle="hide_pin_from_capture"|data-simple-app-toggle="hide_pin_from_capture"') -and ($js.Content -match "auto_update: false")
         Assert-Qa -Name 'updates_safe_defaults_ui_present' -Condition $hasUpdSafetyUi -Detail '' -Severity 'severe' -Category 'ui'
+        # 0.2.9: "Обновить всё", update banner and deep link to the Updates section.
+        $hasUpdNewUi = ($js.Content -match 'data-update-install-all') -and ($js.Content -match 'installAllUpdates') -and ($js.Content -match '/api/updates/install-all') -and ($js.Content -match 'openUpdatesSection') -and ($js.Content -match 'focusUpdatesCard') -and ($js.Content -match 'data-banner-action="open-updates"') -and ($js.Content -match "k === 'go'") -and ($js.Content -match 'state\.deepLink')
+        Assert-Qa -Name 'updates_install_all_banner_deeplink_ui_present' -Condition $hasUpdNewUi -Detail '' -Severity 'severe' -Category 'ui'
         $sttUi = Invoke-QaApi -App $app -Path '/api/stt/config'
         $sttUiOk = ($sttUi.ok -eq $true) -and ($null -ne $sttUi.config) -and ([string]$sttUi.config.language -eq 'auto') -and ([string]$sttUi.config.voice_mode -eq 'auto') -and ([string]$sttUi.config.wake_word -eq 'jarvis') -and ($sttUi.config.shell_enabled -eq $false) -and ($sttUi.config.dry_run -eq $false)
         Assert-Qa -Name 'stt_config_api_defaults' -Condition $sttUiOk -Detail ("config=" + ($sttUi.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
@@ -81,7 +84,7 @@ try {
             $cfg = $boot.config
             $cfg.app.gamepad_feedback = 'off'
             $cfg.app.auto_update = $false
-            $cfg.app.update_pin_required = $false
+            $cfg.app.update_pin_required = $true
             $cfg.app.hide_pin_from_capture = $true
             $cfg.app.energy_saver = $false
             $cfg.app.game_haptics.enabled = $true
@@ -103,11 +106,11 @@ try {
             $desk2 = @($boot2.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             $pgOk = ($null -ne $desk2 -and $null -ne $desk2.gyro -and $desk2.gyro.gyro_enabled -eq $true -and [string]$desk2.gyro.gyro_activation -eq 'always' -and [math]::Abs([double]$desk2.gyro.gyro_sensitivity - 24.0) -lt 0.01)
             Assert-Qa -Name 'profile_gyro_override_roundtrip' -Condition $pgOk -Detail ("profile_gyro=" + ($desk2.gyro | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
-            $pinRtOk = ($cfgBack2.app.update_pin_required -eq $false) -and ($cfgBack2.app.hide_pin_from_capture -eq $true) -and ($boot2.updates.security.pin_required -eq $false) -and ($boot2.updates.hide_pin_from_capture -eq $true)
+            $pinRtOk = ($cfgBack2.app.update_pin_required -eq $true) -and ($cfgBack2.app.hide_pin_from_capture -eq $true) -and ($boot2.updates.security.pin_required -eq $true) -and ($boot2.updates.hide_pin_from_capture -eq $true)
             Assert-Qa -Name 'updates_security_toggles_roundtrip' -Condition $pinRtOk -Detail ("pin_required=" + $cfgBack2.app.update_pin_required + " sec=" + $boot2.updates.security.pin_required + " hide_capture=" + $cfgBack2.app.hide_pin_from_capture + " upd=" + $boot2.updates.hide_pin_from_capture) -Severity 'severe' -Category 'ui'
             $cfg2 = $boot2.config
             $cfg2.app.gamepad_feedback = 'auto'
-            $cfg2.app.update_pin_required = $true
+            $cfg2.app.update_pin_required = $false
             $cfg2.app.hide_pin_from_capture = $false
             $cfg2.app.energy_saver = $true
             $cfg2.app.game_haptics.enabled = $false
@@ -124,7 +127,7 @@ try {
             $ghRestored = $cfgBack3.app.game_haptics
             $restoredOk = ($cfgBack3.app.energy_saver -eq $true) -and ($ghRestored.enabled -eq $false) -and ([int]$ghRestored.port -eq 5300) -and ($ghRestored.rumble -eq $true) -and ($ghRestored.triggers -eq $true) -and ($ghRestored.gear_pulse -eq $true)
             Assert-Qa -Name 'energy_and_game_haptics_restored' -Condition $restoredOk -Detail ("energy_saver=" + $cfgBack3.app.energy_saver + " gh=" + ($ghRestored | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
-            Assert-Qa -Name 'updates_security_toggles_restored' -Condition ($cfgBack3.app.update_pin_required -eq $true -and $cfgBack3.app.hide_pin_from_capture -eq $false -and $boot3.updates.security.pin_required -eq $true) -Detail ("pin_required=" + $cfgBack3.app.update_pin_required + " hide_capture=" + $cfgBack3.app.hide_pin_from_capture) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'updates_security_toggles_restored' -Condition ($cfgBack3.app.update_pin_required -eq $false -and $cfgBack3.app.hide_pin_from_capture -eq $false -and $boot3.updates.security.pin_required -eq $false) -Detail ("pin_required=" + $cfgBack3.app.update_pin_required + " hide_capture=" + $cfgBack3.app.hide_pin_from_capture) -Severity 'moderate' -Category 'ui'
             $desk4 = @($boot3.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             Assert-Qa -Name 'profile_gyro_override_can_be_cleared' -Condition ($null -ne $desk4 -and ($desk4.PSObject.Properties.Name -notcontains 'gyro')) -Detail '' -Severity 'moderate' -Category 'ui'
 
@@ -169,6 +172,19 @@ try {
             Assert-Qa -Name 'game_haptics_stops_when_disabled' -Condition ($null -ne $ghStopped) -Detail ("gh=" + $(if ($ghStopped) { $ghStopped.live.game_haptics | ConvertTo-Json -Compress } else { 'still enabled' })) -Severity 'severe' -Category 'ui'
         }
 
+        # 0.2.9 synthetic release: available updates drive the in-app banner,
+        # "Обновить всё", deep link and install-all queue (PIN is off by default).
+        try {
+            $inj = Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/updates' -Body @{ app_version = '99.0.0'; ext_version = '0.3.1'; stt_version = '0.2.2'; driver_installed = $false }
+            $us = Invoke-QaApi -App $app -Path '/api/updates'
+            $avail = @($us.updates.modules | Where-Object { $_.available -eq $true -and $_.installable -eq $true } | ForEach-Object { [string]$_.id })
+            $availOk = ($inj.ok -eq $true) -and ($us.updates.any_available -eq $true) -and ($us.updates.auto_update -eq $false) -and ($us.updates.security.pin_required -eq $false) -and ($avail -contains 'app') -and ($avail -contains 'swipe-keypad')
+            Assert-Qa -Name 'synthetic_updates_available_defaults' -Condition $availOk -Detail ("avail=" + ($avail -join ',') + " any=" + $us.updates.any_available + " auto=" + $us.updates.auto_update + " pin=" + $us.updates.security.pin_required) -Severity 'severe' -Category 'ui'
+            $uSig = Invoke-QaApi -App $app -Path '/api/updates'
+            $queuedBefore = [int]$uSig.updates.queued
+            Assert-Qa -Name 'updates_queue_empty_before_install_all' -Condition ($queuedBefore -eq 0) -Detail ("queued=" + $queuedBefore) -Severity 'moderate' -Category 'ui'
+        } catch { Assert-Qa -Name 'synthetic_updates_available_defaults' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
         # Put the test profile into Simple mode with onboarding dismissed so the
         # headless browser renders the Simple screen (including the gyro card).
         if ($boot) {
@@ -199,9 +215,37 @@ try {
             $hasDriverFold = ($dom -match '<details class="driver-explain"') -and ($dom -match 'data-simple-action="driver-details"')
             $hasUpdFolds = ($dom -match 'upd-toolbar') -and ($dom -match 'upd-foot')
             Assert-Qa -Name 'edge_simple_dashboard_two_columns' -Condition ($hasSimpleCols -and $hasDriverFold -and $hasUpdFolds) -Detail ("cols=" + $hasSimpleCols + " driverFold=" + $hasDriverFold + " updFoot=" + ($dom -match 'upd-foot') + " updToolbar=" + ($dom -match 'upd-toolbar')) -Severity 'severe' -Category 'ui'
+            # 0.2.9: available-update banner + enabled "Обновить всё" button are
+            # rendered (structural markers; headless Edge output encoding is not
+            # reliable for Cyrillic text comparisons in PowerShell 5.1).
+            $hasBanner = ($dom -match 'data-banner="update-available"') -and ($dom -match 'data-banner-action="open-updates"')
+            $hasAllBtn = ($dom -match 'data-update-install-all(?![^>]*\bdisabled\b)')
+            Assert-Qa -Name 'edge_update_banner_and_update_all_rendered' -Condition ($hasBanner -and $hasAllBtn) -Detail ("banner=" + $hasBanner + " allBtn=" + $hasAllBtn) -Severity 'severe' -Category 'ui'
+            # Deep link (#t=...&go=updates) in Advanced mode opens System -> Updates.
+            $bAdv = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cfgAdv = $bAdv.config
+            $cfgAdv.app.ui_mode = 'advanced'
+            $cfgAdv.app.onboarding = 'done'
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgAdv)
+            $profile2 = Join-Path $app.DataDir 'edge-profile-deep'
+            $domDeep = & $edge --headless=new --disable-gpu --no-first-run --no-default-browser-check --user-data-dir="$profile2" --virtual-time-budget=7000 --dump-dom ($app.Url + '&go=updates') 2>$null | Out-String
+            $sysActive = [bool]($domDeep -match 'class="screen is-active"[^>]*id="screen-system"' -or $domDeep -match 'id="screen-system"[^>]*class="screen is-active"')
+            $updTab = [bool]($domDeep -match 'id="sys-tab-updates"[^>]*aria-selected="true"' -or $domDeep -match 'id="sys-updates-card"')
+            $panelVisible = [bool]($domDeep -match 'id="sys-panel-updates"(?![^>]*\bhidden\b)')
+            $bannerHiddenOnView = -not ($domDeep -match 'data-banner="update-available"')
+            Assert-Qa -Name 'edge_deeplink_opens_updates_section' -Condition ($sysActive -and $updTab -and $panelVisible -and $bannerHiddenOnView) -Detail ("system=" + $sysActive + " tab=" + $updTab + " panel=" + $panelVisible + " bannerHidden=" + $bannerHiddenOnView + " domLen=" + $domDeep.Length) -Severity 'severe' -Category 'ui'
+            # "Обновить всё" API: queues all available updates, non-app first, app last.
+            $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
+            $qIds = @($allResp.queued | ForEach-Object { [string]$_ })
+            $orderOk = ($allResp.ok -eq $true) -and ($qIds.Count -ge 2) -and ($qIds[$qIds.Count - 1] -eq 'app') -and (-not ($qIds[0..($qIds.Count - 2)] -contains 'app'))
+            Assert-Qa -Name 'updates_install_all_queues_app_last' -Condition $orderOk -Detail ("queued=" + ($qIds -join ',')) -Severity 'severe' -Category 'ui'
+            $drained = Wait-QaUntil -TimeoutSec 25 -Condition { $u = (Invoke-QaApi -App $app -Path '/api/updates').updates; if ($null -eq $u.busy -and [int]$u.queued -eq 0) { $u } else { $null } }
+            Assert-Qa -Name 'updates_install_all_queue_drained_without_pin' -Condition ($null -ne $drained -and ($drained.security.pin_required -eq $false)) -Detail ("busy=" + $(if ($drained) { $drained.busy } else { 'timeout' }) + " queued=" + $(if ($drained) { $drained.queued } else { 'n/a' })) -Severity 'severe' -Category 'ui'
         } else {
             Add-QaResult -Name 'edge_headless_ui_rendered' -Ok $true -Severity 'low' -Detail 'Edge not installed; skipped browser DOM check' -Category 'ui' | Out-Null
         }
+        # Restore update state after synthetic-release checks.
+        try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/updates' -Body @{ clear = $true }) } catch {}
     }
 } catch {
     Assert-Qa -Name 'web_ui_suite_exception' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'

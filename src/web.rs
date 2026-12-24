@@ -144,9 +144,27 @@ fn random_token() -> Result<String, String> {
 }
 
 pub fn open_in_browser() {
+    open_in_browser_to(None);
+}
+
+/// Open the loopback web UI in the default browser. `view` is an optional
+/// deep-link destination (only `[A-Za-z0-9_-]`, up to 24 chars), e.g.
+/// `Some("updates")` for the update notification / tray menu.
+pub fn open_in_browser_to(view: Option<&str>) {
     match WEB_INFO.get() {
         Some(info) => {
-            let url = format!("http://127.0.0.1:{}/#t={}", info.port, info.token);
+            let mut url = format!("http://127.0.0.1:{}/#t={}", info.port, info.token);
+            if let Some(v) = view {
+                let safe: String = v
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .take(24)
+                    .collect();
+                if !safe.is_empty() {
+                    url.push_str("&go=");
+                    url.push_str(&safe);
+                }
+            }
             if win::shell_open(&url) {
                 log::info("Веб-интерфейс открыт в браузере");
             } else {
@@ -1682,6 +1700,18 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             let b: B = parse_json(&req)?;
             match crate::updater::request_install(shared, &b.id) {
                 Ok(()) => send_json(stream, 200, &json!({"ok": true, "updates": crate::updater::json(shared)})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/updates/install-all") => {
+            // Queue every available update ("Обновить всё"): extensions/driver
+            // first, main app (MSI restart) last. Returns the queued ids.
+            match crate::updater::request_install_all(shared) {
+                Ok(queued) => send_json(
+                    stream,
+                    200,
+                    &json!({"ok": true, "queued": queued, "updates": crate::updater::json(shared)}),
+                ),
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
             }
         }

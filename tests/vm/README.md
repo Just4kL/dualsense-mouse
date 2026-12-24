@@ -9,15 +9,15 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
 - `stage2.ps1` — оркестратор: общие функции (`Assert`, `Invoke-Api`, окно PIN),
   запуск stage-файлов, структурированные строки `QA_RESULT|...`, итоговый
   `C:\Test\qa-report.json`, `FINAL RESULT`.
-- `stages/10-install-security.ps1` — установка MSI `0.2.8`, отклонение
+- `stages/10-install-security.ps1` — установка MSI `0.2.9`, отклонение
   сырого пути MSI помощником, `selftest`, device key, лицензии.
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
-  `0.2.8` с меткой «Бета», Swipe-KeyPad `0.3.0` API 2, STT `0.2.1` в
+  `0.2.9` с меткой «Бета», Swipe-KeyPad `0.3.0` API 2, STT `0.2.1` в
   расширениях и в модулях обновлений, capability `input.observe` без
   `input.capture`, `gamepad_feedback`, энергосбережение `energy_saver=true` по
   умолчанию, игровая отдача Forza `game_haptics.enabled=false` по умолчанию,
-  `auto_update=false` по умолчанию, `update_pin_required=true`,
-  `hide_pin_from_capture=false`, гироскоп выключен и безопасная активация `l3` по умолчанию, roundtrip
+  `auto_update=false`, `update_pin_required=false`, `hide_pin_from_capture=false`
+  по умолчанию, `updates.queued=0`, гироскоп выключен и безопасная активация `l3` по умолчанию, roundtrip
   настроек гироскопа, `energy_saver`/`game_haptics` и профильного
   переопределения `profiles[].gyro`, `reports`,
   `display.controller_name/controller_kind`, `live.motion`/`live.aim` с
@@ -33,11 +33,14 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   с gyro-данными через `/api/dev/pad`, `stt.exe --mic-test` в
   VM без микрофона, запуск/остановка STT в хосте, mock GitHub endpoint, кнопки
   паузы/возобновления ввода, античит-предохранитель, watchdog потоков.
-- `stages/30-updates-pin.ps1` — синтетические обновления, нативное окно PIN
-  (создание/неверный/верный; 0.2.8: `WS_EX_APPWINDOW` без `WS_EX_TOOLWINDOW`,
-  окно не исключено из захвата по умолчанию, DPI awareness = per-monitor,
-  размер в пределах рабочей области, подтверждение по Enter), `pin.enrolled`,
-  fail-closed при подмене/удалении helper.
+- `stages/30-updates-pin.ps1` — синтетические обновления; 0.2.9: по умолчанию
+  PIN выключен (установка идёт без окна helper), включение/выключение
+  `update_pin_required` через API; окно PIN в стиле Telegram (4 окошка в ряду
+  101–104 и подтверждение 111–114, автоподтверждение при заполнении,
+  `WS_EX_APPWINDOW` без `WS_EX_TOOLWINDOW`, окно не исключено из захвата,
+  DPI awareness = per-monitor, размер в пределах рабочей области, `pin.enrolled`);
+  fail-closed при подмене/удалении helper; «Обновить всё» ставит app последним
+  и не открывает окно PIN при выключенном подтверждении.
 - `stages/40-reporter-smoke.ps1` — отправка тестового отчёта в локальный mock
   GitHub Issues, проверка заголовка/тела, редакции путей и токенов, дедупликации.
 - `stages/50-rollback.ps1` — сценарий авто-восстановления: detached-помощник с

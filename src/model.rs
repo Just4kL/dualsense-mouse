@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Hard limits for recorded macros (a macro is keyboard-only; mouse clicks
 /// and cursor motion stay ordinary profile actions).
@@ -952,13 +952,13 @@ pub struct AppSettings {
     /// Explicit opt-in: automatically check GitHub Releases at startup and
     /// every few hours and install verified updates of already installed
     /// modules (each install still asks for the update PIN when
-    /// `update_pin_required` is on). Default: off.
+    /// `update_pin_required` is enabled). Default: off.
     pub auto_update: bool,
-    /// Ask for the update PIN (signed `dsm-security.exe` helper) before any
-    /// update is downloaded. On by default; turning it off is an explicit
-    /// opt-out: the signed manifest, SHA-256 and Defender checks still apply,
-    /// but there is no user confirmation window. A Windows Hello (Windows PIN)
-    /// mode is planned; see docs/TRUST.md.
+    /// Ask for the update PIN (signed `dsm-security.exe` helper, 4 Telegram-style
+    /// digit boxes) before any update is downloaded. Off by default since 0.2.9
+    /// (user's choice): the signed manifest, SHA-256 and Defender checks still
+    /// apply without it. A Windows Hello (Windows PIN) mode is planned; see
+    /// docs/TRUST.md.
     pub update_pin_required: bool,
     /// Which GitHub releases are offered by the updater.
     pub update_channel: UpdateChannel,
@@ -991,7 +991,7 @@ impl Default for AppSettings {
             mouse_driver: true,
             anticheat_action: AntiCheatAction::Passive,
             auto_update: false,
-            update_pin_required: true,
+            update_pin_required: false,
             update_channel: UpdateChannel::Prerelease,
             hide_pin_from_capture: false,
             energy_saver: true,
@@ -1640,15 +1640,16 @@ mod tests {
         let cfg: ConfigV2 = serde_json::from_str(r#"{"schema_version":2,"app":{"ui_theme":"dark"}}"#).unwrap();
         assert_eq!(cfg.app.pad_shape, PadShape::Neutral);
         assert_eq!(cfg.app.onboarding, OnboardingStage::NotStarted);
-        // Auto-update is opt-in since 0.2.8 (schema v10); configs that do not
-        // mention it default to off in the prerelease channel.
+        // Auto-update and PIN confirmation are explicit opt-ins since 0.2.9
+        // (schema v11); configs that do not mention them default to off.
         assert!(!cfg.app.auto_update);
         assert!(!cfg.app.hide_pin_from_capture);
-        assert!(cfg.app.update_pin_required, "PIN confirmation stays on by default");
+        assert!(!cfg.app.update_pin_required, "PIN confirmation is off by default since 0.2.9");
         assert_eq!(cfg.app.update_channel, UpdateChannel::Prerelease);
-        let enabled: ConfigV2 = serde_json::from_str(r#"{"schema_version":10,"app":{"auto_update":true,"hide_pin_from_capture":true}}"#).unwrap();
+        let enabled: ConfigV2 = serde_json::from_str(r#"{"schema_version":11,"app":{"auto_update":true,"hide_pin_from_capture":true,"update_pin_required":true}}"#).unwrap();
         assert!(enabled.app.auto_update);
         assert!(enabled.app.hide_pin_from_capture);
+        assert!(enabled.app.update_pin_required);
         let stable: ConfigV2 = serde_json::from_str(r#"{"schema_version":7,"app":{"auto_update":false,"update_channel":"stable"}}"#).unwrap();
         assert!(!stable.app.auto_update);
         assert_eq!(stable.app.update_channel, UpdateChannel::Stable);

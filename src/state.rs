@@ -307,6 +307,12 @@ pub struct Shared {
     pub update_check: AtomicBool,
     /// Module id requested by `POST /api/updates/install`; consumed once.
     pub update_install: Mutex<Option<String>>,
+    /// Sequential queue filled by `POST /api/updates/install-all` ("Обновить
+    /// всё"): non-app modules first, the main app last (MSI restarts the app).
+    pub update_install_queue: Mutex<VecDeque<String>>,
+    /// Pending tray balloon about a newly discovered release (set by the
+    /// background update check, consumed by the tray thread).
+    pub update_notice: Mutex<Option<crate::updater::UpdateNotice>>,
     /// Monotonic revision of the in-memory config. Incremented on every
     /// replace_cfg (UI save, overlay drag, tray, recommendations) so the web UI
     /// can notice external changes (e.g. the overlay's final X after a drag)
@@ -374,6 +380,8 @@ impl Shared {
             update: Mutex::new(crate::updater::UpdateState::default()),
             update_check: AtomicBool::new(false),
             update_install: Mutex::new(None),
+            update_install_queue: Mutex::new(VecDeque::new()),
+            update_notice: Mutex::new(None),
             cfg_seq: AtomicU64::new(0),
             last_activity_ms: AtomicU32::new(crate::energy::now_tick_ms()),
             energy_level: AtomicU8::new(0),

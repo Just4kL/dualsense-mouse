@@ -313,6 +313,8 @@
     _updSig: '',
     updCheckBusy: false,
     updBusyId: '',
+    updInstallAllBusy: false,
+    deepLink: '',
     // UI modes (simple / advanced) + mouse driver status
     advScreen: 'gamepad',
     uiSwitching: false,
@@ -1020,6 +1022,13 @@
     if (state.liveError) {
       list.push({ id: 'offline', kind: 'danger', title: 'Нет связи с сервисом', text: 'Живой статус недоступен. Повторяем запрос каждую секунду…' });
     }
+    const upd = updatesData();
+    const onUpdatesView = uiMode() === 'advanced' && state.screen === 'system' && state.sysTab === 'updates';
+    if (upd.any_available && !onUpdatesView) {
+      const mods = (upd.modules || []).filter(function (m) { return m && m.available && m.installable; });
+      const labels = mods.map(function (m) { return updateModuleTitle(m) + (m.latest_version ? ' v' + m.latest_version : ''); }).join(', ');
+      list.push({ id: 'update-available', kind: 'info', title: 'Доступно обновление', text: labels ? (labels + ' — откройте раздел «Обновления».') : 'Откройте раздел «Обновления».', action: 'open-updates' });
+    }
     const d = state.display;
     if (!d) return list;
     const mode = d.mode || 'normal';
@@ -1088,7 +1097,9 @@
       const icon = ICON[b.kind] || ICON.info;
       const action = b.action === 'resume'
         ? '<div class="banner-actions"><button type="button" class="btn btn-soft btn-sm" data-banner-action="resume">Продолжить</button></div>'
-        : '';
+        : (b.action === 'open-updates'
+          ? '<div class="banner-actions"><button type="button" class="btn btn-soft btn-sm" data-banner-action="open-updates">Открыть обновления</button></div>'
+          : '');
       return '<div class="banner banner-' + b.kind + '" data-banner="' + escAttr(b.id) + '" role="status">' + icon +
         '<div class="banner-body"><b>' + esc(b.title) + '</b><span>' + esc(b.text) + '</span></div>' + action + '</div>';
     }).join('');
@@ -3483,23 +3494,24 @@
     const app = (state.config && state.config.app) || {};
     // Local config is the source of truth for the controls while the debounced
     // save is still in flight; server data supplies versions and statuses.
-    return Object.assign({
+    const merged = Object.assign({
       source_title: 'GitHub Releases',
       source_url: 'https://github.com/Just4kL/dualsense-mouse/releases',
       checking: false, checked_at: null, error: null, busy: null, busy_stage: null,
-      any_available: false, modules: [], channel: 'prerelease', auto_update: false,
+      queued: 0, any_available: false, modules: [], channel: 'prerelease', auto_update: false,
       hide_pin_from_capture: false,
-      security: { pin_required: app.update_pin_required !== false, pin_configured: false },
+      security: { pin_required: app.update_pin_required === true, pin_configured: false },
     }, u, {
       auto_update: app.auto_update === true,
       hide_pin_from_capture: app.hide_pin_from_capture === true,
       channel: app.update_channel === 'stable' ? 'stable' : 'prerelease',
       modules: Array.isArray(u.modules) ? u.modules : [],
     });
-    if (u.security && typeof u.security === 'object' && app.update_pin_required !== undefined) {
-      // Local config is the source of truth while the debounced save is in flight.
-      u.security = Object.assign({}, u.security, { pin_required: app.update_pin_required !== false });
+    if (app.update_pin_required !== undefined) {
+      const sec = (u.security && typeof u.security === 'object' && !Array.isArray(u.security)) ? u.security : {};
+      merged.security = Object.assign({ pin_configured: false }, sec, { pin_required: app.update_pin_required === true });
     }
+    return merged;
   }
   function updateChangelogHtml(m) {
     const entries = Array.isArray(m.changelog) ? m.changelog : [];
@@ -3574,7 +3586,10 @@
     const u = updatesData();
     const list = u.modules;
     const checking = !!u.checking || !!state.updCheckBusy;
-    const busy = !!u.busy || !!state.updBusyId;
+    const queued = Number(u.queued) || 0;
+    const busy = !!u.busy || !!state.updBusyId || queued > 0;
+    const availableInstallable = list.filter(function (m) { return m && m.available && m.installable && m.status !== 'done'; });
+    const installAllDisabled = checking || busy || !!state.updInstallAllBusy || availableInstallable.length === 0;
     let html = '<div class="upd-toolbar">' +
       '<div class="upd-toolbar-copy">' +
         '<span class="upd-source">Источник: <a href="' + escAttr(String(u.source_url || '#')) + '" target="_blank" rel="noopener noreferrer">' + esc(String(u.source_title || 'GitHub Releases')) + ' ↗</a></span>' +
@@ -3587,25 +3602,29 @@
               '<button type="button" class="seg-btn' + (u.channel !== 'stable' ? ' is-active' : '') + '" data-update-channel="prerelease" aria-pressed="' + (u.channel !== 'stable' ? 'true' : 'false') + '"' + (checking || busy ? ' disabled' : '') + '>Пре-релизы</button>' +
             '</div></div>'
           : '') +
+        '<button type="button" class="btn btn-primary btn-sm" data-update-install-all' + (installAllDisabled ? ' disabled' : '') + '>' + (state.updInstallAllBusy ? 'Запуск…' : 'Обновить всё') + '</button>' +
         '<button type="button" class="btn btn-soft btn-sm" data-update-check' + (checking || busy ? ' disabled' : '') + '>' + (checking ? 'Проверяем…' : 'Проверить обновления') + '</button>' +
       '</div>' +
     '</div>';
     html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
       (variant === 'simple' ? 'data-simple-app-toggle="auto_update"' : 'data-app-toggle="auto_update"') +
       (u.auto_update ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-      '<span class="switch-copy"><b>Автоматически проверять и устанавливать обновления</b><small>По умолчанию выключено. Если включить, проверка идёт при запуске и раз в 6 часов, а перед загрузкой появится окно PIN (если подтверждение PIN включено ниже) — даже если вы ничего не нажимали. Подпись, SHA-256 и Windows Defender проверяются автоматически. Для драйвера Windows может запросить права администратора.</small></span></label>';
+      '<span class="switch-copy"><b>Автоматически устанавливать обновления</b><small>По умолчанию выключено. Проверка новых версий идёт при запуске и раз в 6 часов, а при наличии обновлений появляется уведомление. Если включить этот тумблер, приложение само установит обновления уже установленных компонентов (с подтверждением PIN, если оно включено ниже). Подпись, SHA-256 и Windows Defender проверяются автоматически.</small></span></label>';
     const sec = (u.security && typeof u.security === 'object') ? u.security : {};
-    const pinReq = sec.pin_required !== false;
+    const pinReq = sec.pin_required === true;
     html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
       (variant === 'simple' ? 'data-simple-app-toggle="update_pin_required"' : 'data-app-toggle="update_pin_required"') +
       (pinReq ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-      '<span class="switch-copy"><b>Требовать PIN перед установкой обновлений</b><small>Включено по умолчанию: перед скачиванием обновления отдельное подписанное окно просит PIN (4 цифры). Если выключить, установка по кнопке пойдёт без окна PIN — подпись манифеста, SHA-256 и Windows Defender всё равно проверяются, но подтверждения пользователя не будет. Режим с PIN Windows (Windows Hello) запланирован.</small></span></label>';
+      '<span class="switch-copy"><b>Требовать PIN перед установкой обновлений</b><small>По умолчанию выключено — выбор за пользователем. Если включить, перед скачиванием обновления откроется отдельное подписанное окно с 4 окошками для PIN-кода (при успехе они подсвечиваются зелёным). Механизм подтверждения остаётся доступным; проверка через Windows Hello (PIN Windows) — в планах.</small></span></label>';
     html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
       (variant === 'simple' ? 'data-simple-app-toggle="hide_pin_from_capture"' : 'data-app-toggle="hide_pin_from_capture"') +
       (u.hide_pin_from_capture ? ' checked' : '') + '><span class="switch-track"></span></span>' +
       '<span class="switch-copy"><b>Скрывать окно PIN от записи экрана</b><small>По умолчанию выключено: окно PIN видно в скриншотах, записи и экранной лупе. В удалённом сеансе (RDP, трансляция) скрытие отключается автоматически, чтобы окно не стало невидимым и не блокировало управление.</small></span></label>';
+    if (!pinReq) {
+      html += '<div class="callout callout-muted upd-pin-warning" role="note">' + ICON.info + '<div><b>Подтверждение PIN отключено (по умолчанию).</b> Установка идёт после проверки подписи RSA-3072, SHA-256 и Windows Defender. При желании включите тумблер выше: окно попросит PIN из 4 цифр; механизм подтверждения остаётся доступным, проверка через Windows Hello (PIN Windows) запланирована.</div></div>';
+    }
     html += '<div class="upd-pin-status"><span class="upd-pin-dot' + (pinReq && sec.pin_configured ? ' is-on' : '') + '" aria-hidden="true"></span>' +
-      '<span>PIN-код обновлений: <b>' + (!pinReq ? 'подтверждение PIN отключено в настройках' : (sec.pin_configured ? 'настроен' : 'ещё не задан — он будет создан в окне PIN при первом обновлении по кнопке')) + '</b></span></div>';
+      '<span>PIN-код обновлений: <b>' + (!pinReq ? 'подтверждение PIN отключено (по умолчанию)' : (sec.pin_configured ? 'настроен' : 'ещё не задан — он будет создан в окне PIN при первом обновлении по кнопке')) + '</b></span></div>';
     const lastRes = (u.last_result && typeof u.last_result === 'object') ? u.last_result : null;
     if (lastRes && lastRes.rolled_back) {
       const fromV = String(lastRes.from_version || '');
@@ -3621,19 +3640,20 @@
       const summary = checking
         ? 'Проверяем релизы…'
         : (u.busy ? ('Идёт установка' + (u.busy_stage ? ': ' + u.busy_stage : '…'))
-          : (u.any_available ? (u.auto_update ? 'Есть обновления — они устанавливаются автоматически после подтверждения PIN.' : 'Есть обновления для установленных компонентов.')
-            : (u.release_tag ? 'Установленные компоненты актуальны.'
-              : (u.error ? 'Нет данных о релизе — проверка не удалась, подробности выше.' : 'Данные о версиях появятся после проверки.'))));
+          : (queued > 0 ? ('В очереди обновлений: ' + queued)
+            : (u.any_available ? (u.auto_update ? 'Есть обновления — они устанавливаются автоматически после подтверждения PIN.' : 'Доступны обновления — нажмите «Обновить всё» или установите по одному.')
+              : (u.release_tag ? 'Установленные компоненты актуальны.'
+                : (u.error ? 'Нет данных о релизе — проверка не удалась, подробности выше.' : 'Данные о версиях появятся после проверки.')))));
       html += '<div class="upd-summary' + (u.any_available && !checking ? ' is-available' : '') + '" role="status">' + esc(summary) + '</div>';
       html += '<div class="upd-list">' + list.map(updateModuleRowHtml).join('') + '</div>';
     } else {
       html += '<div class="ext-empty">Проверяем версии… Если список не появился, нажмите «Проверить обновления».</div>';
     }
-    html += '<details class="upd-foot"><summary>Как проверяются обновления и что при ошибке</summary><p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; без подтверждения PIN-кодом ничего не скачивается. При включённом тумблере проверка и установка идут сами, при выключенном — по кнопке. Основная программа обновляется через MSI и перезапускается, расширение — в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.</p></details>';
+    html += '<details class="upd-foot"><summary>Как проверяются обновления и что при ошибке</summary><p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Проверка новых версий идёт при запуске и раз в 6 часов (при наличии обновлений появляется уведомление); скачивание и установка — только по кнопке или при включённом тумблере автоустановки. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; при включённом PIN без подтверждения ничего не скачивается. Кнопка «Обновить всё» ставит обновления по очереди: расширения и драйвер, основная программа — последней (MSI перезапускает приложение). Расширение ставится в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.</p></details>';
     return html;
   }
   function updatesUiSig(variant) {
-    return JSON.stringify([updatesData(), state.updCheckBusy, state.updBusyId,
+    return JSON.stringify([updatesData(), state.updCheckBusy, state.updBusyId, state.updInstallAllBusy,
       variant === 'advanced' ? ((state.config && state.config.app) || {}).update_channel : null]);
   }
   function refreshUpdatesDom(force) {
@@ -3653,6 +3673,7 @@
     state.updates = u;
     refreshUpdatesDom(false);
     refreshDriverCard();
+    renderBanners();
   }
   async function requestUpdatesCheck() {
     if (state.updCheckBusy || state.sessionExpired) return;
@@ -3683,7 +3704,7 @@
     refreshUpdatesDom(true);
   }
   async function installUpdate(id) {
-    if (!id || state.updBusyId || state.sessionExpired) return;
+    if (!id || state.updBusyId || state.updInstallAllBusy || state.sessionExpired) return;
     const mod = (updatesData().modules || []).find(function (m) { return m.id === id; });
     if (!mod || !mod.installable) return;
     state.updBusyId = id;
@@ -3699,6 +3720,23 @@
     state.updBusyId = '';
     refreshUpdatesDom(true);
   }
+  async function installAllUpdates() {
+    if (state.updInstallAllBusy || state.updBusyId || state.sessionExpired) return;
+    const avail = (updatesData().modules || []).filter(function (m) { return m && m.available && m.installable && m.status !== 'done'; });
+    if (!avail.length) return;
+    state.updInstallAllBusy = true;
+    refreshUpdatesDom(true);
+    try {
+      const resp = await api('/api/updates/install-all', { method: 'POST', body: {} });
+      if (resp && resp.updates) applyUpdatesData(resp.updates);
+      const q = (resp && Array.isArray(resp.queued)) ? resp.queued : [];
+      makeToast('Запущено обновление всех компонентов' + (q.length > 1 ? ' (' + q.length + ')' : ''), 'info', 3600);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось запустить обновление всех компонентов: ' + err.message, 'error', 6500);
+    }
+    state.updInstallAllBusy = false;
+    refreshUpdatesDom(true);
+  }
   async function setUpdateChannel(ch) {
     if (!state.config || state.sessionExpired) return;
     const v = ch === 'stable' ? 'stable' : 'prerelease';
@@ -3711,6 +3749,8 @@
     await requestUpdatesCheck();
   }
   function handleUpdateControlClick(e) {
+    const instAll = e.target.closest('[data-update-install-all]');
+    if (instAll) { if (!instAll.disabled) installAllUpdates(); return true; }
     const check = e.target.closest('[data-update-check]');
     if (check) { if (!check.disabled) requestUpdatesCheck(); return true; }
     const inst = e.target.closest('[data-update-install]');
@@ -4148,6 +4188,7 @@
     setText($('#hdr-title'), SCREENS[screen].title);
     setText($('#hdr-subtitle'), SCREENS[screen].subtitle);
     renderScreen(screen, opts);
+    renderBanners();
     manageLogPolling();
     if (!opts.keepScroll) { try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) { window.scrollTo(0, 0); } }
     if (state.booted) syncDisplayUi(true);
@@ -6363,6 +6404,7 @@
     $$('#screen-system .sys-panel').forEach(function (p) {
       p.hidden = p.dataset.sysPanel !== tab;
     });
+    renderBanners();
   }
 
   function updateSystemDynamicDom() {
@@ -6799,18 +6841,26 @@
     const hash = location.hash || '';
     if (!hash || hash.length < 2) return '';
     let token = '';
+    let goTo = '';
     const raw = hash.slice(1);
-    raw.split('&').some(function (part) {
+    raw.split('&').forEach(function (part) {
       const eq = part.indexOf('=');
-      if (eq > 0 && part.slice(0, eq) === 't') {
-        const v = part.slice(eq + 1);
+      if (eq <= 0) return;
+      const k = part.slice(0, eq);
+      const v = part.slice(eq + 1);
+      if (k === 't' && !token) {
         try { token = decodeURIComponent(v); } catch (_) { token = v; }
-        return true;
+      } else if (k === 'go' && !goTo) {
+        let d = v;
+        try { d = decodeURIComponent(v); } catch (_) { /* raw */ }
+        goTo = String(d || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
       }
-      return false;
     });
     if (token) {
       try { sessionStorage.setItem(TOKEN_KEY, token); } catch (_) { /* ignore */ }
+    }
+    if (goTo) state.deepLink = goTo;
+    if (token || goTo) {
       try { history.replaceState(null, '', location.pathname + location.search); } catch (_) { /* ignore */ }
     }
     return token;
@@ -6843,12 +6893,38 @@
     const ov = $('#boot-overlay'); if (ov) ov.hidden = true;
   }
 
+  function focusUpdatesCard() {
+    setTimeout(function () {
+      const sel = uiMode() === 'simple' ? '#simple-updates-card' : '#sys-updates-card';
+      const el = document.querySelector(sel);
+      if (!el) return;
+      try { el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' }); }
+      catch (_) { try { el.scrollIntoView(); } catch (__) { /* ignore */ } }
+    }, 80);
+  }
+  function openUpdatesSection() {
+    if (!state.booted || !state.config) { state.deepLink = 'updates'; return; }
+    if (uiMode() === 'simple') {
+      if (state.screen !== 'simple') go('simple', { keepScroll: true });
+      else renderSimpleScreen();
+      focusUpdatesCard();
+    } else {
+      state.sysTab = 'updates';
+      go('system');
+      focusUpdatesCard();
+    }
+    renderBanners();
+  }
+
   async function bootLoad(initial) {
     try {
       const data = await api('/api/bootstrap');
       applyBootstrap(data, { initial: !!initial });
       if (initial) {
-        go(state.screen, { initial: true, keepScroll: true });
+        const link = state.deepLink;
+        state.deepLink = '';
+        if (link === 'updates') openUpdatesSection();
+        else go(state.screen, { initial: true, keepScroll: true });
         startLiveLoop();
         startOnboardingProbe();
         if (onboardingProbeNeedsCover()) {
@@ -6880,6 +6956,15 @@
     initThemeEarly();
     const hashToken = readTokenFromHash();
     state.token = hashToken || getStoredToken();
+    window.addEventListener('hashchange', function () {
+      const nextToken = readTokenFromHash();
+      if (nextToken) state.token = nextToken;
+      if (!state.token) return;
+      const link = state.deepLink;
+      if (!link) return;
+      state.deepLink = '';
+      if (link === 'updates') openUpdatesSection();
+    });
     if (!state.token) { showAuthOverlay(); return; }
     startFocusHeartbeat();
     showBootOverlay('loading');
@@ -6929,8 +7014,10 @@
     // Banners
     const banners = $('#banners');
     if (banners) banners.addEventListener('click', function (e) {
-      const b = e.target.closest('[data-banner-action="resume"]');
-      if (b) setEnabled(true);
+      const resume = e.target.closest('[data-banner-action="resume"]');
+      if (resume) { setEnabled(true); return; }
+      const updBanner = e.target.closest('[data-banner="update-available"]');
+      if (updBanner) { openUpdatesSection(); }
     });
 
     // DOOM actions (global banner + «Система» card)
