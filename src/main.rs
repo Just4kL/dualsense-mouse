@@ -34,6 +34,7 @@ mod reporter;
 mod secure_pin;
 mod shortcut;
 mod state;
+mod stt_config;
 mod tester;
 mod tray;
 mod updater;

@@ -1,6 +1,6 @@
 [package]
 name = "stt"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -28,6 +28,8 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
 ] }
 

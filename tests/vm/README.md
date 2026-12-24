@@ -9,10 +9,10 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
 - `stage2.ps1` — оркестратор: общие функции (`Assert`, `Invoke-Api`, окно PIN),
   запуск stage-файлов, структурированные строки `QA_RESULT|...`, итоговый
   `C:\Test\qa-report.json`, `FINAL RESULT`.
-- `stages/10-install-security.ps1` — установка MSI `0.2.6`, отклонение
+- `stages/10-install-security.ps1` — установка MSI `0.2.7`, отклонение
   сырого пути MSI помощником, `selftest`, device key, лицензии.
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
-  `0.2.6` с меткой «Бета», Swipe-KeyPad `0.3.0` API 2, STT `0.1.1` в
+  `0.2.7` с меткой «Бета», Swipe-KeyPad `0.3.0` API 2, STT `0.2.0` в
   расширениях и в модулях обновлений, capability `input.observe` без
   `input.capture`, `gamepad_feedback`, энергосбережение `energy_saver=true` по
   умолчанию, игровая отдача Forza `game_haptics.enabled=false` по умолчанию,
@@ -22,8 +22,12 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   `display.controller_name/controller_kind`, `live.motion`/`live.aim` с
   `vx_dps`/`vy_dps`, `live.energy` с порогами 60/300/1800 с и
   `live.game_haptics`, приём синтетического 324-байтного UDP-пакета Forza
-  Horizon Data Out и активная отдача в live), запуск Swipe-KeyPad
-  с gyro-данными через `/api/dev/pad`, `stt.exe --selftest` и `--mic-test` в
+  Horizon Data Out и активная отдача в live, голосовой оператор Jarvis (STT
+  0.2.0): `--version`/`--selftest`, CLI `--route-command` dry-run (громкость,
+  guard без кодового слова, алиас `танки → tanki.exe`, shell off и
+  подтверждение dry-run), `/api/stt/config` defaults/roundtrip и перезапуск
+  STT при сохранении настроек), запуск Swipe-KeyPad
+  с gyro-данными через `/api/dev/pad`, `stt.exe --mic-test` в
   VM без микрофона, запуск/остановка STT в хосте, mock GitHub endpoint, кнопки
   паузы/возобновления ввода, античит-предохранитель, watchdog потоков.
 - `stages/30-updates-pin.ps1` — синтетические обновления, нативное окно PIN

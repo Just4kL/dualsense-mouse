@@ -1671,7 +1671,7 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
     let stt_v = body
         .get("stt_version")
         .and_then(Value::as_str)
-        .unwrap_or("0.1.2");
+        .unwrap_or("0.2.1");
     let drv_v = body
         .get("driver_version")
         .and_then(Value::as_str)
@@ -3960,8 +3960,8 @@ mod tests {
             false,
             None,
         );
-        // Synthetic release includes STT (0.1.2) next to Swipe-KeyPad (0.3.1).
-        // Both must be newer than the shipped 0.1.1/0.3.0 so manual update
+        // Synthetic release includes STT (0.2.1) next to Swipe-KeyPad (0.3.1).
+        // Both must be newer than the shipped 0.2.0/0.3.0 so manual update
         // installs (and the VM PIN gate tests) actually reach the installer.
         dev_inject(&shared, &json!({ "driver_installed": false })).unwrap();
         {
@@ -4010,7 +4010,7 @@ mod tests {
         assert_eq!(stt["status"], "available");
         assert_eq!(stt["installable"], true);
         assert_eq!(stt["installed_version"], "0.1.0");
-        assert_eq!(stt["latest_version"], "0.1.2");
+        assert_eq!(stt["latest_version"], "0.2.1");
         {
             let mut st = shared.update.lock().unwrap();
             st.results.insert(

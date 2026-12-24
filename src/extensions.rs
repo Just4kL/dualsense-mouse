@@ -849,6 +849,64 @@ pub fn set_enabled(shared: &Shared, id: &str, enabled: bool) -> Result<Vec<Exten
     Ok(shared.extensions.lock().map(|g| g.clone()).unwrap_or_default())
 }
 
+/// Restart an enabled extension so it re-reads its config (used after the UI
+/// saves STT voice-operator settings). A disabled extension is left disabled.
+pub fn restart(shared: &Shared, id: &str) -> Result<Vec<ExtensionInfo>, String> {
+    if !valid_extension_id(id) {
+        return Err("Некорректный идентификатор расширения".into());
+    }
+    let installed = discover_packages().iter().any(|p| p.id == id && p.valid);
+    if !installed {
+        return Err("Расширение не найдено: папка отсутствует или манифест некорректен".into());
+    }
+    let enabled_now = shared
+        .ext_enabled
+        .lock()
+        .map(|m| m.get(id).copied().unwrap_or(false))
+        .unwrap_or(false);
+    if !enabled_now {
+        return Ok(shared.extensions.lock().map(|g| g.clone()).unwrap_or_default());
+    }
+    // Temporarily disable: the monitor loop kills the child within its tick.
+    {
+        let mut map = shared.ext_enabled.lock().map_err(|_| "Состояние расширений недоступно".to_string())?;
+        map.remove(id);
+        save_enabled(&map)?;
+    }
+    let stop_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let running = shared
+            .extensions
+            .lock()
+            .map(|g| g.iter().any(|e| e.id == id && e.running))
+            .unwrap_or(false);
+        if !running || Instant::now() >= stop_deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // Re-enable and wait briefly for the fresh process to report running.
+    {
+        let mut map = shared.ext_enabled.lock().map_err(|_| "Состояние расширений недоступно".to_string())?;
+        map.insert(id.to_string(), true);
+        save_enabled(&map)?;
+    }
+    let start_deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let running = shared
+            .extensions
+            .lock()
+            .map(|g| g.iter().any(|e| e.id == id && e.running))
+            .unwrap_or(false);
+        if running || Instant::now() >= start_deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    log::info(format!("Расширение {id}: перезапущено для применения настроек"));
+    Ok(shared.extensions.lock().map(|g| g.clone()).unwrap_or_default())
+}
+
 // ---------------------------------------------------------------------------
 // Host thread: spawn/monitor extension processes, bridge capture flag
 // ---------------------------------------------------------------------------

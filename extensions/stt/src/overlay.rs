@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const OVERLAY_CLASS: &str = "DSM_VoiceInputOverlay";
-const W: i32 = 560;
+const W: i32 = 640;
 const H: i32 = 92;
 const HTTRANSPARENT: LRESULT = -1;
 
@@ -36,6 +36,7 @@ pub enum Kind {
     Done,
     Err,
     Hint,
+    Alarm,
 }
 
 #[derive(Clone)]
@@ -249,10 +250,11 @@ unsafe fn paint(hwnd: HWND) {
     FillRect(dc, &rc, bg);
     DeleteObject(bg as HGDIOBJ);
     let accent: u32 = match v.kind {
-        Kind::Rec => 0x0050E060,  // green (BGR)
-        Kind::Busy => 0x003CC8F5, // amber
-        Kind::Err => 0x005050F0,  // red
-        _ => 0x00F0A060,          // blue accent
+        Kind::Rec => 0x0050E060,   // green (BGR)
+        Kind::Busy => 0x003CC8F5,  // amber
+        Kind::Err => 0x005050F0,   // red
+        Kind::Alarm => 0x003CC8F5, // amber for due timers/alarms
+        _ => 0x00F0A060,           // blue accent
     };
     let bar = CreateSolidBrush(accent);
     let bar_rc = RECT { left: 0, top: 0, right: 5, bottom: rc.bottom };

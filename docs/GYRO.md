@@ -213,11 +213,12 @@ DualSense отдаёт в полном HID-отчёте три 16-битных �
   безопасный дефолт `l3`, поля `live.aim.vx_dps/vy_dps`, roundtrip
   `profiles[].gyro` через `/api/config` и отрисовку блока «Проверка
   направления» в headless Edge.
-- VM-прогон `tests/qa/run-qa.ps1 -Vm`: проверяет версию 0.2.6/метку «Бета»,
+- VM-прогон `tests/qa/run-qa.ps1 -Vm`: проверяет версию 0.2.7/метку «Бета»,
   `gyro_enabled=false` и `gyro_activation=l3` по умолчанию, roundtrip настроек
   гироскопа и профильного переопределения `profiles[].gyro` (включая очистку),
   поля направления в `/api/live.aim`, запуск Swipe-KeyPad 0.3.0
-  (API 2) и передачу gyro-данных через `/api/dev/pad` без падения расширения.
+  (API 2), STT 0.2.0 (Jarvis) и передачу gyro-данных через `/api/dev/pad` без
+  падения расширения.
 
 ## Ограничения
 

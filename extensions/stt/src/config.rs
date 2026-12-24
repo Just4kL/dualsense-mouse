@@ -1,8 +1,13 @@
 //! Optional per-extension settings at `<data_dir>\stt\config.json`.
-//! Missing file / fields fall back to safe defaults (hold Ctrl+Alt+Pause,
-//! Russian, 60 s cap); no settings are ever written by the extension.
+//! Missing file / fields fall back to safe defaults; no settings are ever
+//! written by the extension itself (the host UI owns config.json edits).
+//!
+//! 0.2.0 adds the voice-operator fields additively: `voice_mode`, `wake_word`,
+//! `dry_run`, `shell_enabled`, `volume_step`, `app_aliases` and
+//! `custom_commands`. Old 0.1.x configs load unchanged with safe defaults.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const VK_PAUSE: u16 = 0x13;
@@ -10,6 +15,44 @@ pub const VK_SPACE: u16 = 0x20;
 pub const VK_F9: u16 = 0x78;
 pub const VK_F10: u16 = 0x79;
 pub const MAX_RECORD_SECS: u32 = 60;
+pub const MAX_CUSTOM_COMMANDS: usize = 128;
+pub const MAX_COMMAND_PHRASES: usize = 12;
+pub const MAX_PHRASE_CHARS: usize = 160;
+pub const MAX_TARGET_CHARS: usize = 4000;
+
+/// A user-defined voice command (explicit, opt-in dictionary entry).
+/// `kind`: `launch` (exe/lnk/uri target), `powershell` or `cmd` (script).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CustomCommand {
+    pub phrases: Vec<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub target: String,
+    /// `None` means the default for the kind: shell commands require
+    /// confirmation, `launch` does not.
+    pub confirm: Option<bool>,
+}
+
+impl Default for CustomCommand {
+    fn default() -> Self {
+        Self {
+            phrases: Vec::new(),
+            kind: "launch".into(),
+            target: String::new(),
+            confirm: None,
+        }
+    }
+}
+
+impl CustomCommand {
+    pub fn requires_confirm(&self) -> bool {
+        match self.kind.as_str() {
+            "powershell" | "cmd" => self.confirm.unwrap_or(true),
+            _ => self.confirm.unwrap_or(false),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -19,7 +62,8 @@ pub struct Config {
     pub hotkey_ctrl: bool,
     pub hotkey_alt: bool,
     pub hotkey_shift: bool,
-    /// `ru`, `en` or `auto` (model may pick Russian or English).
+    /// `auto` (system UI language: ru when Russian, English otherwise; the
+    /// table is ready for future pairs such as Kaz/Eng, Esp/Rus), `ru`, `en`.
     pub language: String,
     /// Toggle mode: first press starts, second press stops/inserts. Default:
     /// hold-to-talk (release stops, transcribes and inserts).
@@ -29,6 +73,22 @@ pub struct Config {
     /// Also trigger recording with the gamepad Mute button (hold/toggle
     /// follows `toggle`), when the host supports `input.observe` (0.2.5+).
     pub mute_button: bool,
+    /// `auto` | `dictation` | `commands`.
+    pub voice_mode: String,
+    /// Command wake word (default `jarvis`); the built-in Russian and English
+    /// forms `jarvis` / `джарвис` / `жарвис` are always accepted for Jarvis.
+    pub wake_word: String,
+    /// Never perform side effects: only parse/route and show/print what would
+    /// be done (used by QA and `--route-command`).
+    pub dry_run: bool,
+    /// Allow user-defined PowerShell/cmd `custom_commands` (explicit opt-in).
+    pub shell_enabled: bool,
+    /// Step for voice "louder / quieter" in percent (1..=50).
+    pub volume_step: u8,
+    /// Voice aliases for applications: `"танки" -> "tanki.exe"`.
+    pub app_aliases: BTreeMap<String, String>,
+    /// User-defined voice commands (adaptive dictionary, controlled shell).
+    pub custom_commands: Vec<CustomCommand>,
 }
 
 impl Default for Config {
@@ -38,15 +98,49 @@ impl Default for Config {
             hotkey_ctrl: true,
             hotkey_alt: true,
             hotkey_shift: false,
-            language: "ru".into(),
+            language: "auto".into(),
             toggle: false,
             max_record_secs: MAX_RECORD_SECS,
             mute_button: true,
+            voice_mode: "auto".into(),
+            wake_word: "jarvis".into(),
+            dry_run: false,
+            shell_enabled: false,
+            volume_step: 10,
+            app_aliases: BTreeMap::new(),
+            custom_commands: Vec::new(),
         }
     }
 }
 
+/// UI languages currently supported by the voice operator. `system_lang` is
+/// a Win32 LANGID (`GetUserDefaultUILanguage`). Only RU/EN exist in 0.2.0;
+/// unknown system languages fall back to English. Future pairs (Kaz/Eng,
+/// Esp/Rus, …) plug into this single function.
+pub fn resolve_language(language_setting: &str, system_lang: u16) -> &'static str {
+    match language_setting.trim().to_ascii_lowercase().as_str() {
+        "en" => "en",
+        "ru" => "ru",
+        _ => {
+            let primary = system_lang & 0x03FF;
+            if primary == 0x19 {
+                "ru"
+            } else {
+                "en"
+            }
+        }
+    }
+}
+
+pub fn system_ui_language() -> u16 {
+    unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() }
+}
+
 impl Config {
+    pub fn resolved_language(&self) -> &'static str {
+        resolve_language(&self.language, system_ui_language())
+    }
+
     pub fn clamped(&self) -> Self {
         let mut c = self.clone();
         if c.hotkey_vk == 0 {
@@ -54,19 +148,89 @@ impl Config {
         }
         c.language = match c.language.trim().to_ascii_lowercase().as_str() {
             "en" => "en".into(),
-            "auto" | "ru,en" | "en,ru" => "auto".into(),
-            _ => "ru".into(),
+            "ru" => "ru".into(),
+            _ => "auto".into(),
         };
         c.max_record_secs = c.max_record_secs.clamp(1, MAX_RECORD_SECS);
+        c.voice_mode = match c.voice_mode.trim().to_ascii_lowercase().as_str() {
+            "dictation" => "dictation".into(),
+            "commands" => "commands".into(),
+            _ => "auto".into(),
+        };
+        c.wake_word = c
+            .wake_word
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|ch| ch.is_alphanumeric() || *ch == '-' || *ch == '_')
+            .take(40)
+            .collect::<String>();
+        if c.wake_word.is_empty() {
+            c.wake_word = "jarvis".into();
+        }
+        c.volume_step = c.volume_step.clamp(1, 50);
+        c.app_aliases = c
+            .app_aliases
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let k = k.trim().to_lowercase();
+                let v = v.trim().to_string();
+                if k.is_empty() || v.is_empty() || k.chars().count() > 80 || v.chars().count() > 260 {
+                    None
+                } else {
+                    Some((k, v))
+                }
+            })
+            .take(128)
+            .collect();
+        let mut cmds = Vec::new();
+        for raw in &c.custom_commands {
+            if cmds.len() >= MAX_CUSTOM_COMMANDS {
+                break;
+            }
+            let kind = raw.kind.trim().to_ascii_lowercase();
+            if !matches!(kind.as_str(), "launch" | "powershell" | "cmd") {
+                continue;
+            }
+            let target: String = raw
+                .target
+                .trim()
+                .chars()
+                .take(MAX_TARGET_CHARS)
+                .collect();
+            if target.is_empty() {
+                continue;
+            }
+            let mut phrases = Vec::new();
+            for p in &raw.phrases {
+                let p = p.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                let p: String = p.chars().take(MAX_PHRASE_CHARS).collect();
+                if !phrases.iter().any(|x| x == &p) {
+                    phrases.push(p);
+                }
+                if phrases.len() >= MAX_COMMAND_PHRASES {
+                    break;
+                }
+            }
+            if phrases.is_empty() {
+                continue;
+            }
+            cmds.push(CustomCommand {
+                phrases,
+                kind,
+                target,
+                confirm: raw.confirm,
+            });
+        }
+        c.custom_commands = cmds;
         c
     }
 
     pub fn langs(&self) -> Vec<&'static str> {
-        match self.language.as_str() {
-            "en" => vec!["en"],
-            "auto" => vec!["ru", "en"],
-            _ => vec!["ru"],
-        }
+        vec![self.resolved_language()]
     }
 
     pub fn load(data_dir: &Path) -> Self {
@@ -74,7 +238,7 @@ impl Config {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        match serde_json::from_str::<Config>(&text) {
+        match serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
             Ok(c) => c.clamped(),
             Err(_) => Self::default(),
         }
@@ -112,15 +276,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_hold_ctrl_alt_pause_russian_60s() {
+    fn defaults_are_hold_ctrl_alt_pause_auto_language_60s() {
         let c = Config::default();
         assert!(c.hotkey_ctrl && c.hotkey_alt && !c.hotkey_shift);
         assert_eq!(c.hotkey_vk, VK_PAUSE);
-        assert_eq!(c.language, "ru");
+        assert_eq!(c.language, "auto");
         assert!(!c.toggle);
         assert_eq!(c.max_record_secs, 60);
         assert!(c.mute_button, "gamepad Mute trigger is enabled by default");
-        assert_eq!(c.langs(), vec!["ru"]);
+        assert_eq!(c.voice_mode, "auto");
+        assert_eq!(c.wake_word, "jarvis");
+        assert!(!c.dry_run);
+        assert!(!c.shell_enabled, "shell commands must be opt-in");
+        assert_eq!(c.volume_step, 10);
+        assert!(c.app_aliases.is_empty());
+        assert!(c.custom_commands.is_empty());
+    }
+
+    #[test]
+    fn auto_language_uses_system_ui_language_and_unknown_falls_back_to_english() {
+        assert_eq!(resolve_language("auto", 0x0419), "ru", "Russian system");
+        assert_eq!(resolve_language("auto", 0x0409), "en", "English system");
+        assert_eq!(resolve_language("auto", 0x0407), "en", "German system → en for now");
+        assert_eq!(resolve_language("auto", 0x040D), "en", "Hebrew → en fallback");
+        assert_eq!(resolve_language("ru", 0x0409), "ru", "explicit RU overrides system");
+        assert_eq!(resolve_language("en", 0x0419), "en", "explicit EN overrides system");
+        assert_eq!(resolve_language(" AUTO ", 0x0419), "ru");
     }
 
     #[test]
@@ -136,29 +317,87 @@ mod tests {
         let parsed: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert!(parsed.mute_button);
         assert_eq!(parsed.language, "en");
+        // Old 0.1.x fields still deserialize and gain safe operator defaults.
+        assert_eq!(parsed.voice_mode, "auto");
+        assert!(!parsed.shell_enabled);
+        assert!(!parsed.dry_run);
+        assert_eq!(parsed.volume_step, 10);
     }
 
     #[test]
-    fn clamp_blocks_bad_values_and_accepts_languages() {
+    fn clamp_blocks_bad_values_and_accepts_voice_operator_fields() {
         let mut c = Config {
             hotkey_vk: 0,
             language: " EN ".into(),
             max_record_secs: 999,
+            voice_mode: "COMMANDS".into(),
+            wake_word: "  Jarvis! ".into(),
+            volume_step: 0,
             ..Config::default()
         };
         let k = c.clamped();
         assert_eq!(k.hotkey_vk, VK_PAUSE);
         assert_eq!(k.language, "en");
-        assert_eq!(k.langs(), vec!["en"]);
         assert_eq!(k.max_record_secs, 60);
+        assert_eq!(k.voice_mode, "commands");
+        assert_eq!(k.wake_word, "jarvis");
+        assert_eq!(k.volume_step, 1);
         c.language = "auto".into();
+        c.voice_mode = "dictation".into();
+        c.volume_step = 200;
         c.max_record_secs = 0;
         let k = c.clamped();
         assert_eq!(k.language, "auto");
-        assert_eq!(k.langs(), vec!["ru", "en"]);
+        assert_eq!(k.voice_mode, "dictation");
+        assert_eq!(k.volume_step, 50);
         assert_eq!(k.max_record_secs, 1);
         c.language = "de".into();
-        assert_eq!(c.clamped().language, "ru");
+        c.voice_mode = "hack".into();
+        c.wake_word = "!!!".into();
+        let k = c.clamped();
+        assert_eq!(k.language, "auto");
+        assert_eq!(k.voice_mode, "auto");
+        assert_eq!(k.wake_word, "jarvis");
+        assert_eq!(k.langs(), vec![resolve_language("auto", system_ui_language())]);
+    }
+
+    #[test]
+    fn custom_commands_and_aliases_are_sanitized() {
+        let c = Config {
+            app_aliases: BTreeMap::from([
+                (" Танки ".to_string(), " tanki.exe ".to_string()),
+                ("".to_string(), "x".to_string()),
+                ("bad".to_string(), "".to_string()),
+            ]),
+            custom_commands: vec![
+                CustomCommand {
+                    phrases: vec!["  ебани-ка танки ".into(), "".into(), "запусти танки".into()],
+                    kind: " LAUNCH ".into(),
+                    target: " tanki.exe ".into(),
+                    confirm: None,
+                },
+                CustomCommand { phrases: vec!["x".into()], kind: "format-disk".into(), target: "c:".into(), confirm: None },
+                CustomCommand { phrases: vec![], kind: "cmd".into(), target: "echo hi".into(), confirm: None },
+                CustomCommand {
+                    phrases: vec!["почисти".into()],
+                    kind: "PowerShell".into(),
+                    target: "Remove-Item $env:TEMP\\x".into(),
+                    confirm: None,
+                },
+            ],
+            ..Config::default()
+        }
+        .clamped();
+        assert_eq!(c.app_aliases.len(), 1);
+        assert_eq!(c.app_aliases.get("танки").map(String::as_str), Some("tanki.exe"));
+        assert_eq!(c.custom_commands.len(), 2);
+        assert_eq!(c.custom_commands[0].kind, "launch");
+        assert!(!c.custom_commands[0].requires_confirm());
+        assert_eq!(c.custom_commands[0].phrases.len(), 2);
+        assert_eq!(c.custom_commands[1].kind, "powershell");
+        assert!(c.custom_commands[1].requires_confirm(), "shell commands confirm by default");
+        let no_confirm = CustomCommand { confirm: Some(false), ..c.custom_commands[1].clone() };
+        assert!(!no_confirm.requires_confirm());
     }
 
     #[test]

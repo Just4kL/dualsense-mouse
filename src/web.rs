@@ -1518,6 +1518,39 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
             }
         }
+        ("GET", "/api/stt/config") => {
+            send_json(
+                stream,
+                200,
+                &json!({"ok": true, "config": crate::stt_config::load_public()}),
+            );
+        }
+        ("PUT", "/api/stt/config") => {
+            let patch: serde_json::Value = parse_json(&req)?;
+            match crate::stt_config::save_patch(&patch) {
+                Ok(cfg) => {
+                    let enabled = shared
+                        .ext_enabled
+                        .lock()
+                        .map(|m| m.get("stt").copied().unwrap_or(false))
+                        .unwrap_or(false);
+                    let mut restarted = false;
+                    if enabled {
+                        match crate::extensions::restart(shared, "stt") {
+                            Ok(_) => restarted = true,
+                            Err(e) => log::warn(format!("STT: перезапуск после сохранения настроек не удался: {e}")),
+                        }
+                    }
+                    let ext = crate::extensions::list_json(shared);
+                    send_json(
+                        stream,
+                        200,
+                        &json!({"ok": true, "config": cfg, "restarted": restarted, "extensions": ext}),
+                    );
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
         ("POST", "/api/autostart") => {
             #[derive(serde::Deserialize)]
             struct B {

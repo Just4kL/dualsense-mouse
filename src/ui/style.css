@@ -2738,3 +2738,20 @@ body { font-size: 14px; }
 .sys-card { padding: 16px 20px 18px; }
 .ds-sysglyph { font: 700 12px var(--font); letter-spacing: 0; }
 .insp-layer-tag { font-size: 12px; }
+
+/* Voice operator Jarvis card (STT 0.2.0). */
+.stt-card .card-head { margin-bottom: 12px; }
+.stt-card .callout { margin-bottom: 12px; }
+.stt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 22px; margin-bottom: 12px; }
+.stt-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.stt-block-title { font-size: 13px; font-weight: 700; color: var(--text-2); }
+.stt-seg { align-self: flex-start; }
+.stt-examples { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 4px 0 12px; }
+.stt-example {
+  display: inline-flex; align-items: center; min-height: 28px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--bg-soft); font-size: 12.5px; color: var(--text-2);
+}
+.stt-toggles { margin-bottom: 8px; }
+@media (max-width: 900px) {
+  .stt-grid { grid-template-columns: minmax(0, 1fr); }
+}

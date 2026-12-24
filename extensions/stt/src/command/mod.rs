@@ -1,0 +1,735 @@
+//! Voice-operator router (Jarvis / Джарвис): mode gating, wake word,
+//! pending confirmations/choice, adaptive dictionary, allowlisted actions and
+//! dry-run reporting. All parsing/execution is local and offline.
+
+pub mod actions;
+pub mod alarm;
+pub mod apps;
+pub mod parser;
+pub mod volume;
+pub mod windows;
+
+use crate::config::{Config, CustomCommand};
+use actions::Action;
+use alarm::{Alarm, AlarmStore};
+use apps::{AppCatalog, Resolution};
+use parser::{Parsed, PendingReply};
+use std::path::Path;
+
+/// Seconds a confirmation / application-choice prompt stays valid.
+pub const PENDING_TTL_SECS: u64 = 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    Ru,
+    En,
+}
+
+impl Lang {
+    pub fn from_code(code: &str) -> Self {
+        if code.eq_ignore_ascii_case("ru") {
+            Lang::Ru
+        } else {
+            Lang::En
+        }
+    }
+}
+
+pub fn tr(lang: Lang, ru: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        Lang::Ru => ru,
+        Lang::En => en,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutcomeKind {
+    Dictation,
+    Done,
+    Hint,
+    Error,
+    Prompt,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub kind: OutcomeKind,
+    pub title: String,
+    pub subtitle: String,
+    /// How long the overlay should stay visible (notices/prompts).
+    pub hold_ms: u64,
+}
+
+impl Outcome {
+    pub fn dictation() -> Self {
+        Self { kind: OutcomeKind::Dictation, title: String::new(), subtitle: String::new(), hold_ms: 0 }
+    }
+
+    fn done(lang: Lang, ru_title: &'static str, en_title: &'static str, sub: impl Into<String>) -> Self {
+        Self {
+            kind: OutcomeKind::Done,
+            title: tr(lang, ru_title, en_title).to_string(),
+            subtitle: sub.into(),
+            hold_ms: 2300,
+        }
+    }
+
+    fn hint(lang: Lang, ru_title: &'static str, en_title: &'static str, sub: impl Into<String>) -> Self {
+        Self {
+            kind: OutcomeKind::Hint,
+            title: tr(lang, ru_title, en_title).to_string(),
+            subtitle: sub.into(),
+            hold_ms: 2600,
+        }
+    }
+
+    fn error(lang: Lang, ru_title: &'static str, en_title: &'static str, sub: impl Into<String>) -> Self {
+        Self {
+            kind: OutcomeKind::Error,
+            title: tr(lang, ru_title, en_title).to_string(),
+            subtitle: sub.into(),
+            hold_ms: 3400,
+        }
+    }
+
+    fn prompt(lang: Lang, ru_title: &'static str, en_title: &'static str, sub: impl Into<String>) -> Self {
+        Self {
+            kind: OutcomeKind::Prompt,
+            title: tr(lang, ru_title, en_title).to_string(),
+            subtitle: sub.into(),
+            hold_ms: PENDING_TTL_SECS * 1000,
+        }
+    }
+}
+
+enum Pending {
+    Confirm { action: Action, expires_unix: u64 },
+    ChooseApp { candidates: Vec<apps::AppCandidate>, expires_unix: u64 },
+}
+
+impl Pending {
+    fn expires_unix(&self) -> u64 {
+        match self {
+            Pending::Confirm { expires_unix, .. } | Pending::ChooseApp { expires_unix, .. } => *expires_unix,
+        }
+    }
+}
+
+pub struct Router {
+    alarms: AlarmStore,
+    pending: Option<Pending>,
+    catalog: Option<AppCatalog>,
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+fn invalid_detail(code: &str, lang: Lang) -> String {
+    match code {
+        "volume_range" => tr(lang, "Громкость должна быть от 0 до 100 процентов", "Volume must be between 0 and 100 percent").into(),
+        "timer_range" => tr(lang, "Таймер: от 1 секунды до 24 часов", "Timer: from 1 second to 24 hours").into(),
+        "time_range" => tr(lang, "Время будильника: от 00:00 до 23:59", "Alarm time must be between 00:00 and 23:59").into(),
+        _ => tr(lang, "Недопустимый параметр команды", "Invalid command parameter").into(),
+    }
+}
+
+fn parsed_to_action(p: Parsed) -> Option<Action> {
+    Some(match p {
+        Parsed::VolumeUp => Action::VolumeUp,
+        Parsed::VolumeDown => Action::VolumeDown,
+        Parsed::VolumeSet(n) => Action::VolumeSet(n),
+        Parsed::Mute => Action::Mute,
+        Parsed::Unmute => Action::Unmute,
+        Parsed::MinimizeWindow => Action::MinimizeWindow,
+        Parsed::MinimizeAll => Action::MinimizeAll,
+        Parsed::CloseWindow | Parsed::Launch { .. } => return None,
+        Parsed::Copy => Action::Copy,
+        Parsed::Paste => Action::Paste,
+        Parsed::Cut => Action::Cut,
+        Parsed::DeleteSelection => Action::DeleteSelection,
+        Parsed::Undo => Action::Undo,
+        Parsed::SearchWeb { query, .. } => Action::SearchWeb { query },
+        Parsed::Timer { seconds } => Action::Timer { seconds },
+        Parsed::AlarmAt { hour, minute } => Action::AlarmAt { hour, minute },
+        Parsed::CancelTimersAll => Action::CancelTimers,
+        Parsed::CancelAlarmsAll => Action::CancelAlarms,
+        Parsed::ListAlarms => Action::ListAlarms,
+        Parsed::Cancel | Parsed::Invalid(_) => return None,
+    })
+}
+
+fn find_custom(body_norm: &str, cleaned: &str, cfg: &Config) -> Option<CustomCommand> {
+    for cmd in &cfg.custom_commands {
+        for phrase in &cmd.phrases {
+            let pn = parser::normalize(phrase);
+            let pc = parser::clean_body(&pn);
+            if pn == body_norm || pn == cleaned || pc == cleaned || pc == body_norm {
+                return Some(cmd.clone());
+            }
+        }
+    }
+    None
+}
+
+impl Router {
+    /// Router with persistent alarms at `<data_dir>/stt/alarms.json`; the
+    /// Start Menu catalog is scanned lazily on first app lookup.
+    pub fn new(data_dir: &Path) -> Self {
+        let alarms = AlarmStore::load(data_dir.join("stt").join("alarms.json"));
+        Self { alarms, pending: None, catalog: None }
+    }
+
+    /// Router with an explicit catalog (tests / deterministic diagnostics).
+    pub fn with_catalog(data_dir: &Path, catalog: AppCatalog) -> Self {
+        let mut r = Self::new(data_dir);
+        r.catalog = Some(catalog);
+        r
+    }
+
+    pub fn alarms(&self) -> &AlarmStore {
+        &self.alarms
+    }
+
+    pub fn alarms_mut(&mut self) -> &mut AlarmStore {
+        &mut self.alarms
+    }
+
+    pub fn pending_kind(&self) -> Option<&'static str> {
+        match &self.pending {
+            Some(Pending::Confirm { .. }) => Some("confirm"),
+            Some(Pending::ChooseApp { .. }) => Some("choose"),
+            None => None,
+        }
+    }
+
+    fn resolve_query(&mut self, query: &str, cfg: &Config) -> Resolution {
+        if self.catalog.is_none() {
+            self.catalog = Some(AppCatalog::from_system());
+        }
+        let catalog = self.catalog.as_ref().expect("catalog initialized");
+        apps::resolve_app(query, cfg, catalog)
+    }
+
+    /// Fire the earliest due alarm (one per call). Dry-run never fires or
+    /// removes persisted alarms.
+    pub fn tick(&mut self, now_unix: u64, dry_run: bool) -> Option<Alarm> {
+        if dry_run {
+            return None;
+        }
+        self.alarms.take_next_due(now_unix)
+    }
+
+    /// Main entry: route one recognized phrase.
+    pub fn on_text(&mut self, raw: &str, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        let mode = cfg.voice_mode.as_str();
+        if mode == "dictation" {
+            return Outcome::dictation();
+        }
+        let norm = parser::normalize(raw);
+        if norm.is_empty() {
+            return Outcome::error(lang, "Ничего не распознано", "Nothing recognized", tr(lang, "Повторите фразу", "Please repeat"));
+        }
+        if self.pending.as_ref().map(|p| now_unix >= p.expires_unix()).unwrap_or(false) {
+            self.pending = None;
+        }
+        if let Some(body_norm) = parser::strip_wake(&norm, cfg) {
+            let cleaned = parser::clean_body(&body_norm);
+            if cleaned.is_empty() {
+                return Outcome::hint(
+                    lang,
+                    "Слушаю",
+                    "Listening",
+                    tr(lang, "Скажите команду после «Jarvis»", "Say a command after \"Jarvis\""),
+                );
+            }
+            if self.pending.is_some() {
+                match parser::parse_pending_reply(&cleaned) {
+                    PendingReply::Confirm => return self.resolve_pending_confirm(cfg, lang, now_unix),
+                    PendingReply::Cancel => {
+                        self.pending = None;
+                        return Outcome::done(lang, "Отменено", "Cancelled", "");
+                    }
+                    PendingReply::Choice(n) => return self.resolve_pending_choice(n, cfg, lang, now_unix),
+                    PendingReply::None => {
+                        // A different command replaces the pending prompt.
+                        self.pending = None;
+                    }
+                }
+            }
+            return self.handle_command(&body_norm, &cleaned, cfg, lang, now_unix);
+        }
+        // No wake word.
+        if mode == "commands" {
+            return Outcome::hint(
+                lang,
+                "Нужно кодовое слово",
+                "Wake word required",
+                tr(lang, "Начните команду со слова «Jarvis»", "Start the command with \"Jarvis\""),
+            );
+        }
+        // auto mode: a clear command shape without wake word is not inserted
+        // into the document and is not executed — show a short hint instead.
+        self.pending = None;
+        let whole = parser::clean_body(&norm);
+        if !whole.is_empty() && self.looks_like_strong_command(&whole, cfg) {
+            return Outcome::hint(
+                lang,
+                "Похоже на команду",
+                "Looks like a command",
+                tr(
+                    lang,
+                    "Скажите: «Jarvis, …» — в текст не вставлено",
+                    "Say: \"Jarvis, …\" — not inserted into text",
+                ),
+            );
+        }
+        Outcome::dictation()
+    }
+
+    fn looks_like_strong_command(&mut self, clean: &str, cfg: &Config) -> bool {
+        if find_custom(clean, clean, cfg).is_some() {
+            return true;
+        }
+        match parser::parse_builtin(clean) {
+            None => false,
+            Some(Parsed::Launch { query }) => !matches!(self.resolve_query(&query, cfg), Resolution::NotFound),
+            Some(Parsed::Invalid(_)) | Some(Parsed::Cancel) | Some(Parsed::Undo) => false,
+            Some(Parsed::SearchWeb { explicit, .. }) => explicit,
+            Some(_) => true,
+        }
+    }
+
+    fn handle_command(&mut self, body_norm: &str, cleaned: &str, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        if let Some(cmd) = find_custom(body_norm, cleaned, cfg) {
+            let confirm = cmd.requires_confirm();
+            let action = match cmd.kind.as_str() {
+                "launch" => {
+                    let query = cmd.target.clone();
+                    match self.resolve_query(&query, cfg) {
+                        Resolution::NotFound => {
+                            return Outcome::error(
+                                lang,
+                                "Приложение не найдено",
+                                "Application not found",
+                                format!("«{}»", truncate_chars(&query, 70)),
+                            );
+                        }
+                        Resolution::Many(list) => return self.prompt_choose(list, lang, now_unix),
+                        Resolution::One(cand) => Action::Launch(cand),
+                    }
+                }
+                "powershell" | "cmd" => {
+                    if !cfg.shell_enabled {
+                        return Outcome::error(
+                            lang,
+                            "Shell-команды отключены",
+                            "Shell commands are disabled",
+                            tr(
+                                lang,
+                                "Включите «Разрешить PowerShell/cmd» в настройках",
+                                "Enable \"Allow PowerShell/cmd\" in settings",
+                            ),
+                        );
+                    }
+                    Action::CustomShell { kind: cmd.kind.clone(), script: cmd.target.clone() }
+                }
+                _ => {
+                    return Outcome::error(
+                        lang,
+                        "Некорректная команда в config.json",
+                        "Invalid command in config.json",
+                        format!("«{}»", truncate_chars(&cmd.kind, 40)),
+                    );
+                }
+            };
+            if confirm {
+                return self.prompt_confirm(action, cfg, lang, now_unix);
+            }
+            return self.execute_action(action, cfg, lang, now_unix);
+        }
+        let Some(parsed) = parser::parse_builtin(cleaned) else {
+            return Outcome::error(
+                lang,
+                "Команда не распознана",
+                "Unknown command",
+                format!("«{}»", truncate_chars(cleaned, 80)),
+            );
+        };
+        match parsed {
+            Parsed::Invalid(code) => Outcome::error(
+                lang,
+                "Недопустимое значение",
+                "Invalid value",
+                invalid_detail(code, lang),
+            ),
+            Parsed::Cancel => Outcome::hint(
+                lang,
+                "Нечего отменять",
+                "Nothing to cancel",
+                tr(lang, "Нет активного подтверждения", "No pending confirmation"),
+            ),
+            Parsed::Launch { query } => self.launch_query(&query, cfg, lang, now_unix),
+            Parsed::CloseWindow => self.prompt_confirm(Action::CloseWindow, cfg, lang, now_unix),
+            other => {
+                if let Some(action) = parsed_to_action(other) {
+                    self.execute_action(action, cfg, lang, now_unix)
+                } else {
+                    Outcome::error(lang, "Команда не распознана", "Unknown command", "")
+                }
+            }
+        }
+    }
+
+    fn launch_query(&mut self, query: &str, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        match self.resolve_query(query, cfg) {
+            Resolution::NotFound => Outcome::error(
+                lang,
+                "Приложение не найдено",
+                "Application not found",
+                format!(
+                    "«{}» · {}",
+                    truncate_chars(query, 60),
+                    tr(
+                        lang,
+                        "добавьте псевдоним в app_aliases",
+                        "add an alias in app_aliases"
+                    )
+                ),
+            ),
+            Resolution::Many(list) => self.prompt_choose(list, lang, now_unix),
+            Resolution::One(candidate) => self.execute_action(Action::Launch(candidate), cfg, lang, now_unix),
+        }
+    }
+
+    fn execute_action(&mut self, action: Action, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        if cfg.dry_run {
+            let desc = actions::describe(&action, cfg, lang);
+            return Outcome::done(
+                lang,
+                "Пробный режим (dry-run)",
+                "Dry run",
+                format!("{}: {}", tr(lang, "будет выполнено", "would run"), desc),
+            );
+        }
+        let out = actions::execute(&action, cfg, lang, &mut self.alarms, now_unix);
+        Outcome {
+            kind: if out.ok { OutcomeKind::Done } else { OutcomeKind::Error },
+            title: out.title,
+            subtitle: out.subtitle,
+            hold_ms: if out.ok { 2300 } else { 3400 },
+        }
+    }
+
+    fn prompt_confirm(&mut self, action: Action, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        let desc = actions::describe(&action, cfg, lang);
+        self.pending = Some(Pending::Confirm { action, expires_unix: now_unix.saturating_add(PENDING_TTL_SECS) });
+        // Keep the voice instruction in the title so it stays visible even
+        // when a long PowerShell/cmd script is ellipsized in the subtitle.
+        Outcome::prompt(
+            lang,
+            "Подтвердите: «Jarvis, подтверди» / «отмена»",
+            "Confirm: \"Jarvis, confirm\" / \"cancel\"",
+            desc,
+        )
+    }
+
+    fn prompt_choose(&mut self, candidates: Vec<apps::AppCandidate>, lang: Lang, now_unix: u64) -> Outcome {
+        let shown: Vec<String> = candidates
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(i, c)| format!("{}) {}", i + 1, c.display))
+            .collect();
+        let list = shown.join(" · ");
+        self.pending = Some(Pending::ChooseApp {
+            candidates,
+            expires_unix: now_unix.saturating_add(PENDING_TTL_SECS),
+        });
+        Outcome::prompt(
+            lang,
+            "Уточните: «Jarvis, первый/второй/отмена»",
+            "Choose: \"Jarvis, first/second/cancel\"",
+            list,
+        )
+    }
+
+    fn resolve_pending_confirm(&mut self, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        match self.pending.take() {
+            Some(Pending::Confirm { action, .. }) => self.execute_action(action, cfg, lang, now_unix),
+            Some(Pending::ChooseApp { candidates, .. }) => {
+                self.pending = Some(Pending::ChooseApp {
+                    candidates,
+                    expires_unix: now_unix.saturating_add(PENDING_TTL_SECS),
+                });
+                Outcome::hint(
+                    lang,
+                    "Нужно выбрать вариант",
+                    "Choose an option",
+                    tr(lang, "Скажите: «Jarvis, первый» или «Jarvis, отмена»", "Say: \"Jarvis, first\" or \"Jarvis, cancel\""),
+                )
+            }
+            None => Outcome::hint(
+                lang,
+                "Нечего подтверждать",
+                "Nothing to confirm",
+                tr(lang, "Нет активного действия", "No pending action"),
+            ),
+        }
+    }
+
+    fn resolve_pending_choice(&mut self, n: usize, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        match self.pending.take() {
+            Some(Pending::ChooseApp { candidates, .. }) => {
+                if n >= 1 && n <= candidates.len() {
+                    let candidate = candidates[n - 1].clone();
+                    self.execute_action(Action::Launch(candidate), cfg, lang, now_unix)
+                } else {
+                    let count = candidates.len();
+                    let _ = self.prompt_choose(candidates, lang, now_unix);
+                    Outcome::hint(
+                        lang,
+                        "Нет такого варианта",
+                        "No such option",
+                        match lang {
+                            Lang::Ru => format!("Доступно вариантов: {count}. Скажите номер или «отмена»"),
+                            Lang::En => format!("Available options: {count}. Say a number or \"cancel\""),
+                        },
+                    )
+                }
+            }
+            Some(Pending::Confirm { action, expires_unix }) => {
+                self.pending = Some(Pending::Confirm { action, expires_unix });
+                Outcome::hint(
+                    lang,
+                    "Нужно подтверждение",
+                    "Confirmation required",
+                    tr(lang, "Скажите: «Jarvis, подтверди» или «Jarvis, отмена»", "Say: \"Jarvis, confirm\" or \"Jarvis, cancel\""),
+                )
+            }
+            None => Outcome::hint(
+                lang,
+                "Нет активного выбора",
+                "Nothing to choose",
+                tr(lang, "Сначала вызовите команду", "Run a command first"),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::CustomCommand;
+    use apps::{AppCandidate, LaunchKind};
+    use std::path::PathBuf;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dsm_stt_router_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn catalog() -> AppCatalog {
+        AppCatalog::from_entries(vec![
+            AppCandidate { display: "Telegram".into(), kind: LaunchKind::Shortcut(PathBuf::from("C:\\Start\\Telegram.lnk")) },
+            AppCandidate { display: "Chrome Beta".into(), kind: LaunchKind::Shortcut(PathBuf::from("C:\\Start\\Chrome Beta.lnk")) },
+            AppCandidate { display: "Chrome Canary".into(), kind: LaunchKind::Shortcut(PathBuf::from("C:\\Start\\Chrome Canary.lnk")) },
+        ])
+    }
+
+    fn dry_cfg() -> Config {
+        Config { dry_run: true, ..Config::default() }
+    }
+
+    #[test]
+    fn auto_mode_separates_dictation_commands_and_guard_hints() {
+        let dir = tmp_dir("auto");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        let o = r.on_text("обычная фраза для документа", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Dictation);
+        // Strong command without the wake word: hint, never dictation.
+        let o = r.on_text("прибавь звук", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        assert!(o.title.contains("Похоже на команду"));
+        // Known app without wake word: hint too.
+        let o = r.on_text("открой telegram", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        // Ordinary sentence starting with a launch verb stays dictation.
+        let o = r.on_text("открой письмо", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Dictation);
+        // Commands mode never dictates and hints at the wake word.
+        let cmds = Config { voice_mode: "commands".into(), ..dry_cfg() };
+        let o = r.on_text("обычная фраза", &cmds, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        assert!(o.title.contains("кодовое слово"));
+        // Dictation mode ignores even a wake word.
+        let dict = Config { voice_mode: "dictation".into(), ..dry_cfg() };
+        let o = r.on_text("Jarvis, прибавь звук", &dict, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Dictation);
+    }
+
+    #[test]
+    fn wake_word_commands_route_and_dry_run() {
+        let dir = tmp_dir("wake");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        let o = r.on_text("Jarvis, прибавь звук", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.title.contains("dry-run"));
+        assert!(o.subtitle.contains("10%"));
+        let o = r.on_text("Jarvis, volume up", &cfg, Lang::En, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.title.contains("Dry run"));
+        // Unknown command after wake word is an error, never dictation.
+        let o = r.on_text("Джарвис, сделай что-то непонятное", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Error);
+        assert!(o.title.contains("не распознана"));
+        // Empty body is a hint.
+        let o = r.on_text("Джарвис", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        // App launch dry-run resolves Telegram.
+        let o = r.on_text("Jarvis, открой Telegram", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("Telegram"));
+        // Unknown app is rejected.
+        let o = r.on_text("Jarvis, открой свет", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Error);
+        assert!(o.title.contains("не найдено"));
+    }
+
+    #[test]
+    fn profanity_alias_and_shell_controls() {
+        let dir = tmp_dir("alias");
+        let mut r = Router::with_catalog(&dir, AppCatalog::from_entries(Vec::new()));
+        let mut cfg = dry_cfg();
+        cfg.app_aliases.insert("танки".into(), "tanki.exe".into());
+        let o = r.on_text("Джарвис, ебани-ка танки", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "dry-run launch of tanki.exe: {o:?}");
+        assert!(o.subtitle.to_lowercase().contains("tanki"));
+        // Custom phrase maps to a shell script, but shell must be enabled first.
+        cfg.custom_commands.push(CustomCommand {
+            phrases: vec!["почисти мусор".into(), "вынеси мусор".into()],
+            kind: "powershell".into(),
+            target: "Remove-Item $env:TEMP\\dsm_stt_test".into(),
+            confirm: None,
+        });
+        let o = r.on_text("Джарвис, вынеси мусор", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Error);
+        assert!(o.title.contains("отключены"));
+        cfg.shell_enabled = true;
+        let o = r.on_text("Джарвис, почисти мусор", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Prompt, "shell requires confirmation: {o:?}");
+        assert!(o.title.contains("Подтвердите"));
+        let o = r.on_text("Джарвис, подтверди", &cfg, Lang::Ru, 1001);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("PowerShell"));
+        // Cancel path.
+        let _ = r.on_text("Джарвис, почисти мусор", &cfg, Lang::Ru, 1002);
+        assert_eq!(r.pending_kind(), Some("confirm"));
+        let o = r.on_text("Jarvis, cancel", &cfg, Lang::Ru, 1003);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.is_empty() || o.title.contains("Отменено"));
+        assert_eq!(r.pending_kind(), None);
+    }
+
+    #[test]
+    fn ambiguous_app_prompts_and_choice_executes_candidate() {
+        let dir = tmp_dir("choose");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        let o = r.on_text("Jarvis, открой chrome", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Prompt, "{o:?}");
+        assert!(o.subtitle.contains("Chrome Beta"));
+        assert!(o.subtitle.contains("Chrome Canary"));
+        assert_eq!(r.pending_kind(), Some("choose"));
+        let o = r.on_text("Jarvis, второй", &cfg, Lang::Ru, 1001);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("Chrome Canary"));
+        // Out-of-range choice keeps the pending prompt.
+        let _ = r.on_text("Jarvis, открой chrome", &cfg, Lang::Ru, 1010);
+        let o = r.on_text("Jarvis, девятый", &cfg, Lang::Ru, 1011);
+        assert_eq!(r.pending_kind(), Some("choose"));
+        assert!(o.kind == OutcomeKind::Hint || o.kind == OutcomeKind::Prompt);
+        let o = r.on_text("Jarvis, отмена", &cfg, Lang::Ru, 1012);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert_eq!(r.pending_kind(), None);
+    }
+
+    #[test]
+    fn close_window_requires_confirmation_and_pending_expires() {
+        let dir = tmp_dir("confirm");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        let o = r.on_text("Джарвис, закрой окно", &cfg, Lang::Ru, 5000);
+        assert_eq!(o.kind, OutcomeKind::Prompt);
+        assert_eq!(r.pending_kind(), Some("confirm"));
+        let o = r.on_text("Джарвис, подтверди", &cfg, Lang::Ru, 5001);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("Закрыть активное окно"));
+        // Pending expires after TTL and is not executed.
+        let _ = r.on_text("Джарвис, закрой окно", &cfg, Lang::Ru, 6000);
+        assert_eq!(r.pending_kind(), Some("confirm"));
+        let o = r.on_text("Джарвис, подтверди", &cfg, Lang::Ru, 6000 + PENDING_TTL_SECS);
+        assert_eq!(r.pending_kind(), None);
+        assert_eq!(o.kind, OutcomeKind::Error); // "подтверди" is not a standalone command
+    }
+
+    #[test]
+    fn alarms_are_not_stored_in_dry_run_and_tick_fires_one_shot() {
+        let dir = tmp_dir("alarms");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        let o = r.on_text("Джарвис, абракадабра", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Error);
+        let o = r.on_text("Джарвис, будильник на 7:30", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("07:30"));
+        assert_eq!(r.alarms().count(), 0, "dry-run must not persist alarms");
+
+        let real = Config { dry_run: false, ..Config::default() };
+        let o = r.on_text("Джарвис, таймер на 1 минуту", &real, Lang::Ru, 2000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert_eq!(r.alarms().count(), 1);
+        assert!(r.tick(2059, false).is_none());
+        let fired = r.tick(2060, false).expect("timer fires at due time");
+        assert_eq!(fired.kind, alarm::AlarmKind::Timer);
+        assert_eq!(r.alarms().count(), 0);
+        assert!(r.tick(2061, false).is_none(), "one-shot");
+        // List and cancel.
+        let _ = r.on_text("Джарвис, будильник на 23:59", &real, Lang::Ru, 3000);
+        assert_eq!(r.alarms().count(), 1);
+        let o = r.on_text("Джарвис, какие будильники", &real, Lang::Ru, 3001);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("23:59"));
+        let o = r.on_text("Джарвис, отмени будильник", &real, Lang::Ru, 3002);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert_eq!(r.alarms().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn english_messages_and_undo_cancel_semantics() {
+        let dir = tmp_dir("en");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        let o = r.on_text("Jarvis, громкость 30 процентов", &cfg, Lang::En, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.title.contains("Dry run"));
+        let o = r.on_text("Jarvis, undo", &cfg, Lang::En, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("Undo"));
+        let o = r.on_text("Jarvis, cancel", &cfg, Lang::En, 1000);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        assert!(o.title.contains("Nothing to cancel"));
+        let o = r.on_text("Jarvis, alarm at 7:30", &cfg, Lang::En, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("07:30"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

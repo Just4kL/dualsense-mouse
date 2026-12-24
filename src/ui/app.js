@@ -322,6 +322,10 @@
     // 0.2.6 information architecture: active System tab and profile editor tab.
     sysTab: 'input',
     peTab: 'main',
+    sttCfg: null,
+    sttBusy: false,
+    sttLoading: false,
+    sttError: null,
     // Inspector: state of the collapsible "Другие действия" section
     inspMoreOpen: false,
     _inspSrc: '',
@@ -1507,6 +1511,7 @@
     if (!force && host.dataset.sig === sig) return;
     host.dataset.sig = sig;
     host.innerHTML = systemExtensionsHtml();
+    refreshSttDom();
   }
   async function toggleExtension(id, enabled) {
     if (state.extBusyId || state.sessionExpired) return;
@@ -1522,6 +1527,109 @@
     }
     state.extBusyId = '';
     refreshExtensionsDom(true);
+  }
+
+  /* ---- Voice operator (STT 0.2.0) settings card ---- */
+  function sttCfgData() {
+    return Object.assign({
+      language: 'auto', voice_mode: 'auto', wake_word: 'jarvis', dry_run: false,
+      shell_enabled: false, mute_button: true, volume_step: 10,
+      custom_commands_count: 0, app_aliases_count: 0,
+    }, state.sttCfg || {});
+  }
+  function sttCardHtml() {
+    const cfg = sttCfgData();
+    const busy = !!state.sttBusy;
+    const dis = busy ? ' disabled' : '';
+    if (state.sttLoading && !state.sttCfg) return '<div class="ext-empty">Загрузка настроек голосового оператора…</div>';
+    const ext = (Array.isArray(state.extensions) ? state.extensions : []).find(function (e) { return e && e.id === 'stt'; });
+    const seg = function (attr, cur, items) {
+      return '<div class="seg seg-sm stt-seg" role="group">' + items.map(function (it) {
+        const on = cur === it[0];
+        return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-' + attr + '="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '"' + dis + '>' + esc(it[1]) + '</button>';
+      }).join('') + '</div>';
+    };
+    const sw = function (key, title, desc) {
+      return '<label class="switch-row"><span class="switch"><input type="checkbox" data-stt-toggle="' + key + '"' + (cfg[key] ? ' checked' : '') + dis + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>' + title + '</b><small>' + desc + '</small></span></label>';
+    };
+    let status = '';
+    if (!ext) {
+      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение STT не установлено: настройки сохранятся в <code class="inline-code">stt/config.json</code> и применятся после установки STT 0.2.0.</div></div>';
+    } else if (!ext.enabled) {
+      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение «Голосовой ввод» выключено. Включите его выше, чтобы Jarvis слушал микрофон; настройки уже можно подготовить.</div></div>';
+    } else if (ext.error) {
+      status = '<div class="field-error" role="alert">' + esc(ext.error) + '</div>';
+    }
+    if (state.sttError) status += '<div class="field-error" role="alert">' + esc(state.sttError) + '</div>';
+    return status +
+      '<div class="stt-grid">' +
+        '<div class="stt-block"><span class="stt-block-title">Режим</span>' +
+          seg('stt-mode', cfg.voice_mode, [['auto', 'Авто'], ['dictation', 'Диктовка'], ['commands', 'Команды']]) +
+          '<p class="hint"><b>Авто</b> — «Jarvis, …» команда, обычная речь — текст. <b>Диктовка</b> — только текст. <b>Команды</b> — только команды.</p></div>' +
+        '<div class="stt-block"><span class="stt-block-title">Язык распознавания и команд</span>' +
+          seg('stt-lang', cfg.language, [['auto', 'AUTO'], ['ru', 'РУС'], ['en', 'ENG']]) +
+          '<p class="hint"><b>AUTO</b> берёт язык системы (сейчас поддерживаются русский и английский; для других стран — английский). Кодовое слово: <b>Jarvis / Джарвис</b>.</p></div>' +
+      '</div>' +
+      '<div class="stt-examples" aria-label="Примеры команд">' +
+        '<span class="stt-example">«Jarvis, прибавь звук»</span>' +
+        '<span class="stt-example">«Jarvis, открой Telegram»</span>' +
+        '<span class="stt-example">«Jarvis, будильник на 7:30»</span>' +
+        '<span class="stt-example">«Джарвис, ебани-ка танки»</span>' +
+      '</div>' +
+      '<div class="toggle-list stt-toggles">' +
+        sw('mute_button', 'Mute запускает запись', 'Кнопка Mute геймпада работает как удержание/переключатель голосового ввода. В режимах «Авто» и «Команды» запись разрешена и без текстового поля.') +
+        sw('dry_run', 'Пробный режим (dry-run)', 'Команды только разбираются и показываются в оверлее — громкость, окна, приложения, будильники и shell-команды не выполняются.') +
+        sw('shell_enabled', 'Разрешить PowerShell/cmd команды', 'Выполняются только явно описанные вами фразы из custom_commands в stt/config.json и только после голосового подтверждения «Jarvis, подтверди».') +
+      '</div>' +
+      '<p class="hint">Адаптивный словарь: <code>app_aliases</code> («танки» → tanki.exe) и <code>custom_commands</code> (фраза → launch / powershell / cmd) в <code>stt/config.json</code>. Сейчас: команд — ' + esc(String(cfg.custom_commands_count || 0)) + ', псевдонимов — ' + esc(String(cfg.app_aliases_count || 0)) + '. Shell-команды никогда не собираются из распознанной речи.</p>';
+  }
+  function refreshSttDom(force) {
+    const host = $('#sys-stt-body'); if (!host) return;
+    const ext = (Array.isArray(state.extensions) ? state.extensions : []).find(function (e) { return e && e.id === 'stt'; });
+    const sig = JSON.stringify([state.sttCfg, state.sttBusy, state.sttLoading, state.sttError, ext ? [ext.enabled, ext.running, ext.error, ext.version] : null]);
+    if (!force && host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+    host.innerHTML = sttCardHtml();
+  }
+  async function loadSttConfig(force) {
+    if (state.sttLoading || state.sessionExpired) return;
+    if (state.sttCfg && !force) return;
+    if (!state.booted) return;
+    state.sttLoading = true;
+    refreshSttDom();
+    try {
+      const resp = await api('/api/stt/config');
+      if (resp && resp.config) { state.sttCfg = resp.config; state.sttError = null; }
+    } catch (err) {
+      if (!err.unauthorized) state.sttError = 'Не удалось загрузить настройки STT: ' + (err.message || 'ошибка');
+    }
+    state.sttLoading = false;
+    refreshSttDom(true);
+  }
+  async function saveSttPatch(patch) {
+    if (state.sttBusy || state.sessionExpired) return;
+    state.sttBusy = true;
+    state.sttError = null;
+    refreshSttDom(true);
+    try {
+      const resp = await api('/api/stt/config', { method: 'PUT', body: patch });
+      if (resp && resp.ok) {
+        if (resp.config) state.sttCfg = resp.config;
+        if (Array.isArray(resp.extensions)) { state.extensions = resp.extensions; refreshExtensionsDom(true); }
+        makeToast(resp.restarted ? 'Настройки голосового оператора сохранены · STT перезапущен' : 'Настройки голосового оператора сохранены', 'success', 2800);
+      } else {
+        state.sttError = (resp && resp.error) ? resp.error : 'не удалось сохранить настройки';
+        makeToast('Не удалось сохранить настройки STT: ' + state.sttError, 'error', 6500);
+      }
+    } catch (err) {
+      if (!err.unauthorized) {
+        state.sttError = err.message || 'нет связи с сервисом';
+        makeToast('Не удалось сохранить настройки STT: ' + state.sttError, 'error', 6500);
+      }
+    }
+    state.sttBusy = false;
+    refreshSttDom(true);
   }
 
   function updateRecContext() {
@@ -6123,6 +6231,12 @@
           '<div id="sys-ext-body">' + systemExtensionsHtml() + '</div>' +
         '</div>' +
 
+        '<div class="card sys-card sys-span2 stt-card" id="sys-stt-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Голосовой оператор</div><h2 class="card-title">Jarvis: диктовка и команды</h2>' +
+            '<p class="card-desc">Режим, язык и разрешения для STT 0.2.0. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.</p></div></div>' +
+          '<div id="sys-stt-body">' + sttCardHtml() + '</div>' +
+        '</div>' +
+
         '<div class="card sys-card sys-span2 upd-card" id="sys-updates-card">' +
           '<div class="card-head"><div><div class="eyebrow">Обновления</div><h2 class="card-title">Программа, модули и драйвер</h2>' +
             '<p class="card-desc">Модульные обновления из GitHub Releases: основная программа, расширения (например, Swipe-KeyPad и голосовой ввод) и драйвер HID для мыши. Для каждого модуля показаны установленная и новая версии, список изменений и кнопка установки.</p></div></div>' +
@@ -6133,6 +6247,8 @@
     layoutSystemTabs(host);
     updateEnergyDom();
     updateGameHapticsDom();
+    loadSttConfig(false);
+    refreshSttDom(true);
   }
 
   const SYSTEM_TABS = [
@@ -6194,6 +6310,7 @@
     move('gamepad', 'sys-feedback-card');
     move('gyro', 'sys-gyro-card');
     move('extensions', 'sys-ext-card');
+    move('extensions', 'sys-stt-card');
     move('updates', 'sys-updates-card');
     // Система: автозапуск и подключение сразу; технические карточки — в сворачиваемом блоке.
     move('system', 'sys-autostart-card');
@@ -6237,6 +6354,7 @@
     const conn = $('#sys-conn-body'); if (conn) conn.innerHTML = systemConnectionHtml();
     const sec = $('#sys-sec-status'); if (sec) sec.innerHTML = securityStatusHtml();
     refreshExtensionsDom(false);
+    refreshSttDom();
     refreshDriverCard();
     refreshFeedbackCard();
     refreshGyroCard();
@@ -6381,6 +6499,10 @@
   function onSystemClick(e) {
     const tabBtn = e.target.closest('[data-sys-tab]');
     if (tabBtn) { setSysTab(tabBtn.dataset.sysTab, true); return; }
+    const sttModeBtn = e.target.closest('[data-stt-mode]');
+    if (sttModeBtn) { if (!state.sttBusy) saveSttPatch({ voice_mode: sttModeBtn.dataset.sttMode }); return; }
+    const sttLangBtn = e.target.closest('[data-stt-lang]');
+    if (sttLangBtn) { if (!state.sttBusy) saveSttPatch({ language: sttLangBtn.dataset.sttLang }); return; }
     if (handleUpdateControlClick(e)) return;
     const acBtn = e.target.closest('[data-ac-action]');
     if (acBtn) {
@@ -6542,6 +6664,12 @@
       if (out) out.textContent = d.mouse_sensitivity.toFixed(2) + '×';
       const dc = $('#sys-doom-controls'); if (dc) dc.dataset.sig = JSON.stringify(doomCfg());
       scheduleSave();
+      return;
+    }
+    if (el.matches('[data-stt-toggle]')) {
+      const patch = {};
+      patch[el.dataset.sttToggle] = !!el.checked;
+      saveSttPatch(patch);
       return;
     }
     if (el.matches('[data-game-hap-toggle]')) {

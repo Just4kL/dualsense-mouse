@@ -160,6 +160,44 @@ impl Injector {
     pub fn enter(&mut self) -> bool {
         self.tap_vk(VK_RETURN)
     }
+
+    /// Tap a virtual key (e.g. Delete in the clipboard/edit voice commands).
+    pub fn tap_key(&mut self, vk: u16) -> bool {
+        self.tap_vk(vk)
+    }
+
+    /// Press modifier, tap `vk`, release both in reverse order (Ctrl+C/V/X/Z).
+    pub fn chord(&mut self, modifier: u16, vk: u16) -> bool {
+        let mod_down = self.send(KEYBDINPUT {
+            wVk: modifier,
+            wScan: 0,
+            dwFlags: 0,
+            time: 0,
+            dwExtraInfo: 0,
+        });
+        let key_down = self.send(KEYBDINPUT {
+            wVk: vk,
+            wScan: 0,
+            dwFlags: 0,
+            time: 0,
+            dwExtraInfo: 0,
+        });
+        let key_up = self.send(KEYBDINPUT {
+            wVk: vk,
+            wScan: 0,
+            dwFlags: KEYEVENTF_KEYUP,
+            time: 0,
+            dwExtraInfo: 0,
+        });
+        let mod_up = self.send(KEYBDINPUT {
+            wVk: modifier,
+            wScan: 0,
+            dwFlags: KEYEVENTF_KEYUP,
+            time: 0,
+            dwExtraInfo: 0,
+        });
+        mod_down && key_down && key_up && mod_up
+    }
 }
 
 /// Virtual keys we poll with `GetAsyncKeyState` to detect *physical* typing.
@@ -266,6 +304,21 @@ fn key_activity(vk: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chord_and_tap_support_dry_run_and_surface_failures() {
+        let mut inj = Injector::dry_run();
+        assert!(inj.chord(0x11, 0x43)); // Ctrl+C
+        assert!(inj.chord(0x11, 0x56)); // Ctrl+V
+        assert!(inj.tap_key(0x2E)); // Delete
+        assert!(inj.record.iter().any(|x| x.contains("86")), "V key tap recorded");
+        assert!(inj.record.iter().any(|x| x.contains("67")), "C key tap recorded");
+        let mut bad = Injector::dry_run_failing(5);
+        assert!(!bad.chord(0x11, 0x43));
+        assert_eq!(bad.last_error(), 5);
+        assert!(bad.had_failure());
+        assert!(!bad.tap_key(0x2E));
+    }
 
     #[test]
     fn physical_keys_report_only_fresh_presses_and_respect_ignore_window() {

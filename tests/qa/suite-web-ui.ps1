@@ -52,6 +52,13 @@ try {
         Assert-Qa -Name 'ux_026_layout_css_present' -Condition $hasUxCss -Detail '' -Severity 'moderate' -Category 'ui'
         Assert-Qa -Name 'recommendations_guide_folded' -Condition ($page.Content -match '<details class="rec-fold" id="rec-guide"') -Detail '' -Severity 'moderate' -Category 'ui'
 
+        # 0.2.7 voice operator (STT 0.2.0): Jarvis card, language/mode/permits.
+        $hasSttUi = ($js.Content -match 'sttCardHtml') -and ($js.Content -match 'data-stt-lang') -and ($js.Content -match 'data-stt-mode') -and ($js.Content -match 'data-stt-toggle') -and ($js.Content -match '/api/stt/config') -and ($css.Content -match '\.stt-grid') -and ($css.Content -match '\.stt-examples')
+        Assert-Qa -Name 'stt_voice_operator_ui_present' -Condition $hasSttUi -Detail '' -Severity 'severe' -Category 'ui'
+        $sttUi = Invoke-QaApi -App $app -Path '/api/stt/config'
+        $sttUiOk = ($sttUi.ok -eq $true) -and ($null -ne $sttUi.config) -and ([string]$sttUi.config.language -eq 'auto') -and ([string]$sttUi.config.voice_mode -eq 'auto') -and ([string]$sttUi.config.wake_word -eq 'jarvis') -and ($sttUi.config.shell_enabled -eq $false) -and ($sttUi.config.dry_run -eq $false)
+        Assert-Qa -Name 'stt_config_api_defaults' -Condition $sttUiOk -Detail ("config=" + ($sttUi.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
+
         $live = Invoke-QaApi -App $app -Path '/api/live'
         Assert-Qa -Name 'live_payload_has_motion_field' -Condition ($live.live.PSObject.Properties.Name -contains 'motion') -Detail '' -Severity 'moderate' -Category 'ui'
         $aim = $live.live.aim

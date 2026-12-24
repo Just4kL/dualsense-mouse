@@ -1,0 +1,253 @@
+//! Host-side read/write of the STT extension settings (`<data_dir>/stt/config.json`).
+//!
+//! The STT extension itself never writes config (it only reads at startup).
+//! The web UI edits a small, validated subset of fields through
+//! `/api/stt/config`: language (auto/ru/en), voice_mode
+//! (auto/dictation/commands), dry_run, shell_enabled, mute_button and
+//! volume_step. All other fields (hotkeys, aliases, PowerShell/cmd
+//! `custom_commands`) are preserved untouched.
+
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+pub const UI_KEYS: &[&str] = &[
+    "language",
+    "voice_mode",
+    "wake_word",
+    "dry_run",
+    "shell_enabled",
+    "mute_button",
+    "volume_step",
+];
+
+pub fn config_path() -> PathBuf {
+    crate::v2config::data_dir().join("stt").join("config.json")
+}
+
+fn defaults() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("language".into(), json!("auto"));
+    m.insert("voice_mode".into(), json!("auto"));
+    m.insert("wake_word".into(), json!("jarvis"));
+    m.insert("dry_run".into(), json!(false));
+    m.insert("shell_enabled".into(), json!(false));
+    m.insert("mute_button".into(), json!(true));
+    m.insert("volume_step".into(), json!(10));
+    m
+}
+
+fn read_object(path: &Path) -> Map<String, Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Map::new();
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    }
+}
+
+fn sanitize_field(key: &str, value: &Value) -> Option<Value> {
+    match key {
+        "language" => {
+            let v = value.as_str().unwrap_or("auto").trim().to_ascii_lowercase();
+            Some(json!(match v.as_str() {
+                "ru" => "ru",
+                "en" => "en",
+                _ => "auto",
+            }))
+        }
+        "voice_mode" => {
+            let v = value.as_str().unwrap_or("auto").trim().to_ascii_lowercase();
+            Some(json!(match v.as_str() {
+                "dictation" => "dictation",
+                "commands" => "commands",
+                _ => "auto",
+            }))
+        }
+        "wake_word" => {
+            let raw = value.as_str().unwrap_or("jarvis").trim().to_lowercase();
+            let cleaned: String = raw
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                .take(40)
+                .collect();
+            Some(json!(if cleaned.is_empty() { "jarvis".to_string() } else { cleaned }))
+        }
+        "dry_run" | "shell_enabled" | "mute_button" => {
+            Some(json!(value.as_bool().unwrap_or_else(|| defaults().get(key).and_then(Value::as_bool).unwrap_or(false))))
+        }
+        "volume_step" => {
+            let n = value.as_u64().or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+            Some(json!(n.unwrap_or(10).clamp(1, 50)))
+        }
+        _ => None,
+    }
+}
+
+fn with_defaults(fields: &mut Map<String, Value>) {
+    for (k, v) in defaults() {
+        fields.entry(k).or_insert(v);
+    }
+    // Normalize the UI fields even when present in an older/hand-edited file.
+    for &k in UI_KEYS {
+        if let Some(v) = fields.get(k).cloned() {
+            if let Some(clean) = sanitize_field(k, &v) {
+                fields.insert(k.to_string(), clean);
+            }
+        }
+    }
+}
+
+fn public_view(fields: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    for &k in UI_KEYS {
+        if let Some(v) = fields.get(k) {
+            out.insert(k.to_string(), v.clone());
+        }
+    }
+    let custom_count = fields
+        .get("custom_commands")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let aliases_count = fields
+        .get("app_aliases")
+        .and_then(Value::as_object)
+        .map(|o| o.len())
+        .unwrap_or(0);
+    out.insert("custom_commands_count".into(), json!(custom_count));
+    out.insert("app_aliases_count".into(), json!(aliases_count));
+    Value::Object(out)
+}
+
+pub fn load_public_at(path: &Path) -> Value {
+    let mut fields = read_object(path);
+    with_defaults(&mut fields);
+    public_view(&fields)
+}
+
+pub fn load_public() -> Value {
+    load_public_at(&config_path())
+}
+
+/// Apply a partial JSON patch (only known UI keys) and write the file
+/// atomically. Returns the sanitized public view.
+pub fn save_patch_at(path: &Path, patch: &Value) -> Result<Value, String> {
+    let Some(patch_obj) = patch.as_object() else {
+        return Err("Ожидается JSON-объект настроек".into());
+    };
+    let mut fields = read_object(path);
+    with_defaults(&mut fields);
+    for key in UI_KEYS {
+        if let Some(v) = patch_obj.get(*key) {
+            if let Some(clean) = sanitize_field(key, v) {
+                fields.insert((*key).to_string(), clean);
+            }
+        }
+    }
+    let json_text = serde_json::to_string_pretty(&Value::Object(fields.clone())).map_err(|e| e.to_string())?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("не удалось создать папку настроек STT: {e}"))?;
+    let tmp = parent.join(format!(".config.tmp{}", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(json_text.as_bytes())?;
+        f.write_all(b"\n")?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("не удалось сохранить настройки STT: {e}"));
+    }
+    Ok(public_view(&fields))
+}
+
+pub fn save_patch(patch: &Value) -> Result<Value, String> {
+    save_patch_at(&config_path(), patch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dsm_stt_config_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("stt").join("config.json")
+    }
+
+    #[test]
+    fn defaults_and_missing_file_are_safe() {
+        let p = tmp_path("missing");
+        let v = load_public_at(&p);
+        assert_eq!(v["language"], "auto");
+        assert_eq!(v["voice_mode"], "auto");
+        assert_eq!(v["wake_word"], "jarvis");
+        assert_eq!(v["dry_run"], false);
+        assert_eq!(v["shell_enabled"], false);
+        assert_eq!(v["mute_button"], true);
+        assert_eq!(v["volume_step"], 10);
+        assert_eq!(v["custom_commands_count"], 0);
+    }
+
+    #[test]
+    fn patch_roundtrip_clamps_and_preserves_other_fields() {
+        let p = tmp_path("patch");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            r#"{
+              "hotkey_vk": 19, "hotkey_ctrl": true, "language": "ru", "toggle": false,
+              "custom_commands": [{"phrases":["привет"],"type":"cmd","target":"echo hi"}],
+              "app_aliases": {"танки": "tanki.exe"},
+              "some_future_field": 42
+            }"#,
+        )
+        .unwrap();
+        let saved = save_patch_at(
+            &p,
+            &json!({
+                "language": "en",
+                "voice_mode": "commands",
+                "dry_run": true,
+                "shell_enabled": true,
+                "mute_button": false,
+                "volume_step": 200,
+                "wake_word": " Jarvis! ",
+                "hotkey_vk": 1,
+                "custom_commands": [],
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["language"], "en");
+        assert_eq!(saved["voice_mode"], "commands");
+        assert_eq!(saved["dry_run"], true);
+        assert_eq!(saved["shell_enabled"], true);
+        assert_eq!(saved["mute_button"], false);
+        assert_eq!(saved["volume_step"], 50, "clamped to 1..=50");
+        assert_eq!(saved["wake_word"], "jarvis");
+        assert_eq!(saved["custom_commands_count"], 1);
+        assert_eq!(saved["app_aliases_count"], 1);
+        let disk: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(disk["hotkey_vk"], 19, "non-UI field untouched");
+        assert_eq!(disk["some_future_field"], 42);
+        assert_eq!(disk["custom_commands"][0]["target"], "echo hi");
+        assert_eq!(disk["app_aliases"]["танки"], "tanki.exe");
+        assert_eq!(disk["voice_mode"], "commands");
+        // Invalid values fall back to safe defaults.
+        let saved2 = save_patch_at(
+            &p,
+            &json!({ "language": "de", "voice_mode": "hack", "volume_step": 0, "dry_run": "yes" }),
+        )
+        .unwrap();
+        assert_eq!(saved2["language"], "auto");
+        assert_eq!(saved2["voice_mode"], "auto");
+        assert_eq!(saved2["volume_step"], 1);
+        assert_eq!(saved2["dry_run"], false);
+        assert!(save_patch_at(&p, &json!(["not", "an", "object"])).is_err());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+    }
+}

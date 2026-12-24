@@ -2,12 +2,12 @@
   "schema": 1,
   "id": "stt",
   "name": "Голосовой ввод",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "api": 2,
-  "min_app": "0.2.1",
+  "min_app": "0.2.7",
   "entry": "stt.exe",
   "premium": false,
-  "description": "Офлайн speech-to-text: удерживайте Ctrl+Alt+Pause или кнопку Mute геймпада (в активном поле ввода), говорите, отпустите — текст вставится. Микрофон открыт только во время записи; аудио не сохраняется, сеть не используется.",
+  "description": "Офлайн голосовой оператор Jarvis: диктовка (как раньше) и команды с кодовым словом «Jarvis/Джарвис» — громкость, окна, запуск приложений, буфер, будильники и таймеры, адаптивный словарь и контролируемые PowerShell/cmd команды. Микрофон открыт только во время записи; аудио не сохраняется, сеть не используется.",
   "capabilities": ["input.observe", "overlay", "uia.probe", "text.inject"],
   "package": ["stt.exe", "extension.json", "stt.tzf", "silero_vad.onnx", "tinypar.tpar", "LICENSE", "THIRD_PARTY_NOTICES.txt", "README.md"]
 }

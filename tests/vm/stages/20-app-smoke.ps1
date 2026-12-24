@@ -76,12 +76,12 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_6' ([string]$boot.version -eq '0.2.6') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_7' ([string]$boot.version -eq '0.2.7') ("version=" + $boot.version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
     Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.3.0') '' 'severe'
     $sttExt = @($boot.extensions | Where-Object { $_.id -eq 'stt' })
-    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq '0.1.1' -and (@($sttExt[0].capabilities) -contains 'input.observe')) '' 'severe'
+    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq '0.2.0' -and (@($sttExt[0].capabilities) -contains 'input.observe')) '' 'severe'
     $sttMod = @($boot.updates.modules | Where-Object { $_.id -eq 'stt' })
     Assert 'updates_include_stt_module' ($sttMod.Count -eq 1 -and $sttMod[0].title -eq 'Голосовой ввод') '' 'severe'
     Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true) '' 'severe'
@@ -194,10 +194,37 @@ if ($boot) {
     try {
         $sttExe = Join-Path $testDir 'extensions\stt\stt.exe'
         $sttSelf = & $sttExe --selftest 2>&1 | Out-String
-        Assert 'stt_selftest_in_vm' ($LASTEXITCODE -eq 0 -and $sttSelf -match 'STT SELFTEST PASS' -and $sttSelf -match 'tinyasr') $sttSelf.Trim() 'severe'
+        Assert 'stt_selftest_in_vm' ($LASTEXITCODE -eq 0 -and $sttSelf -match 'STT SELFTEST PASS' -and $sttSelf -match 'version=0\.2\.0' -and $sttSelf -match 'tinyasr') $sttSelf.Trim() 'severe'
+        $sttVer = & $sttExe --version 2>&1 | Out-String
+        Assert 'stt_version_0_2_0_in_vm' ($LASTEXITCODE -eq 0 -and $sttVer -match 'Voice Input \(STT\) 0\.2\.0 ') $sttVer.Trim() 'severe'
+        $vmRouteDir = Join-Path $testDir 'stt-route-data'
+        New-Item -ItemType Directory -Force -Path (Join-Path $vmRouteDir 'stt') | Out-Null
+        $vmRouteCfg = @{
+            language = 'en'; voice_mode = 'auto'; dry_run = $false; shell_enabled = $false; volume_step = 10
+            app_aliases = @{ tanki = 'tanki.exe' }
+            custom_commands = @(@{ phrases = @('run cleanup'); type = 'powershell'; target = 'Write-Output test' })
+        } | ConvertTo-Json -Depth 6
+        [IO.File]::WriteAllText((Join-Path $vmRouteDir 'stt\config.json'), $vmRouteCfg, (New-Object System.Text.UTF8Encoding($false)))
+        $vmVol = (& $sttExe --route-command 'Jarvis, volume up' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_volume_dry_run_in_vm' ($vmVol.dry_run -eq $true -and $vmVol.outcomes[0].kind -eq 'done' -and [string]$vmVol.outcomes[0].subtitle -match 'Volume up 10%') ($vmVol | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmWake = (& $sttExe --route-command 'volume up' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_wake_guard_in_vm' ($vmWake.outcomes[0].kind -eq 'hint' -and [string]$vmWake.outcomes[0].subtitle -match 'Jarvis') ($vmWake | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmAlias = (& $sttExe --route-command 'Jarvis, launch tanki' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_app_alias_in_vm' ($vmAlias.outcomes[0].kind -eq 'done' -and [string]$vmAlias.outcomes[0].subtitle -match 'tanki') ($vmAlias | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmShellOff = (& $sttExe --route-command 'Jarvis, run cleanup' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_shell_off_in_vm' ($vmShellOff.outcomes[0].kind -eq 'error' -and [string]$vmShellOff.outcomes[0].title -match 'disabled') ($vmShellOff | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmRouteCfgOn = Get-Content (Join-Path $vmRouteDir 'stt\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $vmRouteCfgOn.shell_enabled = $true; $vmRouteCfgOn.dry_run = $true
+        [IO.File]::WriteAllText((Join-Path $vmRouteDir 'stt\config.json'), ($vmRouteCfgOn | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $vmShellOn = (& $sttExe --route-command 'Jarvis, run cleanup' --route-confirm --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_shell_confirm_in_vm' ((@($vmShellOn.outcomes)[0].kind -eq 'prompt') -and (@($vmShellOn.outcomes)[1].kind -eq 'done') -and ([string]@($vmShellOn.outcomes)[1].subtitle -match 'PowerShell') -and $vmShellOn.dry_run -eq $true) ($vmShellOn | ConvertTo-Json -Compress -Depth 6) 'severe'
         $sttMic = & $sttExe --mic-test 250 2>&1 | Out-String
         $sttMicCode = $LASTEXITCODE
         Assert 'stt_mic_absent_clean_error' (($sttMicCode -eq 0 -and $sttMic -match 'MIC OK:') -or ($sttMicCode -eq 5 -and $sttMic -match 'MIC ERROR')) ("exit=" + $sttMicCode + " out=" + $sttMic.Trim()) 'moderate'
+        $sttCfg0 = Invoke-Api 'GET' '/api/stt/config'
+        Assert 'stt_api_config_defaults_in_vm' ($sttCfg0.ok -eq $true -and [string]$sttCfg0.config.language -eq 'auto' -and [string]$sttCfg0.config.voice_mode -eq 'auto' -and [string]$sttCfg0.config.wake_word -eq 'jarvis' -and $sttCfg0.config.shell_enabled -eq $false) ($sttCfg0.config | ConvertTo-Json -Compress) 'severe'
+        $sttPut1 = Invoke-Api 'PUT' '/api/stt/config' @{ language = 'en'; voice_mode = 'commands'; dry_run = $true; shell_enabled = $true; volume_step = 25 }
+        Assert 'stt_api_config_roundtrip_in_vm' ($sttPut1.ok -eq $true -and [string]$sttPut1.config.language -eq 'en' -and [string]$sttPut1.config.voice_mode -eq 'commands' -and $sttPut1.config.dry_run -eq $true -and $sttPut1.config.shell_enabled -eq $true -and [int]$sttPut1.config.volume_step -eq 25) ($sttPut1.config | ConvertTo-Json -Compress) 'severe'
         [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'stt'; enabled = $true })
         $sttRun = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/extensions'; $x = @($d.extensions | Where-Object { $_.id -eq 'stt' }); if ($x.Count -eq 1 -and $x[0].valid -eq $true -and $x[0].running -eq $true -and $null -eq $x[0].error) { $d } else { $null } } 12
         Assert 'extension_stt_runs_in_vm' ($null -ne $sttRun) '' 'severe'
@@ -205,6 +232,10 @@ if ($boot) {
         $sttAfter = Invoke-Api 'GET' '/api/extensions'
         $sx = @($sttAfter.extensions | Where-Object { $_.id -eq 'stt' })
         Assert 'extension_stt_alive_without_mic' ($sx.Count -eq 1 -and $sx[0].running -eq $true -and -not $app.HasExited) '' 'severe'
+        $sttPut2 = Invoke-Api 'PUT' '/api/stt/config' @{ language = 'ru'; voice_mode = 'auto'; dry_run = $false; shell_enabled = $false; volume_step = 10 }
+        Assert 'stt_api_config_restart_in_vm' ($sttPut2.ok -eq $true -and $sttPut2.restarted -eq $true -and [string]$sttPut2.config.language -eq 'ru' -and [string]$sttPut2.config.voice_mode -eq 'auto') ("restarted=" + $sttPut2.restarted + " cfg=" + ($sttPut2.config | ConvertTo-Json -Compress)) 'severe'
+        $sttRun2 = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/extensions'; $z = @($d.extensions | Where-Object { $_.id -eq 'stt' }); if ($z.Count -eq 1 -and $z[0].running -eq $true -and $null -eq $z[0].error) { $d } else { $null } } 15
+        Assert 'extension_stt_running_after_config_restart_in_vm' ($null -ne $sttRun2 -and -not $app.HasExited) '' 'severe'
         Assert 'extension_stt_observes_input_readonly' ($sx.Count -eq 1 -and (@($sx[0].capabilities) -contains 'input.observe') -and (@($sx[0].capabilities) -notcontains 'input.capture')) ("caps=" + (@($sx[0].capabilities) -join ',')) 'severe'
         [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'stt'; enabled = $false })
     } catch { Assert 'extension_stt_smoke_exception' $false ($_.Exception.Message) 'moderate' }
