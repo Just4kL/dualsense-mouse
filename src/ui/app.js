@@ -319,6 +319,9 @@
     undoRec: null,
     undoBusy: false,
     _simpleBuilt: false,
+    // 0.2.6 information architecture: active System tab and profile editor tab.
+    sysTab: 'input',
+    peTab: 'main',
     // Inspector: state of the collapsible "Другие действия" section
     inspMoreOpen: false,
     _inspSrc: '',
@@ -952,7 +955,7 @@
       ? ('Активный профиль: ' + d.active_profile_name + ' (' + (d.manual ? 'выбран вручную' : 'авто по окну') + ')')
       : 'Активный профиль не выбран';
     const path = (state.save && state.save.path) || '';
-    setText($('#hdr-path-text'), path || 'Путь не задан');
+    setText($('#hdr-path-text'), path ? (path.split(/[\\/]/).pop() || 'config.json') : 'Путь не задан');
     const pb = $('#hdr-path');
     if (pb) {
       pb.title = path ? (path + '\nНажмите, чтобы скопировать путь') : 'Путь к файлу настроек неизвестен';
@@ -1665,6 +1668,14 @@
       } : { active: false, speed_dps: 0, vx_dps: 0, vy_dps: 0, gain: 0 },
       full: l.full !== false,
       has_state: !!l.has_state,
+      energy: (l.energy && typeof l.energy === 'object') ? {
+        enabled: l.energy.enabled !== false,
+        level: n(l.energy.level, 0),
+        state: typeof l.energy.state === 'string' ? l.energy.state : 'active',
+        label: typeof l.energy.label === 'string' ? l.energy.label : 'Активен',
+        idle_secs: n(l.energy.idle_secs, 0),
+      } : null,
+      game_haptics: (l.game_haptics && typeof l.game_haptics === 'object') ? l.game_haptics : null,
     };
   }
 
@@ -1935,6 +1946,8 @@
       setText(note, nt);
     }
     refreshGyroCard();
+    updateEnergyDom();
+    updateGameHapticsDom();
   }
 
   /* ====================================================================== *
@@ -2881,11 +2894,11 @@
     const pkgText = drvMod.installed_version ? ' · пакет v' + String(drvMod.installed_version) : '';
     return '<div class="driver-card-body" data-state="' + escAttr(info.cls) + '">' +
       '<div class="driver-status"><span class="status-dot" aria-hidden="true"></span><div><b>' + esc(info.title) + '</b><p>' + esc(info.text) + '</p></div></div>' +
-      '<div class="driver-explain">' +
+      '<details class="driver-explain driver-explain-fold"><summary>Что это и зачем</summary><div class="driver-explain-grid">' +
         '<div><b>Что это</b><span>Отдельное виртуальное HID-устройство мыши. Драйвер UMDF 2 + VHF работает в пользовательском режиме (WUDFHost), без драйвера ядра и без хуков.</span></div>' +
         '<div><b>Зачем</b><span>Игры и приложения с Raw Input видят относительные перемещения, кнопки и колесо как от физической мыши. Клавиатура и колесо с модификатором всегда идут через SendInput.</span></div>' +
         '<div><b>Безопасность</b><span>Не обходит античиты и не используется при обнаружении античита. Доступ к устройству ограничен системой и интерактивными пользователями. При сбое драйвера программа сама переключается на SendInput и продолжает работать.</span></div>' +
-      '</div>' +
+      '</div></details>' +
       '<div class="stat-grid driver-stats">' +
         '<div class="stat"><span class="stat-label">Драйвер</span><span class="stat-val">' + esc(stateText) + (md.version ? ' · ABI ' + esc(String(md.version)) : '') + esc(pkgText) + (md.mock ? ' · QA-симуляция' : '') + '</span></div>' +
         '<div class="stat"><span class="stat-label">Античит</span><span class="stat-val">' + esc(acText) + '</span></div>' +
@@ -3136,6 +3149,108 @@
     scheduleSave();
     return true;
   }
+  function energyCfgEnabled() {
+    const app = (state.config && state.config.app) || {};
+    return app.energy_saver !== false;
+  }
+  function energyData() {
+    const live = state.live && state.live.energy;
+    const disp = state.display && state.display.energy;
+    return (live && typeof live === 'object') ? live : ((disp && typeof disp === 'object') ? disp : null);
+  }
+  function energyIdleText(secs) {
+    secs = Math.max(0, num(secs, 0));
+    if (secs < 60) return Math.round(secs) + ' с';
+    if (secs < 3600) return Math.floor(secs / 60) + ' мин ' + Math.floor(secs % 60) + ' с';
+    return Math.floor(secs / 3600) + ' ч ' + Math.floor((secs % 3600) / 60) + ' мин';
+  }
+  function systemEnergyCardHtml() {
+    const enabled = energyCfgEnabled();
+    const step = function (n, time, title, desc) {
+      return '<div class="energy-step" data-energy-step="' + n + '">' +
+        '<span class="energy-step-time">' + time + '</span><b>' + title + '</b><small>' + desc + '</small></div>';
+    };
+    return '<div class="card-head"><div><div class="eyebrow">Питание</div><h2 class="card-title">Энергосбережение геймпада</h2>' +
+        '<p class="card-desc">Если с геймпадом нет ввода, приложение постепенно снижает расход батареи, особенно по Bluetooth. Любое нажатие или активная телеметрия Forza мгновенно возвращают обычный режим.</p></div>' +
+        '<span class="energy-badge" id="sys-energy-state">Активен</span></div>' +
+      '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-energy-saver" data-app-toggle="energy_saver"' + (enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Экономить заряд при простое</b><small>Три фиксированных порога: 60 секунд, 5 минут и 30 минут без ввода. При выключенном тумблере поведение прежнее.</small></span></label>' +
+      '<div class="energy-timeline" aria-label="Уровни энергосбережения">' +
+        step(1, '60 с', 'Экономия', 'Подсветка, триггеры и вибрация выключаются; опрос эффектов реже, BT-поддержка и USB-проба реже, игровая отдача на паузе.') +
+        step(2, '5 мин', 'Глубокий сон', 'Опрос эффектов раз в 5 секунд, USB-проба раз в 10 секунд; ввод по-прежнему читается для мгновенного пробуждения.') +
+        step(3, '30 мин', 'Сон', 'Выходные эффекты и их опрос остановлены, USB-проба раз в 30 секунд, неактивные HID-отчёты не обрабатываются.') +
+      '</div>' +
+      '<div class="energy-live"><span class="status-dot" id="sys-energy-dot" data-state="active" aria-hidden="true"></span>' +
+        '<span id="sys-energy-state-text">Сейчас: Активен</span><span id="sys-energy-idle" class="muted">Без ввода: —</span></div>';
+  }
+  function updateEnergyDom() {
+    const card = $('#sys-energy-card'); if (!card) return;
+    const enabled = energyCfgEnabled();
+    const en = energyData() || {};
+    const cb = $('#sys-energy-saver');
+    if (cb && document.activeElement !== cb) cb.checked = enabled;
+    const level = enabled ? clampInt(num(en.level, 0), 0, 3) : 0;
+    card.dataset.level = String(level);
+    card.classList.toggle('is-disabled', !enabled);
+    $$('[data-energy-step]', card).forEach(function (el) {
+      const s = num(el.dataset.energyStep, 0);
+      el.classList.toggle('is-reached', enabled && level >= s);
+      el.classList.toggle('is-current', enabled && level === s);
+    });
+    const label = enabled ? (en.label || 'Активен') : 'Выключено';
+    setText($('#sys-energy-state'), label);
+    setText($('#sys-energy-state-text'), 'Сейчас: ' + label);
+    setText($('#sys-energy-idle'), enabled ? ('Без ввода: ' + energyIdleText(num(en.idle_secs, 0))) : 'Таймеры не действуют');
+    const dot = $('#sys-energy-dot');
+    if (dot) dot.dataset.state = !enabled ? 'off' : (level === 0 ? 'active' : (level === 3 ? 'sleep' : 'eco'));
+  }
+  function gameHapticsCfg() {
+    const raw = (state.config && state.config.app && state.config.app.game_haptics) || {};
+    return Object.assign({ enabled: false, port: 5300, rumble: true, triggers: true, gear_pulse: true }, raw);
+  }
+  function gameHapticsStatus() {
+    const live = state.live && state.live.game_haptics;
+    const disp = state.display && state.display.game_haptics;
+    return (live && typeof live === 'object') ? live : ((disp && typeof disp === 'object') ? disp : {});
+  }
+  function gearShort(g) {
+    const n = Number(g);
+    if (!isFinite(n) || n === 0) return 'N';
+    if (n < 0) return 'R';
+    return String(n);
+  }
+  function gameEventLabel(ev) {
+    return { gear: 'переключение передачи', impact: 'удар', rumble: 'полосы / неровность', bump: 'подвеска', slip: 'скольжение' }[String(ev || '')] || '';
+  }
+  function gameHapticsLiveHtml(st) {
+    st = st || {};
+    const cfg = gameHapticsCfg();
+    if (!cfg.enabled) {
+      return '<span class="game-hap-dot" data-state="off"></span><span>Игровая отдача выключена.</span>';
+    }
+    if (st.error) {
+      return '<span class="game-hap-dot" data-state="error"></span><span>Порт ' + esc(String(cfg.port)) + ': ' + esc(String(st.error)) + '</span>';
+    }
+    if (st.active) {
+      const ev = gameEventLabel(st.last_event);
+      return '<span class="game-hap-dot" data-state="live"></span><span><b>' + esc(String(Math.round(num(st.speed_kmh, 0)))) + ' км/ч</b> · передача <b>' +
+        esc(gearShort(st.gear)) + '</b> · ' + esc(String(Math.round(num(st.rpm, 0)))) + ' об/мин' +
+        (ev ? ' · ' + esc(ev) : '') + '</span>';
+    }
+    if (st.listening) {
+      return '<span class="game-hap-dot" data-state="wait"></span><span>UDP :' + esc(String(cfg.port)) + ' слушается. Включите Data Out в Forza на <code>127.0.0.1:' + esc(String(cfg.port)) + '</code>.</span>';
+    }
+    return '<span class="game-hap-dot" data-state="wait"></span><span>Ожидание запуска UDP-приёма…</span>';
+  }
+  function updateGameHapticsDom() {
+    const host = $('#sys-game-haptics-live'); if (!host) return;
+    const cfg = gameHapticsCfg();
+    const st = gameHapticsStatus();
+    const sig = JSON.stringify([cfg.enabled, cfg.port, st]);
+    if (host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+    host.innerHTML = gameHapticsLiveHtml(st);
+  }
   function feedbackCardBodyHtml() {
     const app = (state.config && state.config.app) || {};
     const mode = app.gamepad_feedback || 'auto';
@@ -3151,19 +3266,41 @@
     const opt = function (v, label) {
       return '<option value="' + v + '"' + (mode === v ? ' selected' : '') + '>' + label + '</option>';
     };
+    const gh = gameHapticsCfg();
+    const ghDis = gh.enabled ? '' : ' disabled';
+    const ghSwitch = function (key, title, desc) {
+      return '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-game-hap-toggle="' + key + '"' + (gh[key] ? ' checked' : '') + ghDis + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>' + title + '</b><small>' + desc + '</small></span></label>';
+    };
     return '<label class="mini-field"><span>Режим эффектов</span><select class="select" data-app-select="gamepad_feedback">' +
         opt('auto', 'Авто (рекомендуется)') + opt('off', 'Выключить эффекты') + opt('full', 'Полные эффекты, в т.ч. Bluetooth') + '</select></label>' +
       '<div class="stat-grid driver-stats">' +
         '<div class="stat"><span class="stat-label">Сейчас</span><span class="stat-val">' + esc(transport) + ' · ' + esc(feedbackModeLabel(mode)) + '</span></div>' +
         '<div class="stat"><span class="stat-label">Датчики движения</span><span class="stat-val">' + (d.connected && d.has_state ? ('гироскоп и акселерометр читаются' + ((state.config && state.config.base && state.config.base.gyro_enabled) ? ' · прицеливание включено' : ' · телеметрия /api/live')) : 'нет данных') + '</span></div>' +
       '</div>' +
-      '<p class="hint">' + esc(policyText) + ' Микрофон и динамик DualSense программа не записывает и не использует; аудиопотоки и голосовая катушка не затрагиваются.</p>';
+      '<p class="hint">' + esc(policyText) + ' Микрофон и динамик DualSense программа не записывает и не использует; аудиопотоки и голосовая катушка не затрагиваются.</p>' +
+      '<div class="feedback-game" id="sys-feedback-game">' +
+        '<div class="subhead"><div><div class="eyebrow">Гонки</div><b>Игровая отдача Forza Horizon (Data Out)</b></div></div>' +
+        '<label class="switch-row"><span class="switch"><input type="checkbox" data-game-hap-toggle="enabled"' + (gh.enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Включить отдачу по телеметрии Forza</b><small>UDP Data Out из Forza Horizon 5/6: переключения передач, обороты, полосы, скольжение, удары и сопротивление триггеров. Работает и в handoff, когда управление у игры.</small></span></label>' +
+        '<div class="form-grid game-hap-grid">' +
+          '<label class="mini-field"><span>UDP-порт (Data Out)</span><input type="number" class="input" data-game-hap-port min="1024" max="65535" value="' + escAttr(String(gh.port)) + '"' + ghDis + '>' +
+            '<span class="hint">В Forza укажите IP <code>127.0.0.1</code> и этот порт (по умолчанию 5300).</span></label>' +
+          '<div class="game-hap-toggles">' +
+            ghSwitch('rumble', 'Вибрация', 'Моторы: передачи, обороты, полосы, скольжение и удары.') +
+            ghSwitch('gear_pulse', 'Импульс переключения', 'Короткий толчок при смене передачи (часть вибрации).') +
+            ghSwitch('triggers', 'Триггеры L2/R2', 'Прогрессивное сопротивление тормоза и газа; DualSense по USB.') +
+          '</div>' +
+        '</div>' +
+        '<div class="game-hap-live" id="sys-game-haptics-live">' + gameHapticsLiveHtml(gameHapticsStatus()) + '</div>' +
+        '<p class="hint">Если у Forza включены собственные эффекты DualSense, выключите их на время теста: два источника вывода будут спорить за контроллер. В меню и паузе игра шлёт <code>race_on = 0</code> — отдача автоматически ждёт гонку. NFS Underground 2 на PC не имеет телеметрии и штатной вибрации геймпада, поэтому для неё такой режим не поддерживается.</p>' +
+      '</div>';
   }
   function refreshFeedbackCard() {
     const host = $('#sys-feedback-body'); if (!host) return;
     const d = state.display || {};
     const app = (state.config && state.config.app) || {};
-    const sig = JSON.stringify([app.gamepad_feedback || 'auto', d.transport, d.connected, d.has_state, !!(state.config && state.config.base && state.config.base.gyro_enabled)]);
+    const sig = JSON.stringify([app.gamepad_feedback || 'auto', d.transport, d.connected, d.has_state, !!(state.config && state.config.base && state.config.base.gyro_enabled), app.game_haptics || {}]);
     if (host.dataset.sig === sig) return;
     host.dataset.sig = sig;
     host.innerHTML = feedbackCardBodyHtml();
@@ -3173,10 +3310,13 @@
     const d = state.display || {};
     const app = (state.config && state.config.app) || {};
     const drvMod = (updatesData().modules || []).find(function (m) { return m.id === 'hid-driver'; }) || {};
+    const info = driverStatusInfo(d);
+    const foldHint = $('#sys-driver-fold-hint');
+    if (foldHint) foldHint.textContent = info.title + '. ' + info.text;
     const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.anticheat_action || 'passive', drvMod.installed_version, drvMod.latest_version]);
     if (host.dataset.sig === sig) return;
     host.dataset.sig = sig;
-    host.innerHTML = driverCardBodyHtml(driverStatusInfo(d));
+    host.innerHTML = driverCardBodyHtml(info);
   }
   function updateBackendUi() {
     const d = state.display || {};
@@ -3258,7 +3398,7 @@
         notes.map(function (n) { return '<li>' + esc(String(n)) + '</li>'; }).join('') + '</ul></div>';
     }).filter(Boolean);
     if (!parts.length) return '';
-    return '<div class="upd-changelog"><div class="upd-changelog-title">Список изменений</div>' + parts.join('') + '</div>';
+    return '<details class="upd-changelog"><summary class="upd-changelog-title">Список изменений</summary><div class="upd-changelog-body">' + parts.join('') + '</div></details>';
   }
   function updateVersionsHtml(m) {
     const inst = m.installed_version ? String(m.installed_version) : '';
@@ -3366,7 +3506,7 @@
     } else {
       html += '<div class="ext-empty">Проверяем версии… Если список не появился, нажмите «Проверить обновления».</div>';
     }
-    html += '<p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; без подтверждения PIN-кодом ничего не скачивается. При включённом тумблере проверка и установка идут сами, при выключенном — по кнопке. Основная программа обновляется через MSI и перезапускается, расширение — в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.</p>';
+    html += '<details class="upd-foot"><summary>Как проверяются обновления и что при ошибке</summary><p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; без подтверждения PIN-кодом ничего не скачивается. При включённом тумблере проверка и установка идут сами, при выключенном — по кнопке. Основная программа обновляется через MSI и перезапускается, расширение — в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.</p></details>';
     return html;
   }
   function updatesUiSig(variant) {
@@ -3459,11 +3599,30 @@
 
   // ---- mode switch with the "curtain" transition (two halves close, UI
   // changes under them, then they open again; CSS transforms only) ----
+  function scrollToAfterSwitch(sel) {
+    if (!sel) return;
+    setTimeout(function () {
+      const el = document.querySelector(sel);
+      if (!el) return;
+      try { el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' }); }
+      catch (_) { try { el.scrollIntoView(); } catch (__) { /* ignore */ } }
+    }, 60);
+  }
   function switchUiMode(next, opts) {
     opts = opts || {};
-    if (!state.config || state.uiSwitching || state.sessionExpired) return;
+    if (!state.config || state.sessionExpired) return;
     if (next !== 'simple' && next !== 'advanced') return;
-    if (uiMode() === next) return;
+    // A click during the short curtain animation must not be lost (e.g. going
+    // simple -> "Тонкая настройка" right away): remember the latest request
+    // and run it as soon as the current transition settles.
+    if (state.uiSwitching) { state.pendingUiSwitch = { next: next, opts: opts }; return; }
+    if (uiMode() === next) {
+      if (next === 'advanced' && opts.screen && opts.screen !== 'simple' && SCREENS[opts.screen]) {
+        go(opts.screen, { keepScroll: false });
+        scrollToAfterSwitch(opts.scrollTo);
+      }
+      return;
+    }
     const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const curtain = $('#mode-curtain');
     const label = $('#mode-curtain-label');
@@ -3479,14 +3638,13 @@
       announceMode(next);
       const btn = document.querySelector('#ui-mode-switch [data-ui-mode="' + next + '"]');
       if (btn) { try { btn.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }
-      if (opts.scrollTo) {
-        setTimeout(function () {
-          const el = document.querySelector(opts.scrollTo);
-          if (!el) return;
-          try { el.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' }); }
-          catch (_) { try { el.scrollIntoView(); } catch (__) { /* ignore */ } }
-        }, 60);
+      const pending = state.pendingUiSwitch;
+      state.pendingUiSwitch = null;
+      if (pending) {
+        setTimeout(function () { switchUiMode(pending.next, pending.opts); }, 0);
+        return;
       }
+      scrollToAfterSwitch(opts.scrollTo);
     };
     const commit = function () {
       const prev = state.screen;
@@ -3531,6 +3689,7 @@
   function simpleScreenHtml() {
     const app = (state.config && state.config.app) || {};
     return '<div class="simple-wrap">' +
+      '<div class="simple-col simple-col-main">' +
       '<section class="card simple-hero">' +
         '<div class="simple-hero-top">' +
           '<div class="simple-conn"><span class="status-dot" id="simple-conn-dot" data-state="idle" aria-hidden="true"></span>' +
@@ -3559,14 +3718,16 @@
       '<section class="card simple-driver-card" id="simple-driver-card" data-state="neutral">' +
         '<span class="simple-driver-icon" aria-hidden="true">' + ICON.info + '</span>' +
         '<div class="simple-driver-copy"><b id="simple-driver-title">Проверка драйвера мыши…</b><p id="simple-driver-text"></p>' +
-          '<div class="driver-explain">' +
+          '<details class="driver-explain"><summary>Что это и зачем</summary><div class="driver-explain-grid">' +
             '<div><b>Что это</b><span>Необязательный виртуальный HID-драйвер мыши (UMDF 2 + VHF, пользовательский режим). Он создаёт для Windows отдельное виртуальное устройство ввода.</span></div>' +
             '<div><b>Зачем</b><span>Чтобы курсор, кнопки и колесо приходили в игры и приложения с Raw Input как от настоящей мыши. Без драйвера всё работает через стандартный SendInput.</span></div>' +
             '<div><b>Безопасность</b><span>Драйвер не обходит античиты и не используется, когда античит обнаружен. При сбое или удалении драйвера программа сама переключается на SendInput и продолжает работать.</span></div>' +
-          '</div>' +
+          '</div></details>' +
         '</div>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-simple-action="driver-details">Подробнее</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-simple-action="driver-details">Открыть в системе</button>' +
       '</section>' +
+      '</div>' +
+      '<div class="simple-col simple-col-side">' +
       '<section class="card simple-updates" id="simple-updates-card">' +
         '<div class="card-head"><div><div class="eyebrow">Обновления</div><h2 class="card-title">Программа, модули и драйвер</h2>' +
           '<p class="card-desc">Проверка новых версий на GitHub Releases. Расширения (Swipe-KeyPad, голосовой ввод) и драйвер мыши необязательны — обновляйте только то, что используете.</p></div></div>' +
@@ -3585,6 +3746,7 @@
           '<li>Готовые сочетания для браузера, Telegram и других программ включаются кнопкой «Применить» выше.</li>' +
         '</ul></details>' +
       '</section>' +
+      '</div>' +
       '<p class="simple-foot">Нужны макросы, слой □, тестер ввода и тонкие настройки? Переключитесь в <b>Продвинутый режим</b> в шапке — все данные сохранятся.</p>' +
     '</div>';
   }
@@ -3783,8 +3945,8 @@
     }
     const act = e.target.closest('[data-simple-action]');
     if (act) {
-      if (act.dataset.simpleAction === 'driver-details') switchUiMode('advanced', { screen: 'system' });
-      else if (act.dataset.simpleAction === 'gyro-details') switchUiMode('advanced', { screen: 'system', scrollTo: '#sys-gyro-card' });
+      if (act.dataset.simpleAction === 'driver-details') { state.driverFoldOpen = true; state.sysTab = 'input'; switchUiMode('advanced', { screen: 'system', scrollTo: '#sys-driver-fold' }); }
+      else if (act.dataset.simpleAction === 'gyro-details') { state.sysTab = 'gyro'; switchUiMode('advanced', { screen: 'system', scrollTo: '#sys-gyro-card' }); }
       return;
     }
   }
@@ -4823,7 +4985,7 @@
         '<input type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" data-pg-range="' + key + '"></label>';
     };
     const pgSec =
-      '<div class="pe-section">' +
+      '<div class="pe-section pe-panel" data-pe-panel="gyro"' + (state.peTab === 'gyro' ? '' : ' hidden') + '>' +
         '<h3 class="pe-section-title">Гироскоп профиля</h3>' +
         '<p class="pe-section-desc">По умолчанию профиль использует глобальные настройки из карточки «Гироскоп». Включите переопределение, чтобы задать свою чувствительность, активацию или сглаживание только для этого профиля (например, отдельно для шутера и рабочего стола).</p>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-prof-gyro-override' + (pgOn ? ' checked' : '') + '><span class="switch-track"></span></span>' +
@@ -4874,6 +5036,15 @@
         '<button type="button" class="btn btn-soft btn-sm" data-edit-binding="' + escAttr(s.id) + '">Изменить</button></div>';
     }).join('');
 
+    const peTabsDefs = [['main', 'Основное'], ['scroll', 'Прокрутка'], ['gyro', 'Гироскоп'], ['bindings', 'Кнопки']];
+    const peTab = peTabsDefs.some(function (t) { return t[0] === state.peTab; }) ? state.peTab : 'main';
+    state.peTab = peTab;
+    const peTabsHtml = '<div class="screen-subnav pe-tabs" role="tablist" aria-label="Разделы профиля">' +
+      peTabsDefs.map(function (t) {
+        const on = peTab === t[0];
+        return '<button type="button" class="pe-tab' + (on ? ' is-active' : '') + '" data-pe-tab="' + t[0] + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+      }).join('') + '</div>';
+
     host.innerHTML =
       '<div class="pe-head">' +
         '<div class="pe-head-main"><div class="eyebrow">Редактор профиля</div>' +
@@ -4893,7 +5064,8 @@
         ? '<div class="confirm-box" role="alertdialog" aria-label="Подтверждение удаления"><span>Удалить профиль «<b>' + esc(p.name || p.id) + '</b>»? Его назначения и правила будут потеряны.</span>' +
           '<span class="confirm-actions"><button type="button" class="btn btn-danger btn-sm" data-pe="delete-confirm">Да, удалить</button><button type="button" class="btn btn-ghost btn-sm" data-pe="delete-cancel">Отмена</button></span></div>'
         : '') +
-      '<div class="pe-section">' +
+      peTabsHtml +
+      '<div class="pe-section pe-panel" data-pe-panel="main"' + (peTab === 'main' ? '' : ' hidden') + '>' +
         '<h3 class="pe-section-title">Основное</h3>' +
         '<p class="pe-section-desc">Имя, тип и правила, по которым профиль включается автоматически.</p>' +
         '<div class="form-grid">' +
@@ -4908,7 +5080,7 @@
           '</label>' +
         '</div>' +
       '</div>' +
-      '<div class="pe-section">' +
+      '<div class="pe-section pe-panel" data-pe-panel="scroll"' + (peTab === 'scroll' ? '' : ' hidden') + '>' +
         '<h3 class="pe-section-title">Прокрутка стиком (не курсором)</h3>' +
         '<p class="pe-section-desc">Второй стик прокручивает содержимое окна под курсором (какой именно — зависит от «Система → Ввод → Стик курсора»). В режиме «Обе оси» диагональное отклонение стика прокручивает по обеим осям одновременно: вертикаль — обычное колесо, горизонталь — выбранным ниже способом.</p>' +
         '<div class="form-grid">' +
@@ -4932,7 +5104,7 @@
         '</div>' +
       '</div>' +
       pgSec +
-      '<div class="pe-section">' +
+      '<div class="pe-section pe-panel" data-pe-panel="bindings"' + (peTab === 'bindings' ? '' : ' hidden') + '>' +
         '<h3 class="pe-section-title">Кнопки и триггеры</h3>' +
         '<p class="pe-section-desc">Нажмите «Изменить», чтобы открыть источник в инспекторе на вкладке «Геймпад». Порог L2/R2 и комбинации с □ настраиваются там же. Источников в каталоге: ' + srcList.length + '.</p>' +
         '<div class="bind-grid">' + bindRows + '</div>' +
@@ -4962,6 +5134,7 @@
     state.selectedProfileId = id;
     state.confirmDeleteId = null;
     state.profileSearch = '';
+    state.peTab = 'main';
     const search = $('#prof-search'); if (search) search.value = '';
     renderProfiles();
     updateProfileSelectors();
@@ -5069,10 +5242,17 @@
   }
 
   function onProfileEditorClick(e) {
-    const btn = e.target.closest('[data-pe], [data-set-kind], [data-scroll-mode-set], [data-edit-binding]');
+    const btn = e.target.closest('[data-pe], [data-pe-tab], [data-set-kind], [data-scroll-mode-set], [data-edit-binding]');
     if (!btn) return;
     const p = profileById(state.selectedProfileId);
     if (!p) return;
+    if (btn.dataset.peTab) {
+      state.peTab = btn.dataset.peTab;
+      renderProfileEditor();
+      const again = $('#profile-editor [data-pe-tab="' + state.peTab + '"]');
+      if (again) { try { again.focus(); } catch (_) { /* ignore */ } }
+      return;
+    }
     if (btn.dataset.editBinding) { openBindingInInspector(btn.dataset.editBinding); return; }
     if (btn.dataset.setKind) {
       const k = btn.dataset.setKind;
@@ -5431,8 +5611,10 @@
               '<span class="hint">Включит перетаскивание столба мышью на 15 секунд (по горизонтали).</span>' +
             '</div>' +
           '</div>' +
-          '<div class="card" id="tester-card">' +
-            '<h2 class="ov-section-title">Окно тестера ввода</h2>' +
+          '<details class="card ov-tester-fold" id="tester-card">' +
+            '<summary><span class="ov-fold-head"><span class="ov-section-title">Окно тестера ввода</span>' +
+              '<span class="hint">Полупрозрачная панель поверх всех окон показывает нажатия геймпада. Откройте, чтобы включить и настроить.</span></span></summary>' +
+            '<div class="ov-fold-body">' +
             '<p class="card-desc">Небольшая полупрозрачная панель поверх всех окон (клики проходят сквозь неё, фокус не забирается): показывает, что вы нажали на геймпаде. Новые события появляются сверху, каждое держится 2,5 с и плавно гаснет; старые исчезают снизу. Скрывается в handoff, пассивном режиме и при запущенном DOOM.</p>' +
             '<div class="toggle-list">' +
               '<label class="switch-row"><span class="switch"><input type="checkbox" data-tester-toggle="visible"' + (tst.visible ? ' checked' : '') + '><span class="switch-track"></span></span>' +
@@ -5449,7 +5631,8 @@
               '<button type="button" class="btn btn-soft" id="btn-tester-reset"' + (tst.x == null && tst.y == null ? ' disabled' : '') + '>Сбросить позицию</button>' +
             '</div>' +
             '<p class="hint">Кнопка включает режим перемещения на 15 секунд: удерживайте <b>L1 + L2 + □ + ×</b> (не меньше 0,12 с) и ведите <b>левый стик</b>; отпустите любую из четырёх кнопок — окно зафиксируется. В это время обычные действия кнопок, курсор и жесты приостановлены, поэтому случайных Alt+Tab, Telegram или кликов нет.</p>' +
-          '</div>' +
+            '</div>' +
+          '</details>' +
         '</div>' +
       '</div>';
     syncOverlayControls();
@@ -5818,7 +6001,7 @@
     host.innerHTML =
       '<div class="sys-grid">' +
 
-        '<div class="card sys-card sys-span2">' +
+        '<div class="card sys-card sys-span2" id="sys-file-card">' +
           '<div class="card-head"><div><div class="eyebrow">Настройки</div><h2 class="card-title">Файл настроек</h2>' +
             '<p class="card-desc">Все изменения сохраняются автоматически. Здесь можно скопировать путь или перенести файл в другую папку.</p></div>' +
             '<span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.2H18a2.5 2.5 0 0 1 2.5 2.5v7.8A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V7.5Z"/></svg></span></div>' +
@@ -5843,7 +6026,7 @@
           '</div>' +
         '</div>' +
 
-        '<div class="card sys-card">' +
+        '<div class="card sys-card" id="sys-input-card">' +
           '<div class="card-head"><div><h2 class="card-title">Ввод</h2><p class="card-desc">Что эмулирует сервис, как выбирается профиль и как ведётся журнал.</p></div></div>' +
           '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-enabled"' + (!isPaused() ? ' checked' : '') + (state.enabledBusy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b>Ввод включён</b><small id="sys-enabled-hint">' + esc(enabledHintText()) + '</small></span></label>' +
@@ -5863,13 +6046,13 @@
             '<label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="keepalive_bt"' + (app.keepalive_bt ? ' checked' : '') + '><span class="switch-track"></span></span>' +
               '<span class="switch-copy"><b>Поддерживать соединение BT</b><small>Периодически отправлять пустые отчёты, чтобы Bluetooth-соединение не засыпало.</small></span></label>' +
             '<label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="browser_gestures"' + (app.browser_gestures !== false ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-              '<span class="switch-copy"><b>Жесты в браузере: □ + левый стик</b><small>В браузерных профилях удержание □ и движение левого стика выполняют жесты как в Яндекс Браузере: ← назад, → вперёд, →← вернуть закрытую вкладку, ↓→ закрыть вкладку, ↓↑ обновить, ↑ новая вкладка (Табло). Пока □ удерживается, курсор и прокрутка заморожены; жест срабатывает при отпускании □.</small></span></label>' +
+              '<span class="switch-copy"><b>Жесты в браузере: □ + левый стик</b><small>В браузерных профилях: ← назад, → вперёд, →← вернуть вкладку, ↓→ закрыть, ↓↑ обновить, ↑ новая вкладка (как в Яндекс Браузере). Пока □ удерживается, курсор и прокрутка заморожены; жест срабатывает при отпускании □.</small></span></label>' +
           '</div>' +
           '<p class="hint">USB-кабель всегда в приоритете: он даёт полный отчёт (тачпад, заряд) и мгновенное переключение. Bluetooth используется, когда кабель не подключён.</p>' +
           '<div class="mini-field sys-theme-field"><span>Тема интерфейса</span><div class="seg" role="group" aria-label="Тема интерфейса">' + themeSeg + '</div></div>' +
         '</div>' +
 
-        '<div class="card sys-card">' +
+        '<div class="card sys-card" id="sys-autostart-card">' +
           '<div class="card-head"><div><h2 class="card-title">Запуск с Windows</h2><p class="card-desc">Автозагрузка и тихий старт в системном трее. Хранится в <code class="inline-code">HKCU\\…\\Run</code> текущего пользователя; установщик MSI задаёт эти параметры при установке.</p></div></div>' +
           '<div class="toggle-list">' +
             '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-autostart"' + (au.enabled ? ' checked' : '') + (state.autostartBusy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
@@ -5880,7 +6063,7 @@
           '<p class="hint" id="sys-autostart-hint">' + esc(au.enabled ? ('Сейчас: «' + String(au.command || 'DualSenseMouse.exe').replace(/^"([^"]+)"(.*)$/, '$1$2') + '»' + (au.tray ? ' — при входе в Windows запуск сразу в трей.' : ' — при входе в Windows откроется браузер с настройками.')) : 'Автозапуск выключен.') + '</p>' +
         '</div>' +
 
-        '<div class="card sys-card">' +
+        '<div class="card sys-card" id="sys-security-card">' +
           '<div class="card-head"><div><h2 class="card-title">Безопасность</h2><p class="card-desc">Пассивная защита от античитов, необязательный драйвер и честные ограничения метода.</p></div></div>' +
           '<div id="sys-sec-status">' + securityStatusHtml() + '</div>' +
           '<div class="callout callout-info">' + ICON.info + '<div><b>Без инъекций и хуков.</b> Только SendInput и общее чтение HID: никаких DLL-инъекций, хуков клавиатуры и чтения памяти чужих процессов. Необязательный виртуальный HID-драйвер мыши работает в пользовательском режиме, ставится отдельно, не обходит античиты и при сбое автоматически заменяется на SendInput.</div></div>' +
@@ -5888,7 +6071,7 @@
           '<div class="callout callout-muted">' + ICON.info + '<div><b>Ограничение метода.</b> Физические L3/R3 и стрелки игра тоже видит — подавить их без драйвера нельзя. Поэтому L3+R3 и «стрелка + свайп» стоит использовать там, где стрелки не заняты.</div></div>' +
         '</div>' +
 
-        '<div class="card sys-card">' +
+        '<div class="card sys-card" id="sys-memory-card">' +
           '<div class="card-head"><div><h2 class="card-title">Память</h2><p class="card-desc">Сервис работает в фоне и освобождает ресурсы, когда вкладка закрыта или UI выгружен в трей.</p></div></div>' +
           '<div class="stat-grid">' +
             '<div class="stat"><span class="stat-label">Working Set</span><span class="stat-val">' + esc(fmtMb(mem && mem.working_set)) + '</span></div>' +
@@ -5898,7 +6081,7 @@
           '<div class="ov-pos-actions"><button type="button" class="btn btn-soft" data-sys="trim"' + (state.trimBusy ? ' disabled' : '') + '>' + (state.trimBusy ? 'Выгружаем…' : 'Выгрузить UI из памяти') + '</button></div>' +
         '</div>' +
 
-        '<div class="card sys-card sys-span2">' +
+        '<div class="card sys-card sys-span2" id="sys-conn-card">' +
           '<div class="card-head"><div><h2 class="card-title">Подключение</h2><p class="card-desc">Живое состояние DualSense, режим HID и версия сервиса.</p></div></div>' +
           '<div id="sys-conn-body">' + systemConnectionHtml() + '</div>' +
         '</div>' +
@@ -5947,6 +6130,107 @@
         '</div>' +
       '</div>';
     syncRanges(host);
+    layoutSystemTabs(host);
+    updateEnergyDom();
+    updateGameHapticsDom();
+  }
+
+  const SYSTEM_TABS = [
+    { id: 'input', label: 'Ввод' },
+    { id: 'gamepad', label: 'Геймпад' },
+    { id: 'gyro', label: 'Гироскоп' },
+    { id: 'extensions', label: 'Расширения' },
+    { id: 'updates', label: 'Обновления' },
+    { id: 'system', label: 'Система' },
+  ];
+
+  function layoutSystemTabs(host) {
+    const grid = host.querySelector('.sys-grid'); if (!grid) return;
+    const take = function (id) { return grid.querySelector('#' + id); };
+    const nav = document.createElement('div');
+    nav.className = 'screen-subnav sys-tabs';
+    nav.setAttribute('role', 'tablist');
+    nav.setAttribute('aria-label', 'Разделы системы');
+    nav.innerHTML = SYSTEM_TABS.map(function (t) {
+      return '<button type="button" class="sys-tab" id="sys-tab-' + t.id + '" data-sys-tab="' + t.id + '" role="tab" aria-controls="sys-panel-' + t.id + '" aria-selected="false">' + t.label + '</button>';
+    }).join('');
+    const panels = {};
+    SYSTEM_TABS.forEach(function (t) {
+      const p = document.createElement('div');
+      p.className = 'sys-panel';
+      p.id = 'sys-panel-' + t.id;
+      p.dataset.sysPanel = t.id;
+      p.setAttribute('role', 'tabpanel');
+      p.setAttribute('aria-labelledby', 'sys-tab-' + t.id);
+      panels[t.id] = p;
+    });
+    const move = function (panel, id) {
+      const el = take(id);
+      if (el) panels[panel].appendChild(el);
+    };
+    // Ввод и питание: главные тумблеры первыми, карточка ввода на всю ширину.
+    const inputCard = take('sys-input-card');
+    if (inputCard) { inputCard.classList.add('sys-span2'); panels.input.appendChild(inputCard); }
+    const energy = document.createElement('div');
+    energy.className = 'card sys-card sys-span2 energy-card';
+    energy.id = 'sys-energy-card';
+    energy.innerHTML = systemEnergyCardHtml();
+    panels.input.appendChild(energy);
+    // Драйвер мыши — необязательный: сворачиваемая карточка, чтобы не раздувать первый экран.
+    const drvFold = document.createElement('details');
+    drvFold.className = 'card sys-card sys-span2 sys-fold driver-fold';
+    drvFold.id = 'sys-driver-fold';
+    drvFold.open = !!state.driverFoldOpen;
+    drvFold.addEventListener('toggle', function () { state.driverFoldOpen = drvFold.open; });
+    drvFold.innerHTML = '<summary><span class="sys-fold-title">Драйвер мыши (необязательно)</span>' +
+      '<span class="sys-fold-hint" id="sys-driver-fold-hint">Виртуальный HID-драйвер для Raw Input: состояние, статистика, тумблер и политика при античите.</span></summary>' +
+      '<div class="sys-fold-body" id="sys-driver-fold-body"></div>';
+    const drvCard = take('sys-driver-card');
+    const drvBody = take('sys-driver-body');
+    if (drvBody) drvFold.querySelector('#sys-driver-fold-body').appendChild(drvBody);
+    if (drvCard) drvCard.remove();
+    panels.input.appendChild(drvFold);
+    // Геймпад: обратная связь (включая Forza); гироскоп — отдельная вкладка.
+    move('gamepad', 'sys-feedback-card');
+    move('gyro', 'sys-gyro-card');
+    move('extensions', 'sys-ext-card');
+    move('updates', 'sys-updates-card');
+    // Система: автозапуск и подключение сразу; технические карточки — в сворачиваемом блоке.
+    move('system', 'sys-autostart-card');
+    move('system', 'sys-conn-card');
+    const fold = document.createElement('details');
+    fold.className = 'card sys-card sys-span2 sys-fold';
+    fold.id = 'sys-extra-fold';
+    fold.open = !!state.sysExtraOpen;
+    fold.addEventListener('toggle', function () { state.sysExtraOpen = fold.open; });
+    fold.innerHTML = '<summary><span class="sys-fold-title">Файл настроек, безопасность и память</span>' +
+      '<span class="sys-fold-hint">Путь к config.json, перенос, защита и выгрузка UI — откройте при необходимости</span></summary>' +
+      '<div class="sys-fold-body"></div>';
+    const fbody = fold.querySelector('.sys-fold-body');
+    ['sys-file-card', 'sys-security-card', 'sys-memory-card'].forEach(function (id) {
+      const el = take(id);
+      if (el) { el.classList.remove('sys-span2'); fbody.appendChild(el); }
+    });
+    panels.system.appendChild(fold);
+    move('system', 'sys-doom-card');
+    Object.keys(panels).forEach(function (k) { grid.appendChild(panels[k]); });
+    grid.parentNode.insertBefore(nav, grid);
+    setSysTab(state.sysTab || 'input');
+  }
+
+  function setSysTab(tab, focusTab) {
+    if (!SYSTEM_TABS.some(function (t) { return t.id === tab; })) tab = 'input';
+    state.sysTab = tab;
+    $$('.sys-tabs [data-sys-tab]').forEach(function (btn) {
+      const on = btn.dataset.sysTab === tab;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      btn.tabIndex = on ? 0 : -1;
+      if (on && focusTab) { try { btn.focus(); } catch (_) { /* ignore */ } }
+    });
+    $$('#screen-system .sys-panel').forEach(function (p) {
+      p.hidden = p.dataset.sysPanel !== tab;
+    });
   }
 
   function updateSystemDynamicDom() {
@@ -5957,6 +6241,8 @@
     refreshFeedbackCard();
     refreshGyroCard();
     refreshUpdatesDom(false);
+    updateEnergyDom();
+    updateGameHapticsDom();
     const doomBody = $('#sys-doom-body'); if (doomBody) doomBody.innerHTML = systemDoomBodyHtml();
     const dc = $('#sys-doom-controls');
     if (dc) {
@@ -6093,6 +6379,8 @@
   }
 
   function onSystemClick(e) {
+    const tabBtn = e.target.closest('[data-sys-tab]');
+    if (tabBtn) { setSysTab(tabBtn.dataset.sysTab, true); return; }
     if (handleUpdateControlClick(e)) return;
     const acBtn = e.target.closest('[data-ac-action]');
     if (acBtn) {
@@ -6256,6 +6544,24 @@
       scheduleSave();
       return;
     }
+    if (el.matches('[data-game-hap-toggle]')) {
+      const a = appCfgMut();
+      if (!a.game_haptics || typeof a.game_haptics !== 'object') a.game_haptics = {};
+      a.game_haptics[el.dataset.gameHapToggle] = !!el.checked;
+      refreshFeedbackCard();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-game-hap-port]')) {
+      const a = appCfgMut();
+      if (!a.game_haptics || typeof a.game_haptics !== 'object') a.game_haptics = {};
+      const v = clampInt(parseInt(el.value, 10) || 5300, 1024, 65535);
+      a.game_haptics.port = v;
+      el.value = String(v);
+      refreshFeedbackCard();
+      scheduleSave();
+      return;
+    }
     if (handleGyroChange(el)) return;
     if (el.matches('[data-app-select]')) {
       if (!state.config.app) state.config.app = {};
@@ -6275,6 +6581,7 @@
       state.config.app[el.dataset.appToggle] = !!el.checked;
       scheduleSave();
       if (el.dataset.appToggle === 'auto_update') refreshUpdatesDom(true);
+      if (el.dataset.appToggle === 'energy_saver') updateEnergyDom();
     }
   }
 

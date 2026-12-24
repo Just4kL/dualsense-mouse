@@ -703,13 +703,16 @@
         <div id="rec-list" class="rec-list"></div>
 
         <div class="card rec-ours">
-          <div class="rec-ours-head">
-            <div>
-              <div class="eyebrow eyebrow-accent">Рекомендация от нас</div>
-              <h2 class="rec-ours-title">Как мы советуем настроить DualSense Mouse</h2>
-              <p class="card-desc">Раскладка собрана вокруг частых действий: курсор и клики — на стиках и лицевых кнопках, редкие системные слои — на стрелках и свайпах, которые почти не заняты в играх.</p>
-            </div>
-          </div>
+          <details class="rec-fold" id="rec-guide">
+            <summary class="rec-fold-summary">
+              <span class="rec-fold-copy">
+                <span class="eyebrow eyebrow-accent">Рекомендация от нас</span>
+                <span class="rec-fold-title">Как мы советуем настроить DualSense Mouse</span>
+                <span class="rec-fold-hint">Раскладка собрана вокруг частых действий. Раскройте, чтобы увидеть подробный справочник и таблицу 20 слотов «стрелка + свайп».</span>
+              </span>
+              <span class="rec-fold-action">Открыть справочник</span>
+            </summary>
+            <div class="rec-fold-body">
 
           <div class="rec-pillars">
             <article class="pillar">
@@ -840,6 +843,8 @@
               <p>Мы не будем его выдавать: никаких пунктов меню и явных подсказок. Он срабатывает с геймпада, пока открыты настройки DualSense Mouse, — попробуйте классический код, который знают все с детства.</p>
             </div>
           </div>
+            </div>
+          </details>
         </div>
       </section>
 

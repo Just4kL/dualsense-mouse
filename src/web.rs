@@ -399,7 +399,23 @@ fn display_json(shared: &Shared) -> Value {
         "doom": doom_json(shared),
         "extensions": crate::extensions::list_json(shared),
         "updates": crate::updater::json(shared),
+        "energy": energy_json(shared),
+        "game_haptics": crate::game_feedback::status_json(shared),
         "cfg_seq": shared.cfg_seq(),
+    })
+}
+
+fn energy_json(shared: &Shared) -> Value {
+    let enabled = crate::energy::enabled(shared);
+    let idle = crate::energy::idle_secs(shared);
+    let level = crate::energy::level_for_idle(idle, enabled);
+    json!({
+        "enabled": enabled,
+        "level": level as u8,
+        "state": level.as_str(),
+        "label": level.label_ru(),
+        "idle_secs": idle,
+        "thresholds": [crate::energy::LEVEL1_SECS, crate::energy::LEVEL2_SECS, crate::energy::LEVEL3_SECS],
     })
 }
 
@@ -478,6 +494,8 @@ fn live_json(shared: &Shared) -> Value {
         "full": if l.connected && l.has_state { st.full } else { false },
         "has_state": l.has_state,
         "battery": if l.connected { l.battery.map(|b| json!({"percent": b.percent})) } else { None },
+        "energy": energy_json(shared),
+        "game_haptics": crate::game_feedback::status_json(shared),
     })
 }
 

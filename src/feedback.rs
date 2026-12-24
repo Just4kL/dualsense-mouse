@@ -23,6 +23,8 @@
 //! playback/haptics are deliberately never touched (privacy and BT power).
 
 use crate::dualsense::{sign_bt_output, BatteryState, ControllerKind, ControllerState, Transport};
+use crate::energy::{self, EnergyLevel};
+use crate::game_feedback::{self, HapticDemand};
 use crate::model::GamepadFeedbackMode;
 use crate::state::{Mode, Shared};
 use std::sync::atomic::Ordering;
@@ -214,6 +216,10 @@ pub struct FeedbackInput {
     pub battery_discharging: bool,
     pub profile_index: usize,
     pub has_full_report: bool,
+    /// Idle/energy level from the HID loop (active polling vs Eco/Deep/Sleep).
+    pub energy_level: EnergyLevel,
+    /// Live Forza telemetry haptic demand (inactive when no telemetry).
+    pub game: HapticDemand,
 }
 
 impl FeedbackInput {
@@ -241,6 +247,11 @@ impl FeedbackInput {
         } else {
             (None, false)
         };
+        let game = shared
+            .game_haptic
+            .lock()
+            .map(|g| *g)
+            .unwrap_or_default();
         FeedbackInput {
             mode,
             app_enabled: shared.enabled.load(Ordering::Relaxed),
@@ -250,6 +261,8 @@ impl FeedbackInput {
             battery_discharging,
             profile_index,
             has_full_report: state.full,
+            energy_level: energy::cached_level(shared),
+            game,
         }
     }
 }
@@ -330,7 +343,8 @@ enum Applied {
 }
 
 /// Stateful scheduler driven by the HID read loop. It emits output reports
-/// only on scene changes, one-shot event rumble and restore transitions.
+/// only on scene changes, one-shot event rumble, active game haptics changes
+/// and restore transitions; polling frequency follows the energy level.
 pub struct Runtime {
     kind: ControllerKind,
     transport: Transport,
@@ -338,6 +352,9 @@ pub struct Runtime {
     last_poll: Option<Instant>,
     applied: Option<Applied>,
     rumble_until: Option<Instant>,
+    /// Last game-driven demand/effects written while telemetry was active.
+    game_demand: Option<HapticDemand>,
+    game_fx: Option<Effects>,
 }
 
 impl Runtime {
@@ -349,6 +366,8 @@ impl Runtime {
             last_poll: None,
             applied: None,
             rumble_until: None,
+            game_demand: None,
+            game_fx: None,
         }
     }
 
@@ -366,6 +385,17 @@ impl Runtime {
         if !self.due(now) {
             return Vec::new();
         }
+        // Energy saver slows polling in Eco/Deep and stops it completely in
+        // Sleep. Sleep still lets the HID loop read input, so any real input
+        // immediately wakes the controller and resumes polling.
+        let Some(interval) = energy::feedback_poll_interval(input.energy_level) else {
+            return Vec::new();
+        };
+        if let Some(last) = self.last_poll {
+            if now.saturating_duration_since(last) < interval {
+                return Vec::new();
+            }
+        }
         self.last_poll = Some(now);
         let mut out = Vec::new();
         if input.has_full_report {
@@ -379,14 +409,105 @@ impl Runtime {
         let pol = policy(input.feedback_mode, self.transport);
         let app_owned =
             input.app_enabled && matches!(input.mode, Mode::Normal | Mode::Mismatch);
-        if !app_owned || pol == FeedbackPolicy::Off {
-            if self.applied.is_some() {
-                out.push(encode_for(self.kind, self.transport, &restore_effects(self.transport)));
+        let restore_for_user = |out: &mut Vec<Vec<u8>>| {
+            out.push(encode_for(
+                self.kind,
+                self.transport,
+                &restore_effects(self.transport),
+            ));
+        };
+        // Eco/Deep/Sleep: when the app owns the pad, switch lights/player LEDs
+        // and trigger resistance off once, stop rumble and game haptics. A
+        // game in Handoff keeps ownership; only our game haptics are dropped.
+        if input.energy_level >= EnergyLevel::Eco {
+            self.game_demand = None;
+            self.game_fx = None;
+            self.rumble_until = None;
+            if app_owned {
+                if !matches!(self.applied, Some(Applied::PowerSave)) {
+                    out.push(encode_for(
+                        self.kind,
+                        self.transport,
+                        &power_save_effects(),
+                    ));
+                    self.applied = Some(Applied::PowerSave);
+                }
+            } else if self.applied.is_some() {
+                restore_for_user(&mut out);
+                self.applied = None;
+            }
+            return out;
+        }
+        // Game haptics are allowed in Normal/Mismatch (app owns the pad) and in
+        // Handoff (game owns it) while fresh telemetry is arriving.
+        let game_handoff = input.game.active
+            && input.app_enabled
+            && input.mode == Mode::Handoff
+            && pol != FeedbackPolicy::Off;
+        if !app_owned && !game_handoff {
+            if self.applied.is_some() || self.game_demand.is_some() {
+                restore_for_user(&mut out);
+                self.applied = None;
+                self.game_demand = None;
+                self.game_fx = None;
+                self.rumble_until = None;
+            }
+            return out;
+        }
+        if pol == FeedbackPolicy::Off {
+            if self.applied.is_some() || self.game_demand.is_some() {
+                restore_for_user(&mut out);
+                self.applied = None;
+                self.game_demand = None;
+                self.game_fx = None;
+                self.rumble_until = None;
+            }
+            return out;
+        }
+        if input.game.active && (app_owned || game_handoff) {
+            let Some(mut fx) =
+                game_feedback::effects_for(&input.game, self.kind, self.transport, app_owned)
+            else {
+                return out;
+            };
+            if app_owned {
+                let scene = scene_for(input);
+                fx.lightbar_color = Some(scene.color);
+                fx.player_leds = Some(scene.player);
+                if matches!(self.applied, Some(Applied::PowerSave)) {
+                    fx.lightbar_setup = Some(0x01);
+                }
+            } else if self.game_demand.is_none() {
+                // First frame after Handoff: restore neutral game lighting
+                // once, then only motors/triggers are written.
+                fx.lightbar_setup = Some(0x01);
+                fx.lightbar_color = Some(LED_BLUE);
+                fx.player_leds = Some(PLAYER_LEDS[0] | 0x20);
+            }
+            // Transient lightbar setup is sent once and excluded from the
+            // change comparison, otherwise the next frame would resend just to
+            // drop the setup bit.
+            let mut stable_fx = fx;
+            stable_fx.lightbar_setup = None;
+            if !app_owned {
+                // In Handoff the neutral lighting reset is a one-shot; later
+                // frames carry only motors/triggers and leave LEDs untouched.
+                stable_fx.lightbar_color = None;
+                stable_fx.player_leds = None;
+            }
+            if self.game_demand != Some(input.game) || self.game_fx != Some(stable_fx) {
+                out.push(encode_for(self.kind, self.transport, &fx));
+                self.game_demand = Some(input.game);
+                self.game_fx = Some(stable_fx);
                 self.applied = None;
                 self.rumble_until = None;
             }
             return out;
         }
+        // No game demand: normal scene/event policy resumes. If game haptics
+        // owned the output before, the next packet below rebuilds the scene.
+        self.game_demand = None;
+        self.game_fx = None;
         match pol {
             FeedbackPolicy::Off => {}
             FeedbackPolicy::PowerSave => {
@@ -460,6 +581,8 @@ mod tests {
             battery_discharging: true,
             profile_index: 0,
             has_full_report: true,
+            energy_level: EnergyLevel::Active,
+            game: HapticDemand::default(),
         }
     }
 
@@ -701,5 +824,88 @@ mod tests {
         input = base_input();
         input.has_full_report = false;
         assert!(rt.poll(t0, &input).is_empty());
+    }
+
+    #[test]
+    fn energy_eco_turns_outputs_off_and_sleep_stops_writes() {
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
+        let mut input = base_input();
+        let t0 = Instant::now();
+        let first = rt.poll(t0, &input);
+        assert_eq!(first.len(), 1);
+        assert_eq!(&first[0][45..48], &[LED_BLUE.0, LED_BLUE.1, LED_BLUE.2]);
+
+        // Eco after 60 s idle: one LIGHT_OUT report, motors and triggers off.
+        input.energy_level = EnergyLevel::Eco;
+        let eco = rt.poll(t0 + Duration::from_millis(500), &input);
+        assert_eq!(eco.len(), 1, "power-save transition");
+        let p = &eco[0];
+        assert_eq!(p[0], 0x02);
+        assert_eq!(p[1] & 0x01, 0, "rumble disabled");
+        assert_eq!(p[1] & ((1 << 2) | (1 << 3)), 0, "trigger motors disabled");
+        assert_eq!(p[2] & 0x10, 0x10, "player LED control");
+        assert_eq!(p[44], 0, "player LEDs off");
+        assert_eq!(p[42], 0x02, "LIGHT_OUT");
+        // Eco poll is throttled: no writes within 500 ms and none when stable.
+        assert!(rt.poll(t0 + Duration::from_millis(600), &input).is_empty());
+        assert!(rt.poll(t0 + Duration::from_millis(1000), &input).is_empty());
+        // Deep has an even slower cadence and stays power-save.
+        input.energy_level = EnergyLevel::Deep;
+        assert!(rt.poll(t0 + Duration::from_secs(2), &input).is_empty());
+        assert!(rt.poll(t0 + Duration::from_secs(6), &input).is_empty());
+        // Sleep emits nothing at all; wake restores the rich scene.
+        input.energy_level = EnergyLevel::Sleep;
+        assert!(rt.poll(t0 + Duration::from_secs(12), &input).is_empty());
+        input.energy_level = EnergyLevel::Active;
+        let wake = rt.poll(t0 + Duration::from_secs(12) + Duration::from_secs(6), &input);
+        assert_eq!(wake.len(), 1, "scene restored after wake");
+        assert_eq!(&wake[0][45..48], &[LED_BLUE.0, LED_BLUE.1, LED_BLUE.2]);
+        assert_ne!(wake[0][1] & ((1 << 2) | (1 << 3)), 0, "triggers restored");
+    }
+
+    #[test]
+    fn game_haptics_work_in_handoff_and_restore_when_telemetry_stops() {
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
+        let mut input = base_input();
+        input.mode = Mode::Handoff;
+        input.game = HapticDemand {
+            active: true,
+            rumble_left: 120,
+            rumble_right: 60,
+            trigger_left: Some(crate::game_feedback::trigger_continuous(&[(7, 4)])),
+            trigger_right: Some(crate::game_feedback::trigger_continuous(&[(7, 3)])),
+        };
+        let t0 = Instant::now();
+        let first = rt.poll(t0, &input);
+        assert_eq!(first.len(), 1);
+        let p = &first[0];
+        assert_eq!(p[0], 0x02);
+        assert_eq!(p[1] & 0x01, 0x01, "rumble enabled");
+        assert_eq!(p[3], 60, "right motor");
+        assert_eq!(p[4], 120, "left motor");
+        assert_eq!(p[1] & (1 << 2), 1 << 2, "right trigger enabled");
+        assert_eq!(p[1] & (1 << 3), 1 << 3, "left trigger enabled");
+        assert_eq!(&p[45..48], &[LED_BLUE.0, LED_BLUE.1, LED_BLUE.2]);
+        // Identical demand is not resent.
+        assert!(rt.poll(t0 + Duration::from_millis(100), &input).is_empty());
+        // Changed haptics are sent immediately (next 40 ms poll).
+        input.game.rumble_left = 180;
+        let changed = rt.poll(t0 + Duration::from_millis(150), &input);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0][4], 180);
+        // Telemetry stops: one restore packet with triggers off and default LEDs.
+        input.game = HapticDemand::default();
+        let restore = rt.poll(t0 + Duration::from_millis(200), &input);
+        assert_eq!(restore.len(), 1);
+        assert_eq!(&restore[0][11..22], &TRIGGER_OFF);
+        assert_eq!(&restore[0][22..33], &TRIGGER_OFF);
+        assert_eq!(restore[0][44], PLAYER_LEDS[0] | 0x20);
+        assert!(rt.poll(t0 + Duration::from_millis(300), &input).is_empty());
+        // In Normal mode the app keeps its scene lights together with haptics.
+        input.mode = Mode::Normal;
+        input.game.active = true;
+        let normal = rt.poll(t0 + Duration::from_millis(400), &input);
+        assert_eq!(normal.len(), 1);
+        assert_eq!(&normal[0][45..48], &[LED_BLUE.0, LED_BLUE.1, LED_BLUE.2]);
     }
 }

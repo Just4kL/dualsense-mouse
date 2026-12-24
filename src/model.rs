@@ -881,6 +881,48 @@ impl Default for GamepadFeedbackMode {
     }
 }
 
+pub const DEFAULT_GAME_HAPTICS_PORT: u16 = 5300;
+
+/// Forza Horizon (5/6) Data Out telemetry → rumble/trigger feedback. Disabled
+/// by default because the game may provide its own haptics; enabling it is an
+/// explicit opt-in. The UDP listener binds only while `enabled`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GameHapticsSettings {
+    pub enabled: bool,
+    pub port: u16,
+    /// Motor rumble from gear shifts, RPM, rumble strips, slip and impacts.
+    pub rumble: bool,
+    /// Adaptive trigger resistance for throttle (R2) and brake (L2), DualSense
+    /// over USB only.
+    pub triggers: bool,
+    /// Short gear-shift pulse. Part of rumble; separate so a user can keep
+    /// engine/road rumble without shift kicks.
+    pub gear_pulse: bool,
+}
+
+impl Default for GameHapticsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_GAME_HAPTICS_PORT,
+            rumble: true,
+            triggers: true,
+            gear_pulse: true,
+        }
+    }
+}
+
+impl GameHapticsSettings {
+    pub fn clamped(&self) -> Self {
+        let mut s = self.clone();
+        if s.port < 1024 {
+            s.port = DEFAULT_GAME_HAPTICS_PORT;
+        }
+        s
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -912,9 +954,12 @@ pub struct AppSettings {
     pub auto_update: bool,
     /// Which GitHub releases are offered by the updater.
     pub update_channel: UpdateChannel,
+    pub energy_saver: bool,
     /// Gamepad lightbar/rumble/adaptive-trigger effects. `Auto` = rich on USB,
     /// battery-saving (LEDs off, no periodic reports) on Bluetooth.
     pub gamepad_feedback: GamepadFeedbackMode,
+    /// Optional Forza Data Out telemetry-driven rumble/trigger feedback.
+    pub game_haptics: GameHapticsSettings,
 }
 
 impl Default for AppSettings {
@@ -934,7 +979,9 @@ impl Default for AppSettings {
             anticheat_action: AntiCheatAction::Passive,
             auto_update: true,
             update_channel: UpdateChannel::Prerelease,
+            energy_saver: true,
             gamepad_feedback: GamepadFeedbackMode::Auto,
+            game_haptics: GameHapticsSettings::default(),
         }
     }
 }
@@ -945,6 +992,7 @@ impl AppSettings {
         if !matches!(a.log_level.as_str(), "error" | "warn" | "info" | "debug") {
             a.log_level = "info".into();
         }
+        a.game_haptics = a.game_haptics.clamped();
         a
     }
 }
@@ -1768,6 +1816,49 @@ mod tests {
         });
         let back: ConfigV2 = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(back.profiles[0].gyro, cfg.profiles[0].gyro);
+    }
+
+    #[test]
+    fn energy_saver_and_game_haptics_defaults_clamp_and_roundtrip() {
+        let cfg = ConfigV2::default();
+        assert!(cfg.app.energy_saver, "energy saver is on by default");
+        assert!(!cfg.app.game_haptics.enabled, "Forza haptics are opt-in");
+        assert_eq!(cfg.app.game_haptics.port, DEFAULT_GAME_HAPTICS_PORT);
+        assert!(cfg.app.game_haptics.rumble);
+        assert!(cfg.app.game_haptics.triggers);
+        assert!(cfg.app.game_haptics.gear_pulse);
+
+        // Old configs without the new additive fields keep safe defaults.
+        let mut v = serde_json::to_value(&cfg).unwrap();
+        v["app"].as_object_mut().unwrap().remove("energy_saver");
+        v["app"].as_object_mut().unwrap().remove("game_haptics");
+        let legacy: ConfigV2 = serde_json::from_value(v).unwrap();
+        assert!(legacy.app.energy_saver);
+        assert_eq!(legacy.app.game_haptics, GameHapticsSettings::default());
+
+        // Round-trip and clamp: privileged UDP ports fall back to 5300.
+        let mut custom = cfg.clone();
+        custom.app.energy_saver = false;
+        custom.app.game_haptics = GameHapticsSettings {
+            enabled: true,
+            port: 80,
+            rumble: false,
+            triggers: true,
+            gear_pulse: false,
+        };
+        let clamped = custom.clamped();
+        assert!(!clamped.app.energy_saver);
+        assert_eq!(clamped.app.game_haptics.port, DEFAULT_GAME_HAPTICS_PORT);
+        assert!(clamped.app.game_haptics.enabled);
+        assert!(!clamped.app.game_haptics.rumble);
+        assert!(clamped.app.game_haptics.triggers);
+        assert!(!clamped.app.game_haptics.gear_pulse);
+        let back: ConfigV2 = serde_json::from_str(&serde_json::to_string(&clamped).unwrap()).unwrap();
+        assert!(!back.app.energy_saver);
+        assert_eq!(back.app.game_haptics, clamped.app.game_haptics);
+        let mut high = clamped.clone();
+        high.app.game_haptics.port = 60000;
+        assert_eq!(high.clamped().app.game_haptics.port, 60000);
     }
 
     #[test]

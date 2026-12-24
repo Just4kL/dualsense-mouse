@@ -28,6 +28,9 @@ try {
             Assert-Qa -Name 'feedback_default_auto' -Condition ([string]$boot.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'display_controller_fields' -Condition ([string]$boot.display.controller_name -eq 'DualSense' -and [string]$boot.display.controller_kind -eq 'dualsense') -Detail ("name=" + $boot.display.controller_name + " kind=" + $boot.display.controller_kind) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'bootstrap_reports_status' -Condition ($null -ne $boot.reports -and $boot.reports.PSObject.Properties.Name -contains 'pending') -Detail '' -Severity 'moderate' -Category 'ui'
+            $ghDef = $boot.config.app.game_haptics
+            Assert-Qa -Name 'energy_saver_default_on' -Condition ($boot.config.app.energy_saver -eq $true) -Detail ("value=" + $boot.config.app.energy_saver) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'game_haptics_default_off' -Condition ($null -ne $ghDef -and $ghDef.enabled -eq $false -and [int]$ghDef.port -eq 5300 -and $ghDef.rumble -eq $true -and $ghDef.triggers -eq $true -and $ghDef.gear_pulse -eq $true) -Detail ("gh=" + ($ghDef | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
         }
 
         # Static assets are served without a token and contain the app shell.
@@ -42,16 +45,35 @@ try {
         Assert-Qa -Name 'rollback_and_controller_ui_js_present' -Condition ($js.Content -match 'upd-rollback' -and $js.Content -match 'controller_name' -and $js.Content -match 'DualShock 4') -Detail '' -Severity 'moderate' -Category 'ui'
         Assert-Qa -Name 'profile_gyro_override_ui_present' -Condition ($js.Content -match 'data-prof-gyro-override' -and $js.Content -match 'data-pg-range' -and $js.Content -match 'profileGyroFromGlobal') -Detail '' -Severity 'moderate' -Category 'ui'
 
+        # 0.2.6 UX pass: tabbed System/Profile editors, energy saver card, Forza game haptics.
+        $hasUxJs = ($js.Content -match 'data-sys-tab') -and ($js.Content -match 'layoutSystemTabs') -and ($js.Content -match 'data-pe-tab') -and ($js.Content -match 'systemEnergyCardHtml') -and ($js.Content -match 'data-game-hap-toggle') -and ($js.Content -match 'updateGameHapticsDom') -and ($js.Content -match 'simple-col-main') -and ($js.Content -match 'upd-changelog') -and ($js.Content -match 'upd-foot')
+        Assert-Qa -Name 'ux_026_tabs_energy_and_game_haptics_js' -Condition $hasUxJs -Detail '' -Severity 'severe' -Category 'ui'
+        $hasUxCss = ($css.Content -match '\.sys-tab') -and ($css.Content -match '\.energy-timeline') -and ($css.Content -match '\.simple-col\b') -and ($css.Content -match '\.rec-fold') -and ($css.Content -match '\.bind-grid') -and ($css.Content -match '\.sys-fold')
+        Assert-Qa -Name 'ux_026_layout_css_present' -Condition $hasUxCss -Detail '' -Severity 'moderate' -Category 'ui'
+        Assert-Qa -Name 'recommendations_guide_folded' -Condition ($page.Content -match '<details class="rec-fold" id="rec-guide"') -Detail '' -Severity 'moderate' -Category 'ui'
+
         $live = Invoke-QaApi -App $app -Path '/api/live'
         Assert-Qa -Name 'live_payload_has_motion_field' -Condition ($live.live.PSObject.Properties.Name -contains 'motion') -Detail '' -Severity 'moderate' -Category 'ui'
         $aim = $live.live.aim
         Assert-Qa -Name 'live_aim_has_direction_fields' -Condition ($null -ne $aim -and $aim.PSObject.Properties.Name -contains 'vx_dps' -and $aim.PSObject.Properties.Name -contains 'vy_dps') -Detail '' -Severity 'moderate' -Category 'ui'
+        $energyLive = $live.live.energy
+        $energyOk = ($null -ne $energyLive) -and ($energyLive.enabled -eq $true) -and ($energyLive.PSObject.Properties.Name -contains 'level') -and ($energyLive.PSObject.Properties.Name -contains 'idle_secs') -and ([string]$energyLive.state -in @('active', 'eco', 'deep', 'sleep')) -and (@($energyLive.thresholds).Count -eq 3) -and ([int]$energyLive.thresholds[0] -eq 60) -and ([int]$energyLive.thresholds[1] -eq 300) -and ([int]$energyLive.thresholds[2] -eq 1800)
+        Assert-Qa -Name 'live_energy_fields_and_thresholds' -Condition $energyOk -Detail ("energy=" + ($energyLive | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
+        $ghLive = $live.live.game_haptics
+        $ghLiveOk = ($null -ne $ghLive) -and ($ghLive.PSObject.Properties.Name -contains 'active') -and ($ghLive.PSObject.Properties.Name -contains 'packets') -and ($ghLive.PSObject.Properties.Name -contains 'listening') -and ($ghLive.PSObject.Properties.Name -contains 'gear')
+        Assert-Qa -Name 'live_game_haptics_fields' -Condition $ghLiveOk -Detail ("gh=" + ($ghLive | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
 
         # Config round-trip through the same PUT used by the UI.
         if ($boot) {
             $cfg = $boot.config
             $cfg.app.gamepad_feedback = 'off'
             $cfg.app.auto_update = $false
+            $cfg.app.energy_saver = $false
+            $cfg.app.game_haptics.enabled = $true
+            $cfg.app.game_haptics.port = 5311
+            $cfg.app.game_haptics.rumble = $false
+            $cfg.app.game_haptics.triggers = $true
+            $cfg.app.game_haptics.gear_pulse = $false
             $desk = @($cfg.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             if ($desk) {
                 $desk | Add-Member -NotePropertyName gyro -NotePropertyValue @{ gyro_enabled = $true; gyro_activation = 'always'; gyro_sensitivity = 24.0 } -Force
@@ -59,18 +81,72 @@ try {
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg)
             $boot2 = Invoke-QaApi -App $app -Path '/api/bootstrap'
             Assert-Qa -Name 'config_feedback_roundtrip_off' -Condition ([string]$boot2.config.app.gamepad_feedback -eq 'off') -Detail ("value=" + $boot2.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
+            $cfgBack2 = $boot2.config
+            $ghRt = $cfgBack2.app.game_haptics
+            $rtOk = ($cfgBack2.app.energy_saver -eq $false) -and ($null -ne $ghRt) -and ($ghRt.enabled -eq $true) -and ([int]$ghRt.port -eq 5311) -and ($ghRt.rumble -eq $false) -and ($ghRt.triggers -eq $true) -and ($ghRt.gear_pulse -eq $false)
+            Assert-Qa -Name 'energy_and_game_haptics_roundtrip' -Condition $rtOk -Detail ("energy_saver=" + $cfgBack2.app.energy_saver + " gh=" + ($ghRt | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
             $desk2 = @($boot2.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             $pgOk = ($null -ne $desk2 -and $null -ne $desk2.gyro -and $desk2.gyro.gyro_enabled -eq $true -and [string]$desk2.gyro.gyro_activation -eq 'always' -and [math]::Abs([double]$desk2.gyro.gyro_sensitivity - 24.0) -lt 0.01)
             Assert-Qa -Name 'profile_gyro_override_roundtrip' -Condition $pgOk -Detail ("profile_gyro=" + ($desk2.gyro | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
             $cfg2 = $boot2.config
             $cfg2.app.gamepad_feedback = 'auto'
+            $cfg2.app.energy_saver = $true
+            $cfg2.app.game_haptics.enabled = $false
+            $cfg2.app.game_haptics.port = 5300
+            $cfg2.app.game_haptics.rumble = $true
+            $cfg2.app.game_haptics.triggers = $true
+            $cfg2.app.game_haptics.gear_pulse = $true
             $desk3 = @($cfg2.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             if ($desk3 -and ($desk3.PSObject.Properties.Name -contains 'gyro')) { $desk3.PSObject.Properties.Remove('gyro') }
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg2)
             $boot3 = Invoke-QaApi -App $app -Path '/api/bootstrap'
             Assert-Qa -Name 'config_feedback_roundtrip_auto' -Condition ([string]$boot3.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot3.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
+            $cfgBack3 = $boot3.config
+            $ghRestored = $cfgBack3.app.game_haptics
+            $restoredOk = ($cfgBack3.app.energy_saver -eq $true) -and ($ghRestored.enabled -eq $false) -and ([int]$ghRestored.port -eq 5300) -and ($ghRestored.rumble -eq $true) -and ($ghRestored.triggers -eq $true) -and ($ghRestored.gear_pulse -eq $true)
+            Assert-Qa -Name 'energy_and_game_haptics_restored' -Condition $restoredOk -Detail ("energy_saver=" + $cfgBack3.app.energy_saver + " gh=" + ($ghRestored | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
             $desk4 = @($boot3.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             Assert-Qa -Name 'profile_gyro_override_can_be_cleared' -Condition ($null -ne $desk4 -and ($desk4.PSObject.Properties.Name -notcontains 'gyro')) -Detail '' -Severity 'moderate' -Category 'ui'
+
+            # Synthetic Forza Horizon Data Out packet over loopback UDP must drive
+            # live.game_haptics (no game installed in QA/VM).
+            $cfgGh = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+            $cfgGh.app.game_haptics.enabled = $true
+            $cfgGh.app.game_haptics.port = 5391
+            $cfgGh.app.game_haptics.rumble = $true
+            $cfgGh.app.game_haptics.triggers = $true
+            $cfgGh.app.game_haptics.gear_pulse = $true
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgGh)
+            $ghListening = Wait-QaUntil -TimeoutSec 8 -Condition { $l = Invoke-QaApi -App $app -Path '/api/live'; $g = $l.live.game_haptics; if ($g.enabled -eq $true -and $g.listening -eq $true -and [int]$g.port -eq 5391) { $l } else { $null } }
+            Assert-Qa -Name 'game_haptics_listens_after_enable' -Condition ($null -ne $ghListening) -Detail ("gh=" + $(if ($ghListening) { $ghListening.live.game_haptics | ConvertTo-Json -Compress } else { 'not listening' })) -Severity 'severe' -Category 'ui'
+
+            $pkt = New-Object byte[] 324
+            [BitConverter]::GetBytes([int]1).CopyTo($pkt, 0)
+            [BitConverter]::GetBytes([single]8000.0).CopyTo($pkt, 8)
+            [BitConverter]::GetBytes([single]900.0).CopyTo($pkt, 12)
+            [BitConverter]::GetBytes([single]6200.0).CopyTo($pkt, 16)
+            [BitConverter]::GetBytes([single]41.0).CopyTo($pkt, 244 + 12)
+            [BitConverter]::GetBytes([single]62000.0).CopyTo($pkt, 244 + 32)
+            $pkt[244 + 71] = 210
+            $pkt[244 + 72] = 30
+            $pkt[244 + 75] = 4
+            $udp = New-Object System.Net.Sockets.UdpClient
+            try {
+                for ($i = 0; $i -lt 18; $i++) {
+                    [void]$udp.Send($pkt, $pkt.Length, '127.0.0.1', 5391)
+                    Start-Sleep -Milliseconds 45
+                }
+            } finally { $udp.Close() }
+            $lvGh = Invoke-QaApi -App $app -Path '/api/live'
+            $ghNow = $lvGh.live.game_haptics
+            $ghDriveOk = ($ghNow.enabled -eq $true) -and ($ghNow.listening -eq $true) -and ([int]$ghNow.packets -ge 15) -and ($ghNow.active -eq $true) -and ([math]::Abs([double]$ghNow.speed_kmh - 147.6) -lt 1.0) -and ([int]$ghNow.gear -eq 4) -and ([int]$ghNow.rpm -ge 6000) -and ([int]$ghNow.rumble_left -gt 0 -or [int]$ghNow.rumble_right -gt 0)
+            Assert-Qa -Name 'forza_udp_telemetry_drives_game_haptics' -Condition $ghDriveOk -Detail ("gh=" + ($ghNow | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
+            $cfgOff = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+            $cfgOff.app.game_haptics.enabled = $false
+            $cfgOff.app.game_haptics.port = 5300
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgOff)
+            $ghStopped = Wait-QaUntil -TimeoutSec 8 -Condition { $l = Invoke-QaApi -App $app -Path '/api/live'; $g = $l.live.game_haptics; if ($g.enabled -eq $false -and $g.listening -eq $false) { $l } else { $null } }
+            Assert-Qa -Name 'game_haptics_stops_when_disabled' -Condition ($null -ne $ghStopped) -Detail ("gh=" + $(if ($ghStopped) { $ghStopped.live.game_haptics | ConvertTo-Json -Compress } else { 'still enabled' })) -Severity 'severe' -Category 'ui'
         }
 
         # Put the test profile into Simple mode with onboarding dismissed so the
@@ -99,6 +175,10 @@ try {
             $gyroSafeSel = ($dom -match 'value="l3" selected') -or ($dom -match '<option value="l3"[^>]*selected')
             Assert-Qa -Name 'edge_simple_gyro_card_rendered' -Condition $hasGyroCard -Detail ("simple-gyro-card=" + ($dom -match 'simple-gyro-card') + " gyro-verify=" + ($dom -match 'gyro-verify') + " arrow=" + ($dom -match 'data-gyro-arrow')) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'edge_gyro_safe_activation_selected' -Condition $gyroSafeSel -Detail '' -Severity 'moderate' -Category 'ui'
+            $hasSimpleCols = ($dom -match 'simple-col-main') -and ($dom -match 'simple-col-side')
+            $hasDriverFold = ($dom -match '<details class="driver-explain"') -and ($dom -match 'data-simple-action="driver-details"')
+            $hasUpdFolds = ($dom -match 'upd-toolbar') -and ($dom -match 'upd-foot')
+            Assert-Qa -Name 'edge_simple_dashboard_two_columns' -Condition ($hasSimpleCols -and $hasDriverFold -and $hasUpdFolds) -Detail ("cols=" + $hasSimpleCols + " driverFold=" + $hasDriverFold + " updFoot=" + ($dom -match 'upd-foot') + " updToolbar=" + ($dom -match 'upd-toolbar')) -Severity 'severe' -Category 'ui'
         } else {
             Add-QaResult -Name 'edge_headless_ui_rendered' -Ok $true -Severity 'low' -Detail 'Edge not installed; skipped browser DOM check' -Category 'ui' | Out-Null
         }

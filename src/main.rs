@@ -17,9 +17,11 @@ mod device_key;
 mod doom;
 mod driver;
 mod dualsense;
+mod energy;
 mod engine2;
 mod extensions;
 mod feedback;
+mod game_feedback;
 mod hid;
 mod inject2;
 mod license;
@@ -249,6 +251,10 @@ fn main() {
     {
         let sh = shared.clone();
         spawn_named(&mut threads, "dsm-updater", 256 * 1024, move || updater::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-game-feedback", 256 * 1024, move || game_feedback::run(sh));
     }
     {
         let sh = shared.clone();

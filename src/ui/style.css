@@ -2440,3 +2440,301 @@ html[data-ui-mode="advanced"] .ui-mode-btn[data-ui-mode="advanced"].is-active { 
   .simple-scenario.is-active { border-color: Highlight; }
   .ui-mode-btn.is-active { border: 1px solid Highlight; }
 }
+
+/* ==========================================================================
+   0.2.6 UX PASS: readable type, clear targets, tabs instead of long scrolls
+   ========================================================================== */
+
+/* Readable minimums. Appended last so earlier compact-density rules cannot
+   pull visible labels back below ~12 px or shrink buttons below 32 px. */
+body { font-size: 14px; }
+.eyebrow, .path-label, .stat-label, .simple-label, .ov-subhead { font-size: 12px; }
+.card-desc { font-size: 13px; line-height: 1.5; }
+.card-title { font-size: 17px; }
+.hint { font-size: 12.5px; line-height: 1.5; }
+.hint code, .inline-code { font-size: 12px; }
+.callout { font-size: 13px; }
+.mini-field { font-size: 13.5px; }
+.mini-field > span:first-child { font-size: 13px; }
+.switch-copy b { font-size: 14px; line-height: 1.35; }
+.switch-copy small { font-size: 13px; line-height: 1.45; }
+.btn { min-height: 38px; font-size: 13.5px; }
+.btn-sm { min-height: 32px; font-size: 13px; }
+.seg-btn { min-height: 34px; padding: 0 12px; font-size: 13px; }
+.seg-sm .seg-btn { min-height: 32px; padding: 0 11px; font-size: 12.5px; }
+.field-output, .ov-val, .ov-num { font-size: 12.5px; }
+.mode-chip { font-size: 11px; padding: 6px 9px; }
+.ver-chip { font-size: 12.5px; }
+.path-chip { flex: 0 1 auto; max-width: 190px; font-size: 12px; }
+.sidebar-foot p { font-size: 12px; line-height: 1.45; }
+.simple-scenario small, .simple-rec-row small, .simple-conn small, .gyro-verify-head small, .gyro-verify-stats { font-size: 12.5px; }
+.gyro-verify .switch-copy b { font-size: 13.5px; }
+.gyro-verify .switch-copy small { font-size: 12.5px; }
+.rec-fold-hint, .pillar-list, .slot-table, .rec-card-desc { font-size: 13px; line-height: 1.5; }
+.logs-status, .log-row, .kv { font-size: 13px; }
+
+/* System information architecture: one tab at a time, panels stay in the DOM
+   (display: contents) so every live update and DOM id keeps working. */
+.screen-subnav {
+  display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 14px; padding: 5px;
+  border-radius: 13px; border: 1px solid var(--border); background: var(--bg-soft);
+}
+.sys-tab, .pe-tab {
+  flex: 1 1 auto; min-height: 38px; padding: 0 14px; border: 0; border-radius: 9px;
+  background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap;
+  font: 600 13.5px/1 var(--font); transition: background var(--t-med) ease, color var(--t-med) ease;
+}
+.sys-tab:hover, .pe-tab:hover { color: var(--text); background: var(--surface-2); }
+.sys-tab.is-active, .pe-tab.is-active {
+  color: var(--text); background: var(--surface-3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.sys-panel { display: contents; }
+.sys-panel[hidden] { display: none !important; }
+.pe-panel[hidden] { display: none !important; }
+.pe-tabs { margin-bottom: 4px; }
+.pe-tab { min-height: 36px; }
+.sys-fold { padding: 0; overflow: hidden; }
+.sys-fold > summary {
+  list-style: none; cursor: pointer; padding: 16px 20px; position: relative;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.sys-fold > summary::-webkit-details-marker { display: none; }
+.sys-fold > summary::after {
+  content: "+"; position: absolute; right: 20px; top: 14px;
+  font: 600 22px/1 var(--font); color: var(--muted);
+}
+.sys-fold[open] > summary::after { content: "−"; }
+.sys-fold-title { font-size: 15px; font-weight: 700; color: var(--text); padding-right: 32px; }
+.sys-fold-hint { font-size: 13px; line-height: 1.45; color: var(--muted); padding-right: 32px; }
+.sys-fold-body { display: flex; flex-direction: column; gap: 12px; padding: 0 14px 14px; }
+.sys-fold-body > .card { box-shadow: none; background: var(--bg-soft); }
+.sys-fold-body > .card .card-title { font-size: 16px; }
+
+/* Energy saver card on the "Ввод" tab. */
+.energy-card { display: flex; flex-direction: column; gap: 4px; }
+.energy-badge {
+  flex: none; display: inline-flex; align-items: center; min-height: 30px; padding: 0 11px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--bg-soft);
+  font-size: 12.5px; font-weight: 700; color: var(--text-2); white-space: nowrap;
+}
+.energy-card[data-level="1"] .energy-badge, .energy-card[data-level="2"] .energy-badge {
+  border-color: var(--amber-bd); background: var(--amber-bg); color: var(--amber-ink);
+}
+.energy-card[data-level="3"] .energy-badge { border-color: var(--blue-bd); background: var(--blue-bg); color: var(--blue-ink); }
+.energy-timeline { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0 2px; }
+.energy-step {
+  display: flex; flex-direction: column; gap: 4px; padding: 12px 13px; min-width: 0;
+  border-radius: 12px; border: 1px solid var(--border); background: var(--bg-soft);
+  opacity: 0.72; transition: border-color var(--t-med) ease, background var(--t-med) ease, opacity var(--t-med) ease;
+}
+.energy-step.is-reached { opacity: 1; border-color: var(--blue-bd); background: color-mix(in srgb, var(--blue-bg) 55%, var(--bg-soft)); }
+.energy-step.is-current { box-shadow: inset 0 0 0 1px var(--blue); }
+.energy-step-time { font: 700 12px/1 var(--mono); letter-spacing: 0.04em; color: var(--blue-ink); text-transform: uppercase; }
+.energy-step b { font-size: 14px; color: var(--text); }
+.energy-step small { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.energy-card.is-disabled .energy-timeline { opacity: 0.55; }
+.energy-live {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 12px;
+  padding: 10px 12px; border-radius: 11px; border: 1px solid var(--border); background: var(--bg-soft);
+  font-size: 13px; color: var(--text-2);
+}
+.energy-live .status-dot[data-state="active"] { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
+.energy-live .status-dot[data-state="eco"] { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-bg); }
+.energy-live .status-dot[data-state="sleep"] { background: var(--blue); box-shadow: 0 0 0 3px var(--blue-bg); }
+.energy-live .status-dot[data-state="off"] { background: var(--faint); }
+
+/* Forza game haptics inside the feedback card. */
+.feedback-game { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.feedback-game .subhead b { display: block; font-size: 15px; color: var(--text); }
+.game-hap-grid { align-items: start; gap: 12px 18px; }
+.game-hap-toggles { display: flex; flex-direction: column; }
+.game-hap-toggles .switch-row { padding: 7px 0; border-top: 1px solid var(--border); }
+.game-hap-toggles .switch-row:first-child { border-top: 0; padding-top: 0; }
+.game-hap-live {
+  display: flex; align-items: flex-start; gap: 9px; min-height: 42px; padding: 10px 12px;
+  border-radius: 11px; border: 1px solid var(--border); background: var(--bg-soft);
+  font-size: 13px; line-height: 1.45; color: var(--text-2);
+}
+.game-hap-live code { font: 600 12px/1.4 var(--mono); }
+.game-hap-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; margin-top: 5px; }
+.game-hap-dot[data-state="live"] { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
+.game-hap-dot[data-state="error"] { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
+.game-hap-dot[data-state="wait"] { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-bg); }
+
+/* Profile editor tabs + comfortable two-column binding list. */
+.prof-editor .pe-section { padding-top: 14px; }
+.pe-actions { flex-wrap: wrap; justify-content: flex-end; }
+.bind-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.bind-row { min-height: 46px; }
+.prof-list-card { max-height: calc(100vh - 150px); }
+
+/* Simple mode: two-column dashboard at desktop width. */
+.simple-wrap {
+  display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 16px; align-items: start; max-width: none; margin: 0;
+}
+.simple-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.simple-foot { grid-column: 1 / -1; margin: 0; }
+.simple-driver-card { align-items: flex-start; flex-wrap: wrap; }
+.simple-driver-copy { flex: 1 1 260px; min-width: 0; }
+.driver-explain { margin-top: 8px; width: 100%; }
+.driver-explain > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.driver-explain > summary:hover { color: var(--text); }
+.driver-explain-grid { display: grid; grid-template-columns: 1fr; gap: 6px; margin-top: 8px; }
+.driver-explain-grid b { font-size: 13px; }
+.driver-explain-grid span { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.simple-gyro .card-head, .simple-updates .card-head { margin-bottom: 10px; }
+
+/* Recommendations: long reference blocks are an optional fold. */
+.rec-fold > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap;
+}
+.rec-fold > summary::-webkit-details-marker { display: none; }
+.rec-fold-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.rec-fold-title { font: 700 20px/1.25 var(--font-display); letter-spacing: -0.01em; color: var(--text); }
+.rec-fold-hint { display: block; color: var(--muted); max-width: 760px; }
+.rec-fold-action {
+  flex: none; display: inline-flex; align-items: center; min-height: 34px; padding: 0 13px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2);
+  font-size: 13px; font-weight: 600; color: var(--text-2);
+}
+.rec-fold[open] .rec-fold-action { font-size: 0; }
+.rec-fold[open] .rec-fold-action::after { content: "Свернуть"; font-size: 13px; }
+.rec-fold-body { margin-top: 16px; }
+
+@media (max-width: 1180px) {
+  .simple-wrap { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .energy-timeline { grid-template-columns: minmax(0, 1fr); }
+  .bind-grid { grid-template-columns: minmax(0, 1fr); }
+  .sys-tab, .pe-tab { flex: 1 1 auto; padding: 0 11px; }
+  .sys-fold > summary { padding: 14px 16px; }
+  .sys-fold-body { padding: 0 10px 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .energy-step, .sys-tab, .pe-tab { transition: none !important; }
+}
+/* ---------- 0.2.6 polish pass ---------- */
+.brand-sub { font-size: 12px; }
+.mode-chip { font-size: 12px; }
+.prof-badge { font-size: 12px; min-height: 22px; padding: 0 7px; }
+.pe-kind-tag { font-size: 12px; min-height: 24px; padding: 0 9px; }
+.code-chip { font-size: 12px; }
+.prof-list-meta, .prof-row-sub { font-size: 12px; }
+.extra-label, .pbs-item, .rec-mini-head, .change-chip, .insp-sub, .insp-gestures ul { font-size: 12px; }
+.live-head, .live-note, .live-cap, .mini-trig, .insp-current-label, .insp-gestures small, .insp-foot, .live-role { font-size: 12px; }
+.slot-table thead th, .slot small, .log-table th { font-size: 12px; }
+.log-level { font-size: 12px; }
+.upd-kind { font-size: 12px; padding: 4px 8px; }
+.upd-status { font-size: 12px; }
+.upd-checked, .upd-ver-next, .upd-size, .upd-note { font-size: 12.5px; }
+.upd-cl-entry ul { font-size: 13px; }
+.upd-toolbar .seg-xs .seg-btn, .seg-xs .seg-btn { min-height: 30px; padding: 0 11px; font-size: 12.5px; }
+.ov-meta-item span { font-size: 12px; }
+.ov-capsule.is-compact { font-size: 12px; }
+.pad-tag { font-size: clamp(11.5px, 1.55cqw, 12.5px); min-height: 26px; padding: 0.4em 0.68em; }
+.macro-live { font-size: 11.5px; }
+.macro-num, .input-num-xs { font-size: 12px; }
+.input-num-xs { min-height: 30px; }
+.sidebar-foot p { font-size: 12px; line-height: 1.5; }
+.pe-section-desc { font-size: 13px; }
+.bind-grid { gap: 6px 12px; }
+.bind-row { min-height: 44px; padding: 5px 6px 5px 11px; gap: 6px; }
+.bind-info { gap: 1px; }
+.bind-name { font-size: 13.5px; line-height: 1.3; }
+.bind-act { font-size: 13px; line-height: 1.3; }
+.pe-head { padding-bottom: 12px; margin-bottom: 12px; }
+.pe-section-title { font-size: 15px; margin-bottom: 6px; }
+.pe-section-desc { margin-bottom: 10px; }
+
+/* Wrapping status values instead of clipping them. */
+.driver-stats .stat-val { white-space: normal; overflow: visible; text-overflow: clip; font-size: 15px; line-height: 1.3; }
+
+/* Input tab: toggles in two columns on wide screens, card spans the row. */
+#sys-input-card.sys-span2 .toggle-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 22px; }
+#sys-input-card.sys-span2 .form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#sys-input-card.sys-span2 .sys-theme-field { max-width: 420px; }
+
+/* Overlay: optional tester window is an accordion; page fits ~1.5 screens. */
+.ov-tester-fold { padding: 0; overflow: hidden; }
+.ov-tester-fold > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px;
+  padding: 16px 18px; position: relative;
+}
+.ov-tester-fold > summary::-webkit-details-marker { display: none; }
+.ov-tester-fold > summary::after {
+  content: "+"; position: absolute; right: 18px; top: 12px;
+  font: 600 22px/1 var(--font); color: var(--muted);
+}
+.ov-tester-fold[open] > summary::after { content: "−"; }
+.ov-fold-head { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-right: 30px; }
+.ov-fold-head .ov-section-title { margin: 0; }
+.ov-fold-head .hint { margin: 0; }
+.ov-fold-body { padding: 0 18px 18px; }
+.ov-tester-fold .ov-section-title { font-size: 16px; }
+
+@media (max-width: 1100px) {
+  #sys-input-card.sys-span2 .form-grid { grid-template-columns: minmax(0, 1fr); }
+  #sys-input-card.sys-span2 .toggle-list { grid-template-columns: minmax(0, 1fr); }
+}
+/* Remaining micro-type + fold styles (0.2.6). */
+.cell-tag { font-size: 12px; padding: 6px 9px; }
+.ov-stage-label { font-size: 12px; padding: 6px 10px; }
+.ov-off-note { font-size: 12px; }
+.ext-ver, .ext-status { font-size: 12px; }
+.ext-badge { font-size: 11.5px; padding: 4px 8px; }
+.ext-empty code, .ext-desc code { font-size: 12px; }
+.insp-layer-tag { font-size: 11.5px; padding: 4px 8px; }
+.insp-more-cur { font-size: 12px; }
+.hud-tag { font-size: 12px; }
+.upd-num { width: 22px; height: 22px; font-size: 12px; }
+.upd-changelog { gap: 0; }
+.upd-changelog-title {
+  display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none;
+  font: 700 12px/1.2 var(--font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+.upd-changelog-title::-webkit-details-marker { display: none; }
+.upd-changelog-title::before {
+  content: "▸"; font-size: 12px; line-height: 1; color: var(--faint);
+  transition: transform var(--t-fast) ease;
+}
+.upd-changelog[open] .upd-changelog-title::before { transform: rotate(90deg); }
+.upd-changelog[open] .upd-changelog-title { color: var(--text-2); }
+.upd-changelog-body { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.upd-cl-ver { font-size: 12.5px; }
+.upd-cl-ver small { font-size: 12px; }
+.upd-foot { margin-top: 12px; }
+.upd-foot > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.upd-foot > summary:hover { color: var(--text); }
+.upd-foot .hint { margin-top: 8px; }
+
+/* System input tab: third field joins the row on wide screens. */
+#sys-input-card.sys-span2 .sys-stick-field { grid-column: auto; }
+.driver-explain-fold { margin-top: 10px; display: block; }
+.driver-explain-fold > summary { cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--text-2); }
+.driver-explain-fold > summary:hover { color: var(--text); }
+
+/* Simple dashboard: slightly tighter vertical rhythm. */
+.simple-wrap { gap: 14px; }
+.simple-col { gap: 14px; }
+/* Final micro-type and profile density tweaks (0.2.6). */
+.pad-sysglyph { font-size: 12px; }
+.mini-trig-name, .mini-trig-val { font-size: 12px; }
+.pad-aux-btn { font-size: 12px; min-height: 32px; }
+.pad-tag { font-size: clamp(12px, 1.55cqw, 12.5px); }
+.pe-rule-count { font-size: 12px; }
+.ext-badge { font-size: 12px; }
+.bind-grid { gap: 5px 12px; }
+.bind-row { min-height: 42px; padding: 4px 6px 4px 10px; }
+.bind-name { font-size: 13.5px; line-height: 1.25; }
+.bind-act { font-size: 12.5px; line-height: 1.25; }
+.pe-head { padding-bottom: 10px; margin-bottom: 10px; }
+.pe-tabs { margin-bottom: 0; }
+.prof-editor .pe-section { padding-top: 10px; }
+.pe-section-desc { margin-bottom: 8px; }
+.sys-card { padding: 16px 20px 18px; }
+.ds-sysglyph { font: 700 12px var(--font); letter-spacing: 0; }
+.insp-layer-tag { font-size: 12px; }

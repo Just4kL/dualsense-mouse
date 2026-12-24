@@ -76,7 +76,7 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_5' ([string]$boot.version -eq '0.2.5') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_6' ([string]$boot.version -eq '0.2.6') ("version=" + $boot.version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
     Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.3.0') '' 'severe'
@@ -87,6 +87,8 @@ if ($boot) {
     Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true) '' 'severe'
     Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false) '' 'moderate'
     Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback) 'moderate'
+    Assert 'energy_saver_default_on' ($boot.config.app.energy_saver -eq $true) ("value=" + $boot.config.app.energy_saver) 'moderate'
+    Assert 'game_haptics_default_off' ($boot.config.app.game_haptics.enabled -eq $false -and [int]$boot.config.app.game_haptics.port -eq 5300 -and $boot.config.app.game_haptics.rumble -eq $true -and $boot.config.app.game_haptics.triggers -eq $true -and $boot.config.app.game_haptics.gear_pulse -eq $true) ("gh=" + ($boot.config.app.game_haptics | ConvertTo-Json -Compress)) 'moderate'
     Assert 'gyro_aim_default_off' ($boot.config.base.gyro_enabled -eq $false) ("value=" + $boot.config.base.gyro_enabled) 'severe'
     Assert 'gyro_default_activation_safe_l3' ([string]$boot.config.base.gyro_activation -eq 'l3') ("value=" + $boot.config.base.gyro_activation) 'moderate'
     Assert 'bootstrap_reports_status' ($null -ne $boot.reports -and $boot.reports.token_configured -eq $true) '' 'moderate'
@@ -95,6 +97,12 @@ if ($boot) {
         $cfg = $boot.config
         $cfg.app.gamepad_feedback = 'off'
         $cfg.app.auto_update = $false
+        $cfg.app.energy_saver = $false
+        $cfg.app.game_haptics.enabled = $true
+        $cfg.app.game_haptics.port = 5312
+        $cfg.app.game_haptics.rumble = $false
+        $cfg.app.game_haptics.triggers = $true
+        $cfg.app.game_haptics.gear_pulse = $false
         $cfg.base.gyro_enabled = $true
         $cfg.base.gyro_activation = 'l2'
         $cfg.base.gyro_sensitivity = 15.5
@@ -105,11 +113,19 @@ if ($boot) {
         [void](Invoke-Api 'PUT' '/api/config' $cfg)
         $boot2 = Invoke-Api 'GET' '/api/bootstrap'
         Assert 'gamepad_feedback_roundtrip_off' ([string]$boot2.config.app.gamepad_feedback -eq 'off') ("value=" + $boot2.config.app.gamepad_feedback) 'moderate'
+        $ghVm = $boot2.config.app.game_haptics
+        Assert 'energy_and_game_haptics_roundtrip' ($boot2.config.app.energy_saver -eq $false -and $null -ne $ghVm -and $ghVm.enabled -eq $true -and [int]$ghVm.port -eq 5312 -and $ghVm.rumble -eq $false -and $ghVm.triggers -eq $true -and $ghVm.gear_pulse -eq $false) ("energy=" + $boot2.config.app.energy_saver + " gh=" + ($ghVm | ConvertTo-Json -Compress)) 'severe'
         Assert 'gyro_config_roundtrip' ($boot2.config.base.gyro_enabled -eq $true -and [string]$boot2.config.base.gyro_activation -eq 'l2' -and [math]::Abs([double]$boot2.config.base.gyro_sensitivity - 15.5) -lt 0.01) '' 'moderate'
         $desk2 = @($boot2.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
         Assert 'profile_gyro_override_roundtrip' ($null -ne $desk2 -and $null -ne $desk2.gyro -and $desk2.gyro.gyro_enabled -eq $true -and [string]$desk2.gyro.gyro_activation -eq 'always' -and [math]::Abs([double]$desk2.gyro.gyro_sensitivity - 24.0) -lt 0.01) '' 'moderate'
         $cfg = $boot2.config
         $cfg.app.gamepad_feedback = 'auto'
+        $cfg.app.energy_saver = $true
+        $cfg.app.game_haptics.enabled = $false
+        $cfg.app.game_haptics.port = 5300
+        $cfg.app.game_haptics.rumble = $true
+        $cfg.app.game_haptics.triggers = $true
+        $cfg.app.game_haptics.gear_pulse = $true
         $cfg.base.gyro_enabled = $false
         $cfg.base.gyro_activation = 'l3'
         $cfg.base.gyro_sensitivity = 12.0
@@ -122,7 +138,45 @@ if ($boot) {
         Assert 'live_payload_has_motion_field' ($live.live.PSObject.Properties.Name -contains 'motion') '' 'moderate'
         Assert 'live_payload_has_aim_field' ($live.live.PSObject.Properties.Name -contains 'aim') '' 'moderate'
         Assert 'live_aim_has_direction_fields' ($live.live.aim.PSObject.Properties.Name -contains 'vx_dps' -and $live.live.aim.PSObject.Properties.Name -contains 'vy_dps') '' 'moderate'
+        $eLive = $live.live.energy
+        Assert 'live_energy_fields_and_thresholds' ($null -ne $eLive -and $eLive.enabled -eq $true -and $eLive.PSObject.Properties.Name -contains 'level' -and $eLive.PSObject.Properties.Name -contains 'idle_secs' -and @($eLive.thresholds).Count -eq 3 -and [int]$eLive.thresholds[0] -eq 60 -and [int]$eLive.thresholds[1] -eq 300 -and [int]$eLive.thresholds[2] -eq 1800) ("energy=" + ($eLive | ConvertTo-Json -Compress)) 'severe'
+        $gLive = $live.live.game_haptics
+        Assert 'live_game_haptics_fields' ($null -ne $gLive -and $gLive.PSObject.Properties.Name -contains 'active' -and $gLive.PSObject.Properties.Name -contains 'packets' -and $gLive.PSObject.Properties.Name -contains 'listening' -and $gLive.PSObject.Properties.Name -contains 'gear') ("gh=" + ($gLive | ConvertTo-Json -Compress)) 'severe'
     } catch { Assert 'live_payload_has_motion_field' $false ($_.Exception.Message) 'moderate' }
+    try {
+        # Synthetic Forza Horizon Data Out packet drives live.game_haptics in the VM.
+        $cfgGh = (Invoke-Api 'GET' '/api/bootstrap').config
+        $cfgGh.app.game_haptics.enabled = $true
+        $cfgGh.app.game_haptics.port = 5392
+        $cfgGh.app.game_haptics.rumble = $true
+        $cfgGh.app.game_haptics.triggers = $true
+        $cfgGh.app.game_haptics.gear_pulse = $true
+        [void](Invoke-Api 'PUT' '/api/config' $cfgGh)
+        $ghListen = $null
+        for ($i = 0; $i -lt 30; $i++) {
+            $lv = Invoke-Api 'GET' '/api/live'
+            if ($lv.live.game_haptics.enabled -eq $true -and $lv.live.game_haptics.listening -eq $true -and [int]$lv.live.game_haptics.port -eq 5392) { $ghListen = $lv; break }
+            Start-Sleep -Milliseconds 150
+        }
+        Assert 'game_haptics_listens_in_vm' ($null -ne $ghListen) '' 'severe'
+        $pkt = New-Object byte[] 324
+        [BitConverter]::GetBytes([int]1).CopyTo($pkt, 0)
+        [BitConverter]::GetBytes([single]8000.0).CopyTo($pkt, 8)
+        [BitConverter]::GetBytes([single]900.0).CopyTo($pkt, 12)
+        [BitConverter]::GetBytes([single]6000.0).CopyTo($pkt, 16)
+        [BitConverter]::GetBytes([single]30.0).CopyTo($pkt, 244 + 12)
+        [BitConverter]::GetBytes([single]60000.0).CopyTo($pkt, 244 + 32)
+        $pkt[244 + 71] = 200; $pkt[244 + 72] = 20; $pkt[244 + 75] = 3
+        $udp = New-Object System.Net.Sockets.UdpClient
+        try { for ($i = 0; $i -lt 18; $i++) { [void]$udp.Send($pkt, $pkt.Length, '127.0.0.1', 5392); Start-Sleep -Milliseconds 45 } } finally { $udp.Close() }
+        $lvGh = Invoke-Api 'GET' '/api/live'
+        $ghV = $lvGh.live.game_haptics
+        Assert 'forza_udp_telemetry_drives_game_haptics' ($ghV.enabled -eq $true -and [int]$ghV.packets -ge 15 -and $ghV.active -eq $true -and [math]::Abs([double]$ghV.speed_kmh - 108.0) -lt 1.5 -and [int]$ghV.gear -eq 3 -and [int]$ghV.rpm -ge 5900 -and ([int]$ghV.rumble_left -gt 0 -or [int]$ghV.rumble_right -gt 0)) ("gh=" + ($ghV | ConvertTo-Json -Compress)) 'severe'
+        $cfgGhOff = (Invoke-Api 'GET' '/api/bootstrap').config
+        $cfgGhOff.app.game_haptics.enabled = $false
+        $cfgGhOff.app.game_haptics.port = 5300
+        [void](Invoke-Api 'PUT' '/api/config' $cfgGhOff)
+    } catch { Assert 'game_haptics_vm_exception' $false ($_.Exception.Message) 'severe' }
     try {
         [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'swipe-keypad'; enabled = $true })
         $extRun = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/extensions'; $e = @($d.extensions | Where-Object { $_.id -eq 'swipe-keypad' }); if ($e.Count -eq 1 -and $e[0].valid -eq $true -and $e[0].running -eq $true -and $null -eq $e[0].error) { $d } else { $null } } 12

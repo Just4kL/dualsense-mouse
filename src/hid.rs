@@ -26,9 +26,6 @@ const WATCHDOG: Duration = Duration::from_millis(1600);
 const RETRY_DELAY: Duration = Duration::from_millis(260);
 const REOPEN_DELAY: Duration = Duration::from_millis(300);
 const TICKLE_SILENCE: Duration = Duration::from_millis(500);
-/// While connected over Bluetooth, check occasionally whether a USB cable was
-/// plugged in. A cable always wins over Bluetooth.
-const USB_PROBE_INTERVAL: Duration = Duration::from_millis(700);
 
 fn controller_kind(info: &DeviceInfo) -> Option<ControllerKind> {
     if info.vendor_id() != SONY_VENDOR_ID || info.usage_page() != 0x01 || info.usage() != 0x05 {
@@ -181,7 +178,7 @@ struct UsbCableProbe {
 }
 
 impl UsbCableProbe {
-    fn spawn() -> Self {
+    fn spawn(shared: Arc<Shared>) -> Self {
         let found = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let found2 = found.clone();
@@ -191,18 +188,25 @@ impl UsbCableProbe {
             .stack_size(128 * 1024)
             .spawn(move || {
                 let Ok(mut api) = HidApi::new() else { return };
+                let mut last_probe: Option<Instant> = None;
                 while !stop2.load(Ordering::Relaxed) {
-                    if usb_candidate_present(&mut api) {
-                        found2.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                    let slices = (USB_PROBE_INTERVAL.as_millis() / 50).max(1) as usize;
-                    for _ in 0..slices {
-                        if stop2.load(Ordering::Relaxed) {
+                    // While idle the energy saver slows this BT-only polling
+                    // down (700 ms active → 30 s in Sleep); it wakes quickly
+                    // when the level changes because the sleep is only 100 ms.
+                    let interval = crate::energy::usb_probe_interval(
+                        crate::energy::cached_level(&shared),
+                    );
+                    if last_probe
+                        .map(|t| t.elapsed() >= interval)
+                        .unwrap_or(true)
+                    {
+                        last_probe = Some(Instant::now());
+                        if usb_candidate_present(&mut api) {
+                            found2.store(true, Ordering::Relaxed);
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(50));
                     }
+                    std::thread::sleep(Duration::from_millis(100));
                 }
             });
         Self { found, stop }
@@ -215,14 +219,16 @@ impl Drop for UsbCableProbe {
     }
 }
 
-fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool, kind: ControllerKind) -> ReadEnd {
+fn read_loop(shared: &Arc<Shared>, dev: &HidDevice, bt: bool, kind: ControllerKind) -> ReadEnd {
     // 128 bytes: DualShock 4 v2 over Bluetooth can emit 0x01 reports padded to
     // 128 bytes; DualSense reports are 64/78 bytes.
     let mut buf = [0u8; 128];
     let mut last_valid = Instant::now();
     let mut last_tickle = Instant::now();
+    let mut last_energy_eval = Instant::now() - Duration::from_secs(1);
+    crate::energy::note_activity(shared);
     let mut unknown: u64 = 0;
-    let usb_probe = if bt { Some(UsbCableProbe::spawn()) } else { None };
+    let usb_probe = if bt { Some(UsbCableProbe::spawn(shared.clone())) } else { None };
     let mut tickle_warned = false;
     let mut feedback_warned = false;
     let transport = if bt {
@@ -256,7 +262,13 @@ fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool, kind: ControllerKind) -
                     .map(|c| c.app.keepalive_bt)
                     .unwrap_or(true);
                 let mode = shared.runtime.lock().map(|r| r.mode).unwrap_or(crate::state::Mode::Normal);
-                if bt && keepalive && mode != crate::state::Mode::Handoff && last_tickle.elapsed() >= TICKLE_SILENCE {
+                let energy_level = crate::energy::cached_level(shared);
+                if bt
+                    && keepalive
+                    && mode != crate::state::Mode::Handoff
+                    && crate::energy::bt_tickle_allowed(energy_level)
+                    && last_tickle.elapsed() >= TICKLE_SILENCE
+                {
                     let mut dummy = [0u8; 78];
                     if kind.is_dualshock4() {
                         dummy[0] = 0x11;
@@ -287,6 +299,21 @@ fn read_loop(shared: &Shared, dev: &HidDevice, bt: bool, kind: ControllerKind) -
                     }
                     last_valid = Instant::now();
                     last_tickle = Instant::now();
+                    let active = crate::energy::controller_active(&state);
+                    let eval_now = Instant::now();
+                    if active {
+                        crate::energy::note_activity(shared);
+                        last_energy_eval = eval_now;
+                    } else if eval_now.duration_since(last_energy_eval) >= Duration::from_millis(250) {
+                        let _ = crate::energy::current_level(shared);
+                        last_energy_eval = eval_now;
+                    }
+                    let energy_level = crate::energy::cached_level(shared);
+                    // Sleep: do not republish neutral/repeated state or poll
+                    // outputs; the next intentional input wakes immediately.
+                    if energy_level == crate::energy::EnergyLevel::Sleep && !active {
+                        continue;
+                    }
                     if let Ok(mut live) = shared.live.lock() {
                         live.connected = true;
                         live.has_state = true;

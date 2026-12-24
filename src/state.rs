@@ -7,7 +7,7 @@ use crate::v2config;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -312,6 +312,14 @@ pub struct Shared {
     /// can notice external changes (e.g. the overlay's final X after a drag)
     /// and refresh instead of overwriting them with stale local state.
     pub cfg_seq: AtomicU64,
+    /// Idle/energy saver state: tick of the last real user input (or active
+    /// race telemetry) and the last published level (0 active … 3 sleep).
+    pub last_activity_ms: AtomicU32,
+    pub energy_level: AtomicU8,
+    /// Latest Forza Data Out haptic demand, consumed by the HID feedback
+    /// runtime (also in Handoff) and the telemetry status shown in the UI.
+    pub game_haptic: Mutex<crate::game_feedback::HapticDemand>,
+    pub game_status: Mutex<crate::game_feedback::GameFeedbackStatus>,
 }
 
 impl Shared {
@@ -367,6 +375,10 @@ impl Shared {
             update_check: AtomicBool::new(false),
             update_install: Mutex::new(None),
             cfg_seq: AtomicU64::new(0),
+            last_activity_ms: AtomicU32::new(crate::energy::now_tick_ms()),
+            energy_level: AtomicU8::new(0),
+            game_haptic: Mutex::new(crate::game_feedback::HapticDemand::default()),
+            game_status: Mutex::new(crate::game_feedback::GameFeedbackStatus::default()),
         }
     }
 
