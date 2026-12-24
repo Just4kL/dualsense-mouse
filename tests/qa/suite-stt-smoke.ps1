@@ -52,6 +52,8 @@ try {
         Assert-Qa -Name 'stt_in_signed_manifest' -Condition $manOk -Detail $manDetail -Severity 'severe' -Category 'stt'
         $manifest = Get-Content (Join-Path $sttDir 'extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert-Qa -Name 'stt_manifest_valid' -Condition ([string]$manifest.id -eq 'stt' -and [string]$manifest.version -eq $ver -and [int]$manifest.api -eq 2 -and [string]$manifest.entry -eq 'stt.exe' -and [string]$manifest.min_app -eq '0.2.1') -Detail ("id=" + $manifest.id + " version=" + $manifest.version + " api=" + $manifest.api) -Severity 'severe' -Category 'stt'
+        $caps = @($manifest.capabilities)
+        Assert-Qa -Name 'stt_manifest_observes_input_readonly' -Condition (($caps -contains 'input.observe') -and ($caps -notcontains 'input.capture') -and ($caps -notcontains 'input.raw')) -Detail ("caps=" + ($caps -join ',')) -Severity 'severe' -Category 'stt'
 
         $verOut = & $sttExe --version 2>&1 | Out-String
         Assert-Qa -Name 'stt_version_cli' -Condition ($LASTEXITCODE -eq 0 -and $verOut -match 'Voice Input \(STT\)' -and $verOut -match 'extension api 2' -and $verOut -match 'tinyasr') -Detail $verOut.Trim() -Severity 'severe' -Category 'stt'

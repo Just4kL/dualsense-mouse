@@ -76,12 +76,12 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_4' ([string]$boot.version -eq '0.2.4') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_5' ([string]$boot.version -eq '0.2.5') ("version=" + $boot.version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
-    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.2.0') '' 'severe'
+    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.3.0') '' 'severe'
     $sttExt = @($boot.extensions | Where-Object { $_.id -eq 'stt' })
-    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq '0.1.0') '' 'severe'
+    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq '0.1.1' -and (@($sttExt[0].capabilities) -contains 'input.observe')) '' 'severe'
     $sttMod = @($boot.updates.modules | Where-Object { $_.id -eq 'stt' })
     Assert 'updates_include_stt_module' ($sttMod.Count -eq 1 -and $sttMod[0].title -eq 'Голосовой ввод') '' 'severe'
     Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true) '' 'severe'
@@ -98,15 +98,23 @@ if ($boot) {
         $cfg.base.gyro_enabled = $true
         $cfg.base.gyro_activation = 'l2'
         $cfg.base.gyro_sensitivity = 15.5
+        $desk = @($cfg.profiles | Where-Object { $_.id -eq 'desktop' })[0]
+        if ($desk) {
+            $desk | Add-Member -NotePropertyName gyro -NotePropertyValue @{ gyro_enabled = $true; gyro_activation = 'always'; gyro_sensitivity = 24.0 } -Force
+        }
         [void](Invoke-Api 'PUT' '/api/config' $cfg)
         $boot2 = Invoke-Api 'GET' '/api/bootstrap'
         Assert 'gamepad_feedback_roundtrip_off' ([string]$boot2.config.app.gamepad_feedback -eq 'off') ("value=" + $boot2.config.app.gamepad_feedback) 'moderate'
         Assert 'gyro_config_roundtrip' ($boot2.config.base.gyro_enabled -eq $true -and [string]$boot2.config.base.gyro_activation -eq 'l2' -and [math]::Abs([double]$boot2.config.base.gyro_sensitivity - 15.5) -lt 0.01) '' 'moderate'
+        $desk2 = @($boot2.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
+        Assert 'profile_gyro_override_roundtrip' ($null -ne $desk2 -and $null -ne $desk2.gyro -and $desk2.gyro.gyro_enabled -eq $true -and [string]$desk2.gyro.gyro_activation -eq 'always' -and [math]::Abs([double]$desk2.gyro.gyro_sensitivity - 24.0) -lt 0.01) '' 'moderate'
         $cfg = $boot2.config
         $cfg.app.gamepad_feedback = 'auto'
         $cfg.base.gyro_enabled = $false
         $cfg.base.gyro_activation = 'l3'
         $cfg.base.gyro_sensitivity = 12.0
+        $desk3 = @($cfg.profiles | Where-Object { $_.id -eq 'desktop' })[0]
+        if ($desk3 -and ($desk3.PSObject.Properties.Name -contains 'gyro')) { $desk3.PSObject.Properties.Remove('gyro') }
         [void](Invoke-Api 'PUT' '/api/config' $cfg)
     } catch { Assert 'config_roundtrip_error' $false ($_.Exception.Message) 'moderate' }
     try {
@@ -143,6 +151,7 @@ if ($boot) {
         $sttAfter = Invoke-Api 'GET' '/api/extensions'
         $sx = @($sttAfter.extensions | Where-Object { $_.id -eq 'stt' })
         Assert 'extension_stt_alive_without_mic' ($sx.Count -eq 1 -and $sx[0].running -eq $true -and -not $app.HasExited) '' 'severe'
+        Assert 'extension_stt_observes_input_readonly' ($sx.Count -eq 1 -and (@($sx[0].capabilities) -contains 'input.observe') -and (@($sx[0].capabilities) -notcontains 'input.capture')) ("caps=" + (@($sx[0].capabilities) -join ',')) 'severe'
         [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'stt'; enabled = $false })
     } catch { Assert 'extension_stt_smoke_exception' $false ($_.Exception.Message) 'moderate' }
 }

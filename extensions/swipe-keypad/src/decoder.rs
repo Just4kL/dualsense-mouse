@@ -48,12 +48,30 @@ impl Adaptation {
     }
 }
 
-/// Precomputed ideal gesture of one word, stored in flat arrays indexed by
-/// `word_index * n_points`. Computing these once at startup removes an
-/// allocation + resample per candidate from every preview frame.
+/// Fixed-point scale for prepared ideal paths (key units -> i16). Halves RAM
+/// compared with f32 pairs while keeping ~0.0005 key-unit precision.
+const PATH_Q: f32 = 2048.0;
+const PATH_INV: f32 = 1.0 / PATH_Q;
+
+#[inline]
+fn deq(p: (i16, i16)) -> (f32, f32) {
+    (p.0 as f32 * PATH_INV, p.1 as f32 * PATH_INV)
+}
+
+#[inline]
+fn quant(p: (f32, f32)) -> (i16, i16) {
+    (
+        (p.0 * PATH_Q).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+        (p.1 * PATH_Q).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+    )
+}
+
+/// Precomputed ideal gesture of one word, stored in flat quantized arrays
+/// indexed by `word_index * n_points`. Computing these once at startup removes
+/// an allocation + resample per candidate from every preview frame.
 pub struct PreparedLang {
-    pub ideal: Vec<(f32, f32)>,
-    pub ideal_norm: Vec<(f32, f32)>,
+    pub ideal: Vec<(i16, i16)>,
+    pub ideal_norm: Vec<(i16, i16)>,
     pub lengths: Vec<f32>,
     pub groups: Vec<WordGroup>,
     /// Words whose first and last letters share the same key (start/end chord
@@ -141,6 +159,7 @@ impl Decoder {
         sy: f32,
         shape_sigma: f32,
         adapt: &Adaptation,
+        ctx_next: Option<&[(u32, f32)]>,
     ) -> f32 {
         let n = self.n_points;
         let base = idx * n;
@@ -148,6 +167,7 @@ impl Decoder {
         let ideal_norm = &prep.ideal_norm[base..base + n];
         let mut loc = 0.0f32;
         for (u, v) in aligned.iter().zip(ideal.iter()) {
+            let v = deq(*v);
             let dx = (u.0 - v.0 - adapt.dx) / sx;
             let dy = (u.1 - v.1 - adapt.dy) / sy;
             loc += dx * dx + dy * dy;
@@ -155,16 +175,19 @@ impl Decoder {
         loc = 0.5 * loc / n as f32;
         let mut shape = 0.0f32;
         for (u, v) in user_norm.iter().zip(ideal_norm.iter()) {
+            let v = deq(*v);
             shape += ((u.0 - v.0).powi(2) + (u.1 - v.1).powi(2)).sqrt();
         }
         shape /= n as f32;
         let shape_cost = 0.5 * (shape / shape_sigma).powi(2);
         let p0 = aligned[0];
         let pn = aligned[n - 1];
-        let e0 = ((p0.0 - ideal[0].0 - adapt.dx) / sx).powi(2)
-            + ((p0.1 - ideal[0].1 - adapt.dy) / sy).powi(2);
-        let e1 = ((pn.0 - ideal[n - 1].0 - adapt.dx) / sx).powi(2)
-            + ((pn.1 - ideal[n - 1].1 - adapt.dy) / sy).powi(2);
+        let i0 = deq(ideal[0]);
+        let i1 = deq(ideal[n - 1]);
+        let e0 = ((p0.0 - i0.0 - adapt.dx) / sx).powi(2)
+            + ((p0.1 - i0.1 - adapt.dy) / sy).powi(2);
+        let e1 = ((pn.0 - i1.0 - adapt.dx) / sx).powi(2)
+            + ((pn.1 - i1.1 - adapt.dy) / sy).powi(2);
         let endpoint_cost = 0.10 * (e0 + e1);
         let w = &lex.words[idx];
         let freq_cost = self.frequency_cost(w.logfreq);
@@ -179,10 +202,33 @@ impl Decoder {
             // Bigram prior is only a gentle tie-breaker.
             bigram_cost = self.params.bigram_weight * 0.35 * (-avg);
         }
-        loc + shape_cost + endpoint_cost + freq_cost + bigram_cost
+        // Word-level context: boost candidates that commonly follow the
+        // previously committed word in open corpora (next-word prediction
+        // also improves swipe disambiguation on ambiguous gestures).
+        let context_cost = match ctx_next {
+            Some(list) => list
+                .iter()
+                .find(|(id, _)| *id as usize == idx)
+                .map(|(_, w)| -self.params.context_weight * (*w))
+                .unwrap_or(0.0),
+            None => 0.0,
+        };
+        loc + shape_cost + endpoint_cost + freq_cost + bigram_cost + context_cost
     }
 
     pub fn decode(&self, canonical: &[(f32, f32)], lang: &str, geo: &Geometry) -> Vec<Candidate> {
+        self.decode_with_context(canonical, lang, geo, None)
+    }
+
+    /// Like `decode`, with an optional previous word: candidates that commonly
+    /// follow it get a bounded language-model boost.
+    pub fn decode_with_context(
+        &self,
+        canonical: &[(f32, f32)],
+        lang: &str,
+        geo: &Geometry,
+        context: Option<&str>,
+    ) -> Vec<Candidate> {
         let (lex, prep, first_index) = match lang {
             "ru" => (&self.lex.ru, &self.prep_ru, &self.first_index_ru),
             "en" => (&self.lex.en, &self.prep_en, &self.first_index_en),
@@ -191,6 +237,10 @@ impl Decoder {
         if canonical.len() < 2 || lex.words.is_empty() {
             return Vec::new();
         }
+        let ctx_next: Option<&[(u32, f32)]> = context
+            .and_then(|w| lex.find_id(w))
+            .and_then(|pid| lex.next_words.get(&pid))
+            .map(|v| v.as_slice());
         let adapt = self.adaptation(lang);
         let n = self.n_points;
         let user = resample(canonical, n);
@@ -256,7 +306,7 @@ impl Decoder {
                 continue;
             }
             let score = self.score_word(
-                lex, idx, prep, &user, &user_norm, sx, sy, shape_sigma, adapt,
+                lex, idx, prep, &user, &user_norm, sx, sy, shape_sigma, adapt, ctx_next,
             );
             push(&w.text, score, false, &mut results);
         }
@@ -316,7 +366,7 @@ impl Decoder {
                     // pad 1:1 unless a scaled/shifted interpretation is clearly
                     // better (offsets, not just noise, justify re-scaling).
                     let score = self.score_word(
-                        lex, idx, prep, &aligned, &user_norm, sx, sy, shape_sigma, adapt,
+                        lex, idx, prep, &aligned, &user_norm, sx, sy, shape_sigma, adapt, ctx_next,
                     ) + scale_cost
                         + 0.05;
                     push(&w.text, score, true, &mut results);
@@ -347,7 +397,7 @@ impl Decoder {
                     continue;
                 }
                 let base = idx * n;
-                let first = prep.ideal[base];
+                let first = deq(prep.ideal[base]);
                 for (dst, &p) in aligned.iter_mut().zip(user.iter()) {
                     *dst = (
                         (p.0 - p0.0) * s + first.0,
@@ -356,7 +406,7 @@ impl Decoder {
                 }
                 let scale_cost = 2.0 * s.ln().powi(2);
                 let score = self.score_word(
-                    lex, idx, prep, &aligned, &user_norm, sx, sy, shape_sigma, adapt,
+                    lex, idx, prep, &aligned, &user_norm, sx, sy, shape_sigma, adapt, ctx_next,
                 ) + scale_cost
                     + 0.05;
                 push(&w.text, score, true, &mut results);
@@ -415,8 +465,8 @@ impl Decoder {
 
 fn prepare_lang(lex: &LangLex, geo: &Geometry, n_points: usize) -> PreparedLang {
     let count = lex.words.len();
-    let mut ideal: Vec<(f32, f32)> = vec![(0.0, 0.0); count * n_points];
-    let mut ideal_norm: Vec<(f32, f32)> = vec![(0.0, 0.0); count * n_points];
+    let mut ideal: Vec<(i16, i16)> = vec![(0, 0); count * n_points];
+    let mut ideal_norm: Vec<(i16, i16)> = vec![(0, 0); count * n_points];
     let mut lengths = vec![0.0f32; count];
     let mut groups: Vec<WordGroup> = Vec::new();
     let mut same_end: Vec<u32> = Vec::new();
@@ -441,8 +491,12 @@ fn prepare_lang(lex: &LangLex, geo: &Geometry, n_points: usize) -> PreparedLang 
         let resampled = resample(&centers, n_points);
         let normalized = normalize_box(&resampled);
         let base = idx * n_points;
-        ideal[base..base + n_points].copy_from_slice(&resampled);
-        ideal_norm[base..base + n_points].copy_from_slice(&normalized);
+        for (k, &p) in resampled.iter().enumerate() {
+            ideal[base + k] = quant(p);
+        }
+        for (k, &p) in normalized.iter().enumerate() {
+            ideal_norm[base + k] = quant(p);
+        }
         let first = centers[0];
         let last = centers[centers.len() - 1];
         let chord = ((last.0 - first.0).powi(2) + (last.1 - first.1).powi(2)).sqrt();
@@ -660,12 +714,29 @@ mod tests {
     #[test]
     fn lexicon_is_loaded_and_sane() {
         let fx = load();
-        assert!(fx.dec.lex.ru.len() >= 20_000, "ru words = {}", fx.dec.lex.ru.len());
-        assert!(fx.dec.lex.en.len() >= 15_000, "en words = {}", fx.dec.lex.en.len());
+        assert!(fx.dec.lex.ru.len() >= 55_000, "ru words = {}", fx.dec.lex.ru.len());
+        assert!(fx.dec.lex.en.len() >= 45_000, "en words = {}", fx.dec.lex.en.len());
         assert!(fx.dec.lex.ru.words.iter().any(|w| w.text == "привет"));
+        assert!(fx.dec.lex.ru.words.iter().any(|w| w.text == "ещё"), "ё forms must be kept");
         assert!(fx.dec.lex.en.words.iter().any(|w| w.text == "hello"));
         assert!(fx.dec.lex.ru.words.iter().all(|w| w.chars.iter().all(|c| "абвгдежзийклмнопрстуфхцчшщъыьэюя".contains(*c))));
         assert!(fx.dec.lex.en.words.iter().all(|w| w.chars.iter().all(|c| c.is_ascii_lowercase())));
+        // Word-level bigram model: common transitions and prefix completions.
+        let of_next = fx.dec.lex.en.predict_next("of", 4);
+        assert_eq!(of_next.first().map(|s| s.as_str()), Some("the"), "of -> {of_next:?}");
+        let kak_next = fx.dec.lex.ru.predict_next("как", 4);
+        assert!(kak_next.iter().any(|w| w == "можно"), "как -> {kak_next:?}");
+        let comp = fx.dec.lex.ru.complete_prefix("прив", 4);
+        assert_eq!(comp.first().map(|s| s.as_str()), Some("привет"), "прив -> {comp:?}");
+        let comp_en = fx.dec.lex.en.complete_prefix("hel", 4);
+        assert!(comp_en.iter().any(|w| w == "hello") && comp_en.iter().any(|w| w == "help"), "hel -> {comp_en:?}");
+        // Prefix completion treats ё/е as equivalent and returns display spelling.
+        let comp_yo = fx.dec.lex.ru.complete_prefix("ещ", 4);
+        assert!(comp_yo.iter().any(|w| w == "ещё"), "ещ -> {comp_yo:?}");
+        // Context-aware decode runs and keeps the intended word on top.
+        let pts = synth("дела", &fx.ru, (0.0, 0.0));
+        let with_ctx = fx.dec.decode_with_context(&pts, "ru", &fx.ru, Some("как"));
+        assert_eq!(with_ctx.first().map(|c| c.word.as_str()), Some("дела"), "{with_ctx:?}");
     }
 
     #[test]

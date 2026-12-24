@@ -1,15 +1,19 @@
-//! Binary frequency lexicon (`data/lexicon.bin`).
+//! Binary frequency lexicon (`data/lexicon.bin`) with word-level next-word
+//! bigrams.
 //!
 //! Built by `gen_lexicon` from the MIT-licensed FrequencyWords lists
-//! (`hermitdave/FrequencyWords`, `ru_50k.txt` / `en_50k.txt`). Words are stored
-//! lowercase, filtered to the layout alphabet, deduplicated and sorted by
-//! descending frequency. Weight is the natural log of frequency relative to
-//! the rarest stored word, scaled by 4096 (u16 LE, saturated).
+//! (`hermitdave/FrequencyWords`) and CC BY 4.0 word-bigram counts derived from
+//! the Leipzig Corpora Collection (`synth-inc/predictive-bigrams`). Words are
+//! stored lowercase, filtered to the layout alphabet, deduplicated and sorted
+//! by descending frequency. `Word::text` keeps the display spelling (including
+//! `ё`), while `Word::chars` are normalized (`ё` -> `е`) for swipe geometry.
+//! Weight is the natural log of frequency relative to the rarest stored word,
+//! scaled by 4096 (u16 LE, saturated).
 //!
 //! Layout (little-endian):
 //! ```text
 //! magic   [u8;4] = "DSML"
-//! version u16    = 1
+//! version u16    = 2
 //! flags   u16    = 0
 //! count   u8
 //! pad     [u8;3]
@@ -18,16 +22,27 @@
 //!   words   u32
 //!   repeat words times:
 //!     len u8, weight u16, utf8 [u8; len]
+//!   bigrams u32
+//!   repeat bigrams times (sorted by prev word, descending weight):
+//!     prev u32, next u32, weight u16
 //! ```
 
 use std::collections::HashMap;
 
 pub const LEX_MAGIC: &[u8; 4] = b"DSML";
-pub const LEX_VERSION: u16 = 1;
+pub const LEX_VERSION: u16 = 2;
 pub const WEIGHT_SCALE: f32 = 4096.0;
+/// Next-word list kept per context word (top 8 by corpus count).
+pub const MAX_NEXT_PER_WORD: usize = 8;
 
 pub const RU_ALPHABET: &str = "абвгдежзийклмнопрстуфхцчшщъыьэюя";
 pub const EN_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz";
+
+/// Lowercases and maps `ё` -> `е` so lookup/prefix matching works with the
+/// Russian layout (which has no dedicated `ё` key).
+pub fn norm_key(s: &str) -> String {
+    s.to_lowercase().replace('ё', "е")
+}
 
 #[derive(Clone, Debug)]
 pub struct Word {
@@ -41,19 +56,35 @@ pub struct Word {
 pub struct LangLex {
     pub tag: String,
     pub words: Vec<Word>,
-    /// Word indices grouped by first character.
+    /// Word indices grouped by first character (in frequency order).
     pub by_first: HashMap<char, Vec<u32>>,
     /// Mean ln P(next | prev) for every character bigram in the word list
     /// (weighted by word frequency). All values are <= 0.
     pub bigrams: HashMap<(char, char), f32>,
+    /// Exact display spelling -> word index.
+    pub by_text: HashMap<String, u32>,
+    /// Normalized spelling (`ё` -> `е`) -> highest-frequency word index (only
+    /// entries whose display spelling differs from the normalized one).
+    pub by_norm: HashMap<String, u32>,
+    /// Word-level next-word bigrams: prev word id -> [(next id, ln count
+    /// weight)] sorted by descending corpus count.
+    pub next_words: HashMap<u32, Vec<(u32, f32)>>,
 }
 
 impl LangLex {
     pub fn finish(&mut self) {
         self.by_first.clear();
+        self.by_text.clear();
+        self.by_norm.clear();
         for (i, w) in self.words.iter().enumerate() {
             if let Some(&c) = w.chars.first() {
                 self.by_first.entry(c).or_default().push(i as u32);
+            }
+            let lc = w.text.to_lowercase();
+            self.by_text.entry(lc.clone()).or_insert(i as u32);
+            let nk = norm_key(&w.text);
+            if nk != lc {
+                self.by_norm.entry(nk).or_insert(i as u32);
             }
         }
         // Conditional bigram statistics: count(prev,next) / count(prev...).
@@ -90,6 +121,96 @@ impl LangLex {
     pub fn len(&self) -> usize {
         self.words.len()
     }
+
+    /// Resolve a committed/typed word to a lexicon word id. Exact display
+    /// spelling wins; otherwise a normalized (`ё` -> `е`) match is tried.
+    pub fn find_id(&self, word: &str) -> Option<u32> {
+        let lc = word.to_lowercase();
+        if let Some(&id) = self.by_text.get(&lc) {
+            return Some(id);
+        }
+        let nk = norm_key(word);
+        if let Some(&id) = self.by_text.get(&nk) {
+            return Some(id);
+        }
+        self.by_norm.get(&nk).copied()
+    }
+
+    /// Populate word-level bigram transitions (used by the binary loader and
+    /// tests). Rows are sorted per context word and capped.
+    pub fn set_next_words(&mut self, rows: &[(u32, u32, u16)]) {
+        let mut map: HashMap<u32, Vec<(u32, f32)>> = HashMap::new();
+        let n = self.words.len() as u32;
+        for &(prev, next, weight) in rows {
+            if prev >= n || next >= n {
+                continue;
+            }
+            map.entry(prev)
+                .or_default()
+                .push((next, weight as f32 / WEIGHT_SCALE));
+        }
+        for v in map.values_mut() {
+            v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            // Merge duplicate next ids (keep the highest weight).
+            let mut dedup: Vec<(u32, f32)> = Vec::with_capacity(v.len().min(MAX_NEXT_PER_WORD));
+            for &(id, w) in v.iter() {
+                if dedup.iter().any(|(d, _)| *d == id) {
+                    continue;
+                }
+                dedup.push((id, w));
+                if dedup.len() >= MAX_NEXT_PER_WORD {
+                    break;
+                }
+            }
+            *v = dedup;
+        }
+        self.next_words = map;
+    }
+
+    /// Most likely next words after `word` according to the word-bigram
+    /// corpus, in descending order.
+    pub fn predict_next(&self, word: &str, limit: usize) -> Vec<String> {
+        let Some(pid) = self.find_id(word) else {
+            return Vec::new();
+        };
+        let Some(list) = self.next_words.get(&pid) else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|&(id, _)| self.words.get(id as usize).map(|w| w.text.clone()))
+            .take(limit)
+            .collect()
+    }
+
+    /// Frequency-ordered word completions for a manually typed prefix. `ё` and
+    /// `е` are treated as interchangeable (layout has no `ё` key).
+    pub fn complete_prefix(&self, prefix: &str, limit: usize) -> Vec<String> {
+        let norm = norm_key(prefix.trim());
+        if norm.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let pchars: Vec<char> = norm.chars().collect();
+        let Some(&first) = pchars.first() else {
+            return Vec::new();
+        };
+        let Some(list) = self.by_first.get(&first) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(limit);
+        for &id in list {
+            let Some(w) = self.words.get(id as usize) else { continue };
+            if w.chars.len() <= pchars.len() && w.chars == pchars {
+                continue; // exact word already typed; do not duplicate it
+            }
+            if w.chars.starts_with(&pchars) {
+                out.push(w.text.clone());
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,6 +226,18 @@ impl Lexicon {
             "en" => Some(&self.en),
             _ => None,
         }
+    }
+
+    pub fn predict_next(&self, lang: &str, word: &str, limit: usize) -> Vec<String> {
+        self.lang(lang)
+            .map(|l| l.predict_next(word, limit))
+            .unwrap_or_default()
+    }
+
+    pub fn complete_prefix(&self, lang: &str, prefix: &str, limit: usize) -> Vec<String> {
+        self.lang(lang)
+            .map(|l| l.complete_prefix(prefix, limit))
+            .unwrap_or_default()
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -125,6 +258,23 @@ impl Lexicon {
                 let wt = (w.logfreq.max(0.0) * WEIGHT_SCALE).round().clamp(0.0, 65535.0) as u16;
                 out.extend_from_slice(&wt.to_le_bytes());
                 out.extend_from_slice(bytes);
+            }
+            let mut prevs: Vec<u32> = l.next_words.keys().copied().collect();
+            prevs.sort_unstable();
+            let mut rows: Vec<(u32, u32, u16)> = Vec::new();
+            for p in prevs {
+                if let Some(list) = l.next_words.get(&p) {
+                    for &(n, w) in list {
+                        let wt = (w.max(0.0) * WEIGHT_SCALE).round().clamp(0.0, 65535.0) as u16;
+                        rows.push((p, n, wt));
+                    }
+                }
+            }
+            out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+            for (p, n, w) in rows {
+                out.extend_from_slice(&p.to_le_bytes());
+                out.extend_from_slice(&n.to_le_bytes());
+                out.extend_from_slice(&w.to_le_bytes());
             }
         }
         out
@@ -160,7 +310,9 @@ impl Lexicon {
                 let s = std::str::from_utf8(r.take(len)?)
                     .map_err(|_| "lexicon: битое слово".to_string())?
                     .to_string();
-                let chars: Vec<char> = s.chars().collect();
+                // Display spelling keeps ё, swipe geometry uses normalized
+                // chars (ё -> е) because the Russian layout has no ё key.
+                let chars: Vec<char> = norm_key(&s).chars().collect();
                 l.words.push(Word {
                     text: s,
                     chars,
@@ -168,6 +320,18 @@ impl Lexicon {
                 });
             }
             l.finish();
+            let bigram_count = r.u32()? as usize;
+            if bigram_count > 2_000_000 {
+                return Err("lexicon: слишком много биграмм".into());
+            }
+            let mut rows: Vec<(u32, u32, u16)> = Vec::with_capacity(bigram_count);
+            for _ in 0..bigram_count {
+                let prev = r.u32()?;
+                let next = r.u32()?;
+                let weight = r.u16()?;
+                rows.push((prev, next, weight));
+            }
+            l.set_next_words(&rows);
             match tag.as_str() {
                 "ru" => lex.ru = l,
                 "en" => lex.en = l,
@@ -211,28 +375,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binary_roundtrip() {
+    fn binary_roundtrip_with_bigrams_and_yo_forms() {
         let mut ru = LangLex { tag: "ru".into(), ..LangLex::default() };
-        for (i, w) in ["привет", "привет", "мир", "дела"].iter().enumerate() {
+        for (i, w) in ["привет", "мир", "дела", "ещё"].iter().enumerate() {
             ru.words.push(Word {
                 text: w.to_string(),
-                chars: w.chars().collect(),
+                chars: norm_key(w).chars().collect(),
                 logfreq: 5.0 - i as f32,
             });
         }
         ru.finish();
+        // "привет" -> "дела" (strong), "мир" (weak); "ещё" -> "мир".
+        ru.set_next_words(&[(0, 2, 4096), (0, 1, 2048), (3, 1, 1024)]);
         let mut en = LangLex { tag: "en".into(), ..LangLex::default() };
-        en.words.push(Word { text: "hello".into(), chars: "hello".chars().collect(), logfreq: 3.0 });
+        for (i, w) in ["hello", "help", "world"].iter().enumerate() {
+            en.words.push(Word {
+                text: (*w).into(),
+                chars: w.chars().collect(),
+                logfreq: 4.0 - i as f32,
+            });
+        }
         en.finish();
+        en.set_next_words(&[(0, 2, 3000), (1, 0, 1000)]);
         let lex = Lexicon { ru, en };
         let bytes = lex.to_bytes();
+        assert_eq!(&bytes[..4], LEX_MAGIC);
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 2);
         let back = Lexicon::from_bytes(&bytes).unwrap();
         assert_eq!(back.ru.words.len(), 4);
         assert_eq!(back.en.words[0].text, "hello");
         assert_eq!(back.ru.words[0].text, "привет");
         assert!(back.ru.bigram_ln('п', 'р') <= 0.0);
-        assert!(back.ru.by_first.get(&'п').map(|v| v.len()) == Some(2));
+        assert_eq!(back.ru.by_first.get(&'п').map(|v| v.len()), Some(1));
+        // Word-level next-word predictions survive the binary roundtrip.
+        assert_eq!(back.ru.predict_next("привет", 4), vec!["дела", "мир"]);
+        assert_eq!(back.ru.predict_next("ещё", 4), vec!["мир"]);
+        assert_eq!(back.en.predict_next("hello", 4), vec!["world"]);
+        // ё/е lookup and prefix completion (layout has no ё key).
+        assert_eq!(back.ru.find_id("еще"), Some(3));
+        assert_eq!(back.ru.find_id("ЕЩЁ"), Some(3));
+        assert_eq!(back.ru.complete_prefix("пр", 4), vec!["привет"]);
+        assert_eq!(back.ru.complete_prefix("ещ", 4), vec!["ещё"]);
+        assert_eq!(back.en.complete_prefix("hel", 4), vec!["hello", "help"]);
+        assert!(back.en.complete_prefix("hello", 4).is_empty());
         assert!(Lexicon::from_bytes(b"nope").is_err());
         assert!(Lexicon::from_bytes(&bytes[..bytes.len() - 3]).is_err());
+        // Version 1 files are rejected explicitly.
+        let mut old = bytes.clone();
+        old[4] = 1;
+        old[5] = 0;
+        assert!(Lexicon::from_bytes(&old).is_err());
     }
 }

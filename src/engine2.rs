@@ -1003,8 +1003,10 @@ impl Engine {
 
         // ---- gyro -> smoothed dynamic cursor aim ----
         // Runs after stick/touchpad so all cursor sources share the sub-pixel
-        // accumulator and a single move_cursor emission per tick.
-        self.process_gyro_aim(dt, &st, base, p);
+        // accumulator and a single move_cursor emission per tick. A profile may
+        // override the global gyro settings without touching stick/touchpad.
+        let gyro_base = p.effective_gyro(base);
+        self.process_gyro_aim(dt, &st, &gyro_base, p);
 
         // Emit accumulated cursor pixels once per tick.
         let dx = self.fx.trunc();
@@ -4950,6 +4952,33 @@ mod tests {
         }
         let idle = run_yaw(&mut r, 0, 484, 600);
         assert_eq!(idle, (0, 0));
+    }
+
+    #[test]
+    fn profile_gyro_override_activates_and_scales_aim_without_changing_global() {
+        let mut r = Rig::new("desktop");
+        r.cfg.base.gyro_enabled = true; // global default: hold L3, 12 px/deg
+        let global_sens = r.cfg.base.gyro_sensitivity;
+        let (dx, dy) = run_yaw(&mut r, yaw_raw(100.0), 4, 204);
+        assert_eq!((dx, dy), (0, 0), "base hold-L3 must not aim without L3");
+
+        let mut r2 = Rig::new("desktop");
+        r2.cfg.base.gyro_enabled = true;
+        r2.cfg.find_profile_mut("desktop").unwrap().gyro = Some(crate::model::GyroOverrides {
+            gyro_activation: Some(GyroActivation::Always),
+            gyro_sensitivity: Some(24.0),
+            gyro_deadzone: Some(0.0),
+            gyro_smooth_threshold: Some(0.0),
+            gyro_accel_strength: Some(0.0),
+            ..Default::default()
+        });
+        let (dx2, dy2) = run_yaw(&mut r2, yaw_raw(100.0), 4, 404);
+        assert!((900..=980).contains(&dx2), "profile override dx={dx2}");
+        assert_eq!(dy2, 0);
+        assert_eq!(r2.cfg.base.gyro_sensitivity, global_sens, "global base is untouched");
+        assert_eq!(r2.cfg.base.gyro_activation, GyroActivation::L3);
+        let st = r2.engine.stats();
+        assert!(st.gyro_gain > 23.0, "override sensitivity must reach the gain: {}", st.gyro_gain);
     }
 
     #[test]

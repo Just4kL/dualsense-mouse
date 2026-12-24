@@ -6,16 +6,20 @@
 #   powershell -ExecutionPolicy Bypass -File extensions\swipe-keypad\build.ps1
 #   ... -SkipTests        skip `cargo test --release`
 #   ... -NoCopy           build only
-#   ... -RegenerateLexicon -RuList <ru_50k.txt> -EnList <en_50k.txt>
-#                         rebuild data\lexicon.bin from FrequencyWords lists
+#   ... -RegenerateLexicon -RuList <ru_full.txt> -EnList <en_full.txt>
+#                         -RuBigrams <ru_bigrams_50k.txt> -EnBigrams <en_bigrams_50k.txt>
+#                         rebuild data\lexicon.bin v2 from FrequencyWords lists and
+#                         Leipzig-derived word-bigram counts (see data\SOURCES.md)
 param(
     [switch]$SkipTests,
     [switch]$NoCopy,
     [switch]$RegenerateLexicon,
     [string]$RuList,
     [string]$EnList,
-    [int]$RuWords = 30000,
-    [int]$EnWords = 24000
+    [string]$RuBigrams,
+    [string]$EnBigrams,
+    [int]$RuWords = 60000,
+    [int]$EnWords = 50000
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -35,8 +39,10 @@ if ([string]$extManifest.version -ne $cargoVersion) {
 Push-Location $here
 try {
     if ($RegenerateLexicon) {
-        if (-not $RuList -or -not $EnList) { throw 'Укажите -RuList и -EnList (FrequencyWords ru_50k.txt / en_50k.txt)' }
-        & cargo run --release --bin gen_lexicon -- $RuList $EnList (Join-Path $here 'data\lexicon.bin') $RuWords $EnWords
+        if (-not $RuList -or -not $EnList -or -not $RuBigrams -or -not $EnBigrams) {
+            throw 'Укажите -RuList, -EnList, -RuBigrams и -EnBigrams (FrequencyWords ru_full/en_full + bigram-50k)'
+        }
+        & cargo run --release --bin gen_lexicon -- $RuList $EnList (Join-Path $here 'data\lexicon.bin') $RuWords $EnWords $RuBigrams $EnBigrams
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     if (-not $SkipTests) {

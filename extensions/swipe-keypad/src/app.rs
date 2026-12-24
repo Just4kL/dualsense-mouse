@@ -16,6 +16,7 @@
 
 use crate::decoder::{Candidate, Decoder};
 use crate::inject::{Injector, PhysicalKeys};
+use crate::lexicon::norm_key;
 use crate::model::*;
 use crate::overlay::{Focus, Overlay, View};
 use crate::shm::*;
@@ -980,7 +981,12 @@ impl App {
             .iter()
             .map(|&(x, y)| geo.pad_to_canonical(x, y))
             .collect();
-        self.decoder.decode(&can, self.lang_tag(), geo)
+        let lang = self.lang_tag();
+        let context = self
+            .last_word
+            .as_deref()
+            .filter(|w| word_matches_lang(w, lang));
+        self.decoder.decode_with_context(&can, lang, geo, context)
     }
 
     fn finalize_stroke(&mut self, now: u64) {
@@ -1034,17 +1040,23 @@ impl App {
         let mut boundary = false;
         for ch in s.chars() {
             if ch.is_alphabetic() {
+                // The previous trailing separator is no longer at the end of
+                // the text once a letter is typed after it; smart punctuation
+                // must not backspace over this manual letter.
+                self.last_space_at = None;
                 for lc in ch.to_lowercase() {
                     self.current_word.push(lc);
                 }
                 self.auto_cap = false;
             } else if ch == '\'' || ch == '-' || ch == '’' {
                 // keep the word going (don't care / чей-то)
+                self.last_space_at = None;
             } else if is_sentence_end(ch) || ch == '\n' {
                 // Sentence terminator resets context and arms auto-capitalization.
                 self.last_word = None;
                 self.current_word.clear();
                 self.auto_cap = true;
+                self.last_space_at = None;
                 boundary = true;
             } else {
                 if !self.current_word.is_empty() {
@@ -1053,6 +1065,7 @@ impl App {
                 }
                 if !ch.is_whitespace() {
                     self.auto_cap = false;
+                    self.last_space_at = None;
                 }
                 // Comma/semicolon/colon keep the sentence going (lowercase next).
                 if matches!(ch, ',' | ';' | ':') {
@@ -1060,7 +1073,9 @@ impl App {
                 }
             }
         }
-        if boundary {
+        if boundary || !self.current_word.is_empty() {
+            // Manual letters change the typed prefix: rebuild suggestion pages
+            // so prefix completions appear while the user types.
             self.pages_dirty = true;
         }
     }
@@ -1093,8 +1108,40 @@ impl App {
         let ends_sentence = typed.chars().last().map(is_sentence_end).unwrap_or(false);
         let ends_punct = typed.chars().last().map(is_smart_punct).unwrap_or(false);
         let separator = !ends_punct;
-        let ok = self.injector.type_str(&typed)
-            && (!separator || self.injector.type_char(' '));
+        // Manual prefix completion: if the user already typed letters, inject
+        // only the missing suffix (never duplicate the prefix). A different
+        // word commits after a separating space. This also guarantees spaces
+        // between manual and swipe/predicted input.
+        let cw = self.current_word.clone();
+        let suffix: Option<String> = if !cw.is_empty() {
+            let prefix: Vec<char> = cw.chars().collect();
+            let norm_word: Vec<char> = norm_key(word).chars().collect();
+            if norm_word.starts_with(&prefix) {
+                let full: Vec<char> = typed.chars().collect();
+                let skip = prefix.len().min(full.len());
+                Some(full[skip..].iter().collect())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut ok = true;
+        if let Some(rest) = suffix {
+            if !rest.is_empty() {
+                ok = self.injector.type_str(&rest);
+            }
+        } else {
+            if !cw.is_empty() && ok {
+                ok = self.injector.type_char(' ');
+            }
+            if ok {
+                ok = self.injector.type_str(&typed);
+            }
+        }
+        if ok && separator {
+            ok = self.injector.type_char(' ');
+        }
         self.check_inject(now);
         if ok {
             self.shift = false;
@@ -1118,6 +1165,52 @@ impl App {
         self.dirty = true;
         self.last_activity_ms = now;
         self.page = 0;
+        ok
+    }
+
+    /// Commit a whole quick-reply phrase. A manually typed unfinished word is
+    /// separated by a space first, and the phrase always gets a trailing
+    /// separator unless it already ends in smart punctuation. Context and
+    /// caps are updated only when the whole injection succeeded.
+    fn commit_phrase(&mut self, phrase: &str, now: u64) -> bool {
+        let cap = self.shift || self.auto_cap;
+        let typed = case_text(phrase, cap);
+        let ends_sentence = typed.chars().last().map(is_sentence_end).unwrap_or(false);
+        let ends_punct = typed.chars().last().map(is_smart_punct).unwrap_or(false);
+        let separator = !ends_punct;
+        let mut ok = true;
+        if !self.current_word.is_empty() {
+            ok = self.injector.type_char(' ');
+        }
+        if ok {
+            ok = self.injector.type_str(&typed);
+        }
+        if ok && separator {
+            ok = self.injector.type_char(' ');
+        }
+        self.check_inject(now);
+        if ok {
+            if ends_sentence || ends_punct {
+                self.last_word = None;
+            } else {
+                let words: Vec<String> = typed
+                    .split(|c: char| !c.is_alphabetic())
+                    .filter(|w| !w.is_empty())
+                    .map(|w| w.to_lowercase())
+                    .collect();
+                self.last_word = words.last().cloned();
+            }
+            self.auto_cap = ends_sentence;
+            self.last_space_at = if separator { Some(now) } else { None };
+            self.current_word.clear();
+            self.commits.push(typed.clone());
+            self.log(&format!("быстрый ответ: {typed}"));
+        }
+        self.shift = false;
+        self.page = 0;
+        self.pages_dirty = true;
+        self.dirty = true;
+        self.last_activity_ms = now;
         ok
     }
 
@@ -1163,6 +1256,7 @@ impl App {
             self.current_word.pop();
             self.last_space_at = None;
             self.auto_cap = false;
+            self.pages_dirty = true;
         }
         self.shift = false;
         self.dirty = true;
@@ -1273,39 +1367,9 @@ impl App {
                 } else if kind == "words" {
                     self.commit_word(&item, now);
                 } else {
-                    // Quick reply: insert the whole phrase; trailing separators
-                    // are punctuation-aware (no stray space after "?" etc.).
-                    let cap = self.shift || self.auto_cap;
-                    let typed = case_text(&item, cap);
-                    let ends_sentence = typed.chars().last().map(is_sentence_end).unwrap_or(false);
-                    let ends_punct = typed.chars().last().map(is_smart_punct).unwrap_or(false);
-                    let ok = self.injector.type_str(&typed);
-                    self.check_inject(now);
-                    if ok {
-                        if !ends_punct {
-                            self.injector.type_char(' ');
-                        }
-                        let words: Vec<String> = typed
-                            .split(|c: char| !c.is_alphabetic())
-                            .filter(|w| !w.is_empty())
-                            .map(|w| w.to_lowercase())
-                            .collect();
-                        if ends_sentence || ends_punct {
-                            self.last_word = None;
-                        } else {
-                            self.last_word = words.last().cloned();
-                            self.last_space_at = Some(now);
-                        }
-                        self.auto_cap = ends_sentence;
-                        self.current_word.clear();
-                        self.commits.push(typed.clone());
-                        self.log(&format!("быстрый ответ: {typed}"));
-                    }
-                    self.shift = false;
-                    self.page = 0;
-                    self.pages_dirty = true;
-                    self.dirty = true;
-                    self.last_activity_ms = now;
+                    // Quick reply: whole phrase with automatic leading and
+                    // trailing separators (punctuation-aware).
+                    self.commit_phrase(&item, now);
                 }
             }
             Focus::Key(idx) => {
@@ -1423,16 +1487,27 @@ impl App {
         if !cands.is_empty() {
             pages.push(Page { kind: "candidates", items: cands });
         }
-        // Next-word suggestions after the last typed word, else defaults. The
-        // context word must match the active layout language (EN context never
-        // leaks Russian chips after a manual RU/EN switch, and vice versa).
+        // Prediction strip:
+        // 1) manual letters typed via keys/D-pad -> lexicon prefix completions
+        //    (rebuilt on every letter/backspace);
+        // 2) otherwise next-word prediction from the corpus word-bigram model
+        //    (curated conversational transitions first, then corpus bigrams);
+        // 3) fallback defaults when nothing is known.
+        // The context word must match the active layout language (EN context
+        // never leaks Russian chips after a manual RU/EN switch and vice versa).
         let lang = self.lang_tag();
         let context_word = self
             .last_word
             .as_deref()
             .filter(|w| word_matches_lang(w, lang));
         let mut words: Vec<String> = Vec::new();
-        if let Some(lw) = context_word {
+        if !self.current_word.is_empty() && self.layout != LAYOUT_SYM {
+            for w in self.decoder.lex.complete_prefix(lang, &self.current_word, 4) {
+                if !words.iter().any(|x| x == &w) && word_matches_lang(&w, lang) {
+                    words.push(w);
+                }
+            }
+        } else if let Some(lw) = context_word {
             if let Some(list) = self.model.next_words.get(lw) {
                 for w in list {
                     if words.len() < 4 && !words.iter().any(|x| x == w) && word_matches_lang(w, lang) {
@@ -1440,9 +1515,17 @@ impl App {
                     }
                 }
             }
+            for w in self.decoder.lex.predict_next(lang, lw, 8) {
+                if words.len() >= 4 {
+                    break;
+                }
+                if !words.iter().any(|x| x == &w) && word_matches_lang(&w, lang) {
+                    words.push(w);
+                }
+            }
         }
         if words.is_empty() {
-            let def = match self.lang_tag() {
+            let def = match lang {
                 "ru" => &self.model.default_suggestions.ru,
                 _ => &self.model.default_suggestions.en,
             };
@@ -2030,9 +2113,9 @@ mod tests {
         tick(&mut app, &mut c, f, 16);
         f.buttons = BTN_CROSS;
         tick(&mut app, &mut c, f, 16);
-        let mut expected = String::from("А");
-        expected.push_str(&reply);
-        expected.push(' '); // quick replies are inserted with a trailing space
+        // The unfinished manual letter is separated from the quick reply, and
+        // quick replies are inserted with a trailing space.
+        let expected = format!("А {reply} ");
         assert_eq!(app.injector.record.join(""), expected);
         // Contextual quick replies after "привет" (via last_word).
         app.last_word = Some("привет".into());
@@ -2478,6 +2561,148 @@ mod tests {
         f.buttons = BTN_TRIANGLE;
         tick(&mut app, &mut c, f, 16);
         assert!(!app.active);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+    }
+
+    #[test]
+    fn manual_prefix_typing_shows_completions_and_commits_only_the_suffix_with_space() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        let t = c.t + 10;
+        for (i, ch) in ["п", "р", "и", "в"].iter().enumerate() {
+            app.activate_key(ch, t + i as u64);
+        }
+        assert_eq!(app.injector.record.join(""), "Прив");
+        assert!(app.pages_dirty, "typing a manual letter must rebuild predictions");
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].kind, "words");
+        assert_eq!(app.pages[0].items[0], "привет", "prefix completions: {:?}", app.pages[0].items);
+        // Selecting the completion replaces only the missing suffix and adds a space.
+        app.focus = Focus::Strip(0);
+        app.activate(t + 90);
+        assert_eq!(app.injector.record.join(""), "Привет ");
+        assert_eq!(app.current_word, "");
+        assert_eq!(app.last_word.as_deref(), Some("привет"));
+        // The strip now shows contextual next words (curated + corpus bigrams).
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].items[0], "как");
+        assert!(app.commits.contains(&"привет".to_string()));
+
+        // A manually typed fragment followed by a swipe that shares the prefix
+        // also completes in place (no duplicated prefix, automatic trailing space).
+        let t2 = c.t + 200;
+        for (i, ch) in ["з", "а", "в", "т"].iter().enumerate() {
+            app.activate_key(ch, t2 + i as u64);
+        }
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].kind, "words");
+        assert_eq!(app.pages[0].items[0], "завтра", "prefix завт -> {:?}", app.pages[0].items);
+        let before = app.injector.record.join("");
+        assert!(app.commit_word("завтра", t2 + 50));
+        assert_eq!(app.injector.record.join(""), before + "ра ");
+        assert_eq!(app.last_word.as_deref(), Some("завтра"));
+    }
+
+    #[test]
+    fn consecutive_swipes_always_insert_single_spaces_between_words() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), "Привет ");
+        swipe_commit_here(&mut app, &mut c, &mut f, "дела");
+        assert_eq!(app.injector.record.join(""), "Привет дела ");
+        swipe_commit_here(&mut app, &mut c, &mut f, "спасибо");
+        assert_eq!(app.injector.record.join(""), "Привет дела спасибо ");
+        // Every committed word ends with a separator; no double spaces appear.
+        assert!(!app.injector.record.join("").contains("  "));
+        // A manually typed unrelated fragment is separated before the swipe word.
+        let t = c.t + 100;
+        app.activate_key("о", t);
+        app.activate_key("к", t + 5);
+        let before = app.injector.record.join("");
+        assert!(app.commit_word("завтра", t + 20));
+        assert_eq!(app.injector.record.join(""), before + " завтра ");
+    }
+
+    #[test]
+    fn corpus_bigram_predicts_next_word_after_context_without_curated_entry() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        let t = c.t + 10;
+        app.activate_key(K_LANG, t);
+        assert_eq!(app.lang_tag(), "en");
+        assert!(app.commit_word("of", t + 10));
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].kind, "words");
+        assert_eq!(app.pages[0].items[0], "the", "of -> the from word-bigram model: {:?}", app.pages[0].items);
+        // Deleting / typing updates predictions immediately.
+        app.activate_key(K_BACK, t + 30);
+        app.activate_key("h", t + 40);
+        app.activate_key("e", t + 50);
+        app.activate_key("l", t + 60);
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].kind, "words");
+        assert!(app.pages[0].items.iter().any(|w| w == "hello"), "hel -> {:?}", app.pages[0].items);
+    }
+
+    #[test]
+    fn punctuation_after_manual_letter_and_quick_reply_spaces() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        let t = c.t + 10;
+        assert!(app.commit_word("привет", t));
+        assert_eq!(app.injector.record.join(""), "Привет ");
+        app.activate_key("д", t + 10);
+        assert!(app.last_space_at.is_none(), "manual letter replaces the trailing separator");
+        app.activate_key(K_PERIOD, t + 20);
+        assert_eq!(app.injector.record.join(""), "Привет д. ", "period must not backspace the manual letter");
+        assert!(app.auto_cap);
+        assert_eq!(app.last_space_at, None);
+
+        // Quick reply after an unfinished manual word: one separating space
+        // before the phrase and one trailing space after it.
+        let t2 = c.t + 80;
+        app.activate_key("д", t2);
+        let before = app.injector.record.join("");
+        app.rebuild_pages();
+        let ridx = app.pages.iter().position(|p| p.kind == "replies").expect("replies page");
+        app.page = ridx;
+        let item = app.pages[ridx].items[0].clone();
+        let expected = case_text(&item, false);
+        app.focus = Focus::Strip(0);
+        app.activate(t2 + 30);
+        assert_eq!(app.injector.record.join(""), format!("{before} {expected} "));
+        assert_eq!(app.current_word, "");
+        assert_eq!(app.last_space_at, Some(t2 + 30));
+
+        // A quick reply ending in punctuation gets neither a doubled separator
+        // nor a stray trailing space.
+        let before2 = app.injector.record.join("");
+        assert!(app.commit_phrase("Готово!", t2 + 50));
+        assert_eq!(app.injector.record.join(""), format!("{before2}Готово!"));
+        assert!(app.last_word.is_none() && app.last_space_at.is_none());
+
+        f.buttons = BTN_TRIANGLE;
+        tick(&mut app, &mut c, f, 16);
         f.buttons = 0;
         tick(&mut app, &mut c, f, 16);
     }

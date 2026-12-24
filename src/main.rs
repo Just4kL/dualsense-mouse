@@ -459,6 +459,11 @@ fn engine_worker(shared: Arc<Shared>) {
             if let Some(link) = shared.ext_link.lock().ok().and_then(|g| g.clone()) {
                 link.publish_input(None, extensions::IN_GUARD_BLOCKED);
             }
+            if let Ok(guard) = shared.ext_observe_links.lock() {
+                for link in guard.iter() {
+                    link.publish_input(None, extensions::IN_GUARD_BLOCKED);
+                }
+            }
             next += ENGINE_TICK;
             let after = Instant::now();
             if next > after {
@@ -532,25 +537,35 @@ fn engine_worker(shared: Arc<Shared>) {
         shared
             .extension_capture_granted
             .store(capture_granted, Ordering::Relaxed);
+        let mut flags = 0u32;
+        if live_connected || raw_state.is_some() {
+            flags |= extensions::IN_CONNECTED;
+        }
+        if raw_state.map(|s| s.full).unwrap_or(false) {
+            flags |= extensions::IN_FULL;
+        }
+        if capture_granted {
+            flags |= extensions::IN_CAPTURE_GRANTED;
+        }
+        if input_allowed {
+            flags |= extensions::IN_INPUT_ALLOWED;
+        }
+        // Never leak live held buttons/touch to an extension while the
+        // built-in policy has paused/blocked input (paused, passive,
+        // handoff/doom): publish a neutral state instead of raw_state.
+        let ext_state = if input_allowed { raw_state } else { None };
         if let Some(link) = shared.ext_link.lock().ok().and_then(|g| g.clone()) {
-            let mut flags = 0u32;
-            if live_connected || raw_state.is_some() {
-                flags |= extensions::IN_CONNECTED;
-            }
-            if raw_state.map(|s| s.full).unwrap_or(false) {
-                flags |= extensions::IN_FULL;
-            }
-            if capture_granted {
-                flags |= extensions::IN_CAPTURE_GRANTED;
-            }
-            if input_allowed {
-                flags |= extensions::IN_INPUT_ALLOWED;
-            }
-            // Never leak live held buttons/touch to an extension while the
-            // built-in policy has paused/blocked input (paused, passive,
-            // handoff/doom): publish a neutral state instead of raw_state.
-            let ext_state = if input_allowed { raw_state } else { None };
             link.publish_input(ext_state.as_ref(), flags);
+        }
+        // Read-only observers (input.observe) never receive CAPTURE_GRANTED,
+        // so they cannot take over input; they only see the allowed frame.
+        if let Ok(observe) = shared.ext_observe_links.lock() {
+            if !observe.is_empty() {
+                let observe_flags = flags & !extensions::IN_CAPTURE_GRANTED;
+                for link in observe.iter() {
+                    link.publish_input(ext_state.as_ref(), observe_flags);
+                }
+            }
         }
         let capture_input = shared.extension_capture.load(Ordering::Relaxed);
 

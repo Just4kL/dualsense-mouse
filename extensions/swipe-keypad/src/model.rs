@@ -57,8 +57,15 @@ pub struct HeatmapParams {
     pub length_tolerance_frac: f32,
     pub freq_weight: f32,
     pub bigram_weight: f32,
+    /// Weight of the word-level next-word bigram boost for swipe candidates.
+    #[serde(default = "default_context_weight")]
+    pub context_weight: f32,
     pub min_word_len: u32,
     pub max_word_len: u32,
+}
+
+fn default_context_weight() -> f32 {
+    0.12
 }
 
 #[derive(Clone, Debug, Deserialize)]

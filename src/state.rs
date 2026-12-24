@@ -285,6 +285,14 @@ pub struct Shared {
     pub ext_enabled: Mutex<BTreeMap<String, bool>>,
     pub extensions: Mutex<Vec<crate::extensions::ExtensionInfo>>,
     pub ext_link: Mutex<Option<Arc<crate::extensions::ExtLink>>>,
+    /// Enabled read-only observer extensions (`input.observe` capability):
+    /// they receive the allowed controller frames while capture stays with the
+    /// core or the active capture extension.
+    pub ext_observe_links: Mutex<Vec<Arc<crate::extensions::ExtLink>>>,
+    /// Lifetime crash counters per extension process in this host run. The
+    /// updater requires the counter to stay unchanged during the health window
+    /// so a crash-and-respawn loop can never pass as a healthy update.
+    pub ext_crashes: Mutex<BTreeMap<String, u32>>,
     /// True while an enabled extension owns input (built-in profile/system
     /// layers are muted, raw state still goes to the extension).
     pub extension_capture: AtomicBool,
@@ -350,6 +358,8 @@ impl Shared {
             ext_enabled: Mutex::new(BTreeMap::new()),
             extensions: Mutex::new(Vec::new()),
             ext_link: Mutex::new(None),
+            ext_observe_links: Mutex::new(Vec::new()),
+            ext_crashes: Mutex::new(BTreeMap::new()),
             extension_capture: AtomicBool::new(false),
             extension_overlay: AtomicBool::new(false),
             extension_capture_granted: AtomicBool::new(false),

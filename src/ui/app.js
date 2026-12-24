@@ -2923,6 +2923,17 @@
       gyro_accel_ref: 80, gyro_accel_exp: 1.3, gyro_invert_x: false, gyro_invert_y: false
     };
   }
+  const GYRO_PROFILE_KEYS = [
+    'gyro_enabled', 'gyro_activation', 'gyro_sensitivity', 'gyro_deadzone', 'gyro_smoothing_ms',
+    'gyro_smooth_threshold', 'gyro_accel_strength', 'gyro_accel_max', 'gyro_accel_ref',
+    'gyro_accel_exp', 'gyro_invert_x', 'gyro_invert_y'
+  ];
+  function profileGyroFromGlobal() {
+    const g = gyroState();
+    const out = {};
+    GYRO_PROFILE_KEYS.forEach(function (k) { out[k] = g[k]; });
+    return out;
+  }
   function gyroState() {
     return Object.assign(gyroDefaults(), (state.config && state.config.base) || {});
   }
@@ -4801,6 +4812,43 @@
     const atLimit = profiles().length >= MAX_PROFILES;
     const srcList = sourcesList();
     const confirming = state.confirmDeleteId === p.id;
+    // Optional per-profile gyro overrides. When enabled, the profile stores a
+    // full copy of the effective gyro settings and may change any of them;
+    // when disabled, it inherits the global gyro card unchanged.
+    const pgOn = !!(p.gyro && typeof p.gyro === 'object');
+    const pgEff = Object.assign({}, gyroState(), pgOn ? p.gyro : {});
+    const pgRange = function (key, label, min, max, step, digits, unit) {
+      const v = clamp(num(pgEff[key], min), min, max);
+      return '<label class="mini-field"><span class="field-label-line"><span>' + label + '</span><output class="field-output" data-pg-out="' + key + '">' + fmtNum(v, digits) + (unit ? ' ' + unit : '') + '</output></span>' +
+        '<input type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" data-pg-range="' + key + '"></label>';
+    };
+    const pgSec =
+      '<div class="pe-section">' +
+        '<h3 class="pe-section-title">Гироскоп профиля</h3>' +
+        '<p class="pe-section-desc">По умолчанию профиль использует глобальные настройки из карточки «Гироскоп». Включите переопределение, чтобы задать свою чувствительность, активацию или сглаживание только для этого профиля (например, отдельно для шутера и рабочего стола).</p>' +
+        '<label class="switch-row"><span class="switch"><input type="checkbox" data-prof-gyro-override' + (pgOn ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Переопределять гироскоп для этого профиля</b><small>Без переопределения изменения глобальной карточки сразу действуют на этот профиль.</small></span></label>' +
+        (pgOn
+          ? '<div class="form-grid">' +
+              '<label class="mini-field"><span>Гироскоп в профиле</span><div class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-pg-toggle="gyro_enabled"' + (pgEff.gyro_enabled ? ' checked' : '') + '><span class="switch-track"></span></span><span class="switch-copy"><small>Включить прицеливание гироскопом в этом профиле.</small></span></div></label>' +
+              '<label class="mini-field"><span>Активация гироскопа</span><select class="select" data-pg-select="gyro_activation">' + gyroActivationOpts(pgEff.gyro_activation) + '</select></label>' +
+              pgRange('gyro_sensitivity', 'Чувствительность', 1, 200, 0.5, 1, 'px/°') +
+              pgRange('gyro_deadzone', 'Мёртвая зона', 0, 10, 0.05, 2, '°/с') +
+              pgRange('gyro_smoothing_ms', 'Сглаживание (медленно)', 0, 250, 5, 0, 'мс') +
+              pgRange('gyro_smooth_threshold', 'Порог сглаживания', 0, 100, 1, 0, '°/с') +
+              pgRange('gyro_accel_strength', 'Динамическое ускорение', 0, 6, 0.05, 2, '×') +
+              pgRange('gyro_accel_max', 'Максимум ускорения', 1, 8, 0.1, 1, '×') +
+              pgRange('gyro_accel_ref', 'Опора ускорения', 10, 600, 5, 0, '°/с') +
+              pgRange('gyro_accel_exp', 'Кривая ускорения', 0.3, 3.0, 0.05, 2, '') +
+            '</div>' +
+            '<div class="pe-toggle-grid">' +
+              '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-pg-invert="x"' + (pgEff.gyro_invert_x ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+                '<span class="switch-copy"><b>Инвертировать горизонталь</b><small>Зеркалит поворот устройства влево/вправо для этого профиля.</small></span></label>' +
+              '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-pg-invert="y"' + (pgEff.gyro_invert_y ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+                '<span class="switch-copy"><b>Инвертировать вертикаль</b><small>Зеркалит наклон устройства вверх/вниз для этого профиля.</small></span></label>' +
+            '</div>'
+          : '<p class="hint">Действуют общие настройки гироскопа: ' + (pgEff.gyro_enabled ? 'включён' : 'выключен') + ', активация «' + esc(gyroActivationInfo(pgEff.gyro_activation).label) + '», чувствительность ' + fmtNum(num(pgEff.gyro_sensitivity, 12), 1) + ' px/°.</p>') +
+      '</div>';
 
     const kindSeg = [['normal', 'Обычный'], ['browser', 'Браузер'], ['game', 'Игра (handoff)']].map(function (k) {
       const on = kind === k[0];
@@ -4883,6 +4931,7 @@
             '<span class="switch-copy"><b>Плавная прокрутка</b><small>Мелкие шаги колеса вместо рывков (в Telegram лучше выключить).</small></span></label>' +
         '</div>' +
       '</div>' +
+      pgSec +
       '<div class="pe-section">' +
         '<h3 class="pe-section-title">Кнопки и триггеры</h3>' +
         '<p class="pe-section-desc">Нажмите «Изменить», чтобы открыть источник в инспекторе на вкладке «Геймпад». Порог L2/R2 и комбинации с □ настраиваются там же. Источников в каталоге: ' + srcList.length + '.</p>' +
@@ -5105,6 +5154,20 @@
       const min = num(el.min, 0), max = num(el.max, 100);
       el.style.setProperty('--fill', (max > min ? clamp((v - min) / (max - min) * 100, 0, 100) : 0).toFixed(1) + '%');
       scheduleSave();
+      return;
+    }
+    if (el.matches('[data-pg-range]')) {
+      if (!p.gyro || typeof p.gyro !== 'object') return;
+      const key = el.dataset.pgRange;
+      const v = Number(el.value);
+      if (!isFinite(v) || GYRO_PROFILE_KEYS.indexOf(key) < 0) return;
+      p.gyro[key] = v;
+      const meta = gyroRangeMeta(key);
+      const out = $('#profile-editor [data-pg-out="' + key + '"]');
+      if (out) out.textContent = fmtNum(v, meta.digits) + (meta.unit ? ' ' + meta.unit : '');
+      const min = num(el.min, 0), max = num(el.max, 100);
+      el.style.setProperty('--fill', (max > min ? clamp((v - min) / (max - min) * 100, 0, 100) : 0).toFixed(1) + '%');
+      scheduleSave();
     }
   }
 
@@ -5156,6 +5219,31 @@
       sc[el.dataset.scrollToggle] = !!el.checked;
       scheduleSave();
       return;
+    }
+    if (el.matches('[data-prof-gyro-override]')) {
+      if (el.checked) {
+        p.gyro = profileGyroFromGlobal();
+      } else {
+        delete p.gyro;
+      }
+      renderProfileEditor();
+      const again = $('#profile-editor [data-prof-gyro-override]');
+      if (again) { try { again.focus(); } catch (_) {} }
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-pg-toggle], [data-pg-select], [data-pg-invert]')) {
+      if (!p.gyro || typeof p.gyro !== 'object') p.gyro = profileGyroFromGlobal();
+      if (el.matches('[data-pg-toggle]')) {
+        const key = el.dataset.pgToggle;
+        if (GYRO_PROFILE_KEYS.indexOf(key) >= 0) p.gyro[key] = !!el.checked;
+      } else if (el.matches('[data-pg-select]')) {
+        const key = el.dataset.pgSelect;
+        if (GYRO_PROFILE_KEYS.indexOf(key) >= 0) p.gyro[key] = el.value;
+      } else {
+        p.gyro[el.dataset.pgInvert === 'x' ? 'gyro_invert_x' : 'gyro_invert_y'] = !!el.checked;
+      }
+      scheduleSave();
     }
   }
 

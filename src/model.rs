@@ -190,6 +190,118 @@ impl BaseSettings {
     }
 }
 
+fn clamp_override(v: Option<f32>, min: f32, max: f32) -> Option<f32> {
+    v.and_then(|x| if x.is_finite() { Some(x.clamp(min, max)) } else { None })
+}
+
+/// Optional per-profile gyro aiming overrides. `None` fields inherit the global
+/// `base` gyro settings, so profiles only store what the user explicitly
+/// overrode (UI sends the full effective set while the override is enabled).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GyroOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_activation: Option<GyroActivation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_sensitivity: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_deadzone: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_smoothing_ms: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_smooth_threshold: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_accel_strength: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_accel_max: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_accel_ref: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_accel_exp: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_invert_x: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyro_invert_y: Option<bool>,
+}
+
+impl GyroOverrides {
+    pub fn clamped(&self) -> Self {
+        Self {
+            gyro_enabled: self.gyro_enabled,
+            gyro_activation: self.gyro_activation,
+            gyro_sensitivity: clamp_override(self.gyro_sensitivity, 1.0, 200.0),
+            gyro_deadzone: clamp_override(self.gyro_deadzone, 0.0, 10.0),
+            gyro_smoothing_ms: clamp_override(self.gyro_smoothing_ms, 0.0, 250.0),
+            gyro_smooth_threshold: clamp_override(self.gyro_smooth_threshold, 0.0, 100.0),
+            gyro_accel_strength: clamp_override(self.gyro_accel_strength, 0.0, 6.0),
+            gyro_accel_max: clamp_override(self.gyro_accel_max, 1.0, 8.0),
+            gyro_accel_ref: clamp_override(self.gyro_accel_ref, 10.0, 600.0),
+            gyro_accel_exp: clamp_override(self.gyro_accel_exp, 0.3, 3.0),
+            gyro_invert_x: self.gyro_invert_x,
+            gyro_invert_y: self.gyro_invert_y,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.gyro_enabled.is_none()
+            && self.gyro_activation.is_none()
+            && self.gyro_sensitivity.is_none()
+            && self.gyro_deadzone.is_none()
+            && self.gyro_smoothing_ms.is_none()
+            && self.gyro_smooth_threshold.is_none()
+            && self.gyro_accel_strength.is_none()
+            && self.gyro_accel_max.is_none()
+            && self.gyro_accel_ref.is_none()
+            && self.gyro_accel_exp.is_none()
+            && self.gyro_invert_x.is_none()
+            && self.gyro_invert_y.is_none()
+    }
+
+    /// Merge the overrides over the global base settings.
+    pub fn apply(&self, base: &BaseSettings) -> BaseSettings {
+        let mut b = base.clone();
+        if let Some(v) = self.gyro_enabled {
+            b.gyro_enabled = v;
+        }
+        if let Some(v) = self.gyro_activation {
+            b.gyro_activation = v;
+        }
+        if let Some(v) = self.gyro_sensitivity {
+            b.gyro_sensitivity = v;
+        }
+        if let Some(v) = self.gyro_deadzone {
+            b.gyro_deadzone = v;
+        }
+        if let Some(v) = self.gyro_smoothing_ms {
+            b.gyro_smoothing_ms = v;
+        }
+        if let Some(v) = self.gyro_smooth_threshold {
+            b.gyro_smooth_threshold = v;
+        }
+        if let Some(v) = self.gyro_accel_strength {
+            b.gyro_accel_strength = v;
+        }
+        if let Some(v) = self.gyro_accel_max {
+            b.gyro_accel_max = v;
+        }
+        if let Some(v) = self.gyro_accel_ref {
+            b.gyro_accel_ref = v;
+        }
+        if let Some(v) = self.gyro_accel_exp {
+            b.gyro_accel_exp = v;
+        }
+        if let Some(v) = self.gyro_invert_x {
+            b.gyro_invert_x = v;
+        }
+        if let Some(v) = self.gyro_invert_y {
+            b.gyro_invert_y = v;
+        }
+        b.clamped()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScrollMode {
@@ -457,6 +569,9 @@ pub struct Profile {
     pub l2_threshold: u8,
     pub r2_threshold: u8,
     pub scroll: ScrollSettings,
+    /// Optional gyro aiming overrides for this profile; absent = use global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gyro: Option<GyroOverrides>,
 }
 
 impl Default for Profile {
@@ -471,6 +586,7 @@ impl Default for Profile {
             l2_threshold: 96,
             r2_threshold: 96,
             scroll: ScrollSettings::default(),
+            gyro: None,
         }
     }
 }
@@ -501,6 +617,7 @@ impl Profile {
         p.l2_threshold = p.l2_threshold.clamp(8, 250);
         p.r2_threshold = p.r2_threshold.clamp(8, 250);
         p.scroll = p.scroll.clamped();
+        p.gyro = p.gyro.as_ref().map(|g| g.clamped()).filter(|g| !g.is_empty());
         let mut bindings = BTreeMap::new();
         for (k, v) in &p.bindings {
             if k.len() <= 40 {
@@ -509,6 +626,15 @@ impl Profile {
         }
         p.bindings = bindings;
         p
+    }
+
+    /// Effective gyro settings for this profile: global base overridden by the
+    /// profile's optional gyro block, then clamped.
+    pub fn effective_gyro(&self, base: &BaseSettings) -> BaseSettings {
+        match &self.gyro {
+            Some(g) => g.apply(base),
+            None => base.clone(),
+        }
     }
 }
 
@@ -1595,6 +1721,53 @@ mod tests {
         let mut u = DoomSettings::default();
         u.layout = "weird".into();
         assert_eq!(u.clamped().layout, "classic");
+    }
+
+    #[test]
+    fn profile_gyro_overrides_merge_clamp_and_serialize_sparsely() {
+        let base = BaseSettings::default();
+        let mut p = Profile::default();
+        assert_eq!(p.effective_gyro(&base), base);
+        let parsed: GyroOverrides = serde_json::from_str(
+            r#"{"gyro_sensitivity":24.0,"gyro_activation":"always"}"#,
+        )
+        .unwrap();
+        p.gyro = Some(parsed.clone());
+        let eff = p.effective_gyro(&base);
+        assert!(!eff.gyro_enabled, "unspecified fields inherit global base");
+        assert_eq!(eff.gyro_activation, GyroActivation::Always);
+        assert_eq!(eff.gyro_sensitivity, 24.0);
+        assert_eq!(eff.gyro_deadzone, base.gyro_deadzone);
+
+        let bad: GyroOverrides = serde_json::from_str(
+            r#"{"gyro_sensitivity":999.0,"gyro_deadzone":-5.0,"gyro_accel_strength":99.0}"#,
+        )
+        .unwrap();
+        let g = Profile { gyro: Some(bad), ..Profile::default() }.clamped().gyro.unwrap();
+        assert_eq!(g.gyro_sensitivity, Some(200.0));
+        assert_eq!(g.gyro_deadzone, Some(0.0));
+        assert_eq!(g.gyro_accel_strength, Some(6.0));
+        let nan = GyroOverrides { gyro_sensitivity: Some(f32::NAN), ..Default::default() }.clamped();
+        assert!(nan.gyro_sensitivity.is_none(), "non-finite overrides are dropped");
+        let none: GyroOverrides = serde_json::from_str("{}").unwrap();
+        assert!(Profile { gyro: Some(none), ..Profile::default() }.clamped().gyro.is_none());
+
+        let mut p3 = Profile::default();
+        p3.gyro = Some(parsed);
+        let v = serde_json::to_value(&p3).unwrap();
+        assert_eq!(v["gyro"]["gyro_sensitivity"], 24.0);
+        assert!(v["gyro"].get("gyro_deadzone").is_none());
+        let v0 = serde_json::to_value(Profile::default()).unwrap();
+        assert!(v0.get("gyro").is_none(), "default profiles without overrides stay compact");
+
+        let mut cfg = ConfigV2::default();
+        cfg.profiles[0].gyro = Some(GyroOverrides {
+            gyro_enabled: Some(true),
+            gyro_sensitivity: Some(30.0),
+            ..Default::default()
+        });
+        let back: ConfigV2 = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.profiles[0].gyro, cfg.profiles[0].gyro);
     }
 
     #[test]

@@ -161,6 +161,20 @@ impl InputFrame {
     }
 }
 
+/// Read-only Mute trigger from a host observer frame (`input.observe`).
+/// Requires an allowed controller input, a connected pad, a frame not older
+/// than 200 ms and the Mute button bit. Never consumes or captures input.
+pub fn mute_trigger(frame: Option<InputFrame>, now_ms: u32) -> bool {
+    match frame {
+        Some(f) => {
+            (f.flags & (IN_INPUT_ALLOWED | IN_CONNECTED)) == (IN_INPUT_ALLOWED | IN_CONNECTED)
+                && now_ms.wrapping_sub(f.tick_ms) <= 200
+                && f.btn(BTN_MUTE)
+        }
+        None => false,
+    }
+}
+
 pub struct Shm {
     handle: HANDLE,
     ptr: *mut ExtShared,
@@ -380,5 +394,31 @@ mod tests {
         // Default frame has no motion.
         assert!(!InputFrame::default().motion_valid());
         assert_eq!(InputFrame::default().motion(), None);
+    }
+
+    #[test]
+    fn mute_trigger_requires_allowed_connected_fresh_mute_frame() {
+        let mut f = InputFrame {
+            flags: IN_CONNECTED | IN_INPUT_ALLOWED,
+            tick_ms: 1000,
+            buttons: BTN_MUTE,
+            ..InputFrame::default()
+        };
+        assert!(mute_trigger(Some(f), 1000));
+        assert!(mute_trigger(Some(f), 1200));
+        assert!(!mute_trigger(Some(f), 1201), "frame older than 200 ms is stale");
+        assert!(!mute_trigger(None, 1000));
+        f.tick_ms = 1201;
+        assert!(!mute_trigger(Some(f), 1000), "future timestamp is rejected");
+        f.tick_ms = 1000;
+        f.buttons = BTN_CROSS;
+        assert!(!mute_trigger(Some(f), 1000), "other buttons must not trigger");
+        f.buttons = BTN_MUTE;
+        f.flags = IN_CONNECTED;
+        assert!(!mute_trigger(Some(f), 1000), "paused/blocked input is ignored");
+        f.flags = IN_INPUT_ALLOWED;
+        assert!(!mute_trigger(Some(f), 1000), "disconnected pad is ignored");
+        // Host capability missing/older versions: zeroed frame -> never triggers.
+        assert!(!mute_trigger(Some(InputFrame::default()), 0));
     }
 }

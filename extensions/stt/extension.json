@@ -2,12 +2,12 @@
   "schema": 1,
   "id": "stt",
   "name": "Голосовой ввод",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api": 2,
   "min_app": "0.2.1",
   "entry": "stt.exe",
   "premium": false,
-  "description": "Офлайн speech-to-text: удерживайте Ctrl+Alt+Pause, говорите, отпустите — текст вставится в активное поле. Микрофон открыт только во время записи; аудио не сохраняется, сеть не используется.",
-  "capabilities": ["overlay", "uia.probe", "text.inject"],
+  "description": "Офлайн speech-to-text: удерживайте Ctrl+Alt+Pause или кнопку Mute геймпада (в активном поле ввода), говорите, отпустите — текст вставится. Микрофон открыт только во время записи; аудио не сохраняется, сеть не используется.",
+  "capabilities": ["input.observe", "overlay", "uia.probe", "text.inject"],
   "package": ["stt.exe", "extension.json", "stt.tzf", "silero_vad.onnx", "tinypar.tpar", "LICENSE", "THIRD_PARTY_NOTICES.txt", "README.md"]
 }

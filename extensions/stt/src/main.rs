@@ -423,7 +423,22 @@ fn main() {
         ext.pump();
         probe.pump(now);
 
-        let raw = config::hotkey_held(&cfg, key_down);
+        let hotkey_raw = config::hotkey_held(&cfg, key_down);
+        // Gamepad Mute trigger through the host's read-only observer frame
+        // (`input.observe` capability; host 0.2.5+). The frame is ignored if
+        // input is not allowed, the controller is disconnected, or the host
+        // stopped publishing (> 200 ms stale). Older hosts simply never fill
+        // this block, so the hotkey remains the fallback.
+        let mute_raw = if cfg.mute_button {
+            shm::mute_trigger(shm.read_input(), now_ms)
+        } else {
+            false
+        };
+        // Mute is only a read-only gamepad trigger. If no editable field is
+        // focused, silently ignore it (no hint overlay, no mic) and require a
+        // release before the next attempt; the keyboard hotkey keeps its hint.
+        let gamepad_only = !hotkey_raw && mute_raw;
+        let raw = config::trigger_held(&cfg, hotkey_raw, mute_raw);
         let pressed_edge = raw && !was_raw;
         was_raw = raw;
         let want = if cfg.toggle {
@@ -452,13 +467,20 @@ fn main() {
                         block_until_release = !cfg.toggle;
                         toggle_active = false;
                     } else if !probe.editable() {
-                        // Open the microphone only for an active editable field.
-                        ext.show(
-                            Kind::Hint,
-                            "Голосовой ввод: поле ввода неактивно",
-                            "Поставьте курсор в текстовое поле и удерживайте клавишу",
-                            0.0,
-                        );
+                        if gamepad_only {
+                            // Mute pressed in a game/desktop: never nag with a
+                            // hint overlay and never open the microphone.
+                            toggle_active = false;
+                            block_until_release = true;
+                        } else {
+                            // Open the microphone only for an active editable field.
+                            ext.show(
+                                Kind::Hint,
+                                "Голосовой ввод: поле ввода неактивно",
+                                "Поставьте курсор в текстовое поле и удерживайте клавишу",
+                                0.0,
+                            );
+                        }
                     } else {
                         ext.hide();
                         let max_samples = cfg.max_record_secs as usize * audio::TARGET_RATE as usize;

@@ -26,6 +26,9 @@ pub struct Config {
     pub toggle: bool,
     /// Hard recording cap in seconds (1..=60); the mic is closed at the cap.
     pub max_record_secs: u32,
+    /// Also trigger recording with the gamepad Mute button (hold/toggle
+    /// follows `toggle`), when the host supports `input.observe` (0.2.5+).
+    pub mute_button: bool,
 }
 
 impl Default for Config {
@@ -38,6 +41,7 @@ impl Default for Config {
             language: "ru".into(),
             toggle: false,
             max_record_secs: MAX_RECORD_SECS,
+            mute_button: true,
         }
     }
 }
@@ -96,6 +100,13 @@ pub fn hotkey_held(cfg: &Config, is_down: impl Fn(u16) -> bool) -> bool {
     true
 }
 
+/// Combined trigger: keyboard hotkey OR the gamepad Mute button (when enabled
+/// and the host publishes an allowed observer frame). Unit-tested as a pure
+/// policy; the hosted loop supplies the live booleans.
+pub fn trigger_held(cfg: &Config, hotkey: bool, mute_button: bool) -> bool {
+    hotkey || (cfg.mute_button && mute_button)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,7 +119,23 @@ mod tests {
         assert_eq!(c.language, "ru");
         assert!(!c.toggle);
         assert_eq!(c.max_record_secs, 60);
+        assert!(c.mute_button, "gamepad Mute trigger is enabled by default");
         assert_eq!(c.langs(), vec!["ru"]);
+    }
+
+    #[test]
+    fn mute_button_combines_with_hotkey_and_can_be_disabled() {
+        let c = Config::default();
+        assert!(trigger_held(&c, true, false));
+        assert!(trigger_held(&c, false, true));
+        assert!(!trigger_held(&c, false, false));
+        let off = Config { mute_button: false, ..Config::default() };
+        assert!(trigger_held(&off, true, false));
+        assert!(!trigger_held(&off, false, true), "disabled Mute must not trigger");
+        // JSON configs without the new field default to Mute enabled.
+        let parsed: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+        assert!(parsed.mute_button);
+        assert_eq!(parsed.language, "en");
     }
 
     #[test]

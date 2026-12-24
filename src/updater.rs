@@ -140,6 +140,9 @@ const HELPER_START_DELAY: Duration = Duration::from_millis(900);
 /// startup-health marker, then keeps it alive for a short stability window.
 const HELPER_HEALTH_TIMEOUT: Duration = Duration::from_secs(15);
 const HELPER_HEALTH_STABLE: Duration = Duration::from_secs(2);
+/// Extension updates must stay alive, valid and crash-free for this long before
+/// the previous version's rollback copy is deleted.
+const EXTENSION_HEALTH_STABLE: Duration = Duration::from_millis(1500);
 /// Files installed by the MSI (installer/DualSenseMouse.wxs). They are backed
 /// up before msiexec and restored automatically if the update fails or the new
 /// version does not pass the startup health check.
@@ -1664,11 +1667,11 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
     let ext_v = body
         .get("ext_version")
         .and_then(Value::as_str)
-        .unwrap_or("0.2.1");
+        .unwrap_or("0.3.1");
     let stt_v = body
         .get("stt_version")
         .and_then(Value::as_str)
-        .unwrap_or("0.1.1");
+        .unwrap_or("0.1.2");
     let drv_v = body
         .get("driver_version")
         .and_then(Value::as_str)
@@ -3360,10 +3363,19 @@ fn recover_interrupted_extension_swaps_in(root: &Path) -> usize {
     recovered
 }
 
-fn extension_snapshot(shared: &Shared, id: &str) -> Option<(String, bool, bool, Option<String>)> {
-    let l = shared.extensions.lock().ok()?;
-    let e = l.iter().find(|e| e.id == id)?;
-    Some((e.version.clone(), e.valid, e.running, e.error.clone()))
+fn extension_snapshot(shared: &Shared, id: &str) -> Option<(String, bool, bool, Option<String>, u32)> {
+    let (version, valid, running, err) = {
+        let l = shared.extensions.lock().ok()?;
+        let e = l.iter().find(|e| e.id == id)?;
+        (e.version.clone(), e.valid, e.running, e.error.clone())
+    };
+    let crashes = shared
+        .ext_crashes
+        .lock()
+        .ok()
+        .and_then(|m| m.get(id).copied())
+        .unwrap_or(0);
+    Some((version, valid, running, err, crashes))
 }
 
 fn wait_extension_stopped(shared: &Shared, id: &str) {
@@ -3382,12 +3394,14 @@ fn wait_extension_stopped(shared: &Shared, id: &str) {
 
 /// Wait until the new extension package is discovered with the expected
 /// version and (if it was enabled before the update) is running without
-/// errors for a short stability window. Any error/timeout triggers rollback.
+/// errors for a stability window. Any error, crash/respawn or timeout
+/// triggers rollback.
 fn wait_extension_healthy(
     shared: &Shared,
     id: &str,
     version: &str,
     want_running: bool,
+    baseline_crashes: u32,
     timeout: Duration,
 ) -> Result<(), String> {
     let started = Instant::now();
@@ -3397,10 +3411,13 @@ fn wait_extension_healthy(
     while started.elapsed() < timeout {
         if want_running {
             match extension_snapshot(shared, id) {
-                Some((ver, valid, running, err)) => {
-                    if valid && ver == version && running && err.is_none() {
+                Some((ver, valid, running, err, crashes)) => {
+                    if crashes != baseline_crashes {
+                        running_since = None;
+                        last_note = "процесс расширения завершился после обновления".into();
+                    } else if valid && ver == version && running && err.is_none() {
                         let since = *running_since.get_or_insert_with(Instant::now);
-                        if since.elapsed() >= Duration::from_millis(700) {
+                        if since.elapsed() >= EXTENSION_HEALTH_STABLE {
                             return Ok(());
                         }
                     } else {
@@ -3434,11 +3451,15 @@ fn wait_extension_healthy(
             }
         } else {
             match extension_snapshot(shared, id) {
-                Some((ver, valid, _, err)) => {
-                    if valid && ver == version {
+                Some((ver, valid, _, err, crashes)) => {
+                    if valid && ver == version && crashes == baseline_crashes {
                         return Ok(());
                     }
-                    last_note = err.unwrap_or_else(|| format!("версия {ver}"));
+                    last_note = if crashes != baseline_crashes {
+                        "процесс расширения завершился после обновления".into()
+                    } else {
+                        err.unwrap_or_else(|| format!("версия {ver}"))
+                    };
                 }
                 None => last_note = "расширение не найдено после установки".into(),
             }
@@ -3455,7 +3476,7 @@ fn wait_extension_healthy(
 fn reenable_restored_extension(shared: &Shared, id: &str) -> bool {
     for _ in 0..35 {
         let valid_old = extension_snapshot(shared, id)
-            .map(|(_, valid, _, _)| valid)
+            .map(|(_, valid, _, _, _)| valid)
             .unwrap_or(false);
         if valid_old && crate::extensions::set_enabled(shared, id, true).is_ok() {
             return true;
@@ -3519,6 +3540,11 @@ fn install_extension_update(
                 .map(|e| e.version.clone())
         })
         .unwrap_or(None);
+    let baseline_crashes = shared
+        .ext_crashes
+        .lock()
+        .map(|m| m.get(id).copied().unwrap_or(0))
+        .unwrap_or(0);
     if was_enabled && existing {
         // Stop the running helper process so the old folder/files can be
         // replaced. Restore the enabled state on any failure below.
@@ -3539,13 +3565,18 @@ fn install_extension_update(
         }
     };
     let health_timeout = if was_enabled {
-        Duration::from_secs(8)
+        Duration::from_secs(10)
     } else {
         Duration::from_secs(4)
     };
-    if let Err(health_err) =
-        wait_extension_healthy(shared, id, &module.version, was_enabled, health_timeout)
-    {
+    if let Err(health_err) = wait_extension_healthy(
+        shared,
+        id,
+        &module.version,
+        was_enabled,
+        baseline_crashes,
+        health_timeout,
+    ) {
         // Health/start check failed: stop the new version, restore the backup
         // and re-enable the previous version if it had been enabled.
         let _ = crate::extensions::set_enabled(shared, id, false);
@@ -3929,7 +3960,9 @@ mod tests {
             false,
             None,
         );
-        // Synthetic release includes STT (0.1.1) next to Swipe-KeyPad (0.2.1).
+        // Synthetic release includes STT (0.1.2) next to Swipe-KeyPad (0.3.1).
+        // Both must be newer than the shipped 0.1.1/0.3.0 so manual update
+        // installs (and the VM PIN gate tests) actually reach the installer.
         dev_inject(&shared, &json!({ "driver_installed": false })).unwrap();
         {
             let mut st = shared.update.lock().unwrap();
@@ -3977,7 +4010,7 @@ mod tests {
         assert_eq!(stt["status"], "available");
         assert_eq!(stt["installable"], true);
         assert_eq!(stt["installed_version"], "0.1.0");
-        assert_eq!(stt["latest_version"], "0.1.1");
+        assert_eq!(stt["latest_version"], "0.1.2");
         {
             let mut st = shared.update.lock().unwrap();
             st.results.insert(

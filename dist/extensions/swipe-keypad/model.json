@@ -44,8 +44,9 @@
     "length_tolerance_frac": 0.36,
     "freq_weight": 0.75,
     "bigram_weight": 0.2,
+    "context_weight": 0.12,
     "min_word_len": 2,
-    "max_word_len": 14
+    "max_word_len": 18
   },
   "decoder": {
     "points": 34,

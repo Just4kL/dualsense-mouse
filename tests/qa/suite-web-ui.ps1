@@ -40,6 +40,7 @@ try {
         Assert-Qa -Name 'simple_gyro_card_js_present' -Condition ($js.Content -match 'simple-gyro-card' -and $js.Content -match 'gyroVerifyHtml') -Detail '' -Severity 'severe' -Category 'ui'
         Assert-Qa -Name 'gyro_safe_default_in_js' -Condition ($js.Content -match "gyro_activation:\s*'l3'") -Detail '' -Severity 'moderate' -Category 'ui'
         Assert-Qa -Name 'rollback_and_controller_ui_js_present' -Condition ($js.Content -match 'upd-rollback' -and $js.Content -match 'controller_name' -and $js.Content -match 'DualShock 4') -Detail '' -Severity 'moderate' -Category 'ui'
+        Assert-Qa -Name 'profile_gyro_override_ui_present' -Condition ($js.Content -match 'data-prof-gyro-override' -and $js.Content -match 'data-pg-range' -and $js.Content -match 'profileGyroFromGlobal') -Detail '' -Severity 'moderate' -Category 'ui'
 
         $live = Invoke-QaApi -App $app -Path '/api/live'
         Assert-Qa -Name 'live_payload_has_motion_field' -Condition ($live.live.PSObject.Properties.Name -contains 'motion') -Detail '' -Severity 'moderate' -Category 'ui'
@@ -51,14 +52,25 @@ try {
             $cfg = $boot.config
             $cfg.app.gamepad_feedback = 'off'
             $cfg.app.auto_update = $false
+            $desk = @($cfg.profiles | Where-Object { $_.id -eq 'desktop' })[0]
+            if ($desk) {
+                $desk | Add-Member -NotePropertyName gyro -NotePropertyValue @{ gyro_enabled = $true; gyro_activation = 'always'; gyro_sensitivity = 24.0 } -Force
+            }
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg)
             $boot2 = Invoke-QaApi -App $app -Path '/api/bootstrap'
             Assert-Qa -Name 'config_feedback_roundtrip_off' -Condition ([string]$boot2.config.app.gamepad_feedback -eq 'off') -Detail ("value=" + $boot2.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
+            $desk2 = @($boot2.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
+            $pgOk = ($null -ne $desk2 -and $null -ne $desk2.gyro -and $desk2.gyro.gyro_enabled -eq $true -and [string]$desk2.gyro.gyro_activation -eq 'always' -and [math]::Abs([double]$desk2.gyro.gyro_sensitivity - 24.0) -lt 0.01)
+            Assert-Qa -Name 'profile_gyro_override_roundtrip' -Condition $pgOk -Detail ("profile_gyro=" + ($desk2.gyro | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
             $cfg2 = $boot2.config
             $cfg2.app.gamepad_feedback = 'auto'
+            $desk3 = @($cfg2.profiles | Where-Object { $_.id -eq 'desktop' })[0]
+            if ($desk3 -and ($desk3.PSObject.Properties.Name -contains 'gyro')) { $desk3.PSObject.Properties.Remove('gyro') }
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg2)
             $boot3 = Invoke-QaApi -App $app -Path '/api/bootstrap'
             Assert-Qa -Name 'config_feedback_roundtrip_auto' -Condition ([string]$boot3.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot3.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
+            $desk4 = @($boot3.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
+            Assert-Qa -Name 'profile_gyro_override_can_be_cleared' -Condition ($null -ne $desk4 -and ($desk4.PSObject.Properties.Name -notcontains 'gyro')) -Detail '' -Severity 'moderate' -Category 'ui'
         }
 
         # Put the test profile into Simple mode with onboarding dismissed so the

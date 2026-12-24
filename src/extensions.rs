@@ -55,9 +55,15 @@ pub const IN_MOTION_VALID: u32 = 1 << 5;
 
 pub const EXT_CAP_INPUT_RAW: &str = "input.raw";
 pub const EXT_CAP_INPUT_CAPTURE: &str = "input.capture";
+/// Read-only observation of the allowed controller input stream (buttons /
+/// sticks / touch / motion) without taking input capture away from the core
+/// or from the active capture extension. Used by the STT extension for the
+/// gamepad Mute trigger.
+pub const EXT_CAP_INPUT_OBSERVE: &str = "input.observe";
 const KNOWN_CAPS: &[&str] = &[
     EXT_CAP_INPUT_RAW,
     EXT_CAP_INPUT_CAPTURE,
+    EXT_CAP_INPUT_OBSERVE,
     "overlay",
     "uia.probe",
     "text.inject",
@@ -890,6 +896,25 @@ fn spawn_extension(pkg: &ExtensionPackage, shm_name: &str) -> Result<Child, Stri
     cmd.spawn().map_err(|e| format!("не удалось запустить {}: {e}", entry.display()))
 }
 
+/// Enabled, valid, already-running observer extensions (`input.observe`) that
+/// are not the active capture holder. Pure selection used by the host loop.
+fn observer_extension_ids(
+    packages: &[ExtensionPackage],
+    enabled: &BTreeMap<String, bool>,
+    active_id: Option<&str>,
+) -> Vec<String> {
+    packages
+        .iter()
+        .filter(|p| {
+            p.valid
+                && enabled.get(&p.id).copied().unwrap_or(false)
+                && active_id != Some(p.id.as_str())
+                && p.capabilities.iter().any(|c| c == EXT_CAP_INPUT_OBSERVE)
+        })
+        .map(|p| p.id.clone())
+        .collect()
+}
+
 /// Background thread: discovers extensions, starts enabled ones, monitors
 /// heartbeats/crashes and maintains the `capture_input` gate.
 pub fn run(shared: Arc<Shared>) {
@@ -976,6 +1001,10 @@ pub fn run(shared: Arc<Shared>) {
         }
         for (id, st) in exited {
             children.remove(&id);
+            if let Ok(mut counts) = shared.ext_crashes.lock() {
+                let n = counts.entry(id.clone()).or_insert(0);
+                *n = n.saturating_add(1);
+            }
             // Back off before respawning an extension that just exited (bad
             // data file, crash loop, API mismatch): at most one restart per
             // SPAWN_RETRY. Without this a broken enabled extension would be
@@ -1112,6 +1141,17 @@ pub fn run(shared: Arc<Shared>) {
         if let Ok(mut slot) = shared.ext_link.lock() {
             *slot = active_link;
         }
+        // Read-only observer links: enabled extensions with `input.observe`
+        // (e.g. STT Mute trigger) get the controller stream without muting the
+        // built-in layers. The active capture extension already gets ext_link.
+        let observe_links: Vec<Arc<ExtLink>> =
+            observer_extension_ids(&packages, &enabled_map, active_id.as_deref())
+                .into_iter()
+                .filter_map(|id| children.get(&id).map(|c| c.link.clone()))
+                .collect();
+        if let Ok(mut slot) = shared.ext_observe_links.lock() {
+            *slot = observe_links;
+        }
 
         // Rebuild info list for UI.
         let mut infos: Vec<ExtensionInfo> = Vec::new();
@@ -1221,12 +1261,15 @@ mod tests {
     fn manifest_validation_rejects_broken_and_traversal_entries() {
         let d = temp_dir("validate");
         let root = d.join("extensions");
-        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":2,"min_app":"0.2.0","entry":"dummy.exe","description":"test","premium":true,"capabilities":["input.raw","input.capture","bogus"]}"#;
+        let good = r#"{"schema":1,"id":"swipe-keypad","name":"Swipe-KeyPad","version":"0.1.0","api":2,"min_app":"0.2.0","entry":"dummy.exe","description":"test","premium":true,"capabilities":["input.raw","input.capture","input.observe","bogus"]}"#;
         write_ext(&root, "swipe-keypad", good, Some(b"MZ"));
         let p = validate_package(&root.join("swipe-keypad"));
         assert!(p.valid, "{:?}", p.error);
         assert_eq!(p.name, "Swipe-KeyPad");
-        assert_eq!(p.capabilities, vec!["input.raw".to_string(), "input.capture".to_string()]);
+        assert_eq!(
+            p.capabilities,
+            vec!["input.raw".to_string(), "input.capture".to_string(), "input.observe".to_string()]
+        );
         assert!(p.premium);
 
         // Path traversal / absolute / non-exe entries must never become valid.
@@ -1303,6 +1346,46 @@ mod tests {
         let bad = bad_pkg.expect("bad folder should be reported as invalid");
         assert!(!bad.valid && bad.error.is_some());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn observer_extension_selection_excludes_active_disabled_invalid_and_non_observers() {
+        let pkg = |id: &str, valid: bool, caps: &[&str]| ExtensionPackage {
+            id: id.into(),
+            name: id.into(),
+            version: "0.1.1".into(),
+            description: String::new(),
+            premium: false,
+            capabilities: caps.iter().map(|s| s.to_string()).collect(),
+            folder: std::path::PathBuf::from(id),
+            entry: None,
+            valid,
+            error: None,
+        };
+        let packages = vec![
+            pkg("stt", true, &["input.observe", "overlay"]),
+            pkg("swipe-keypad", true, &["input.capture"]),
+            pkg("observer-capture", true, &["input.capture", "input.observe"]),
+            pkg("disabled", true, &["input.observe"]),
+            pkg("invalid", false, &["input.observe"]),
+            pkg("plain", true, &["overlay"]),
+        ];
+        let mut enabled = BTreeMap::new();
+        enabled.insert("stt".to_string(), true);
+        enabled.insert("swipe-keypad".to_string(), true);
+        enabled.insert("observer-capture".to_string(), true);
+        enabled.insert("invalid".to_string(), true);
+        enabled.insert("plain".to_string(), true);
+        enabled.insert("disabled".to_string(), false);
+        assert_eq!(
+            observer_extension_ids(&packages, &enabled, Some("swipe-keypad")),
+            vec!["stt".to_string(), "observer-capture".to_string()]
+        );
+        assert_eq!(
+            observer_extension_ids(&packages, &enabled, Some("observer-capture")),
+            vec!["stt".to_string()]
+        );
+        assert!(observer_extension_ids(&packages, &enabled, None).contains(&"stt".to_string()));
     }
 
     #[test]
