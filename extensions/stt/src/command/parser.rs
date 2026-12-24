@@ -390,8 +390,9 @@ fn time_clock_at(tokens: &[String]) -> Option<(u8, u8)> {
     let mut ampm: Option<bool> = None; // true = PM
     for t in &tokens[i..] {
         match t.as_str() {
-            "pm" | "вечера" | "дня" | "ночи" => ampm = Some(true),
-            "am" | "утра" => ampm = Some(false),
+            "pm" | "вечера" | "дня" => ampm = Some(true),
+            // "ночи" is AM: "12 ночи" = 00:00, "1 ночи" = 01:00.
+            "am" | "утра" | "ночи" => ampm = Some(false),
             _ => {}
         }
     }
@@ -409,7 +410,10 @@ fn time_clock_at(tokens: &[String]) -> Option<(u8, u8)> {
                 if matches!(tokens.get(j2).map(String::as_str), Some("минут" | "минуты" | "минута" | "мин" | "minutes" | "minute" | "mins")) {
                     j2 += 1;
                 }
-                if m <= 59 && j2 <= tokens.len() {
+                if m > 59 {
+                    return None;
+                }
+                if j2 <= tokens.len() {
                     minutes = Some(m);
                 }
             } else if tokens.get(j).map(|s| matches!(s.as_str(), "ноль" | "ровно")).unwrap_or(false) {
@@ -424,10 +428,15 @@ fn time_clock_at(tokens: &[String]) -> Option<(u8, u8)> {
             unit_after,
             Some("минут" | "минуты" | "минута" | "мин" | "секунд" | "секунды" | "секунда" | "сек" | "minutes" | "minute" | "seconds" | "second")
         );
-        if !duration_unit && m <= 59 {
+        if !duration_unit {
             // For a single number without a colon/hour word, only treat as a
             // clock if something indicates time ("на 7", "в 7", "at 7");
             // otherwise "будильник 10" is still accepted as 10:00 below.
+            // A second number > 59 ("на 7 90") is an invalid clock time, not
+            // silently 7:00.
+            if m > 59 {
+                return None;
+            }
             minutes = Some(m);
         }
     } else if matches!(tokens.get(i).map(String::as_str), Some("тридцать" | "тридцат" | "пол"))
@@ -537,6 +546,15 @@ fn try_timer_or_alarm(tokens: &[String], clean: &str) -> Option<Parsed> {
     if alarm_kw && !timer_kw && !has_in {
         if let Some((hour, minute)) = time_clock_at(tokens) {
             return Some(Parsed::AlarmAt { hour, minute });
+        }
+        // Clock-shaped phrases with an hour word ("на 7 часов 90 минут")
+        // failed time_clock_at above: report an invalid time instead of
+        // silently reinterpreting them as a multi-hour timer.
+        if has_any(
+            tokens,
+            &["час", "часа", "часов", "ч", "hour", "hours", "o'clock", "oclock"],
+        ) {
+            return Some(Parsed::Invalid("time_range"));
         }
     }
     // Duration: for "будильник через 10 минут", "таймер на 10 минут", etc.
@@ -965,6 +983,12 @@ mod tests {
         assert_eq!(parse_prefixed("Jarvis, wake me up at 7:30 am"), Some(Parsed::AlarmAt { hour: 7, minute: 30 }));
         assert_eq!(parse_prefixed("Jarvis, set alarm for 7 pm"), Some(Parsed::AlarmAt { hour: 19, minute: 0 }));
         assert_eq!(parse_prefixed("Джарвис, будильник на 25:00"), Some(Parsed::Invalid("time_range")));
+        // "ночи" is AM: midnight is 00:00, 1 AM is 01:00; invalid minutes fail.
+        assert_eq!(parse_prefixed("Джарвис, будильник на 12 ночи"), Some(Parsed::AlarmAt { hour: 0, minute: 0 }));
+        assert_eq!(parse_prefixed("Джарвис, будильник в 1 ночи"), Some(Parsed::AlarmAt { hour: 1, minute: 0 }));
+        assert_eq!(parse_prefixed("Jarvis, alarm at 12 am"), Some(Parsed::AlarmAt { hour: 0, minute: 0 }));
+        assert_eq!(parse_prefixed("Джарвис, будильник на 7 90"), Some(Parsed::Invalid("time_range")));
+        assert_eq!(parse_prefixed("Джарвис, будильник на 7 часов 90 минут"), Some(Parsed::Invalid("time_range")));
         assert_eq!(parse_prefixed("Джарвис, отмени будильник"), Some(Parsed::CancelAlarmsAll));
         assert_eq!(parse_prefixed("Джарвис, отмени таймер"), Some(Parsed::CancelTimersAll));
         assert_eq!(parse_prefixed("Jarvis, cancel alarm"), Some(Parsed::CancelAlarmsAll));
@@ -987,6 +1011,8 @@ mod tests {
         assert_eq!(parse_pending_reply("да"), PendingReply::Confirm);
         assert_eq!(parse_pending_reply("подтверди"), PendingReply::Confirm);
         assert_eq!(parse_pending_reply("yes"), PendingReply::Confirm);
+        assert_eq!(parse_pending_reply("давай"), PendingReply::Confirm);
+        assert_eq!(parse_pending_reply("ок"), PendingReply::Confirm);
         assert_eq!(parse_pending_reply("отмена"), PendingReply::Cancel);
         assert_eq!(parse_pending_reply("cancel"), PendingReply::Cancel);
         assert_eq!(parse_pending_reply("первый"), PendingReply::Choice(1));

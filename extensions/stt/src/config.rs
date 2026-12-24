@@ -29,8 +29,9 @@ pub struct CustomCommand {
     #[serde(rename = "type")]
     pub kind: String,
     pub target: String,
-    /// `None` means the default for the kind: shell commands require
-    /// confirmation, `launch` does not.
+    /// Voice confirmation override for `launch` (default `false`).
+    /// `powershell`/`cmd` commands ALWAYS require confirmation: `false` is
+    /// ignored for shell kinds as of STT 0.2.1 (security hardening).
     pub confirm: Option<bool>,
 }
 
@@ -48,7 +49,9 @@ impl Default for CustomCommand {
 impl CustomCommand {
     pub fn requires_confirm(&self) -> bool {
         match self.kind.as_str() {
-            "powershell" | "cmd" => self.confirm.unwrap_or(true),
+            // Shell commands always need explicit voice confirmation; an
+            // explicit `confirm: false` is ignored for shell kinds.
+            "powershell" | "cmd" => true,
             _ => self.confirm.unwrap_or(false),
         }
     }
@@ -397,7 +400,9 @@ mod tests {
         assert_eq!(c.custom_commands[1].kind, "powershell");
         assert!(c.custom_commands[1].requires_confirm(), "shell commands confirm by default");
         let no_confirm = CustomCommand { confirm: Some(false), ..c.custom_commands[1].clone() };
-        assert!(!no_confirm.requires_confirm());
+        assert!(no_confirm.requires_confirm(), "shell confirmation cannot be disabled by confirm:false");
+        let launch_confirm = CustomCommand { confirm: Some(true), ..c.custom_commands[0].clone() };
+        assert!(launch_confirm.requires_confirm());
     }
 
     #[test]

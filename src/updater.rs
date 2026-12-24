@@ -10,9 +10,9 @@
 //! * verifies the manifest signature against the pinned public key BEFORE
 //!   parsing it (see `crate::secure_pin`), then compares versions with a
 //!   semver-aware comparator and shows `installed >>> latest` + changelog;
-//! * when `app.auto_update` is enabled (default) automatically installs
-//!   updates for already-installed components after a signed check; manual
-//!   buttons remain when it is disabled,
+//! * when `app.auto_update` is explicitly enabled (off by default since 0.2.8)
+//!   automatically installs updates for already-installed components after a
+//!   signed check; manual buttons remain when it is disabled,
 //! * requires PIN confirmation in the separate signature-verified
 //!   `dsm-security.exe` helper BEFORE downloading any update bytes,
 //! * downloads only allow-listed HTTPS assets, verifies size + SHA-256, scans
@@ -1394,6 +1394,8 @@ pub fn json(shared: &Shared) -> Value {
     let st: &UpdateState = &st_guard;
     let cfg = shared.cfg_arc();
     let channel = cfg.app.update_channel;
+    let pin_required = cfg.app.update_pin_required;
+    let hide_pin_from_capture = cfg.app.hide_pin_from_capture;
     let catalog = module_catalog(shared, st.release.as_ref());
     let ext_installed = installed_version(shared, EXT_MODULE_ID, None);
     let app_installed = installed_version(shared, APP_MODULE_ID, None);
@@ -1448,10 +1450,12 @@ pub fn json(shared: &Shared) -> Value {
         st.auto_halted,
         catalog_sig
     ) + &format!(
-        "|{:?}",
+        "|{:?}|{}|{}",
         last_result
             .as_ref()
-            .map(|r| (r.at_ms, r.rolled_back, r.ok, r.reason.clone()))
+            .map(|r| (r.at_ms, r.rolled_back, r.ok, r.reason.clone())),
+        hide_pin_from_capture,
+        pin_required
     );
     if let Some(cache) = JSON_CACHE.get() {
         if let Ok(g) = cache.lock() {
@@ -1604,6 +1608,7 @@ pub fn json(shared: &Shared) -> Value {
         "busy": st.busy_module,
         "busy_stage": st.busy_stage,
         "auto_update": cfg.app.auto_update,
+        "hide_pin_from_capture": hide_pin_from_capture,
         "channel": channel_str(channel),
         "release_tag": st.release.as_ref().map(|r| r.tag.clone()),
         "release_url": st.release.as_ref().map(|r| r.html_url.clone()),
@@ -1611,7 +1616,7 @@ pub fn json(shared: &Shared) -> Value {
         "any_available": any_available,
         "last_result": serde_json::to_value(last_result).unwrap_or(Value::Null),
         "security": {
-            "pin_required": true,
+            "pin_required": pin_required,
             "pin_configured": pin_configured,
         },
         "modules": modules,
@@ -1671,7 +1676,7 @@ pub fn dev_inject(shared: &Shared, body: &Value) -> Result<(), String> {
     let stt_v = body
         .get("stt_version")
         .and_then(Value::as_str)
-        .unwrap_or("0.2.1");
+        .unwrap_or("0.2.2");
     let drv_v = body
         .get("driver_version")
         .and_then(Value::as_str)
@@ -2187,38 +2192,53 @@ fn install_from_release(
     if !allowed_source_url(&asset.url) {
         return Err("Недопустимая ссылка на файл обновления".into());
     }
-    // Mandatory PIN gate: the user confirms the update in the separate signed
-    // security helper BEFORE any bytes are downloaded. The helper and this exe
-    // must carry valid detached signatures from the pinned release key.
-    // One successful prompt covers all modules installed within the same
-    // check for up to 5 minutes (e.g. extension + driver after an app update).
-    let now = Instant::now();
-    // The grant has a fixed 5-minute deadline from the PIN confirmation: using
-    // it for another module must NOT slide the expiry forward (a drawn-out
-    // install must not keep the authorization alive indefinitely).
-    let already_granted = shared
-        .update
-        .lock()
-        .map(|st| st.pin_grant_until.map(|t| t > now).unwrap_or(false))
-        .unwrap_or(false);
-    if !already_granted {
-        set_stage(shared, "Подтверждение PIN-кода…");
-        log::info(format!(
-            "Обновление {id}: ожидание подтверждения PIN в защищённом окне"
-        ));
-        if let Err(e) = crate::secure_pin::authorize_update(&v2config::data_dir(), &shared.running) {
-            // Cancelled PIN, lockout or a failed self/helper signature check:
-            // do not immediately prompt again for another module in this
-            // automatic pass.
-            if let Ok(mut st) = shared.update.lock() {
-                st.auto_halted = true;
+    // PIN gate (on by default): the user confirms the update in the separate
+    // signed security helper BEFORE any bytes are downloaded. The helper and
+    // this exe must carry valid detached signatures from the pinned release
+    // key. `app.update_pin_required = false` is an explicit opt-out (0.2.8):
+    // manifest signature, SHA-256 and Defender checks still run, but no
+    // confirmation window is shown.
+    let pin_required = shared.cfg_arc().app.update_pin_required;
+    if pin_required {
+        // One successful prompt covers all modules installed within the same
+        // check for up to 5 minutes (e.g. extension + driver after an app update).
+        let now = Instant::now();
+        // The grant has a fixed 5-minute deadline from the PIN confirmation:
+        // using it for another module must NOT slide the expiry forward (a
+        // drawn-out install must not keep the authorization alive indefinitely).
+        let already_granted = shared
+            .update
+            .lock()
+            .map(|st| st.pin_grant_until.map(|t| t > now).unwrap_or(false))
+            .unwrap_or(false);
+        if !already_granted {
+            set_stage(shared, "Подтверждение PIN-кода…");
+            log::info(format!(
+                "Обновление {id}: ожидание подтверждения PIN в защищённом окне"
+            ));
+            let hide_capture = shared.cfg_arc().app.hide_pin_from_capture;
+            if let Err(e) = crate::secure_pin::authorize_update(
+                &v2config::data_dir(),
+                &shared.running,
+                hide_capture,
+            ) {
+                // Cancelled PIN, lockout or a failed self/helper signature check:
+                // do not immediately prompt again for another module in this
+                // automatic pass.
+                if let Ok(mut st) = shared.update.lock() {
+                    st.auto_halted = true;
+                }
+                return Err(e);
             }
-            return Err(e);
+            if let Ok(mut st) = shared.update.lock() {
+                st.pin_grant_until = Some(Instant::now() + Duration::from_secs(300));
+            }
+            log::info(format!("Обновление {id}: PIN подтверждён"));
         }
-        if let Ok(mut st) = shared.update.lock() {
-            st.pin_grant_until = Some(Instant::now() + Duration::from_secs(300));
-        }
-        log::info(format!("Обновление {id}: PIN подтверждён"));
+    } else {
+        log::warn(format!(
+            "Обновление {id}: подтверждение PIN отключено настройкой app.update_pin_required=false — установка без окна PIN (подпись, SHA-256 и Defender проверяются)"
+        ));
     }
 
     let module_dir = updates_root().join(format!(
@@ -3954,14 +3974,16 @@ mod tests {
 
     #[test]
     fn stt_module_is_installable_and_auto_updates_only_when_installed() {
-        let shared = Shared::new(
-            crate::model::ConfigV2::default(),
+        let mut cfg = crate::model::ConfigV2::default();
+        assert!(!cfg.app.auto_update, "auto-update must be opt-in");
+        let mut shared = Shared::new(
+            cfg.clone(),
             PathBuf::from("unused_test_config.json"),
             false,
             None,
         );
-        // Synthetic release includes STT (0.2.1) next to Swipe-KeyPad (0.3.1).
-        // Both must be newer than the shipped 0.2.0/0.3.0 so manual update
+        // Synthetic release includes STT (0.2.2) next to Swipe-KeyPad (0.3.1).
+        // Both must be newer than the shipped 0.2.1/0.3.0 so manual update
         // installs (and the VM PIN gate tests) actually reach the installer.
         dev_inject(&shared, &json!({ "driver_installed": false })).unwrap();
         {
@@ -4010,7 +4032,7 @@ mod tests {
         assert_eq!(stt["status"], "available");
         assert_eq!(stt["installable"], true);
         assert_eq!(stt["installed_version"], "0.1.0");
-        assert_eq!(stt["latest_version"], "0.2.1");
+        assert_eq!(stt["latest_version"], "0.2.2");
         {
             let mut st = shared.update.lock().unwrap();
             st.results.insert(
@@ -4022,6 +4044,11 @@ mod tests {
                 ModuleResult { ok: false, message: "swipe handled".into() },
             );
         }
+        // With auto-update off (default) even an installed, outdated module is
+        // NOT scheduled automatically; explicit opt-in enables the scheduler.
+        assert_eq!(auto_update_candidate(&shared), None);
+        cfg.app.auto_update = true;
+        *shared.cfg.write().unwrap() = cfg.into();
         assert_eq!(auto_update_candidate(&shared).as_deref(), Some(STT_MODULE_ID));
     }
 
@@ -4146,7 +4173,7 @@ mod tests {
         }
         let j = json(&shared);
         assert_eq!(j["checking"], false);
-        assert_eq!(j["auto_update"], true);
+        assert_eq!(j["auto_update"], false, "auto-update is opt-in since 0.2.8");
         assert_eq!(j["channel"], "prerelease");
         let mods = j["modules"].as_array().unwrap();
         assert_eq!(mods.len(), 3);
@@ -4342,8 +4369,10 @@ mod tests {
 
     #[test]
     fn auto_update_candidate_updates_only_installed_modules_and_does_not_retry_failures() {
+        let mut cfg = crate::model::ConfigV2::default();
+        cfg.app.auto_update = true;
         let shared = Shared::new(
-            crate::model::ConfigV2::default(),
+            cfg,
             PathBuf::from("unused_test_config.json"),
             false,
             None,

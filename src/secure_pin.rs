@@ -43,10 +43,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, LocalFree, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, DeleteObject, UpdateWindow, HFONT, CLEARTYPE_QUALITY, DEFAULT_CHARSET, FW_NORMAL,
-    FW_SEMIBOLD,
+    CreateFontW, DeleteObject, GetMonitorInfoW, GetSysColorBrush, MonitorFromPoint, UpdateWindow,
+    HFONT, CLEARTYPE_QUALITY, DEFAULT_CHARSET, FW_NORMAL, FW_SEMIBOLD, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptDestroyKey,
@@ -58,21 +61,31 @@ use windows_sys::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwareness, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, PROCESS_PER_MONITOR_DPI_AWARE,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics,
-    GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, MessageBoxW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowTextW, ShowWindow,
+    AdjustWindowRectEx, BringWindowToTop, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsDialogMessageW, MessageBoxW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow,
     TranslateMessage, BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_CENTER,
-    ES_LEFT, ES_NUMBER, ES_PASSWORD, MB_ICONERROR, MB_OK, MB_TOPMOST, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOW, WDA_EXCLUDEFROMCAPTURE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    ES_LEFT, ES_NUMBER, ES_PASSWORD, HWND_TOPMOST, MB_ICONERROR, MB_OK, MB_TOPMOST, MSG,
+    SM_CXSCREEN, SM_CYSCREEN, SM_REMOTESESSION, SW_SHOW,
+    WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_KEYDOWN,
+    WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 // Edit control messages / constants not exported by the enabled windows-sys features.
 const EM_SETSEL: u32 = 0x00B1;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
+const COLOR_WINDOW_INDEX: i32 = 5; // COLOR_WINDOW
 const COLOR_WINDOW_BRUSH: usize = 6; // COLOR_WINDOW (5) + 1
 
 // ---------------------------------------------------------------------------
@@ -708,6 +721,32 @@ const ID_EDIT_PIN: i32 = 101;
 const ID_EDIT_CONFIRM: i32 = 102;
 const ID_BTN_OK: i32 = 201;
 const ID_BTN_CANCEL: i32 = 202;
+// IsDialogMessageW translates Enter/Escape into WM_COMMAND with the standard
+// IDOK/IDCANCEL ids, so the window procedure must accept them alongside the
+// automation-friendly button ids 201/202.
+const IDOK: i32 = 1;
+const IDCANCEL: i32 = 2;
+
+// Prompt layout is designed in 96-DPI (logical) pixels and scaled by the
+// monitor DPI, then capped to a fraction of the monitor work area so the
+// window can never cover half the screen on high-DPI TVs/laptops.
+const PROMPT_DESIGN_W: i32 = 440;
+const PROMPT_SETUP_CLIENT_H: i32 = 312;
+const PROMPT_VERIFY_CLIENT_H: i32 = 286;
+
+/// Per-monitor-v2 DPI awareness for the helper process. Without this Windows
+/// bitmap-stretches the dialog and virtualizes GetSystemMetrics coordinates.
+fn enable_dpi_awareness() {
+    unsafe {
+        if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
+            let _ = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+        }
+    }
+}
+
+fn is_remote_session() -> bool {
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
 
 const PROMPT_CLASS: &str = "DsmSecurityPinPromptV1";
 
@@ -740,11 +779,13 @@ unsafe fn set_text(hwnd: HWND, text: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_child(
     parent: HWND,
     class: &str,
     text: &str,
     style: u32,
+    ex_style: u32,
     x: i32,
     y: i32,
     w: i32,
@@ -755,7 +796,7 @@ unsafe fn create_child(
     let class_w = wide(class);
     let text_w = wide(text);
     let hwnd = CreateWindowExW(
-        0,
+        ex_style,
         class_w.as_ptr(),
         text_w.as_ptr(),
         style | WS_CHILD | WS_VISIBLE,
@@ -832,11 +873,11 @@ unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             let code = ((wparam >> 16) & 0xFFFF) as u32;
-            if code == BN_CLICKED && id == ID_BTN_CANCEL {
+            if code == BN_CLICKED && (id == ID_BTN_CANCEL || id == IDCANCEL) {
                 finish_prompt(HELPER_EXIT_CANCEL);
                 return 0;
             }
-            if code == BN_CLICKED && id == ID_BTN_OK {
+            if code == BN_CLICKED && (id == ID_BTN_OK || id == IDOK) {
                 let mut action: Option<(PromptKind, PathBuf, String)> = None;
                 PROMPT_UI.with(|cell| {
                     if let Some(ui) = cell.borrow().as_ref() {
@@ -872,6 +913,8 @@ unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                     let mut pin = pin;
                     match kind {
                         PromptKind::Setup => {
+                            set_status("Сохранение PIN…");
+                            UpdateWindow(hwnd);
                             if enroll_pin(&data_dir, &pin, false).is_ok() {
                                 pin.zeroize();
                                 finish_prompt(HELPER_EXIT_OK);
@@ -882,6 +925,10 @@ unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                             }
                         }
                         PromptKind::Verify => {
+                            // Argon2id (64 MiB, t=3) runs synchronously on the UI
+                            // thread; show the status before the short pause.
+                            set_status("Проверка PIN…");
+                            UpdateWindow(hwnd);
                             let res = verify_pin(&data_dir, &pin);
                             pin.zeroize();
                             match res {
@@ -917,6 +964,15 @@ unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_CTLCOLORSTATIC => {
+            // Static labels/status use the same white brush as the window
+            // background instead of the default grey dialog face.
+            GetSysColorBrush(COLOR_WINDOW_INDEX) as LRESULT
+        }
+        WM_CLOSE => {
+            finish_prompt(HELPER_EXIT_CANCEL);
+            0
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             0
@@ -925,7 +981,37 @@ unsafe extern "system" fn prompt_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
     }
 }
 
-fn create_prompt_window(kind: PromptKind, data_dir: PathBuf) -> Result<i32, String> {
+fn prompt_metrics(kind: PromptKind) -> (i32, i32) {
+    match kind {
+        PromptKind::Setup => (PROMPT_DESIGN_W, PROMPT_SETUP_CLIENT_H),
+        PromptKind::Verify => (PROMPT_DESIGN_W, PROMPT_VERIFY_CLIENT_H),
+    }
+}
+
+/// Best-effort foreground activation: a helper started from a background
+/// updater thread is not always allowed to call SetForegroundWindow directly,
+/// so temporarily attach to the foreground thread's input queue.
+unsafe fn activate_prompt(hwnd: HWND, focus: HWND) {
+    let fg = GetForegroundWindow();
+    let fg_thread = if !fg.is_null() {
+        GetWindowThreadProcessId(fg, std::ptr::null_mut())
+    } else {
+        0
+    };
+    let cur_thread = GetCurrentThreadId();
+    let attached =
+        fg_thread != 0 && fg_thread != cur_thread && AttachThreadInput(cur_thread, fg_thread, 1) != 0;
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    if attached {
+        AttachThreadInput(cur_thread, fg_thread, 0);
+    }
+    if !focus.is_null() {
+        SetFocus(focus);
+    }
+}
+
+fn create_prompt_window(kind: PromptKind, data_dir: PathBuf, hide_capture: bool) -> Result<i32, String> {
     unsafe {
         let hinstance = GetModuleHandleW(std::ptr::null());
         let class_w = wide(PROMPT_CLASS);
@@ -938,26 +1024,48 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf) -> Result<i32, Stri
         wc.lpszClassName = class_w.as_ptr();
         RegisterClassExW(&wc);
         let title = wide("DualSense Mouse — защита обновлений");
-        // Not WS_VISIBLE yet: show the window only after all child controls
-        // (fields, buttons) exist, so it never flashes empty and automation
-        // cannot observe a half-built dialog (ShowWindow is called below).
-        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-        let exstyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME;
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
-        let ww = 470;
-        let wh = 310;
-        let x = ((sw - ww) / 2).max(0);
-        let y = ((sh - wh) / 2).max(0);
+        // WS_EX_APPWINDOW keeps the prompt discoverable in the taskbar and
+        // Alt+Tab (WS_EX_TOOLWINDOW used to hide it there); topmost keeps the
+        // PIN gate above the app while it is open.
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let exstyle = WS_EX_TOPMOST | WS_EX_APPWINDOW;
+
+        // Monitor containing the cursor (or primary) in physical pixels; the
+        // process is per-monitor DPI aware by now.
+        let mut cursor = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut cursor) == 0 {
+            cursor = POINT { x: 0, y: 0 };
+        }
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let (work_l, work_t, work_r, work_b) =
+            if !monitor.is_null() && GetMonitorInfoW(monitor, &mut mi) != 0 {
+                (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+            } else {
+                (
+                    0,
+                    0,
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN),
+                )
+            };
+        let work_w = (work_r - work_l).max(1);
+        let work_h = (work_b - work_t).max(1);
+
+        // Create hidden first on the target monitor so GetDpiForWindow reports
+        // that monitor's effective DPI (mixed-DPI setups), then size/center.
+        // Not WS_VISIBLE yet: all child controls and the final geometry exist
+        // before the first ShowWindow, so the dialog never flashes empty.
         let hwnd = CreateWindowExW(
             exstyle,
             class_w.as_ptr(),
             title.as_ptr(),
             style,
-            x,
-            y,
-            ww,
-            wh,
+            work_l,
+            work_t,
+            1,
+            1,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinstance,
@@ -966,53 +1074,129 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf) -> Result<i32, Stri
         if hwnd.is_null() {
             return Err(format!("не удалось создать защищённое окно (код {})", GetLastError()));
         }
-        // Screen-capture exclusion (best effort: older Windows may ignore it).
-        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        // Capture exclusion is opt-in (app.hide_pin_from_capture) and never
+        // applied in a remote session: an invisible topmost window in
+        // RDP/streaming blocks the desktop and looks like click-through.
+        if hide_capture && !is_remote_session() {
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+
+        let dpi = {
+            let d = GetDpiForWindow(hwnd);
+            if d >= 96 {
+                d
+            } else {
+                GetDpiForSystem().max(96)
+            }
+        } as f64;
+        let (design_w, client_h) = prompt_metrics(kind);
+        let scale = (dpi / 96.0)
+            .clamp(0.35, 4.0)
+            .min(work_w as f64 * 0.46 / design_w as f64)
+            .min(work_h as f64 * 0.62 / client_h as f64)
+            .max(0.35);
+        let sc = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+        let font_h = |v: f64| -> i32 { -(v * scale).round().max(8.0) as i32 };
+
+        let client_w_px = sc(design_w);
+        let client_h_px = sc(client_h);
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: client_w_px,
+            bottom: client_h_px,
+        };
+        AdjustWindowRectEx(&mut rc, style, 0, exstyle);
+        let outer_w = (rc.right - rc.left).max(1);
+        let outer_h = (rc.bottom - rc.top).max(1);
+        let x = if outer_w >= work_w {
+            work_l
+        } else {
+            work_l + (work_w - outer_w) / 2
+        };
+        let y = if outer_h >= work_h {
+            work_t
+        } else {
+            work_t + (work_h - outer_h) / 2
+        };
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, outer_w, outer_h, 0);
+
         let font_face = wide("Segoe UI");
         let font_header = CreateFontW(
-            -22, 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
+            font_h(22.0), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
             CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
         );
         let font_body = CreateFontW(
-            -16, 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
+            font_h(15.0), 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
             CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
         );
         let font_edit = CreateFontW(
-            -22, 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
+            font_h(22.0), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
             CLEARTYPE_QUALITY as u32, 0, font_face.as_ptr(),
         );
-        let style_static = 0u32; // SS_LEFT
-        let (hint, ok_label) = match kind {
+        let style_static = 0u32; // SS_LEFT (wraps at word boundaries)
+        let (header, hint, ok_label) = match kind {
             PromptKind::Setup => (
-                "Создайте PIN-код из 4 цифр для подтверждения обновлений.\nВводите его только в этом окне — он не сохраняется и не показывается.",
+                "Защита обновлений: новый PIN",
+                "Создайте PIN из 4 цифр для подтверждения обновлений.\nОн не хранится в открытом виде и вводится только в этом окне.",
                 "Сохранить",
             ),
             PromptKind::Verify => (
-                "Введите PIN-код из 4 цифр, чтобы разрешить загрузку,\nпроверку и установку обновления.",
+                "Подтверждение обновления",
+                "Введите PIN из 4 цифр, чтобы разрешить загрузку,\nпроверку и установку обновления.",
                 "Подтвердить",
             ),
         };
         create_child(
-            hwnd, "STATIC", match kind { PromptKind::Setup => "Защита обновлений: новый PIN", PromptKind::Verify => "Подтверждение обновления" },
-            style_static, 22, 16, 420, 28, 0, font_header,
+            hwnd, "STATIC", header, style_static, 0,
+            sc(22), sc(16), sc(396), sc(30), 0, font_header,
         );
-        create_child(hwnd, "STATIC", hint, style_static, 22, 46, 420, 42, 0, font_body);
-        create_child(hwnd, "STATIC", "PIN-код", style_static, 22, 104, 120, 22, 0, font_body);
-        let edit_style = (ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER | ES_PASSWORD | ES_CENTER) as u32 | WS_TABSTOP;
-        let edit1 = create_child(hwnd, "EDIT", "", edit_style | 0x0004 /* WS_BORDER */, 160, 98, 105, 28, ID_EDIT_PIN, font_edit);
+        create_child(
+            hwnd, "STATIC", hint, style_static, 0,
+            sc(22), sc(48), sc(396), sc(82), 0, font_body,
+        );
+        create_child(
+            hwnd, "STATIC", "PIN-код", style_static, 0,
+            sc(22), sc(134), sc(124), sc(22), 0, font_body,
+        );
+        let edit_style =
+            (ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER | ES_PASSWORD | ES_CENTER) as u32 | WS_TABSTOP;
+        let edit1 = create_child(
+            hwnd, "EDIT", "", edit_style | WS_BORDER, WS_EX_CLIENTEDGE as u32,
+            sc(150), sc(128), sc(100), sc(30), ID_EDIT_PIN, font_edit,
+        );
         SendMessageW(edit1, EM_SETLIMITTEXT, PIN_LEN as WPARAM, 0);
         SendMessageW(edit1, EM_SETSEL, 0, 0);
         let edit2 = if kind == PromptKind::Setup {
-            create_child(hwnd, "STATIC", "Повторите PIN", style_static, 22, 142, 132, 22, 0, font_body);
-            let e2 = create_child(hwnd, "EDIT", "", edit_style | 0x0004, 160, 136, 105, 28, ID_EDIT_CONFIRM, font_edit);
+            create_child(
+                hwnd, "STATIC", "Повторите PIN", style_static, 0,
+                sc(22), sc(174), sc(128), sc(22), 0, font_body,
+            );
+            let e2 = create_child(
+                hwnd, "EDIT", "", edit_style | WS_BORDER, WS_EX_CLIENTEDGE as u32,
+                sc(150), sc(168), sc(100), sc(30), ID_EDIT_CONFIRM, font_edit,
+            );
             SendMessageW(e2, EM_SETLIMITTEXT, PIN_LEN as WPARAM, 0);
             e2
         } else {
             std::ptr::null_mut()
         };
-        let status = create_child(hwnd, "STATIC", "", style_static, 22, 176, 420, 22, 0, font_body);
-        create_child(hwnd, "BUTTON", ok_label, BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, 230, 214, 100, 32, ID_BTN_OK, font_body);
-        create_child(hwnd, "BUTTON", "Отмена", BS_PUSHBUTTON as u32 | WS_TABSTOP, 340, 214, 100, 32, ID_BTN_CANCEL, font_body);
+        let (status_y, status_h, btn_y) = match kind {
+            PromptKind::Setup => (206, 42, 258),
+            PromptKind::Verify => (172, 46, 232),
+        };
+        let status = create_child(
+            hwnd, "STATIC", "", style_static, 0,
+            sc(22), sc(status_y), sc(396), sc(status_h), 0, font_body,
+        );
+        create_child(
+            hwnd, "BUTTON", ok_label, BS_DEFPUSHBUTTON as u32 | WS_TABSTOP, 0,
+            sc(208), sc(btn_y), sc(100), sc(32), ID_BTN_OK, font_body,
+        );
+        create_child(
+            hwnd, "BUTTON", "Отмена", BS_PUSHBUTTON as u32 | WS_TABSTOP, 0,
+            sc(318), sc(btn_y), sc(100), sc(32), ID_BTN_CANCEL, font_body,
+        );
 
         PROMPT_UI.with(|cell| {
             *cell.borrow_mut() = Some(PromptUi {
@@ -1030,12 +1214,22 @@ fn create_prompt_window(kind: PromptKind, data_dir: PathBuf) -> Result<i32, Stri
         PROMPT_UI_HWND.with(|h| *h.borrow_mut() = hwnd);
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
-        SetForegroundWindow(hwnd);
-        SetFocus(edit1);
+        activate_prompt(hwnd, edit1);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            // Dialog keyboard handling: Tab moves focus, Enter activates the
-            // default button, Escape cancels.
+            // Enter/Escape are handled explicitly: this is a custom window
+            // class (not a DialogBox resource), so IsDialogMessageW does not
+            // reliably find a default button and Enter did nothing before.
+            // Both PIN fields are single-line, so Enter always means "submit".
+            if msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN as WPARAM {
+                SendMessageW(hwnd, WM_COMMAND, ID_BTN_OK as WPARAM, 0);
+                continue;
+            }
+            if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as WPARAM {
+                SendMessageW(hwnd, WM_COMMAND, ID_BTN_CANCEL as WPARAM, 0);
+                continue;
+            }
+            // Dialog keyboard handling: Tab moves focus between fields/buttons.
             if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -1072,10 +1266,21 @@ fn write_output_file(path: &str, bytes: &[u8]) -> bool {
 }
 
 fn authorize_update_prompt(args: &[String]) -> i32 {
-    if args.len() != 3 || args[1] != "--data-dir" {
+    // authorize-update --data-dir <path> [--hide-capture]
+    if args.len() < 3 || args[1] != "--data-dir" {
         return HELPER_EXIT_ERROR;
     }
     let data_dir = PathBuf::from(&args[2]);
+    let mut hide_capture = false;
+    for arg in &args[3..] {
+        if arg == "--hide-capture" {
+            hide_capture = true;
+        } else {
+            return HELPER_EXIT_ERROR;
+        }
+    }
+    // Must be set before any window is created (including error dialogs).
+    enable_dpi_awareness();
     let rec = match load_record(&data_dir) {
         Ok(r) => r,
         Err(_) => {
@@ -1093,7 +1298,7 @@ fn authorize_update_prompt(args: &[String]) -> i32 {
             PromptKind::Verify
         }
     };
-    match create_prompt_window(kind, data_dir) {
+    match create_prompt_window(kind, data_dir, hide_capture) {
         Ok(code) => code,
         Err(e) => {
             show_error_dialog(&format!("Не удалось открыть защищённое окно PIN: {e}"));
@@ -1259,16 +1464,21 @@ fn helper_dir() -> Result<PathBuf, String> {
 
 /// Prompt the user for the update PIN via the signature-verified helper.
 /// Runs BEFORE any update bytes are downloaded. Only exit code 0 from the
-/// signed helper is accepted as authorization.
-pub fn authorize_update(data_dir: &Path, running: &AtomicBool) -> Result<(), String> {
+/// signed helper is accepted as authorization. `hide_capture` is the explicit
+/// `app.hide_pin_from_capture` opt-in (the helper also ignores it in remote
+/// sessions so the dialog can never become an invisible blocking window).
+pub fn authorize_update(data_dir: &Path, running: &AtomicBool, hide_capture: bool) -> Result<(), String> {
     verify_release_binaries()?;
     let dir = helper_dir()?;
     let helper = dir.join(HELPER_EXE);
     let mut cmd = Command::new(&helper);
     cmd.arg("authorize-update")
         .arg("--data-dir")
-        .arg(data_dir)
-        .stdin(Stdio::null())
+        .arg(data_dir);
+    if hide_capture {
+        cmd.arg("--hide-capture");
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);

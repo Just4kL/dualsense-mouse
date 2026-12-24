@@ -6,6 +6,7 @@
 
 use super::alarm::{self, AlarmKind, AlarmStore};
 use super::apps::{self, AppCandidate};
+use super::windows::{CloseResult, WindowTarget};
 use super::{tr, Lang};
 use crate::config::Config;
 use crate::inject::Injector;
@@ -20,7 +21,7 @@ pub enum Action {
     Unmute,
     MinimizeWindow,
     MinimizeAll,
-    CloseWindow,
+    CloseWindow(WindowTarget),
     Copy,
     Paste,
     Cut,
@@ -104,7 +105,13 @@ pub fn describe(action: &Action, cfg: &Config, lang: Lang) -> String {
         Action::Unmute => tr(lang, "Включить звук", "Unmute sound").to_string(),
         Action::MinimizeWindow => tr(lang, "Свернуть активное окно", "Minimize the active window").to_string(),
         Action::MinimizeAll => tr(lang, "Свернуть все окна (показать рабочий стол)", "Minimize all windows (show desktop)").to_string(),
-        Action::CloseWindow => tr(lang, "Закрыть активное окно", "Close the active window").to_string(),
+        Action::CloseWindow(target) => match target.title_label() {
+            Some(title) => match lang {
+                Lang::Ru => format!("Закрыть окно «{}»", truncate_chars(title, 60)),
+                Lang::En => format!("Close window \"{}\"", truncate_chars(title, 60)),
+            },
+            None => tr(lang, "Закрыть активное окно", "Close the active window").to_string(),
+        },
         Action::Copy => tr(lang, "Скопировать выделенное", "Copy selection").to_string(),
         Action::Paste => tr(lang, "Вставить из буфера", "Paste from clipboard").to_string(),
         Action::Cut => tr(lang, "Вырезать выделенное", "Cut selection").to_string(),
@@ -274,13 +281,34 @@ pub fn execute(action: &Action, cfg: &Config, lang: Lang, alarms: &mut AlarmStor
                 format!("Windows minimized: {count}"),
             )
         }
-        Action::CloseWindow => {
-            if super::windows::close_foreground() {
-                done(lang, "Окно закрыто", "Window closed", String::new(), String::new())
-            } else {
-                fail(lang, "Нет активного окна", "No active window", String::new())
+        Action::CloseWindow(target) => match super::windows::close_window(target) {
+            CloseResult::Closed => {
+                let sub = target.title_label().unwrap_or("").to_string();
+                done(lang, "Окно закрыто", "Window closed", sub.clone(), sub)
             }
-        }
+            CloseResult::Gone => fail(
+                lang,
+                "Окно уже закрыто",
+                "Window is gone",
+                tr(
+                    lang,
+                    "Окно, для которого запрошено закрытие, больше не существует — ничего не закрыто",
+                    "The window you confirmed is no longer open — nothing was closed",
+                )
+                .into(),
+            ),
+            CloseResult::Changed => fail(
+                lang,
+                "Окно изменилось",
+                "Window changed",
+                tr(
+                    lang,
+                    "Окно с тем же дескриптором теперь имеет другой заголовок — ничего не закрыто",
+                    "The window with that handle now has a different title — nothing was closed",
+                )
+                .into(),
+            ),
+        },
         Action::Copy | Action::Paste | Action::Cut | Action::DeleteSelection | Action::Undo => {
             let mut inj = Injector::new();
             send_key(lang, action, &mut inj)

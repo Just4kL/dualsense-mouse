@@ -163,6 +163,16 @@ fn parsed_to_action(p: Parsed) -> Option<Action> {
     })
 }
 
+fn choice_list(candidates: &[apps::AppCandidate]) -> String {
+    candidates
+        .iter()
+        .take(4)
+        .enumerate()
+        .map(|(i, c)| format!("{}) {}", i + 1, c.display))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn find_custom(body_norm: &str, cleaned: &str, cfg: &Config) -> Option<CustomCommand> {
     for cmd in &cfg.custom_commands {
         for phrase in &cmd.phrases {
@@ -239,16 +249,18 @@ impl Router {
         }
         if let Some(body_norm) = parser::strip_wake(&norm, cfg) {
             let cleaned = parser::clean_body(&body_norm);
-            if cleaned.is_empty() {
-                return Outcome::hint(
-                    lang,
-                    "Слушаю",
-                    "Listening",
-                    tr(lang, "Скажите команду после «Jarvis»", "Say a command after \"Jarvis\""),
-                );
-            }
             if self.pending.is_some() {
-                match parser::parse_pending_reply(&cleaned) {
+                // Check the pending reply against the raw wake-word body first:
+                // confirm words like "давай"/"ок"/"ok" are fillers removed by
+                // clean_body, so checking only `cleaned` turned "Jarvis, давай"
+                // into an empty "Listening" hint instead of a confirmation.
+                // The cleaned form still covers phrases like "подтверди,
+                // пожалуйста".
+                let reply = match parser::parse_pending_reply(&body_norm) {
+                    PendingReply::None => parser::parse_pending_reply(&cleaned),
+                    raw => raw,
+                };
+                match reply {
                     PendingReply::Confirm => return self.resolve_pending_confirm(cfg, lang, now_unix),
                     PendingReply::Cancel => {
                         self.pending = None;
@@ -256,10 +268,25 @@ impl Router {
                     }
                     PendingReply::Choice(n) => return self.resolve_pending_choice(n, cfg, lang, now_unix),
                     PendingReply::None => {
+                        if cleaned.is_empty() {
+                            return Outcome::hint(
+                                lang,
+                                "Слушаю",
+                                "Listening",
+                                tr(lang, "Скажите команду после «Jarvis»", "Say a command after \"Jarvis\""),
+                            );
+                        }
                         // A different command replaces the pending prompt.
                         self.pending = None;
                     }
                 }
+            } else if cleaned.is_empty() {
+                return Outcome::hint(
+                    lang,
+                    "Слушаю",
+                    "Listening",
+                    tr(lang, "Скажите команду после «Jarvis»", "Say a command after \"Jarvis\""),
+                );
             }
             return self.handle_command(&body_norm, &cleaned, cfg, lang, now_unix);
         }
@@ -374,7 +401,27 @@ impl Router {
                 tr(lang, "Нет активного подтверждения", "No pending confirmation"),
             ),
             Parsed::Launch { query } => self.launch_query(&query, cfg, lang, now_unix),
-            Parsed::CloseWindow => self.prompt_confirm(Action::CloseWindow, cfg, lang, now_unix),
+            Parsed::CloseWindow => {
+                // Bind the confirmation to the window that was active when the
+                // user asked to close it. Dry-run stays deterministic and uses
+                // a synthetic placeholder that can never be closed.
+                let target = if cfg.dry_run {
+                    Some(windows::WindowTarget::synthetic())
+                } else {
+                    windows::capture_foreground()
+                };
+                match target {
+                    Some(target) => {
+                        self.prompt_confirm(Action::CloseWindow(target), cfg, lang, now_unix)
+                    }
+                    None => Outcome::error(
+                        lang,
+                        "Нет активного окна",
+                        "No active window",
+                        tr(lang, "Нечего закрывать", "Nothing to close"),
+                    ),
+                }
+            }
             other => {
                 if let Some(action) = parsed_to_action(other) {
                     self.execute_action(action, cfg, lang, now_unix)
@@ -438,14 +485,11 @@ impl Router {
         )
     }
 
-    fn prompt_choose(&mut self, candidates: Vec<apps::AppCandidate>, lang: Lang, now_unix: u64) -> Outcome {
-        let shown: Vec<String> = candidates
-            .iter()
-            .take(4)
-            .enumerate()
-            .map(|(i, c)| format!("{}) {}", i + 1, c.display))
-            .collect();
-        let list = shown.join(" · ");
+    fn prompt_choose(&mut self, mut candidates: Vec<apps::AppCandidate>, lang: Lang, now_unix: u64) -> Outcome {
+        // Only the four displayed options are selectable; previously the
+        // overlay showed 4 but numbers 5/6 could still pick hidden candidates.
+        candidates.truncate(4);
+        let list = choice_list(&candidates);
         self.pending = Some(Pending::ChooseApp {
             candidates,
             expires_unix: now_unix.saturating_add(PENDING_TTL_SECS),
@@ -461,11 +505,10 @@ impl Router {
     fn resolve_pending_confirm(&mut self, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
         match self.pending.take() {
             Some(Pending::Confirm { action, .. }) => self.execute_action(action, cfg, lang, now_unix),
-            Some(Pending::ChooseApp { candidates, .. }) => {
-                self.pending = Some(Pending::ChooseApp {
-                    candidates,
-                    expires_unix: now_unix.saturating_add(PENDING_TTL_SECS),
-                });
+            Some(Pending::ChooseApp { candidates, expires_unix }) => {
+                // Keep the original deadline: a mismatched reply must not
+                // extend the confirmation/choice window indefinitely.
+                self.pending = Some(Pending::ChooseApp { candidates, expires_unix });
                 Outcome::hint(
                     lang,
                     "Нужно выбрать вариант",
@@ -484,22 +527,21 @@ impl Router {
 
     fn resolve_pending_choice(&mut self, n: usize, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
         match self.pending.take() {
-            Some(Pending::ChooseApp { candidates, .. }) => {
+            Some(Pending::ChooseApp { candidates, expires_unix }) => {
                 if n >= 1 && n <= candidates.len() {
                     let candidate = candidates[n - 1].clone();
                     self.execute_action(Action::Launch(candidate), cfg, lang, now_unix)
                 } else {
                     let count = candidates.len();
-                    let _ = self.prompt_choose(candidates, lang, now_unix);
-                    Outcome::hint(
-                        lang,
-                        "Нет такого варианта",
-                        "No such option",
-                        match lang {
-                            Lang::Ru => format!("Доступно вариантов: {count}. Скажите номер или «отмена»"),
-                            Lang::En => format!("Available options: {count}. Say a number or \"cancel\""),
-                        },
-                    )
+                    let list = choice_list(&candidates);
+                    // Restore the same pending choice with its original expiry
+                    // instead of starting a fresh 15 s prompt.
+                    self.pending = Some(Pending::ChooseApp { candidates, expires_unix });
+                    let detail = match lang {
+                        Lang::Ru => format!("Доступно вариантов: {count} ({list}). Скажите номер или «отмена»"),
+                        Lang::En => format!("Available options: {count} ({list}). Say a number or \"cancel\""),
+                    };
+                    Outcome::hint(lang, "Нет такого варианта", "No such option", detail)
                 }
             }
             Some(Pending::Confirm { action, expires_unix }) => {
@@ -730,6 +772,75 @@ mod tests {
         let o = r.on_text("Jarvis, alarm at 7:30", &cfg, Lang::En, 1000);
         assert_eq!(o.kind, OutcomeKind::Done);
         assert!(o.subtitle.contains("07:30"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confirm_accepts_filler_words_davai_ok_and_polite_fallback() {
+        let dir = tmp_dir("confirm_fillers");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        for reply in ["Jarvis, давай", "Jarvis, ок", "Jarvis, ok", "Jarvis, подтверди, пожалуйста"] {
+            let o = r.on_text("Джарвис, закрой окно", &cfg, Lang::Ru, 1000);
+            assert_eq!(o.kind, OutcomeKind::Prompt, "prompt before {reply}");
+            let o = r.on_text(reply, &cfg, Lang::Ru, 1001);
+            assert_eq!(o.kind, OutcomeKind::Done, "{reply} must confirm: {o:?}");
+            assert_eq!(r.pending_kind(), None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_ttl_is_not_extended_by_mismatched_replies() {
+        let dir = tmp_dir("pending_ttl");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        // Choose-app prompt at t=1000 expires at 1015; "подтверди" does not reset it.
+        let o = r.on_text("Jarvis, открой chrome", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Prompt);
+        let o = r.on_text("Jarvis, подтверди", &cfg, Lang::Ru, 1005);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        assert_eq!(r.pending_kind(), Some("choose"));
+        assert_eq!(o.hold_ms, 2600, "hint must not extend TTL");
+        let o = r.on_text("Jarvis, первый", &cfg, Lang::Ru, 1000 + PENDING_TTL_SECS);
+        assert_eq!(r.pending_kind(), None, "choice expired at the original deadline");
+        assert_eq!(o.kind, OutcomeKind::Error, "expired confirmation is not executed");
+
+        // Confirm prompt at t=2000 expires at 2015; a wrong choice does not reset it.
+        let o = r.on_text("Джарвис, закрой окно", &cfg, Lang::Ru, 2000);
+        assert_eq!(o.kind, OutcomeKind::Prompt);
+        let o = r.on_text("Jarvis, первый", &cfg, Lang::Ru, 2005);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        assert_eq!(r.pending_kind(), Some("confirm"));
+        let o = r.on_text("Jarvis, подтверди", &cfg, Lang::Ru, 2000 + PENDING_TTL_SECS);
+        assert_eq!(r.pending_kind(), None);
+        assert_eq!(o.kind, OutcomeKind::Error, "expired close confirmation is not executed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn choice_overlay_and_selection_are_limited_to_four() {
+        let dir = tmp_dir("choice4");
+        let apps: Vec<AppCandidate> = ["A", "B", "C", "D", "E", "F"]
+            .iter()
+            .map(|n| AppCandidate {
+                display: format!("Chrome {n}"),
+                kind: LaunchKind::Shortcut(PathBuf::from(format!("C:\\Start\\Chrome {n}.lnk"))),
+            })
+            .collect();
+        let mut r = Router::with_catalog(&dir, AppCatalog::from_entries(apps));
+        let cfg = dry_cfg();
+        let o = r.on_text("Jarvis, открой chrome", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Prompt);
+        assert!(o.subtitle.contains("Chrome A") && o.subtitle.contains("Chrome D"));
+        assert!(!o.subtitle.contains("Chrome E"), "only 4 options are shown: {}", o.subtitle);
+        let o = r.on_text("Jarvis, пятый", &cfg, Lang::Ru, 1001);
+        assert_eq!(o.kind, OutcomeKind::Hint, "fifth option is not selectable");
+        assert_eq!(r.pending_kind(), Some("choose"));
+        assert!(o.subtitle.contains("Chrome D"), "hint repeats the visible list");
+        let o = r.on_text("Jarvis, четвёртый", &cfg, Lang::Ru, 1002);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert!(o.subtitle.contains("Chrome D"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

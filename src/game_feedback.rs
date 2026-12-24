@@ -2,7 +2,9 @@
 //! "Data Out" telemetry stream. No game memory, hooks or injection are used.
 //!
 //! In Forza: Settings → HUD and Gameplay → Data Out = On, IP `127.0.0.1`,
-//! port 5300 (configurable). FH5/FH6 send 324-byte little-endian packets
+//! port 5300 (configurable). The UDP socket is bound strictly to loopback
+//! (`127.0.0.1`) so telemetry from other hosts/LAN is never accepted. FH5/FH6
+//! send 324-byte little-endian packets
 //! (323 in some builds, same layout; Motorsport 2023 uses 331 bytes with the
 //! dash block at offset 232). The feature is opt-in because the game may
 //! provide its own haptics; both can write to the controller otherwise.
@@ -26,6 +28,9 @@ use std::time::{Duration, Instant};
 
 /// Telemetry older than this means the race/menu is no longer streaming.
 pub const TELEMETRY_STALE: Duration = Duration::from_millis(300);
+/// Bind strictly to loopback: the game and app are on the same PC. Never
+/// listen on `0.0.0.0` (LAN/other hosts could inject telemetry).
+pub const FORZA_BIND_ADDR: &str = "127.0.0.1";
 const SOCKET_POLL_MS: u64 = 50;
 const GEAR_PULSE_MS: u64 = 130;
 const IMPACT_PULSE_MS: u64 = 170;
@@ -468,14 +473,14 @@ pub fn run(shared: Arc<Shared>) {
             last_packet = None;
             mapper.reset();
             clear_demand(&shared);
-            match UdpSocket::bind(("0.0.0.0", cfg.port)) {
+            match UdpSocket::bind((FORZA_BIND_ADDR, cfg.port)) {
                 Ok(s) => {
                     let _ = s.set_read_timeout(Some(Duration::from_millis(SOCKET_POLL_MS)));
                     bound_port = cfg.port;
                     socket = Some(s);
                     last_error = None;
                     crate::log::info(format!(
-                        "Игровая отдача Forza: UDP 0.0.0.0:{} (Data Out -> 127.0.0.1:{})",
+                        "Игровая отдача Forza: UDP {FORZA_BIND_ADDR}:{} (Data Out -> 127.0.0.1:{})",
                         cfg.port, cfg.port
                     ));
                     if let Ok(mut st) = shared.game_status.lock() {
@@ -617,6 +622,13 @@ mod tests {
         d[319] = 3; // gear 3
         d[315] = 128; // throttle 0.5
         d
+    }
+
+    #[test]
+    fn telemetry_socket_is_loopback_only() {
+        assert_eq!(FORZA_BIND_ADDR, "127.0.0.1");
+        let s = UdpSocket::bind((FORZA_BIND_ADDR, 0)).expect("loopback UDP bind works");
+        assert_eq!(s.local_addr().unwrap().ip().to_string(), "127.0.0.1");
     }
 
     #[test]

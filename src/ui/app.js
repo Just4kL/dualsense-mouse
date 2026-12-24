@@ -1529,7 +1529,7 @@
     refreshExtensionsDom(true);
   }
 
-  /* ---- Voice operator (STT 0.2.0) settings card ---- */
+  /* ---- Voice operator (STT 0.2.1) settings card ---- */
   function sttCfgData() {
     return Object.assign({
       language: 'auto', voice_mode: 'auto', wake_word: 'jarvis', dry_run: false,
@@ -1555,7 +1555,7 @@
     };
     let status = '';
     if (!ext) {
-      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение STT не установлено: настройки сохранятся в <code class="inline-code">stt/config.json</code> и применятся после установки STT 0.2.0.</div></div>';
+      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение STT не установлено: настройки сохранятся в <code class="inline-code">stt/config.json</code> и применятся после установки STT 0.2.1.</div></div>';
     } else if (!ext.enabled) {
       status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение «Голосовой ввод» выключено. Включите его выше, чтобы Jarvis слушал микрофон; настройки уже можно подготовить.</div></div>';
     } else if (ext.error) {
@@ -3390,10 +3390,10 @@
       '<div class="feedback-game" id="sys-feedback-game">' +
         '<div class="subhead"><div><div class="eyebrow">Гонки</div><b>Игровая отдача Forza Horizon (Data Out)</b></div></div>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-game-hap-toggle="enabled"' + (gh.enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-          '<span class="switch-copy"><b>Включить отдачу по телеметрии Forza</b><small>UDP Data Out из Forza Horizon 5/6: переключения передач, обороты, полосы, скольжение, удары и сопротивление триггеров. Работает и в handoff, когда управление у игры.</small></span></label>' +
+          '<span class="switch-copy"><b>Включить отдачу по телеметрии Forza</b><small>UDP Data Out из Forza Horizon 5/6: переключения передач, обороты, полосы, скольжение, удары и сопротивление триггеров. Приём только локальный (127.0.0.1:порт), с других ПК пакеты не принимаются. Работает и в handoff, когда управление у игры.</small></span></label>' +
         '<div class="form-grid game-hap-grid">' +
           '<label class="mini-field"><span>UDP-порт (Data Out)</span><input type="number" class="input" data-game-hap-port min="1024" max="65535" value="' + escAttr(String(gh.port)) + '"' + ghDis + '>' +
-            '<span class="hint">В Forza укажите IP <code>127.0.0.1</code> и этот порт (по умолчанию 5300).</span></label>' +
+            '<span class="hint">В Forza укажите IP <code>127.0.0.1</code> и этот порт (по умолчанию 5300). Слушается только loopback этого ПК.</span></label>' +
           '<div class="game-hap-toggles">' +
             ghSwitch('rumble', 'Вибрация', 'Моторы: передачи, обороты, полосы, скольжение и удары.') +
             ghSwitch('gear_pulse', 'Импульс переключения', 'Короткий толчок при смене передачи (часть вибрации).') +
@@ -3487,13 +3487,19 @@
       source_title: 'GitHub Releases',
       source_url: 'https://github.com/Just4kL/dualsense-mouse/releases',
       checking: false, checked_at: null, error: null, busy: null, busy_stage: null,
-      any_available: false, modules: [], channel: 'prerelease', auto_update: true,
-      security: { pin_required: true, pin_configured: false },
+      any_available: false, modules: [], channel: 'prerelease', auto_update: false,
+      hide_pin_from_capture: false,
+      security: { pin_required: app.update_pin_required !== false, pin_configured: false },
     }, u, {
-      auto_update: app.auto_update !== false,
+      auto_update: app.auto_update === true,
+      hide_pin_from_capture: app.hide_pin_from_capture === true,
       channel: app.update_channel === 'stable' ? 'stable' : 'prerelease',
       modules: Array.isArray(u.modules) ? u.modules : [],
     });
+    if (u.security && typeof u.security === 'object' && app.update_pin_required !== undefined) {
+      // Local config is the source of truth while the debounced save is in flight.
+      u.security = Object.assign({}, u.security, { pin_required: app.update_pin_required !== false });
+    }
   }
   function updateChangelogHtml(m) {
     const entries = Array.isArray(m.changelog) ? m.changelog : [];
@@ -3587,10 +3593,19 @@
     html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
       (variant === 'simple' ? 'data-simple-app-toggle="auto_update"' : 'data-app-toggle="auto_update"') +
       (u.auto_update ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-      '<span class="switch-copy"><b>Автоматически проверять и устанавливать обновления</b><small>При запуске и раз в 6 часов. Перед загрузкой подтвердите установку PIN-кодом в защищённом окне; подпись, SHA-256 и Windows Defender проверяются автоматически. Для драйвера Windows может запросить права администратора.</small></span></label>';
+      '<span class="switch-copy"><b>Автоматически проверять и устанавливать обновления</b><small>По умолчанию выключено. Если включить, проверка идёт при запуске и раз в 6 часов, а перед загрузкой появится окно PIN (если подтверждение PIN включено ниже) — даже если вы ничего не нажимали. Подпись, SHA-256 и Windows Defender проверяются автоматически. Для драйвера Windows может запросить права администратора.</small></span></label>';
     const sec = (u.security && typeof u.security === 'object') ? u.security : {};
-    html += '<div class="upd-pin-status"><span class="upd-pin-dot' + (sec.pin_configured ? ' is-on' : '') + '" aria-hidden="true"></span>' +
-      '<span>PIN-код обновлений: <b>' + (sec.pin_configured ? 'настроен' : 'ещё не задан — его можно создать в защищённом окне при первом обновлении') + '</b></span></div>';
+    const pinReq = sec.pin_required !== false;
+    html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
+      (variant === 'simple' ? 'data-simple-app-toggle="update_pin_required"' : 'data-app-toggle="update_pin_required"') +
+      (pinReq ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+      '<span class="switch-copy"><b>Требовать PIN перед установкой обновлений</b><small>Включено по умолчанию: перед скачиванием обновления отдельное подписанное окно просит PIN (4 цифры). Если выключить, установка по кнопке пойдёт без окна PIN — подпись манифеста, SHA-256 и Windows Defender всё равно проверяются, но подтверждения пользователя не будет. Режим с PIN Windows (Windows Hello) запланирован.</small></span></label>';
+    html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
+      (variant === 'simple' ? 'data-simple-app-toggle="hide_pin_from_capture"' : 'data-app-toggle="hide_pin_from_capture"') +
+      (u.hide_pin_from_capture ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+      '<span class="switch-copy"><b>Скрывать окно PIN от записи экрана</b><small>По умолчанию выключено: окно PIN видно в скриншотах, записи и экранной лупе. В удалённом сеансе (RDP, трансляция) скрытие отключается автоматически, чтобы окно не стало невидимым и не блокировало управление.</small></span></label>';
+    html += '<div class="upd-pin-status"><span class="upd-pin-dot' + (pinReq && sec.pin_configured ? ' is-on' : '') + '" aria-hidden="true"></span>' +
+      '<span>PIN-код обновлений: <b>' + (!pinReq ? 'подтверждение PIN отключено в настройках' : (sec.pin_configured ? 'настроен' : 'ещё не задан — он будет создан в окне PIN при первом обновлении по кнопке')) + '</b></span></div>';
     const lastRes = (u.last_result && typeof u.last_result === 'object') ? u.last_result : null;
     if (lastRes && lastRes.rolled_back) {
       const fromV = String(lastRes.from_version || '');
@@ -6233,7 +6248,7 @@
 
         '<div class="card sys-card sys-span2 stt-card" id="sys-stt-card">' +
           '<div class="card-head"><div><div class="eyebrow">Голосовой оператор</div><h2 class="card-title">Jarvis: диктовка и команды</h2>' +
-            '<p class="card-desc">Режим, язык и разрешения для STT 0.2.0. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.</p></div></div>' +
+            '<p class="card-desc">Режим, язык и разрешения для STT 0.2.1. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.</p></div></div>' +
           '<div id="sys-stt-body">' + sttCardHtml() + '</div>' +
         '</div>' +
 
@@ -6708,7 +6723,7 @@
       if (!state.config.app) state.config.app = {};
       state.config.app[el.dataset.appToggle] = !!el.checked;
       scheduleSave();
-      if (el.dataset.appToggle === 'auto_update') refreshUpdatesDom(true);
+      if (el.dataset.appToggle === 'auto_update' || el.dataset.appToggle === 'hide_pin_from_capture' || el.dataset.appToggle === 'update_pin_required') refreshUpdatesDom(true);
       if (el.dataset.appToggle === 'energy_saver') updateEnergyDom();
     }
   }

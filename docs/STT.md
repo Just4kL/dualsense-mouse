@@ -1,8 +1,9 @@
 # Голосовой ввод и оператор Jarvis (STT)
 
 Офлайн-расширение DualSense Mouse: распознавание речи (tinyasr) + безопасная
-вставка текста + голосовые команды. В версии **0.2.0** (DualSense Mouse 0.2.7)
-расширение стало локальным голосовым оператором **Jarvis / Джарвис**:
+вставка текста + голосовые команды. В версии **0.2.1** (DualSense Mouse 0.2.8; оператор появился в 0.2.0)
+расширение стало локальным голосовым оператором **Jarvis / Джарвис**
+(в 0.2.1 — безопасные исправления аудита 0.2.0):
 диктовка сохранена, команды проходят через отдельный allowlist-маршрутизатор.
 
 Подробности по командам, словарю, PowerShell/cmd и будильникам —
@@ -28,7 +29,7 @@
 - Распознавание: **tinyasr** (Telegram, `dkaraush/tinyasr`, чистый Rust,
   GPL-3.0-or-later; `vendor/tinyasr`). Модели: `stt.tzf` (en-ru-uk, 38.3 МБ,
   INT4 + end-of-turn), `silero_vad.onnx` (2.2 МБ), `tinypar.tpar` (0.8 МБ).
-- Пакет `stt-0.2.0.zip` ~36.7 МБ; `stt.exe` ~1.4 МБ. Модели не входят в git
+- Пакет `stt-0.2.1.zip` ~36.7 МБ; `stt.exe` ~1.4 МБ. Модели не входят в git
   и скачиваются `extensions/stt/fetch-models.ps1` с проверкой SHA-256.
 - Запись 0.15–0.32 с, распознавание ~5–6 с речи за ~0.13–0.16 с (CPU 4 ядра);
   модель в памяти ~40–46 МБ.
@@ -88,8 +89,8 @@
 ## Диагностика
 
 ```powershell
-dist\extensions\stt\stt.exe --version          # Voice Input (STT) 0.2.0 ...
-dist\extensions\stt\stt.exe --selftest         # STT SELFTEST PASS version=0.2.0 ...
+dist\extensions\stt\stt.exe --version          # Voice Input (STT) 0.2.1 ...
+dist\extensions\stt\stt.exe --selftest         # STT SELFTEST PASS version=0.2.1 ...
 dist\extensions\stt\stt.exe --route-command "Jarvis, volume up" --data-dir <dir>
 dist\extensions\stt\stt.exe --route-command "Jarvis, прибавь звук" --lang ru --data-dir <dir>
 ```
@@ -100,17 +101,20 @@ dist\extensions\stt\stt.exe --route-command "Jarvis, прибавь звук" --
 
 ## Проверки
 
-- Unit-тесты `extensions/stt` (`cargo test --release`, **55 тестов**): конфиг
-  (AUTO-язык, clamp, старые конфиги), парсер RU/EN (числа, время, сленг/мат,
-  «ебани-ка танки», guard без кодового слова), приложения (скоринг,
-  неоднозначность, алиасы), будильники (персистентность, срабатывание),
-  роутер (режимы, подтверждения, выбор, dry-run, shell off/on), SendInput.
-- Host QA `suite-stt-smoke.ps1`: версия 0.2.0, manifest min_app 0.2.7, CLI
+- Unit-тесты `extensions/stt` (`cargo test --release`, **59 тестов**): конфиг
+  (AUTO-язык, clamp, старые конфиги, обязательное подтверждение shell), парсер
+  RU/EN (числа, время, «ночи», сленг/мат, «ебани-ка танки», guard без кодового
+  слова), приложения (скоринг, неоднозначность, алиасы), будильники
+  (персистентность, срабатывание), роутер (режимы, подтверждения «давай/ок»,
+  TTL, выбор до 4 вариантов, dry-run, shell off/on), окна (привязка к target),
+  SendInput.
+- Host QA `suite-stt-smoke.ps1`: версия 0.2.1, manifest min_app 0.2.7, CLI
   маршрутизация (volume, guard, dictation, alias, shell off/confirm dry-run,
-  alarm, unknown), API `/api/stt/config` (умолчания, roundtrip, перезапуск
-  работающего расширения), запуск STT в хосте без capture.
-- VM QA stage 20: те же CLI/API проверки в установленной MSI 0.2.7, запуск и
-  перезапуск STT, `--selftest`/`--version` 0.2.0, отсутствие микрофона без
+  shell confirm not bypassable, alarm/midnight/invalid minutes, close-window
+  target dry-run, unknown), API `/api/stt/config` (умолчания, roundtrip,
+  перезапуск работающего расширения), запуск STT в хосте без capture.
+- VM QA stage 20: те же CLI/API проверки в установленной MSI 0.2.8, запуск и
+  перезапуск STT, `--selftest`/`--version` 0.2.1, отсутствие микрофона без
   падения.
 
 ## Ограничения
@@ -125,5 +129,8 @@ dist\extensions\stt\stt.exe --route-command "Jarvis, прибавь звук" --
   парсер и ответы оверлея, а карточка настроек остаётся на русском.
 - Физическое качество распознавания зависит от микрофона/окружения; проверка
   команд в QA — детерминированная (CLI/unit/dry-run), без реального микрофона.
+- Глубокий аудит STT 0.2.0 и план следующих улучшений (безопасный режим без
+  кодового слова, устойчивость будильников, проверка конфига, таймауты shell,
+  обновление каталога, «Косынка»/UWP) — `docs/ROUNDTABLE-0.2.8.md`.
 - Драйвер/обновления: расширение обновляется через подписанный манифест, как и
-  раньше; `min_app = 0.2.7` требует ядро 0.2.7 для карточки настроек.
+  раньше; `min_app = 0.2.7` требует ядро 0.2.7+ для карточки настроек.

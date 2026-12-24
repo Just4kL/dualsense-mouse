@@ -25,6 +25,9 @@ try {
             Assert-Qa -Name 'bootstrap_version' -Condition ([string]$boot.version -eq $version) -Detail ("version=" + $boot.version) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'extension_swipe_discovered' -Condition (@($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' -and $_.valid -eq $true -and [string]$_.version -eq $extVersion }).Count -eq 1) -Detail ("ext=" + $extVersion) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'updates_pin_required' -Condition ($boot.updates.security.pin_required -eq $true) -Detail '' -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'auto_update_default_off' -Condition ($boot.config.app.auto_update -eq $false -and $boot.updates.auto_update -eq $false) -Detail ("config=" + $boot.config.app.auto_update + " updates=" + $boot.updates.auto_update) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'update_pin_required_default_on' -Condition ($boot.config.app.update_pin_required -eq $true) -Detail ("value=" + $boot.config.app.update_pin_required) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'hide_pin_from_capture_default_off' -Condition ($boot.config.app.hide_pin_from_capture -eq $false -and $boot.updates.hide_pin_from_capture -eq $false) -Detail ("config=" + $boot.config.app.hide_pin_from_capture + " updates=" + $boot.updates.hide_pin_from_capture) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'feedback_default_auto' -Condition ([string]$boot.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'display_controller_fields' -Condition ([string]$boot.display.controller_name -eq 'DualSense' -and [string]$boot.display.controller_kind -eq 'dualsense') -Detail ("name=" + $boot.display.controller_name + " kind=" + $boot.display.controller_kind) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'bootstrap_reports_status' -Condition ($null -ne $boot.reports -and $boot.reports.PSObject.Properties.Name -contains 'pending') -Detail '' -Severity 'moderate' -Category 'ui'
@@ -55,6 +58,9 @@ try {
         # 0.2.7 voice operator (STT 0.2.0): Jarvis card, language/mode/permits.
         $hasSttUi = ($js.Content -match 'sttCardHtml') -and ($js.Content -match 'data-stt-lang') -and ($js.Content -match 'data-stt-mode') -and ($js.Content -match 'data-stt-toggle') -and ($js.Content -match '/api/stt/config') -and ($css.Content -match '\.stt-grid') -and ($css.Content -match '\.stt-examples')
         Assert-Qa -Name 'stt_voice_operator_ui_present' -Condition $hasSttUi -Detail '' -Severity 'severe' -Category 'ui'
+        # 0.2.8 updater safety toggles: auto-update opt-in, PIN opt-out, capture exclusion opt-in.
+        $hasUpdSafetyUi = ($js.Content -match 'auto_update: app\.auto_update === true') -and ($js.Content -match 'data-app-toggle="update_pin_required"|data-simple-app-toggle="update_pin_required"') -and ($js.Content -match 'data-app-toggle="hide_pin_from_capture"|data-simple-app-toggle="hide_pin_from_capture"') -and ($js.Content -match "auto_update: false")
+        Assert-Qa -Name 'updates_safe_defaults_ui_present' -Condition $hasUpdSafetyUi -Detail '' -Severity 'severe' -Category 'ui'
         $sttUi = Invoke-QaApi -App $app -Path '/api/stt/config'
         $sttUiOk = ($sttUi.ok -eq $true) -and ($null -ne $sttUi.config) -and ([string]$sttUi.config.language -eq 'auto') -and ([string]$sttUi.config.voice_mode -eq 'auto') -and ([string]$sttUi.config.wake_word -eq 'jarvis') -and ($sttUi.config.shell_enabled -eq $false) -and ($sttUi.config.dry_run -eq $false)
         Assert-Qa -Name 'stt_config_api_defaults' -Condition $sttUiOk -Detail ("config=" + ($sttUi.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
@@ -75,6 +81,8 @@ try {
             $cfg = $boot.config
             $cfg.app.gamepad_feedback = 'off'
             $cfg.app.auto_update = $false
+            $cfg.app.update_pin_required = $false
+            $cfg.app.hide_pin_from_capture = $true
             $cfg.app.energy_saver = $false
             $cfg.app.game_haptics.enabled = $true
             $cfg.app.game_haptics.port = 5311
@@ -95,8 +103,12 @@ try {
             $desk2 = @($boot2.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             $pgOk = ($null -ne $desk2 -and $null -ne $desk2.gyro -and $desk2.gyro.gyro_enabled -eq $true -and [string]$desk2.gyro.gyro_activation -eq 'always' -and [math]::Abs([double]$desk2.gyro.gyro_sensitivity - 24.0) -lt 0.01)
             Assert-Qa -Name 'profile_gyro_override_roundtrip' -Condition $pgOk -Detail ("profile_gyro=" + ($desk2.gyro | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
+            $pinRtOk = ($cfgBack2.app.update_pin_required -eq $false) -and ($cfgBack2.app.hide_pin_from_capture -eq $true) -and ($boot2.updates.security.pin_required -eq $false) -and ($boot2.updates.hide_pin_from_capture -eq $true)
+            Assert-Qa -Name 'updates_security_toggles_roundtrip' -Condition $pinRtOk -Detail ("pin_required=" + $cfgBack2.app.update_pin_required + " sec=" + $boot2.updates.security.pin_required + " hide_capture=" + $cfgBack2.app.hide_pin_from_capture + " upd=" + $boot2.updates.hide_pin_from_capture) -Severity 'severe' -Category 'ui'
             $cfg2 = $boot2.config
             $cfg2.app.gamepad_feedback = 'auto'
+            $cfg2.app.update_pin_required = $true
+            $cfg2.app.hide_pin_from_capture = $false
             $cfg2.app.energy_saver = $true
             $cfg2.app.game_haptics.enabled = $false
             $cfg2.app.game_haptics.port = 5300
@@ -112,6 +124,7 @@ try {
             $ghRestored = $cfgBack3.app.game_haptics
             $restoredOk = ($cfgBack3.app.energy_saver -eq $true) -and ($ghRestored.enabled -eq $false) -and ([int]$ghRestored.port -eq 5300) -and ($ghRestored.rumble -eq $true) -and ($ghRestored.triggers -eq $true) -and ($ghRestored.gear_pulse -eq $true)
             Assert-Qa -Name 'energy_and_game_haptics_restored' -Condition $restoredOk -Detail ("energy_saver=" + $cfgBack3.app.energy_saver + " gh=" + ($ghRestored | ConvertTo-Json -Compress)) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'updates_security_toggles_restored' -Condition ($cfgBack3.app.update_pin_required -eq $true -and $cfgBack3.app.hide_pin_from_capture -eq $false -and $boot3.updates.security.pin_required -eq $true) -Detail ("pin_required=" + $cfgBack3.app.update_pin_required + " hide_capture=" + $cfgBack3.app.hide_pin_from_capture) -Severity 'moderate' -Category 'ui'
             $desk4 = @($boot3.config.profiles | Where-Object { $_.id -eq 'desktop' })[0]
             Assert-Qa -Name 'profile_gyro_override_can_be_cleared' -Condition ($null -ne $desk4 -and ($desk4.PSObject.Properties.Name -notcontains 'gyro')) -Detail '' -Severity 'moderate' -Category 'ui'
 

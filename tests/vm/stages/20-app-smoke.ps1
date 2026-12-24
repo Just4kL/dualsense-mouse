@@ -76,15 +76,18 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_7' ([string]$boot.version -eq '0.2.7') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_8' ([string]$boot.version -eq '0.2.8') ("version=" + $boot.version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
     Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.3.0') '' 'severe'
     $sttExt = @($boot.extensions | Where-Object { $_.id -eq 'stt' })
-    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq '0.2.0' -and (@($sttExt[0].capabilities) -contains 'input.observe')) '' 'severe'
+    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq '0.2.1' -and (@($sttExt[0].capabilities) -contains 'input.observe')) '' 'severe'
     $sttMod = @($boot.updates.modules | Where-Object { $_.id -eq 'stt' })
     Assert 'updates_include_stt_module' ($sttMod.Count -eq 1 -and $sttMod[0].title -eq 'Голосовой ввод') '' 'severe'
     Assert 'updates_pin_required' ($boot.updates.security.pin_required -eq $true) '' 'severe'
+    Assert 'auto_update_default_off' ($boot.config.app.auto_update -eq $false -and $boot.updates.auto_update -eq $false) ("config=" + $boot.config.app.auto_update + " updates=" + $boot.updates.auto_update) 'severe'
+    Assert 'update_pin_required_default_on' ($boot.config.app.update_pin_required -eq $true) ("value=" + $boot.config.app.update_pin_required) 'severe'
+    Assert 'hide_pin_from_capture_default_off' ($boot.config.app.hide_pin_from_capture -eq $false -and $boot.updates.hide_pin_from_capture -eq $false) ("config=" + $boot.config.app.hide_pin_from_capture + " updates=" + $boot.updates.hide_pin_from_capture) 'moderate'
     Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false) '' 'moderate'
     Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback) 'moderate'
     Assert 'energy_saver_default_on' ($boot.config.app.energy_saver -eq $true) ("value=" + $boot.config.app.energy_saver) 'moderate'
@@ -194,15 +197,18 @@ if ($boot) {
     try {
         $sttExe = Join-Path $testDir 'extensions\stt\stt.exe'
         $sttSelf = & $sttExe --selftest 2>&1 | Out-String
-        Assert 'stt_selftest_in_vm' ($LASTEXITCODE -eq 0 -and $sttSelf -match 'STT SELFTEST PASS' -and $sttSelf -match 'version=0\.2\.0' -and $sttSelf -match 'tinyasr') $sttSelf.Trim() 'severe'
+        Assert 'stt_selftest_in_vm' ($LASTEXITCODE -eq 0 -and $sttSelf -match 'STT SELFTEST PASS' -and $sttSelf -match 'version=0\.2\.1' -and $sttSelf -match 'tinyasr') $sttSelf.Trim() 'severe'
         $sttVer = & $sttExe --version 2>&1 | Out-String
-        Assert 'stt_version_0_2_0_in_vm' ($LASTEXITCODE -eq 0 -and $sttVer -match 'Voice Input \(STT\) 0\.2\.0 ') $sttVer.Trim() 'severe'
+        Assert 'stt_version_0_2_1_in_vm' ($LASTEXITCODE -eq 0 -and $sttVer -match 'Voice Input \(STT\) 0\.2\.1 ') $sttVer.Trim() 'severe'
         $vmRouteDir = Join-Path $testDir 'stt-route-data'
         New-Item -ItemType Directory -Force -Path (Join-Path $vmRouteDir 'stt') | Out-Null
         $vmRouteCfg = @{
             language = 'en'; voice_mode = 'auto'; dry_run = $false; shell_enabled = $false; volume_step = 10
             app_aliases = @{ tanki = 'tanki.exe' }
-            custom_commands = @(@{ phrases = @('run cleanup'); type = 'powershell'; target = 'Write-Output test' })
+            custom_commands = @(
+                @{ phrases = @('run cleanup'); type = 'powershell'; target = 'Write-Output test' },
+                @{ phrases = @('run hidden'); type = 'cmd'; target = 'echo hi'; confirm = $false }
+            )
         } | ConvertTo-Json -Depth 6
         [IO.File]::WriteAllText((Join-Path $vmRouteDir 'stt\config.json'), $vmRouteCfg, (New-Object System.Text.UTF8Encoding($false)))
         $vmVol = (& $sttExe --route-command 'Jarvis, volume up' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
@@ -218,6 +224,13 @@ if ($boot) {
         [IO.File]::WriteAllText((Join-Path $vmRouteDir 'stt\config.json'), ($vmRouteCfgOn | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         $vmShellOn = (& $sttExe --route-command 'Jarvis, run cleanup' --route-confirm --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
         Assert 'stt_route_shell_confirm_in_vm' ((@($vmShellOn.outcomes)[0].kind -eq 'prompt') -and (@($vmShellOn.outcomes)[1].kind -eq 'done') -and ([string]@($vmShellOn.outcomes)[1].subtitle -match 'PowerShell') -and $vmShellOn.dry_run -eq $true) ($vmShellOn | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmShellHidden = (& $sttExe --route-command 'Jarvis, run hidden' --route-confirm --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        $vmHiddenOk = (@($vmShellHidden.outcomes).Count -eq 2 -and @($vmShellHidden.outcomes)[0].kind -eq 'prompt' -and @($vmShellHidden.outcomes)[1].kind -eq 'done' -and [string]@($vmShellHidden.outcomes)[1].subtitle -match 'cmd')
+        Assert 'stt_route_shell_confirm_not_bypassable_in_vm' $vmHiddenOk ($vmShellHidden | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmNight = (& $sttExe --route-command 'Jarvis, alarm at 12 am' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_alarm_midnight_in_vm' ($vmNight.outcomes[0].kind -eq 'done' -and [string]$vmNight.outcomes[0].subtitle -match '00:00') ($vmNight | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmBadTime = (& $sttExe --route-command 'Jarvis, alarm at 7 90' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_alarm_invalid_minutes_in_vm' ($vmBadTime.outcomes[0].kind -eq 'error' -and [string]$vmBadTime.outcomes[0].title -match 'Invalid value') ($vmBadTime | ConvertTo-Json -Compress -Depth 6) 'severe'
         $sttMic = & $sttExe --mic-test 250 2>&1 | Out-String
         $sttMicCode = $LASTEXITCODE
         Assert 'stt_mic_absent_clean_error' (($sttMicCode -eq 0 -and $sttMic -match 'MIC OK:') -or ($sttMicCode -eq 5 -and $sttMic -match 'MIC ERROR')) ("exit=" + $sttMicCode + " out=" + $sttMic.Trim()) 'moderate'

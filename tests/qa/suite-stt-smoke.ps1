@@ -56,19 +56,22 @@ try {
         Assert-Qa -Name 'stt_manifest_observes_input_readonly' -Condition (($caps -contains 'input.observe') -and ($caps -notcontains 'input.capture') -and ($caps -notcontains 'input.raw')) -Detail ("caps=" + ($caps -join ',')) -Severity 'severe' -Category 'stt'
 
         $verOut = & $sttExe --version 2>&1 | Out-String
-        Assert-Qa -Name 'stt_version_cli' -Condition ($LASTEXITCODE -eq 0 -and $verOut -match 'Voice Input \(STT\) 0\.2\.0 ' -and $verOut -match 'extension api 2' -and $verOut -match 'tinyasr') -Detail $verOut.Trim() -Severity 'severe' -Category 'stt'
+        Assert-Qa -Name 'stt_version_cli' -Condition ($LASTEXITCODE -eq 0 -and $verOut -match 'Voice Input \(STT\) 0\.2\.1 ' -and $verOut -match 'extension api 2' -and $verOut -match 'tinyasr') -Detail $verOut.Trim() -Severity 'severe' -Category 'stt'
 
         $stOut = & $sttExe --selftest 2>&1 | Out-String
-        $stOk = ($LASTEXITCODE -eq 0) -and ($stOut -match 'STT SELFTEST PASS') -and ($stOut -match 'version=0\.2\.0') -and ($stOut -match 'langs=[^\r\n]*en[^\r\n]*ru')
+        $stOk = ($LASTEXITCODE -eq 0) -and ($stOut -match 'STT SELFTEST PASS') -and ($stOut -match 'version=0\.2\.1') -and ($stOut -match 'langs=[^\r\n]*en[^\r\n]*ru')
         Assert-Qa -Name 'stt_selftest_loads_models' -Condition $stOk -Detail $stOut.Trim() -Severity 'severe' -Category 'stt'
 
-        # Voice operator CLI (STT 0.2.0): dry-run routing without microphone or side effects.
+        # Voice operator CLI (STT 0.2.1): dry-run routing without microphone or side effects.
         $routeDir = Join-Path $env:TEMP ("dsm-stt-route-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
         New-Item -ItemType Directory -Force -Path (Join-Path $routeDir 'stt') | Out-Null
         $routeCfg = @{
             language = 'en'; voice_mode = 'auto'; dry_run = $false; shell_enabled = $false; volume_step = 10
             app_aliases = @{ tanki = 'tanki.exe' }
-            custom_commands = @(@{ phrases = @('run cleanup'); type = 'powershell'; target = 'Write-Output test' })
+            custom_commands = @(
+                @{ phrases = @('run cleanup'); type = 'powershell'; target = 'Write-Output test' },
+                @{ phrases = @('run hidden'); type = 'cmd'; target = 'echo hi'; confirm = $false }
+            )
         } | ConvertTo-Json -Depth 6
         [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), $routeCfg, (New-Object System.Text.UTF8Encoding($false)))
         try {
@@ -89,8 +92,22 @@ try {
             $promptOk = (@($rShellOn.outcomes)[0].kind -eq 'prompt')
             $doneOk = (@($rShellOn.outcomes)[1].kind -eq 'done' -and [string]@($rShellOn.outcomes)[1].subtitle -match 'PowerShell')
             Assert-Qa -Name 'stt_route_shell_confirm_dry_run' -Condition ($promptOk -and $doneOk -and $rShellOn.dry_run -eq $true) ($rShellOn | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            # STT 0.2.1: confirm:false cannot bypass shell confirmation.
+            $rShellHidden = (& $sttExe --route-command 'Jarvis, run hidden' --route-confirm --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            $hiddenOk = (@($rShellHidden.outcomes).Count -eq 2 -and @($rShellHidden.outcomes)[0].kind -eq 'prompt' -and @($rShellHidden.outcomes)[1].kind -eq 'done' -and [string]@($rShellHidden.outcomes)[1].subtitle -match 'cmd')
+            Assert-Qa -Name 'stt_route_shell_confirm_not_bypassable' -Condition $hiddenOk ($rShellHidden | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
             $rAlarm = (& $sttExe --route-command 'Jarvis, alarm at 7:30' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             Assert-Qa -Name 'stt_route_alarm_dry_run' -Condition ($rAlarm.outcomes[0].kind -eq 'done' -and [string]$rAlarm.outcomes[0].subtitle -match '07:30') ($rAlarm | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            # STT 0.2.1 parser fixes: midnight is 00:00, invalid minutes rejected.
+            $rNight = (& $sttExe --route-command 'Jarvis, alarm at 12 am' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_route_alarm_midnight_fix' -Condition ($rNight.outcomes[0].kind -eq 'done' -and [string]$rNight.outcomes[0].subtitle -match '00:00') ($rNight | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            $rBadTime = (& $sttExe --route-command 'Jarvis, alarm at 7 90' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_route_alarm_invalid_minutes_rejected' -Condition ($rBadTime.outcomes[0].kind -eq 'error' -and [string]$rBadTime.outcomes[0].title -match 'Invalid value') ($rBadTime | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            # STT 0.2.1: close-window confirmation stays bound to a synthetic (never
+            # closable) target in dry-run and accepts the auto-confirm reply.
+            $rClose = (& $sttExe --route-command 'Jarvis, close window' --route-confirm --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            $closeOk = (@($rClose.outcomes).Count -eq 2 -and @($rClose.outcomes)[0].kind -eq 'prompt' -and @($rClose.outcomes)[1].kind -eq 'done' -and [string]@($rClose.outcomes)[1].subtitle -match 'Close the active window')
+            Assert-Qa -Name 'stt_route_close_window_target_dry_run' -Condition $closeOk ($rClose | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
             $rBad = (& $sttExe --route-command 'Jarvis, abracadabra' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             Assert-Qa -Name 'stt_route_unknown_command_rejected' -Condition ($rBad.outcomes[0].kind -eq 'error') ($rBad | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
             Assert-Qa -Name 'stt_route_dry_run_creates_no_alarms' -Condition (-not (Test-Path -LiteralPath (Join-Path $routeDir 'stt\alarms.json'))) 'alarms.json must not exist' -Severity 'moderate' -Category 'stt'

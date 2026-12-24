@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Hard limits for recorded macros (a macro is keyboard-only; mouse clicks
 /// and cursor motion stay ordinary profile actions).
@@ -949,11 +949,24 @@ pub struct AppSettings {
     /// Reaction to a detected anti-cheat: `Passive` (default, pause all
     /// input) or `SendInput` (keep working through SendInput, driver off).
     pub anticheat_action: AntiCheatAction,
-    /// Automatically check GitHub Releases at startup and every few hours.
-    /// Installing an update (main app / modules) always requires a click.
+    /// Explicit opt-in: automatically check GitHub Releases at startup and
+    /// every few hours and install verified updates of already installed
+    /// modules (each install still asks for the update PIN when
+    /// `update_pin_required` is on). Default: off.
     pub auto_update: bool,
+    /// Ask for the update PIN (signed `dsm-security.exe` helper) before any
+    /// update is downloaded. On by default; turning it off is an explicit
+    /// opt-out: the signed manifest, SHA-256 and Defender checks still apply,
+    /// but there is no user confirmation window. A Windows Hello (Windows PIN)
+    /// mode is planned; see docs/TRUST.md.
+    pub update_pin_required: bool,
     /// Which GitHub releases are offered by the updater.
     pub update_channel: UpdateChannel,
+    /// Opt-in: hide the native PIN prompt from screen capture/recording
+    /// (WDA_EXCLUDEFROMCAPTURE). Off by default: an invisible topmost window
+    /// blocks remote support/streaming and cannot be captured in bug reports.
+    /// Remote sessions always ignore this flag.
+    pub hide_pin_from_capture: bool,
     pub energy_saver: bool,
     /// Gamepad lightbar/rumble/adaptive-trigger effects. `Auto` = rich on USB,
     /// battery-saving (LEDs off, no periodic reports) on Bluetooth.
@@ -977,8 +990,10 @@ impl Default for AppSettings {
             ui_mode: UiMode::Simple,
             mouse_driver: true,
             anticheat_action: AntiCheatAction::Passive,
-            auto_update: true,
+            auto_update: false,
+            update_pin_required: true,
             update_channel: UpdateChannel::Prerelease,
+            hide_pin_from_capture: false,
             energy_saver: true,
             gamepad_feedback: GamepadFeedbackMode::Auto,
             game_haptics: GameHapticsSettings::default(),
@@ -1625,10 +1640,15 @@ mod tests {
         let cfg: ConfigV2 = serde_json::from_str(r#"{"schema_version":2,"app":{"ui_theme":"dark"}}"#).unwrap();
         assert_eq!(cfg.app.pad_shape, PadShape::Neutral);
         assert_eq!(cfg.app.onboarding, OnboardingStage::NotStarted);
-        // New updater settings are additive (schema stays v7): old configs
-        // default to automatic checks in the prerelease channel.
-        assert!(cfg.app.auto_update);
+        // Auto-update is opt-in since 0.2.8 (schema v10); configs that do not
+        // mention it default to off in the prerelease channel.
+        assert!(!cfg.app.auto_update);
+        assert!(!cfg.app.hide_pin_from_capture);
+        assert!(cfg.app.update_pin_required, "PIN confirmation stays on by default");
         assert_eq!(cfg.app.update_channel, UpdateChannel::Prerelease);
+        let enabled: ConfigV2 = serde_json::from_str(r#"{"schema_version":10,"app":{"auto_update":true,"hide_pin_from_capture":true}}"#).unwrap();
+        assert!(enabled.app.auto_update);
+        assert!(enabled.app.hide_pin_from_capture);
         let stable: ConfigV2 = serde_json::from_str(r#"{"schema_version":7,"app":{"auto_update":false,"update_channel":"stable"}}"#).unwrap();
         assert!(!stable.app.auto_update);
         assert_eq!(stable.app.update_channel, UpdateChannel::Stable);
