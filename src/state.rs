@@ -326,6 +326,9 @@ pub struct Shared {
     /// runtime (also in Handoff) and the telemetry status shown in the UI.
     pub game_haptic: Mutex<crate::game_feedback::HapticDemand>,
     pub game_status: Mutex<crate::game_feedback::GameFeedbackStatus>,
+    /// Local battery journal + external residual-capacity measurement
+    /// (0.2.10-rc1; `<data_dir>/battery/telemetry.json`).
+    pub battery: Mutex<crate::battery::BatteryMonitor>,
 }
 
 impl Shared {
@@ -387,6 +390,7 @@ impl Shared {
             energy_level: AtomicU8::new(0),
             game_haptic: Mutex::new(crate::game_feedback::HapticDemand::default()),
             game_status: Mutex::new(crate::game_feedback::GameFeedbackStatus::default()),
+            battery: Mutex::new(crate::battery::BatteryMonitor::load(crate::battery::data_path())),
         }
     }
 

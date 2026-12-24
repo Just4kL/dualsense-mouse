@@ -13,6 +13,7 @@
 
 mod anticheat;
 mod audio;
+mod battery;
 mod device_key;
 mod doom;
 mod driver;
@@ -260,6 +261,10 @@ fn main() {
     {
         let sh = shared.clone();
         spawn_named(&mut threads, "dsm-tray", 256 * 1024, move || tray::run(sh));
+    }
+    {
+        let sh = shared.clone();
+        spawn_named(&mut threads, "dsm-battery", 128 * 1024, move || battery::run(sh));
     }
     // Tell the detached update helper that this version started successfully
     // (it restores the previous version if this marker does not appear).

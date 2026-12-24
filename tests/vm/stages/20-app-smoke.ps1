@@ -76,7 +76,7 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_9' ([string]$boot.version -eq '0.2.9') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_0_2_10_rc1' ([string]$boot.version -eq '0.2.10-beta-rc1') ("version=" + $boot.version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
     Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.3.0') '' 'severe'
@@ -88,6 +88,7 @@ if ($boot) {
     Assert 'auto_update_default_off' ($boot.config.app.auto_update -eq $false -and $boot.updates.auto_update -eq $false) ("config=" + $boot.config.app.auto_update + " updates=" + $boot.updates.auto_update) 'severe'
     Assert 'update_pin_required_default_off' ($boot.config.app.update_pin_required -eq $false) ("value=" + $boot.config.app.update_pin_required) 'severe'
     Assert 'updates_queue_empty_initially' ([int]$boot.updates.queued -eq 0) ("queued=" + $boot.updates.queued) 'moderate'
+    Assert 'battery_health_defaults_in_vm' ($null -ne $boot.battery_health -and $boot.battery_health.supported -eq $true -and [string]$boot.battery_health.recommendation.level -eq 'insufficient' -and [double]$boot.battery_health.stats.cycles_estimate -eq 0) '' 'moderate'
     Assert 'hide_pin_from_capture_default_off' ($boot.config.app.hide_pin_from_capture -eq $false -and $boot.updates.hide_pin_from_capture -eq $false) ("config=" + $boot.config.app.hide_pin_from_capture + " updates=" + $boot.updates.hide_pin_from_capture) 'moderate'
     Assert 'updates_pin_not_configured_initially' ($boot.updates.security.pin_configured -eq $false) '' 'moderate'
     Assert 'gamepad_feedback_default_auto' ([string]$boot.config.app.gamepad_feedback -eq 'auto') ("value=" + $boot.config.app.gamepad_feedback) 'moderate'

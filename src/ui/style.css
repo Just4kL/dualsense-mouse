@@ -2261,6 +2261,9 @@ html[data-ui-mode="advanced"] .ui-mode-btn[data-ui-mode="advanced"].is-active { 
 .simple-rec-row small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.45; max-width: 640px; }
 .simple-driver-card { display: flex; align-items: flex-start; gap: 14px; padding: 15px 18px; border-left: 4px solid var(--border-strong); }
 .simple-updates, .simple-gyro { padding: 18px 20px; }
+.battery-form { display: grid; gap: 8px; margin-top: 8px; }
+.battery-form .btn { justify-self: start; }
+.battery-card [data-battery-summary] > .hint { margin: 8px 0; }
 .gyro-verify { margin-top: 14px; padding: 13px 14px; border-radius: 14px; border: 1px solid var(--border); background: var(--bg-soft); display: flex; flex-direction: column; gap: 10px; }
 .gyro-verify-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .gyro-verify-head b { display: block; font-size: 13.5px; color: var(--text); }

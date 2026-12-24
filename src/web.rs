@@ -689,6 +689,7 @@ fn live_payload_json(shared: &Shared) -> Value {
         "live": live_json(shared),
         "save": save_json(shared),
         "recommendations": recommendations(shared),
+        "battery_health": crate::battery::json(shared),
     });
     apply_dev_link_override(&mut payload);
     payload
@@ -806,6 +807,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "autostart": autostart_json(&crate::win::autostart_query()),
         "extensions": crate::extensions::list_json(shared),
         "updates": crate::updater::json(shared),
+        "battery_health": crate::battery::json(shared),
         "reports": crate::reporter::status_json(shared),
         "logs": log::entries(200),
         "notice": shared.notice.lock().ok().and_then(|n| n.clone()),
@@ -1712,6 +1714,32 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     200,
                     &json!({"ok": true, "queued": queued, "updates": crate::updater::json(shared)}),
                 ),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", "/api/battery") => {
+            send_json(stream, 200, &json!({"ok": true, "battery": crate::battery::json(shared)}));
+        }
+        ("POST", "/api/battery/measurement") => {
+            // External residual-capacity measurement (e.g. lab/service test):
+            // the only source of a "% of original capacity" figure.
+            #[derive(serde::Deserialize)]
+            struct B {
+                residual_percent: f64,
+                #[serde(default)]
+                method: String,
+                #[serde(default)]
+                note: String,
+            }
+            let b: B = parse_json(&req)?;
+            match crate::battery::set_measurement(shared, b.residual_percent, &b.method, &b.note) {
+                Ok(battery) => send_json(stream, 200, &json!({"ok": true, "battery": battery})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("DELETE", "/api/battery/measurement") => {
+            match crate::battery::clear_measurement(shared) {
+                Ok(battery) => send_json(stream, 200, &json!({"ok": true, "battery": battery})),
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
             }
         }

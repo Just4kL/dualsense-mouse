@@ -315,6 +315,10 @@
     updBusyId: '',
     updInstallAllBusy: false,
     deepLink: '',
+    // Battery health telemetry (0.2.10-rc1): local stats + external residual capacity
+    batteryHealth: null,
+    batteryBusy: false,
+    _battSig: '',
     // UI modes (simple / advanced) + mouse driver status
     advScreen: 'gamepad',
     uiSwitching: false,
@@ -1901,6 +1905,14 @@
       }
     }
     if (data.display && data.display.updates) applyUpdatesData(data.display.updates);
+    if (data.battery_health && typeof data.battery_health === 'object') {
+      const bhs = JSON.stringify(data.battery_health);
+      if (bhs !== state._battSig) {
+        state._battSig = bhs;
+        state.batteryHealth = data.battery_health;
+        refreshBatteryDom();
+      }
+    }
     if (data.save) { state.save = mergeSave(state.save, data.save); updateSavePill(); }
     let recsChanged = false;
     if (Array.isArray(data.recommendations)) {
@@ -2853,6 +2865,10 @@
       state.updates = upd;
       state._updSig = JSON.stringify(upd);
     }
+    if (data.battery_health && typeof data.battery_health === 'object') {
+      state.batteryHealth = data.battery_health;
+      state._battSig = JSON.stringify(data.battery_health);
+    }
     if (data.display) state.display = data.display;
     state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
     state._recSig = JSON.stringify(state.recommendations);
@@ -3489,6 +3505,134 @@
     if (n >= 1024) return Math.round(n / 1024) + ' КБ';
     return n + ' Б';
   }
+  /* ---------------------------------------------------------------------- *
+   *  Battery health (0.2.10-rc1): local stats + external residual capacity.
+   *  HID gives only a 0..10 level (10% steps) and charge state; a real
+   *  residual-capacity % can only come from an external measurement.
+   * ---------------------------------------------------------------------- */
+  function fmtBatteryMinutes(min) {
+    if (min == null || !isFinite(Number(min))) return '—';
+    const m = Math.max(0, Number(min));
+    if (m < 60) return Math.round(m) + ' мин';
+    const h = Math.floor(m / 60), r = Math.round(m % 60);
+    return h + ' ч' + (r ? ' ' + r + ' мин' : '');
+  }
+  function fmtBatteryDate(ts) {
+    if (!ts) return '—';
+    try { return new Date(Number(ts) * 1000).toLocaleDateString('ru-RU'); } catch (_) { return '—'; }
+  }
+  function batteryBodyHtml() {
+    const h = state.batteryHealth;
+    if (!h || typeof h !== 'object') return '<p class="hint">Загрузка статистики батареи…</p>';
+    const st = h.stats || {};
+    const cur = h.current || null;
+    const rec = h.recommendation || { level: 'insufficient', title: '', text: '' };
+    const meas = h.measurement || null;
+    const curText = cur && typeof cur.percent === 'number'
+      ? (cur.percent + '% · ' + batteryStateLabel(cur) + (cur.transport === 'bluetooth' ? ' · Bluetooth' : ' · USB'))
+      : 'Геймпад не подключён или уровень заряда не передаётся (в простом режиме Bluetooth заряд не приходит)';
+    const cycles = st.cycles_estimate != null ? st.cycles_estimate : 0;
+    const statsHtml =
+      '<div class="stat"><span class="stat-label">Эквивалентных циклов (оценка)</span><span class="stat-val">' + esc(String(cycles)) + '</span></div>' +
+      '<div class="stat"><span class="stat-label">Оценка автономности</span><span class="stat-val">' + esc(fmtBatteryMinutes(st.runtime_estimate_minutes)) + '</span></div>' +
+      '<div class="stat"><span class="stat-label">Время разряда (наблюдение)</span><span class="stat-val">' + esc(fmtBatteryMinutes((Number(st.discharge_seconds) || 0) / 60)) + '</span></div>' +
+      '<div class="stat"><span class="stat-label">Время заряда (наблюдение)</span><span class="stat-val">' + esc(fmtBatteryMinutes((Number(st.charge_seconds) || 0) / 60)) + '</span></div>';
+    let measHtml;
+    if (meas) {
+      measHtml = '<div class="callout callout-info" data-battery-measurement="1"><div><b>Остаточная ёмкость: ' + esc(String(meas.residual_percent)) + '%</b> (внешнее измерение от ' + esc(fmtBatteryDate(meas.measured_at)) + ', ' + esc(meas.method || 'внешнее измерение') + ')' +
+        (meas.note ? '<br><small>' + esc(meas.note) + '</small>' : '') + '</div></div>' +
+        '<div class="ov-pos-actions"><button type="button" class="btn btn-soft btn-sm" data-battery-clear="1"' + (state.batteryBusy ? ' disabled' : '') + '>Удалить измерение</button></div>';
+    } else {
+      measHtml = '<div data-battery-form="1" class="battery-form">' +
+        '<label class="mini-field"><span>Остаточная ёмкость, % от исходной</span><input class="input" type="number" min="0.1" max="100" step="0.1" inputmode="decimal" data-battery-input="residual" placeholder="например, 82"></label>' +
+        '<label class="mini-field"><span>Метод / где измерено</span><input class="input" type="text" maxlength="120" data-battery-input="method" placeholder="лаборатория, сервис, стенд"></label>' +
+        '<label class="mini-field"><span>Заметка</span><input class="input" type="text" maxlength="500" data-battery-input="note" placeholder="необязательно"></label>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-battery-save="1"' + (state.batteryBusy ? ' disabled' : '') + '>Сохранить измерение</button>' +
+        '</div>';
+    }
+    const tone = (rec.level === 'replace' || rec.level === 'monitor') ? 'callout-warn' : 'callout-muted';
+    return '<div data-battery-summary="1" data-battery-recommendation="' + escAttr(rec.level || 'insufficient') + '" data-battery-has-measurement="' + (meas ? '1' : '0') + '"' +
+      (meas ? ' data-battery-residual="' + escAttr(String(meas.residual_percent)) + '"' : '') +
+      ' data-battery-cycles="' + escAttr(String(cycles)) + '">' +
+      '<p class="hint"><b>Сейчас:</b> ' + esc(curText) + '</p>' +
+      '<div class="stat-grid">' + statsHtml + '</div>' +
+      '<div class="callout ' + tone + '">' + ICON.info + '<div><b>' + esc(rec.title || '') + '</b> ' + esc(rec.text || '') + '</div></div>' +
+      '<p class="hint">' + esc(h.level_note || '') + '</p>' +
+      '<p class="hint">' + esc(h.method_note || '') + '</p>' +
+      measHtml +
+      '</div>';
+  }
+  function refreshBatteryDom() {
+    const views = $$('[data-battery-view]');
+    if (!views.length) return;
+    const ae = document.activeElement;
+    if (ae && ae.matches && ae.matches('[data-battery-input]')) return;
+    const html = batteryBodyHtml();
+    views.forEach(function (v) {
+      if (v.dataset.batteryRendered === html) return;
+      v.dataset.batteryRendered = html;
+      v.innerHTML = html;
+    });
+  }
+  function batteryCardHtml() {
+    return '<div class="card-head"><div><div class="eyebrow">Батарея</div><h2 class="card-title">Износ и остаточная ёмкость</h2>' +
+      '<p class="card-desc">DualSense сообщает только уровень заряда шагом 10% и статус. Приложение копит локальную статистику разряда и заряда, а остаточную ёмкость в % от исходной берёт только из внешнего измерения: метод Chalmers требует доступа к ячейке и через HID геймпада недоступен.</p></div></div>' +
+      '<div data-battery-view="1"></div>';
+  }
+  async function saveBatteryMeasurement(box) {
+    if (state.batteryBusy || state.sessionExpired) return;
+    const resEl = box.querySelector('[data-battery-input="residual"]');
+    const raw = resEl ? String(resEl.value || '').replace(',', '.').trim() : '';
+    const residual = parseFloat(raw);
+    if (!raw || !isFinite(residual) || residual <= 0 || residual > 100) {
+      makeToast('Укажите остаточную ёмкость от 0,1 до 100%', 'error', 4200);
+      if (resEl) { try { resEl.focus(); } catch (_) {} }
+      return;
+    }
+    const methodEl = box.querySelector('[data-battery-input="method"]');
+    const noteEl = box.querySelector('[data-battery-input="note"]');
+    state.batteryBusy = true;
+    try {
+      const data = await api('/api/battery/measurement', { method: 'POST', body: {
+        residual_percent: residual,
+        method: methodEl ? String(methodEl.value || '') : '',
+        note: noteEl ? String(noteEl.value || '') : '',
+      } });
+      if (data && data.battery) { state.batteryHealth = data.battery; state._battSig = JSON.stringify(data.battery); }
+      makeToast('Внешнее измерение сохранено', 'success', 2600);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось сохранить измерение: ' + err.message, 'error', 5000);
+    }
+    state.batteryBusy = false;
+    refreshBatteryDom();
+  }
+  async function clearBatteryMeasurement() {
+    if (state.batteryBusy || state.sessionExpired) return;
+    state.batteryBusy = true;
+    try {
+      const data = await api('/api/battery/measurement', { method: 'DELETE' });
+      if (data && data.battery) { state.batteryHealth = data.battery; state._battSig = JSON.stringify(data.battery); }
+      makeToast('Внешнее измерение удалено', 'info', 2400);
+    } catch (err) {
+      if (!err.unauthorized) makeToast('Не удалось удалить измерение: ' + err.message, 'error', 5000);
+    }
+    state.batteryBusy = false;
+    refreshBatteryDom();
+  }
+  function handleBatteryControlClick(e) {
+    const save = e.target.closest('[data-battery-save]');
+    if (save) {
+      if (!save.disabled) {
+        const box = save.closest('[data-battery-form]');
+        if (box) saveBatteryMeasurement(box);
+      }
+      return true;
+    }
+    const clr = e.target.closest('[data-battery-clear]');
+    if (clr) { if (!clr.disabled) clearBatteryMeasurement(); return true; }
+    return false;
+  }
+
   function updatesData() {
     const u = (state.updates && typeof state.updates === 'object' && !Array.isArray(state.updates)) ? state.updates : {};
     const app = (state.config && state.config.app) || {};
@@ -3896,6 +4040,7 @@
           '<p class="card-desc">Проверка новых версий на GitHub Releases. Расширения (Swipe-KeyPad, голосовой ввод) и драйвер мыши необязательны — обновляйте только то, что используете.</p></div></div>' +
         '<div id="simple-updates-body"></div>' +
       '</section>' +
+      '<section class="card simple-updates simple-battery" id="simple-battery-card">' + batteryCardHtml() + '</section>' +
       '<section class="card simple-extra">' +
         '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Оверлей и подсказка</h2></div></div>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-ov="visible"><span class="switch-track"></span></span>' +
@@ -4064,6 +4209,7 @@
       setText($('#simple-driver-text'), info.text);
     }
     refreshUpdatesDom(false);
+    refreshBatteryDom();
   }
   function renderSimpleScreen() {
     if (!state.config) return;
@@ -4079,6 +4225,7 @@
   function onSimpleClick(e) {
     if (!state.config) return;
     if (handleUpdateControlClick(e)) return;
+    if (handleBatteryControlClick(e)) return;
     const sc = e.target.closest('[data-simple-scenario]');
     if (sc) {
       const id = sc.dataset.simpleScenario;
@@ -6275,6 +6422,8 @@
           '<div id="sys-feedback-body">' + feedbackCardBodyHtml() + '</div>' +
         '</div>' +
 
+        '<div class="card sys-card sys-span2 battery-card" id="sys-battery-card">' + batteryCardHtml() + '</div>' +
+
         '<div class="card sys-card sys-span2" id="sys-gyro-card">' +
           '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Гироскоп-прицеливание</h2>' +
             '<p class="card-desc">Наклон DualSense двигает курсор как мышь: плавное сглаживание медленных линий и динамическая скорость на быстрых разворотах. По умолчанию выключено и включается только при удержании L3; работает в обычных профилях и замолкает в handoff, паузе, античите и при захвате ввода Swipe-KeyPad. Блок «Проверка направления» показывает, куда именно пойдёт курсор, и позволяет сразу включить инверсию осей.</p></div></div>' +
@@ -6303,6 +6452,7 @@
     layoutSystemTabs(host);
     updateEnergyDom();
     updateGameHapticsDom();
+    refreshBatteryDom();
     loadSttConfig(false);
     refreshSttDom(true);
   }
@@ -6362,8 +6512,9 @@
     if (drvBody) drvFold.querySelector('#sys-driver-fold-body').appendChild(drvBody);
     if (drvCard) drvCard.remove();
     panels.input.appendChild(drvFold);
-    // Геймпад: обратная связь (включая Forza); гироскоп — отдельная вкладка.
+    // Геймпад: обратная связь (включая Forza) и батарея; гироскоп — отдельная вкладка.
     move('gamepad', 'sys-feedback-card');
+    move('gamepad', 'sys-battery-card');
     move('gyro', 'sys-gyro-card');
     move('extensions', 'sys-ext-card');
     move('extensions', 'sys-stt-card');
@@ -6561,6 +6712,7 @@
     const sttLangBtn = e.target.closest('[data-stt-lang]');
     if (sttLangBtn) { if (!state.sttBusy) saveSttPatch({ language: sttLangBtn.dataset.sttLang }); return; }
     if (handleUpdateControlClick(e)) return;
+    if (handleBatteryControlClick(e)) return;
     const acBtn = e.target.closest('[data-ac-action]');
     if (acBtn) {
       if (!state.config) return;

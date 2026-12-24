@@ -9,6 +9,9 @@ RFC3161-таймстемпом, тем же самоподписанным се�
 (см. `safe-zone\scripts\04-trust-and-install.ps1`). Без установленного драйвера
 DualSense Mouse полностью работает через `SendInput`, как раньше.
 
+> Аудит 0.2.10-beta-rc1, остаточные риски и чек-лист коммерческой
+> подписи/attestation для Steam-релиза — `docs/HID-DRIVER.md`.
+
 **Что исправлено в этой версии:** критическая гонка use-after-free хэндла VHF
 между `DsmSubmitInput` и `DsmEvtReleaseHardware`, гонка work item запуска VHF с
 освобождением ресурсов, несинхронизированный `StartError`, а также ACL

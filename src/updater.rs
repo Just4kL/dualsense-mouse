@@ -4064,6 +4064,14 @@ mod tests {
         assert!(v("0.2.0-beta.1") < v("0.2.0-rc.1"));
         assert!(v("0.2.0-rc.1") < v("0.2.0"));
         assert!(v("0.2.0") < v("0.2.1"));
+        // 0.2.10 RC cycle: single-identifier prereleases order rc1 < rc2 < rc4 < final.
+        assert!(v("0.2.9") < v("0.2.10-beta-rc1"));
+        assert!(v("0.2.10-beta-rc1") < v("0.2.10-beta-rc2"));
+        assert!(v("0.2.10-beta-rc2") < v("0.2.10-beta-rc4"));
+        assert!(v("0.2.10-beta-rc4") < v("0.2.10"));
+        assert!(v("0.2.10-beta-rc1") == v("v0.2.10-beta-rc1"));
+        assert!(v("0.2.10-beta-rc1").is_prerelease());
+        assert!(!v("0.2.10").is_prerelease());
         assert!(v("0.9.9") < v("0.10.0"));
         assert!(v("1.0") == v("1.0.0"));
         assert!(v("1.0.0+build.5") == v("1.0.0"));
