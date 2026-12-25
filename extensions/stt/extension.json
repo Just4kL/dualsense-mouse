@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "stt",
   "name": "Voice Input & Jarvis Operator / Голосовой ввод",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "api": 2,
   "min_app": "0.2.7",
   "entry": "stt.exe",

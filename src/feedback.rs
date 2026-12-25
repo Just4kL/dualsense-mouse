@@ -36,6 +36,11 @@ pub const BT_EFFECTS_MAGIC: u8 = 0x10;
 /// Bluetooth connection LED animation settles before we override LEDs.
 pub const BT_CONNECTION_READY_DELAY: Duration = Duration::from_secs(3);
 pub const RUMBLE_PULSE: Duration = Duration::from_millis(90);
+/// Minimum spacing between event rumble pulses. Scene/profile changes still
+/// update the lightbar immediately, but a burst of switches (transient
+/// fullscreen windows, shell panels, focus flicker) must not make the motors
+/// twitch on every change.
+pub const RUMBLE_COOLDOWN: Duration = Duration::from_millis(1800);
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
 /// Player-indicator LED patterns from SDL/Linux (`| 0x20` = instant).
@@ -470,6 +475,8 @@ pub struct Runtime {
     last_poll: Option<Instant>,
     applied: Option<Applied>,
     rumble_until: Option<Instant>,
+    /// Time of the last scene-change rumble pulse (rate-limited by RUMBLE_COOLDOWN).
+    last_pulse: Option<Instant>,
     /// Last game-driven demand/effects written while telemetry was active.
     game_demand: Option<HapticDemand>,
     game_fx: Option<Effects>,
@@ -485,6 +492,7 @@ impl Runtime {
             last_poll: None,
             applied: None,
             rumble_until: None,
+            last_pulse: None,
             game_demand: None,
             game_fx: None,
         }
@@ -677,8 +685,14 @@ impl Runtime {
                 if prev != Some(want) {
                     let setup_on = matches!(prev, Some(Applied::PowerSave));
                     // Rumble on state changes (profile/mode/anti-cheat/battery),
-                    // but not on the very first scene after connect.
-                    let pulse = if matches!(prev, Some(Applied::Rich { .. })) {
+                    // but not on the very first scene after connect and at most
+                    // once per RUMBLE_COOLDOWN (prevents motor twitching when
+                    // foreground/profile flips happen in a burst).
+                    let cooldown_ok = self
+                        .last_pulse
+                        .map(|t| now.saturating_duration_since(t) >= RUMBLE_COOLDOWN)
+                        .unwrap_or(true);
+                    let pulse = if matches!(prev, Some(Applied::Rich { .. })) && cooldown_ok {
                         Some((96u8, 48u8))
                     } else {
                         None
@@ -692,6 +706,7 @@ impl Runtime {
                     self.applied = Some(want);
                     if pulse.is_some() {
                         self.rumble_until = Some(now + RUMBLE_PULSE);
+                        self.last_pulse = Some(now);
                     }
                 }
             }
@@ -924,6 +939,45 @@ mod tests {
         assert_eq!(restore.len(), 1);
         assert_eq!(&restore[0][11..22], &TRIGGER_OFF);
         assert_eq!(&restore[0][22..33], &TRIGGER_OFF);
+    }
+
+    #[test]
+    fn rapid_scene_changes_are_rate_limited_for_rumble_but_update_lightbar() {
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
+        let input = base_input();
+        let t0 = Instant::now();
+        let _ = rt.poll(t0, &input);
+        // First scene change: pulse allowed (no previous pulse).
+        let mut mismatch = input;
+        mismatch.mode = Mode::Mismatch;
+        let t1 = t0 + Duration::from_millis(200);
+        let first = rt.poll(t1, &mismatch);
+        assert_eq!(first.len(), 1);
+        assert!(first[0][3] > 0 && first[0][4] > 0, "first change pulses");
+        let _ = rt.poll(t1 + RUMBLE_PULSE + Duration::from_millis(10), &mismatch);
+        // Second change inside the cooldown: lightbar updates, motors stay off.
+        let mut handoff = input;
+        handoff.mode = Mode::Handoff;
+        let t2 = t1 + Duration::from_millis(400);
+        let second = rt.poll(t2, &handoff);
+        assert_eq!(second.len(), 1, "scene restore is still sent");
+        assert_eq!(second[0][3], 0, "no rumble inside cooldown");
+        assert_eq!(second[0][4], 0, "no rumble inside cooldown");
+        // Back to app control inside the cooldown (first Rich scene after the
+        // restore): lightbar is set, again without a pulse.
+        let mut player1 = mismatch;
+        player1.profile_index = 1;
+        let t3 = t2 + Duration::from_millis(300);
+        let third = rt.poll(t3, &player1);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0][3], 0);
+        // After the cooldown a new Rich scene change may pulse again.
+        let mut player2 = player1;
+        player2.profile_index = 2;
+        let t4 = t1 + RUMBLE_COOLDOWN + Duration::from_millis(100);
+        let fourth = rt.poll(t4, &player2);
+        assert_eq!(fourth.len(), 1);
+        assert!(fourth[0][3] > 0 && fourth[0][4] > 0, "pulse after cooldown");
     }
 
     #[test]

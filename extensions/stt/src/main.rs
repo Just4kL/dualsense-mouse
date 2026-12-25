@@ -36,11 +36,36 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use zeroize::Zeroize;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TICK_MS: u64 = 8;
 /// Overlay lifetime of one ringing signal; the 4 beeps finish well before it.
 const RING_MS: u64 = 9000;
+/// Tap-latch policy (STT 0.2.5). A short press/tap released before
+/// `min_record_ms` keeps recording instead of dropping the phrase; it stops
+/// after a speech pause, after an idle wait when nobody spoke, on a second
+/// press, or at the hard latch cap.
+const TAP_SILENCE_STOP_MS: u64 = 700;
+const TAP_IDLE_WAIT_MS: u64 = 6000;
+const TAP_LATCH_MAX_MS: u64 = 12_000;
+/// Smoothed mic level (rms*5, 0..1) that counts as voice activity.
+const VOICE_LEVEL_MIN: f32 = 0.04;
+
+/// Pure tap-latch stop decision (unit-tested).
+fn tap_latch_stop(elapsed_ms: u64, min_ms: u64, voice_seen: bool, quiet_ms: u64) -> bool {
+    if elapsed_ms < min_ms {
+        return false;
+    }
+    if elapsed_ms >= TAP_LATCH_MAX_MS {
+        return true;
+    }
+    if voice_seen {
+        quiet_ms >= TAP_SILENCE_STOP_MS
+    } else {
+        elapsed_ms >= TAP_IDLE_WAIT_MS
+    }
+}
 
 struct Args {
     shm: Option<String>,
@@ -215,14 +240,16 @@ fn snippet(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// Overlay subtitle while recording: what will happen on release/toggle and
-/// how to stop. Reflects the optional wake word (0.2.4) and toggle mode.
-fn recording_hint(cfg: &config::Config, ui_lang: Lang, editable: bool) -> String {
-    let stop = if cfg.toggle {
-        command::tr(ui_lang, "нажмите ещё раз, чтобы остановить", "press again to stop")
-    } else {
-        command::tr(ui_lang, "отпустите клавишу, чтобы остановить", "release the key to stop")
-    };
+/// Overlay subtitle while recording: what will happen and how recording stops.
+/// Reflects the optional wake word (0.2.4), toggle mode and the 0.2.5 minimum
+/// command window / tap-latch behaviour.
+fn recording_hint(
+    cfg: &config::Config,
+    ui_lang: Lang,
+    editable: bool,
+    latched: bool,
+    min_left_ms: u64,
+) -> String {
     let what = if cfg.voice_mode == "dictation" {
         command::tr(ui_lang, "Текст вставится в активное поле", "Text is inserted into the active field")
     } else if cfg.voice_mode == "commands" || !editable {
@@ -244,6 +271,40 @@ fn recording_hint(cfg: &config::Config, ui_lang: Lang, editable: bool) -> String
             "Commands run immediately; ordinary speech is inserted",
         )
     };
+    let stop: String = if cfg.toggle {
+        command::tr(ui_lang, "нажмите ещё раз, чтобы остановить", "press again to stop").into()
+    } else if latched {
+        if min_left_ms > 0 {
+            match ui_lang {
+                Lang::Ru => format!(
+                    "мин. окно {:.1} с: запись не прервётся, говорите",
+                    min_left_ms as f32 / 1000.0
+                ),
+                Lang::En => format!(
+                    "min. window {:.1} s: recording continues, speak",
+                    min_left_ms as f32 / 1000.0
+                ),
+            }
+        } else {
+            command::tr(
+                ui_lang,
+                "остановится после паузы; нажмите ещё раз, чтобы завершить",
+                "stops after a pause; press again to finish",
+            )
+            .into()
+        }
+    } else {
+        match ui_lang {
+            Lang::Ru => format!(
+                "отпустите после фразы; короткое нажатие не прервёт запись (мин. {:.1} с)",
+                cfg.min_record_ms as f32 / 1000.0
+            ),
+            Lang::En => format!(
+                "release after speaking; a short press keeps listening (min. {:.1} s)",
+                cfg.min_record_ms as f32 / 1000.0
+            ),
+        }
+    };
     format!("{what} · {stop}")
 }
 
@@ -253,6 +314,14 @@ enum State {
         mic: Option<MicCapture>,
         start_fg: isize,
         started: Instant,
+        /// Released before the minimum window: keep listening (tap-latch).
+        latched: bool,
+        /// Smoothed mic level reached the speech threshold at least once.
+        voice_seen: bool,
+        /// Running maximum smoothed level for adaptive quiet detection.
+        max_level: f32,
+        /// When the level dropped below the adaptive quiet threshold.
+        quiet_since: Option<Instant>,
     },
     Notice {
         until: Instant,
@@ -340,6 +409,7 @@ fn main() {
             "shell_enabled": cfg.shell_enabled,
             "dry_run": cfg.dry_run,
             "mute_button": cfg.mute_button,
+            "min_record_ms": cfg.min_record_ms,
             "custom_commands": cfg.custom_commands.len(),
             "errors": errors,
         });
@@ -385,7 +455,9 @@ fn main() {
             }
         };
         clamp_pcm(&mut pcm);
-        match asr.transcribe(&pcm) {
+        let res = asr.transcribe(&pcm);
+        pcm.zeroize();
+        match res {
             Ok(text) => {
                 println!("{text}");
                 return;
@@ -435,9 +507,12 @@ fn main() {
         let mut pcm = outcome.samples;
         clamp_pcm(&mut pcm);
         let t_asr = Instant::now();
-        match asr.transcribe(&pcm) {
+        let res = asr.transcribe(&pcm);
+        let asr_ms = t_asr.elapsed().as_millis();
+        pcm.zeroize();
+        match res {
             Ok(text) => {
-                println!("ASR: {} ms", t_asr.elapsed().as_millis());
+                println!("ASR: {asr_ms} ms");
                 println!("TEXT: {text}");
             }
             Err(e) => {
@@ -684,8 +759,12 @@ fn main() {
                                         mic: Some(mic),
                                         start_fg: fg,
                                         started: now,
+                                        latched: false,
+                                        voice_seen: false,
+                                        max_level: 0.0,
+                                        quiet_since: None,
                                     };
-                                    let hint = recording_hint(&cfg, ui_lang, probe.editable());
+                                    let hint = recording_hint(&cfg, ui_lang, probe.editable(), false, 0);
                                     ext.show(Kind::Rec, command::tr(ui_lang, "● Запись…", "● Recording…"), &hint, 0.0);
                                     ext.pump();
                                 }
@@ -710,15 +789,58 @@ fn main() {
                     ext.hide();
                 }
             }
-            State::Recording { mic, start_fg, started } => {
-                // Focus changes no longer discard an in-flight recording
-                // (STT 0.2.4): the microphone is closed on release/toggle/cap
-                // only, and dictation still verifies the active field and
-                // foreground window before inserting text. `start_fg` is kept
-                // for that safety check.
+            State::Recording { mic, start_fg, started, latched, voice_seen, max_level, quiet_since } => {
+                // Focus changes never discard an in-flight recording. STT 0.2.5:
+                // a short press/tap released before `min_record_ms` latches the
+                // recording instead of dropping it; it then stops at the minimum
+                // window + pause, after an idle wait when nothing was said, on a
+                // second press, or at the latch cap. Holding past the minimum
+                // window and releasing still stops immediately (classic PTT).
                 let max_dur = Duration::from_secs(cfg.max_record_secs as u64);
-                let capped = started.elapsed() >= max_dur + Duration::from_millis(40);
-                if !want || capped {
+                let elapsed = started.elapsed();
+                let elapsed_ms = elapsed.as_millis() as u64;
+                let capped = elapsed >= max_dur + Duration::from_millis(40);
+                let min_ms = cfg.min_record_ms as u64;
+                if let Some(m) = mic.as_ref() {
+                    let lvl = m.level();
+                    if lvl > *max_level {
+                        *max_level = lvl;
+                    }
+                    if lvl >= VOICE_LEVEL_MIN {
+                        *voice_seen = true;
+                    }
+                    let quiet_thr = (*max_level * 0.22).clamp(0.015, 0.08);
+                    if lvl < quiet_thr {
+                        if quiet_since.is_none() {
+                            *quiet_since = Some(now);
+                        }
+                    } else {
+                        *quiet_since = None;
+                    }
+                }
+                let quiet_ms = quiet_since
+                    .map(|t| now.saturating_duration_since(t).as_millis() as u64)
+                    .unwrap_or(0);
+                let latch_stop = !cfg.toggle
+                    && *latched
+                    && tap_latch_stop(elapsed_ms, min_ms, *voice_seen, quiet_ms);
+                let stop = if cfg.toggle {
+                    !want || capped
+                } else if *latched {
+                    latch_stop || pressed_edge || capped
+                } else if raw {
+                    capped
+                } else if elapsed_ms < min_ms {
+                    // Released before the minimum window: keep listening.
+                    *latched = true;
+                    if quiet_since.is_none() {
+                        *quiet_since = Some(now);
+                    }
+                    false
+                } else {
+                    true
+                };
+                if stop {
                     // ---- Stop and JOIN capture BEFORE recognition ----
                     let outcome = match mic.take() {
                         Some(m) => m.stop(),
@@ -740,16 +862,18 @@ fn main() {
                         Lang::Ru => format!("Запись {:.1} с · пик {:.0} дБ", dur_s, peak_db),
                         Lang::En => format!("Recorded {:.1} s · peak {:.0} dB", dur_s, peak_db),
                     };
+                    let mut samples = outcome.samples;
                     if dur_s < 0.15 {
+                        samples.zeroize();
                         let title = command::tr(ui_lang, "Слишком коротко", "Too short");
                         let sub_show = command::tr(
                             ui_lang,
-                            "Удерживайте клавишу, пока говорите (или включите режим переключателя)",
-                            "Hold the key while speaking (or enable toggle mode)",
+                            "Удерживайте кнопку, пока говорите, или нажмите ещё раз после паузы",
+                            "Hold the button while speaking, or tap once and pause after the phrase",
                         );
                         ext.show(Kind::Hint, title, sub_show, 0.0);
                         state = State::Notice {
-                            until: now + Duration::from_millis(2400),
+                            until: now + Duration::from_millis(2600),
                             kind: Kind::Hint,
                             title: title.into(),
                             subtitle: format!("{sub_show} · {:.1} с", dur_s),
@@ -757,6 +881,7 @@ fn main() {
                         block_until_release = !cfg.toggle;
                         toggle_active = false;
                     } else if let Some(err) = outcome.error {
+                        samples.zeroize();
                         let title = command::tr(ui_lang, "Ошибка микрофона", "Microphone error");
                         ext.show(Kind::Err, title, &snippet(&err, 80), 0.0);
                         state = State::Notice {
@@ -770,10 +895,7 @@ fn main() {
                     } else if peak < 0.005 && outcome.rms_db < -55.0 {
                         // Nothing but silence reached the microphone: tell the
                         // user explicitly instead of showing "nothing recognized".
-                        let mut pcm = outcome.samples;
-                        for s in &mut pcm {
-                            *s = 0.0;
-                        }
+                        samples.zeroize();
                         let title = command::tr(ui_lang, "Речь не записана — тишина", "No speech captured — silence");
                         let sub = match ui_lang {
                             Lang::Ru => format!("{} · проверьте микрофон и говорите ближе к нему", rec_summary(ui_lang)),
@@ -789,7 +911,6 @@ fn main() {
                         block_until_release = !cfg.toggle;
                         toggle_active = false;
                     } else {
-                        let mut pcm = outcome.samples;
                         let busy_sub = match ui_lang {
                             Lang::Ru => format!("{} · микрофон выключен, идёт распознавание", rec_summary(ui_lang)),
                             Lang::En => format!("{} · microphone off, recognizing", rec_summary(ui_lang)),
@@ -804,14 +925,12 @@ fn main() {
                         ext.pump();
                         let decode_t = Instant::now();
                         let text_res = match asr.as_ref() {
-                            Some(a) => a.transcribe(&pcm),
+                            Some(a) => a.transcribe(&samples),
                             None => Err("model not loaded / модель не загружена".to_string()),
                         };
                         let decode_ms = decode_t.elapsed().as_millis() as u64;
-                        // Wipe captured PCM promptly; nothing was written to disk.
-                        for s in &mut pcm {
-                            *s = 0.0;
-                        }
+                        // Wipe captured PCM promptly (RAM only; never on disk).
+                        samples.zeroize();
                         match text_res {
                             Ok(text) if text.is_empty() => {
                                 let title = command::tr(ui_lang, "Речь не распознана", "Speech not recognized");
@@ -948,13 +1067,21 @@ fn main() {
                         }
                     }
                 } else if let Some(m) = mic.as_ref() {
-                    let elapsed = started.elapsed().as_secs_f32();
-                    let title = format!("● Запись {:.0}:{:02}", elapsed as u32 / 60, (elapsed as u32) % 60);
-                    let hint = recording_hint(&cfg, ui_lang, probe.editable());
+                    let elapsed_f = elapsed.as_secs_f32();
+                    let title = format!("● Запись {:.0}:{:02}", elapsed_f as u32 / 60, (elapsed_f as u32) % 60);
+                    let min_left_ms = if *latched { min_ms.saturating_sub(elapsed_ms) } else { 0 };
+                    let hint = recording_hint(&cfg, ui_lang, probe.editable(), *latched, min_left_ms);
                     let db = m.dbfs();
                     let peak = m.peak();
                     let peak_db = audio::rms_to_dbfs(peak);
-                    let meter = if elapsed > 1.0 && peak < 0.02 {
+                    let meter = if *latched && min_left_ms > 0 {
+                        match ui_lang {
+                            Lang::Ru => format!("мин. окно · ещё {:.1} с", min_left_ms as f32 / 1000.0),
+                            Lang::En => format!("min. window · {:.1} s left", min_left_ms as f32 / 1000.0),
+                        }
+                    } else if *latched && !*voice_seen {
+                        command::tr(ui_lang, "жду команду…", "waiting for command…").to_string()
+                    } else if elapsed_f > 1.0 && peak < 0.02 {
                         command::tr(ui_lang, "тихо / нет сигнала — проверьте микрофон", "quiet / no signal — check microphone").to_string()
                     } else if peak >= 0.02 {
                         match ui_lang {
@@ -1027,7 +1154,8 @@ fn main() {
     // Ensure a recording microphone is released on process exit.
     if let State::Recording { mic, .. } = &mut state {
         if let Some(m) = mic.take() {
-            let _ = m.stop();
+            let mut out = m.stop();
+            out.samples.zeroize();
         }
     }
     if let State::Ringing { signal, .. } = &mut state {
@@ -1036,5 +1164,28 @@ fn main() {
     ext.hide();
     unsafe {
         timeEndPeriod(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tap_latch_waits_min_window_and_stops_on_pause_or_idle() {
+        // Before the minimum window the latch must keep recording even with silence.
+        assert!(!tap_latch_stop(0, 1500, false, 0));
+        assert!(!tap_latch_stop(1499, 1500, true, 800));
+        // At the window: stops on a finished speech pause (>= 700 ms)...
+        assert!(tap_latch_stop(1500, 1500, true, 700));
+        assert!(!tap_latch_stop(1500, 1500, true, 699));
+        // ...or after the idle wait when nothing was said at all.
+        assert!(!tap_latch_stop(3000, 1500, false, 5000));
+        assert!(tap_latch_stop(6000, 1500, false, 0));
+        // Hard latch cap regardless of speech/quiet state.
+        assert!(tap_latch_stop(12000, 1500, true, 0));
+        assert!(tap_latch_stop(12000, 1500, false, 0));
+        // Custom shorter window is honoured.
+        assert!(tap_latch_stop(700, 500, true, 700));
     }
 }

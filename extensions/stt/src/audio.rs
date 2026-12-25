@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows_sys::core::{GUID, HRESULT};
+use zeroize::Zeroize;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_S_BUFFER_EMPTY, AUDCLNT_SHAREMODE_SHARED,
@@ -734,9 +735,18 @@ fn capture_thread(
     let mut out = if direct {
         samples
     } else {
-        resample_to_16k(&mix_mono, mix.rate)
+        let res = resample_to_16k(&mix_mono, mix.rate);
+        // Wipe intermediate buffers; only the trimmed recording travels to ASR
+        // and is zeroized there right after recognition.
+        mix_mono.zeroize();
+        samples.zeroize();
+        res
     };
-    out.truncate(max_samples);
+    scratch.zeroize();
+    if out.len() > max_samples {
+        out[max_samples..].zeroize();
+        out.truncate(max_samples);
+    }
     let peak_val = out.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
     let rms_sum: f32 = out.iter().map(|&s| s * s).sum();
     let rms_all = (rms_sum / out.len().max(1) as f32).sqrt();

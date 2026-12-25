@@ -506,8 +506,33 @@ fn browser_exe(exe: &str) -> bool {
     )
 }
 
+/// Desktop shells (e.g. Smooth, https://github.com/fursonek/smooth) paint
+/// topmost/fullscreen overlays (bar, Start, home panel, window switcher) that
+/// can briefly become the foreground window while the user works in another
+/// app. They are transparent for profile selection and never treated as games.
+pub fn is_shell_exe(exe: &str) -> bool {
+    exe.eq_ignore_ascii_case("smooth.exe")
+}
+
+/// Replace a shell/overlay foreground or cursor target with the last real
+/// application target, so opening the shell panel does not flip the active
+/// profile (and does not trigger a scene-change rumble pulse).
+fn keep_real_target(raw: Option<TargetInfo>, last: &mut Option<TargetInfo>) -> Option<TargetInfo> {
+    match raw {
+        Some(t) if is_shell_exe(&t.exe) => last.clone(),
+        Some(t) => {
+            if !t.exe.is_empty() {
+                *last = Some(t.clone());
+            }
+            Some(t)
+        }
+        None => None,
+    }
+}
+
 fn non_game_exe(exe: &str) -> bool {
-    browser_exe(exe)
+    is_shell_exe(exe)
+        || browser_exe(exe)
         || matches!(
             exe,
             "explorer.exe" | "telegram.exe" | "discord.exe" | "notepad.exe" | "code.exe" | "winword.exe" | "excel.exe" | "powerpnt.exe" | "zoom.exe" | "vlc.exe" | "wmplayer.exe" | "music.ui.exe" | "steam.exe" | "steamwebhelper.exe"
@@ -586,6 +611,8 @@ pub fn run(shared: Arc<Shared>) {
     let mut last_ac = Instant::now() - AC_INTERVAL;
     let mut last_steam = Instant::now();
     let mut last_key = String::new();
+    let mut last_fg: Option<TargetInfo> = None;
+    let mut last_real_cursor: Option<TargetInfo> = None;
     let mut ac = AntiCheatStatus::default();
     let mut ac_tracker = crate::anticheat::Tracker::new(
         crate::anticheat::CLEAR_HOLD_MS,
@@ -627,8 +654,10 @@ pub fn run(shared: Arc<Shared>) {
         }
 
         let cfg = shared.cfg_arc();
-        let cursor = cursor_target();
-        let fg = foreground_target();
+        // Shell overlays (Smooth) are ignored for profile selection: keep the
+        // last real foreground/cursor target while the shell panel is open.
+        let cursor = keep_real_target(cursor_target(), &mut last_real_cursor);
+        let fg = keep_real_target(foreground_target(), &mut last_fg);
 
         // Switching target clears a manual profile pin.
         let key = match (&cursor, &fg) {
@@ -831,6 +860,40 @@ mod tests {
             ..TargetInfo::default()
         };
         assert_eq!(game_profile_for(&cfg, Some(&real_game), false), Some("games".to_string()));
+    }
+
+    #[test]
+    fn smooth_shell_is_transparent_for_profile_and_never_a_game() {
+        let cfg = ConfigV2::default();
+        let smooth = TargetInfo {
+            exe: "smooth.exe".into(),
+            path: "C:\\Users\\test\\Downloads\\smooth.exe".into(),
+            title: "Smooth".into(),
+            fullscreen: true,
+            hwnd: 30,
+            ..TargetInfo::default()
+        };
+        assert!(is_shell_exe("Smooth.EXE"));
+        assert!(non_game_exe("smooth.exe"));
+        assert_eq!(game_profile_for(&cfg, Some(&smooth), false), None);
+        // With no matching rule it resolves to desktop, never to the game profile.
+        assert_eq!(resolve_profile_id(&cfg, Some(&smooth), false), "desktop");
+        // Opening the shell panel keeps the previously active real app target.
+        let browser = TargetInfo { exe: "browser.exe".into(), hwnd: 1, ..TargetInfo::default() };
+        let mut last = Some(browser);
+        let kept = keep_real_target(Some(smooth.clone()), &mut last);
+        assert_eq!(kept.as_ref().map(|t| t.exe.as_str()), Some("browser.exe"));
+        // A real fullscreen game still replaces the retained target and enters Handoff.
+        let game = TargetInfo {
+            exe: "game.exe".into(),
+            path: "C:\\Games\\game.exe".into(),
+            fullscreen: true,
+            hwnd: 31,
+            ..TargetInfo::default()
+        };
+        let updated = keep_real_target(Some(game.clone()), &mut last);
+        assert_eq!(updated.as_ref().map(|t| t.exe.as_str()), Some("game.exe"));
+        assert_eq!(game_profile_for(&cfg, Some(&game), false), Some("games".to_string()));
     }
 
     #[test]

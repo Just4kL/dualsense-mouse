@@ -231,6 +231,10 @@ try {
         $fav = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/favicon.ico') -TimeoutSec 15
         $favOk = ($fav.StatusCode -eq 200) -and ([int]$fav.RawContentLength -gt 40000) -and ([int]$fav.RawContentLength -lt 100000) -and ($page.Content -match 'rel="icon"') -and ($page.Content -match 'href="/favicon\.ico"')
         Assert-Qa -Name 'rc93_favicon_served_and_linked' -Condition $favOk -Detail ("status=" + $fav.StatusCode + " bytes=" + $fav.RawContentLength + " link=" + ($page.Content -match 'rel="icon"')) -Severity 'moderate' -Category 'ui'
+        # RC9.4: seasonal particles are above the app layers (z-index 40; no z-index:0 override),
+        # so flakes are visible across the whole window, including the top bar and left sidebar.
+        $fxOverOk = ($css.Content -match '(?s)\.fx-over\s*\{[^}]*z-index:\s*40') -and ($css.Content -notmatch '(?s)\.fx-over\s*\{[^}]*z-index:\s*0\b') -and ($css.Content -match '\.fx-over\s*\{[^}]*pointer-events:\s*none')
+        Assert-Qa -Name 'rc94_fx_overlay_visible_across_window' -Condition $fxOverOk -Detail ("z40=" + ($css.Content -match '(?s)\.fx-over\s*\{[^}]*z-index:\s*40') + " z0=" + ($css.Content -match '(?s)\.fx-over\s*\{[^}]*z-index:\s*0\b')) -Severity 'moderate' -Category 'ui'
         $hasRc91Driver = ($driverH -match 'DSM_VMOUSE_ABI_VERSION 2u') -and ($driverH -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverH -match 'DSM_HAT_CENTERED') -and ($driverC -match 'DSM_VMOUSE_GAMEPAD_REPORT_ID 2u') -and ($driverC -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverC -match 'DsmBuildGamepadReport') -and ($driverC -match 'Game Pad') -and ($driverInf -match '12/25/2026,1\.1\.0\.0')
         Assert-Qa -Name 'rc91_driver_abi2_gamepad_sources' -Condition $hasRc91Driver -Detail ("abi2=" + ($driverH -match 'ABI_VERSION 2u') + " ioctl=" + ($driverC -match 'GAMEPAD') + " inf=" + ($driverInf -match '1\.1\.0\.0')) -Severity 'severe' -Category 'driver'
         # STT 0.2.3 host integration: package discovery + corrupt config backup warning.
@@ -523,7 +527,9 @@ JSON.stringify((function(){
                 $m = $mobile.Value | ConvertFrom-Json
                 $mobileOk = ([int]$m.innerWidth -eq 390) -and ([int]$m.scrollWidth -le 390) -and ($null -ne $m.themeSegLeft) -and ([int]$m.themeSegLeft -ge 0) -and ([int]$m.themeSegRight -le 390) -and ($null -ne $m.firstCardTop) -and ([int]$m.firstCardTop -le 340)
                 Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $mobileOk -Detail ("inner=" + $m.innerWidth + " scroll=" + $m.scrollWidth + " seg=" + $m.themeSegLeft + ".." + $m.themeSegRight + " firstCardTop=" + $m.firstCardTop) -Severity 'severe' -Category 'ui'
-                $layersOk = ($m.hitSegInApp -eq $true) -and ($m.hitCardInApp -eq $true) -and ($m.fxOverPointer -eq 'none') -and ($m.wallpaperPointer -eq 'none') -and ($m.appZ -eq '1') -and ($m.fxOverZ -eq '0') -and ($m.wallpaperOn -eq $true) -and ($m.steamPreviewVisible -eq $true) -and ($m.steamState -eq 'on')
+                # RC9.4: particles float above the app (z-index 40, pointer-events:none)
+                # so they are visible over the top bar/sidebar while clicks still hit the app.
+                $layersOk = ($m.hitSegInApp -eq $true) -and ($m.hitCardInApp -eq $true) -and ($m.fxOverPointer -eq 'none') -and ($m.wallpaperPointer -eq 'none') -and ($m.appZ -eq '1') -and ($m.fxOverZ -eq '40') -and ($m.wallpaperOn -eq $true) -and ($m.steamPreviewVisible -eq $true) -and ($m.steamState -eq 'on')
                 Assert-Qa -Name 'edge_cdp_layers_and_wallpaper_hit_test' -Condition $layersOk -Detail ("hitSeg=" + $m.hitSegInApp + "/" + $m.hitSegTag + " hitCard=" + $m.hitCardInApp + "/" + $m.hitCardTag + " appZ=" + $m.appZ + " fxOverZ=" + $m.fxOverZ + " wpOn=" + $m.wallpaperOn + " preview=" + $m.steamPreviewVisible + " state=" + $m.steamState) -Severity 'severe' -Category 'ui'
             } catch {
                 Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'

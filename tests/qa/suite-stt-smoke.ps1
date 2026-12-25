@@ -105,7 +105,7 @@ try {
             $cfgOn.shell_enabled = $true; $cfgOn.dry_run = $true
             [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgOn | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
             $chk1 = (& $sttExe --check-config --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
-            Assert-Qa -Name 'stt_check_config_ok_with_shell_enabled' -Condition ($chk1.ok -eq $true -and $chk1.shell_enabled -eq $true -and $chk1.wake_word_required -eq $false -and @($chk1.errors).Count -eq 0 -and [string]$chk1.voice_mode -eq 'auto') ($chk1 | ConvertTo-Json -Compress -Depth 6) -Severity 'moderate' -Category 'stt'
+            Assert-Qa -Name 'stt_check_config_ok_with_shell_enabled' -Condition ($chk1.ok -eq $true -and $chk1.shell_enabled -eq $true -and $chk1.wake_word_required -eq $false -and [int]$chk1.min_record_ms -eq 1500 -and @($chk1.errors).Count -eq 0 -and [string]$chk1.voice_mode -eq 'auto') ($chk1 | ConvertTo-Json -Compress -Depth 6) -Severity 'moderate' -Category 'stt'
             $rShellOn = (& $sttExe --route-command 'Jarvis, run cleanup' --route-confirm --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             $promptOk = (@($rShellOn.outcomes)[0].kind -eq 'prompt')
             $doneOk = (@($rShellOn.outcomes)[1].kind -eq 'done' -and [string]@($rShellOn.outcomes)[1].subtitle -match 'PowerShell')
@@ -151,6 +151,8 @@ try {
         # 0.5 s of silence as a 16 kHz mono PCM16 WAV: runs the real model/VAD/file
         # pipeline without opening any microphone.
         $wav = Join-Path $env:TEMP ("dsm-stt-silence-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.wav')
+        $wavData = Join-Path $env:TEMP ("dsm-stt-wavdata-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Force -Path $wavData | Out-Null
         try {
             $ms = New-Object System.IO.MemoryStream
             $bw = New-Object System.IO.BinaryWriter($ms)
@@ -171,10 +173,16 @@ try {
             $bw.Flush()
             [IO.File]::WriteAllBytes($wav, $ms.ToArray())
             $bw.Dispose(); $ms.Dispose()
-            $feedOut = & $sttExe --feed-wav $wav --lang ru 2>&1 | Out-String
+            $feedOut = & $sttExe --feed-wav $wav --lang ru --data-dir $wavData 2>&1 | Out-String
             Assert-Qa -Name 'stt_feed_wav_silence_pipeline' -Condition ($LASTEXITCODE -eq 0) -Detail ("exit=" + $LASTEXITCODE + " out=" + $feedOut.Trim()) -Severity 'severe' -Category 'stt'
+            # STT 0.2.5: voice audio lives only in RAM and is zeroized after ASR;
+            # the extension must never write audio files anywhere (data dir included).
+            $audioLeft = @(Get-ChildItem -LiteralPath $wavData -Recurse -File -ErrorAction SilentlyContinue | Where-Object { @('.wav', '.pcm', '.raw', '.ogg', '.mp3', '.flac') -contains $_.Extension.ToLowerInvariant() })
+            $filesLeft = @(Get-ChildItem -LiteralPath $wavData -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+            Assert-Qa -Name 'stt_feed_wav_leaves_no_audio_files' -Condition ($audioLeft.Count -eq 0) -Detail ("audioFiles=" + $audioLeft.Count + " allFiles=" + ($filesLeft -join ',')) -Severity 'severe' -Category 'stt'
         } finally {
             Remove-Item -LiteralPath $wav -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $wavData -Recurse -Force -ErrorAction SilentlyContinue
         }
 
         # Microphone probe: OK on the host, or a clean "not found" in a VM with

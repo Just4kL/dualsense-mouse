@@ -188,6 +188,20 @@ for name in ("stt.exe", "extension.json", "stt.tzf", "silero_vad.onnx", "tinypar
     if not os.path.isfile(src):
         raise SystemExit("missing STT extension file: " + src)
     files.append(copy(src, os.path.join("extensions", "stt", name)))
+# Optional Smooth shell (https://github.com/fursonek/smooth) for the offline
+# shell-interop test (stages/25-smooth-shell.ps1). The third-party binary is
+# never committed: place smooth.exe in <VM>/tools/ or pass DSM_SMOOTH_EXE.
+smooth_exe = os.environ.get("DSM_SMOOTH_EXE") or os.path.join(VM, "tools", "smooth.exe")
+if os.path.isfile(smooth_exe):
+    files.append(copy(smooth_exe, "smooth.exe"))
+    print("bundled Smooth shell:", smooth_exe, os.path.getsize(smooth_exe))
+    # Smooth imports VCRUNTIME140.dll (MSVC runtime); a fresh offline Windows
+    # image has only the UCRT inbox. Bundle the runtime DLL next to smooth.exe
+    # when present in the tools folder so the VM test does not need vc_redist.
+    vcr = os.environ.get("DSM_SMOOTH_VCRUNTIME") or os.path.join(os.path.dirname(smooth_exe), "vcruntime140.dll")
+    if os.path.isfile(vcr):
+        files.append(copy(vcr, "vcruntime140.dll"))
+        print("bundled Smooth runtime:", vcr, os.path.getsize(vcr))
 
 test_iso = os.path.join(ISO_DIR, "apptest.iso")
 if os.path.exists(test_iso):

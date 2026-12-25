@@ -5,7 +5,9 @@
 //! 0.2.0 adds the voice-operator fields additively: `voice_mode`, `wake_word`,
 //! `dry_run`, `shell_enabled`, `volume_step`, `app_aliases` and
 //! `custom_commands`. 0.2.4 adds `wake_word_required` (default false: commands
-//! work without «Jarvis»). Old configs load unchanged with safe defaults.
+//! work without «Jarvis»). 0.2.5 adds `min_record_ms` (minimum listen window
+//! before a short press/tap can stop recording; default 1500 ms).
+//! Old configs load unchanged with safe defaults.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -71,6 +73,12 @@ pub struct Config {
     pub toggle: bool,
     /// Hard recording cap in seconds (1..=60); the mic is closed at the cap.
     pub max_record_secs: u32,
+    /// Minimum command window in milliseconds (500..=5000, default 1500):
+    /// releasing the trigger earlier does NOT drop the recording. Recording
+    /// stays active until at least this long and then stops after a pause
+    /// (tap-latch), or immediately on a second press. Prevents instant
+    /// "too short" recordings when Mute or the hotkey is tapped briefly.
+    pub min_record_ms: u32,
     /// Also trigger recording with the gamepad Mute button (hold/toggle
     /// follows `toggle`), when the host supports `input.observe` (0.2.5+).
     pub mute_button: bool,
@@ -106,6 +114,7 @@ impl Default for Config {
             language: "auto".into(),
             toggle: false,
             max_record_secs: MAX_RECORD_SECS,
+            min_record_ms: 1500,
             mute_button: true,
             voice_mode: "auto".into(),
             wake_word: "jarvis".into(),
@@ -194,6 +203,7 @@ impl Config {
             _ => "auto".into(),
         };
         c.max_record_secs = c.max_record_secs.clamp(1, MAX_RECORD_SECS);
+        c.min_record_ms = c.min_record_ms.clamp(500, 5000);
         c.voice_mode = match c.voice_mode.trim().to_ascii_lowercase().as_str() {
             "dictation" => "dictation".into(),
             "commands" => "commands".into(),
@@ -393,6 +403,12 @@ pub fn validate(cfg: &Config) -> Vec<String> {
             cfg.max_record_secs, MAX_RECORD_SECS
         ));
     }
+    if !(500..=5000).contains(&cfg.min_record_ms) {
+        errors.push(format!(
+            "min_record_ms: {} вне диапазона 500..=5000 (значение было бы зажато)",
+            cfg.min_record_ms
+        ));
+    }
     let mode = cfg.voice_mode.trim().to_ascii_lowercase();
     if !matches!(mode.as_str(), "auto" | "dictation" | "commands") {
         errors.push(format!(
@@ -526,6 +542,7 @@ mod tests {
         assert_eq!(c.language, "auto");
         assert!(!c.toggle);
         assert_eq!(c.max_record_secs, 60);
+        assert_eq!(c.min_record_ms, 1500, "1.5 s minimum command window by default");
         assert!(c.mute_button, "gamepad Mute trigger is enabled by default");
         assert_eq!(c.voice_mode, "auto");
         assert_eq!(c.wake_word, "jarvis");
@@ -594,6 +611,14 @@ mod tests {
         assert_eq!(k.voice_mode, "dictation");
         assert_eq!(k.volume_step, 50);
         assert_eq!(k.max_record_secs, 1);
+        c.min_record_ms = 10;
+        assert_eq!(c.clamped().min_record_ms, 500);
+        c.min_record_ms = 99_000;
+        assert_eq!(c.clamped().min_record_ms, 5000);
+        assert!(validate(&Config { min_record_ms: 100, ..Config::default() })
+            .iter()
+            .any(|e| e.contains("min_record_ms")));
+        assert!(validate(&Config::default()).is_empty());
         c.language = "de".into();
         c.voice_mode = "hack".into();
         c.wake_word = "!!!".into();

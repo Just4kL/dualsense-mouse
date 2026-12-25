@@ -86,13 +86,14 @@ dependencies = [
 
 [[package]]
 name = "stt"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "dsm-reporter",
  "serde",
  "serde_json",
  "tinyasr",
  "windows-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -130,6 +131,12 @@ checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zmij"

@@ -46,6 +46,18 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   с gyro-данными через `/api/dev/pad`, `stt.exe --mic-test` в
   VM без микрофона, запуск/остановка STT в хосте, mock GitHub endpoint, кнопки
   паузы/возобновления ввода, античит-предохранитель, watchdog потоков.
+- `stages/25-smooth-shell.ps1` — RC9.4: совместимость с оболочкой Smooth
+  (`https://github.com/fursonek/smooth`, `smooth.exe`). Запускается, только если
+  `smooth.exe` упакован в ISO (`DSM_SMOOTH_EXE` или
+  `%LOCALAPPDATA%\Temp\opencode\vm\tools\smooth.exe`; бинарник не коммитится).
+  Рядом со `smooth.exe` в `tools\` можно положить `vcruntime140.dll` (Smooth
+  импортирует MSVC-рантайм, которого нет в чистом офлайн-образе Windows) — он
+  также копируется в ISO; тест запускает Smooth с `SMOOTH_TEST=1`
+  (`hands_off`-режим без глобальных хуков ввода) и `SMOOTH_HOME=C:\Test\smooth-home`.
+  Открывает «Блокнот» (профиль `notepad`), запускает Smooth, выводит её окно в
+  foreground и 2.5 с опрашивает `/api/live`: профиль не должен переключаться на
+  `games`/`handoff`, foreground-цель не должна становиться `smooth.exe`; затем
+  `smooth.exe --quit`/`--restore` и проверка, что процессов Smooth не осталось.
 - `stages/30-updates-pin.ps1` — синтетические обновления; начиная с 0.2.10-beta-rc5: по умолчанию
   PIN выключен (установка идёт без окна helper), включение/выключение
   `update_pin_required` через API; окно PIN в стиле Telegram (4 окошка в ряду
@@ -66,6 +78,17 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   `DSM_VM_DIR` или `%LOCALAPPDATA%\Temp\opencode\vm`, ключ лицензии — из
   `DSM_LICENSE_KEY` или `%LOCALAPPDATA%\DualSenseMouse\release-signing`, версия — из
   `Cargo.toml` (или `DSM_VERSION`).
+- **Быстрый запуск VM (RC9.4):** `build_app_base.py` один раз собирает переиспользуемый
+  базовый образ `work\appbase.qcow2` (чистая Windows 11 + `base_prepare.ps1`: постоянный
+  автологон Test и логон-хук `C:\dsm-boot.ps1`, который на каждой загрузке находит
+  подключённый Test ISO, копирует `Test` в `C:\Test` и сразу запускает `stage2.ps1`).
+  `run_app_vm.py` по умолчанию создаёт крошечный qcow2-overlay поверх `appbase.qcow2`,
+  подключает только Test ISO и грузится прямо в Windows — установка Windows на каждый
+  прогон не выполняется (обычно 2–4 минуты вместо 12–15). Overlay удаляется после
+  прогона (если не передан `--keep-disk`), база не изменяется. `--full` — прежний
+  медленный путь с чистой установкой (нужен только для пересборки базы/отладки
+  первого входа). Скрипт `tests\qa\run-qa.ps1 -Vm` использует быстрый путь
+  автоматически, если `appbase.qcow2` уже собран.
 - `last-run-serial.txt` — последний структурированный serial-лог.
 
 ## Запуск
@@ -78,10 +101,12 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 Либо вручную:
 
 ```powershell
-# RC9.3: проверка обновления RC9.1 -> RC9.3 (необязательно, путь к старому MSI)
-$env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.1-x64.msi'
+# один раз: базовый образ для быстрых прогонов (~10-15 мин, затем не нужен)
+python tests\vm\build_app_base.py
+# Проверка обновления RC9.3 -> текущая сборка (необязательно, путь к старому MSI)
+$env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.3-x64.msi'
 python tests\vm\build_app_media.py
-python tests\vm\run_app_vm.py
+python tests\vm\run_app_vm.py   # быстрый overlay поверх appbase.qcow2 (2-4 мин)
 ```
 
 Нужны локальные артефакты вне репозитория: QEMU + WHPX, ISO Windows 11

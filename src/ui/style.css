@@ -3037,9 +3037,11 @@ html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 10
     color-mix(in srgb, var(--bg) 94%, transparent) 100%);
 }
 
-/* Effects canvas lives between the background layers and app content:
-   flakes never draw over card text/controls. */
-.fx-over { z-index: 0; }
+/* Effects canvas floats above the whole app (pointer-events: none): snow,
+   rain, leaves and pollen are visible across the full window, including the
+   top bar and the left sidebar. 0.2.10-beta-rc9.4 restored this after the rc5
+   z-index:0 override buried the flakes under the opaque app layers. */
+.fx-over { z-index: 40; }
 
 /* System tabs: compact sub-folds and nested security/license blocks. */
 .sys-subfold {

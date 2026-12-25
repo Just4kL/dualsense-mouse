@@ -1,6 +1,6 @@
 [package]
 name = "stt"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -15,6 +15,7 @@ path = "src/main.rs"
 tinyasr = { path = "vendor/tinyasr" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zeroize = "1"
 dsm-reporter = { path = "../../crates/dsm-reporter" }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
