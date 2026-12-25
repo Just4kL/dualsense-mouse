@@ -1614,10 +1614,10 @@
     refreshExtensionsDom(true);
   }
 
-  /* ---- Voice operator (STT 0.2.3) settings card ---- */
+  /* ---- Voice operator (STT 0.2.4) settings card ---- */
   function sttCfgData() {
     return Object.assign({
-      language: 'auto', voice_mode: 'auto', wake_word: 'jarvis', dry_run: false,
+      language: 'auto', voice_mode: 'auto', wake_word: 'jarvis', wake_word_required: false, dry_run: false,
       shell_enabled: false, mute_button: true, volume_step: 10,
       custom_commands_count: 0, app_aliases_count: 0,
     }, state.sttCfg || {});
@@ -1658,21 +1658,22 @@
       '<div class="stt-grid">' +
         '<div class="stt-block"><span class="stt-block-title">Режим</span>' +
           seg('stt-mode', cfg.voice_mode, [['auto', 'Авто'], ['dictation', 'Диктовка'], ['commands', 'Команды']]) +
-          '<p class="hint"><b>Авто</b> — «Jarvis, …» команда, обычная речь — текст. <b>Диктовка</b> — только текст. <b>Команды</b> — только команды.</p></div>' +
+          '<p class="hint"><b>Авто</b> — команда выполняется сразу (можно и с «Jarvis, …»), обычная речь — текст. <b>Диктовка</b> — только текст. <b>Команды</b> — только команды.</p></div>' +
         '<div class="stt-block"><span class="stt-block-title">Язык распознавания и команд</span>' +
           seg('stt-lang', cfg.language, [['auto', 'AUTO'], ['ru', 'РУС'], ['en', 'ENG']]) +
-          '<p class="hint"><b>AUTO</b> берёт язык системы (сейчас поддерживаются русский и английский; для других стран — английский). Кодовое слово: <b>Jarvis / Джарвис</b>.</p></div>' +
+          '<p class="hint"><b>AUTO</b> берёт язык системы (сейчас поддерживаются русский и английский; для других стран — английский). Кодовое слово <b>Jarvis / Джарвис</b> принимается всегда, но по умолчанию не требуется.</p></div>' +
       '</div>' +
       '<div class="stt-examples" aria-label="Примеры команд">' +
-        '<span class="stt-example">«Jarvis, прибавь звук»</span>' +
-        '<span class="stt-example">«Jarvis, открой Telegram»</span>' +
-        '<span class="stt-example">«Jarvis, будильник на 7:30»</span>' +
-        '<span class="stt-example">«Джарвис, ебани-ка танки»</span>' +
+        '<span class="stt-example">«прибавь звук»</span>' +
+        '<span class="stt-example">«открой Telegram»</span>' +
+        '<span class="stt-example">«будильник на 7:30»</span>' +
+        '<span class="stt-example">«Jarvis, сверни окно»</span>' +
       '</div>' +
       '<div class="toggle-list stt-toggles">' +
+        sw('wake_word_required', 'Требовать кодовое слово «Jarvis»', 'По умолчанию выключено: команды выполняются без «Jarvis» (само слово тоже принимается). Включите для защиты от случайных срабатываний — тогда команда без кодового слова не выполняется.') +
         sw('mute_button', 'Mute запускает запись', 'Кнопка Mute геймпада работает как удержание/переключатель голосового ввода. В режимах «Авто» и «Команды» запись разрешена и без текстового поля.') +
         sw('dry_run', 'Пробный режим (dry-run)', 'Команды только разбираются и показываются в оверлее — громкость, окна, приложения, будильники и shell-команды не выполняются.') +
-        sw('shell_enabled', 'Разрешить PowerShell/cmd команды', 'Выполняются только явно описанные вами фразы из custom_commands в stt/config.json и только после голосового подтверждения «Jarvis, подтверди».') +
+        sw('shell_enabled', 'Разрешить PowerShell/cmd команды', 'Выполняются только явно описанные вами фразы из custom_commands в stt/config.json и только после голосового подтверждения «подтверди» (или «Jarvis, подтверди»).') +
       '</div>' +
       '<p class="hint">Адаптивный словарь: <code>app_aliases</code> («танки» → tanki.exe) и <code>custom_commands</code> (фраза → launch / powershell / cmd) в <code>stt/config.json</code>. Сейчас: команд — ' + esc(String(cfg.custom_commands_count || 0)) + ', псевдонимов — ' + esc(String(cfg.app_aliases_count || 0)) + '. Shell-команды никогда не собираются из распознанной речи.</p>';
   }

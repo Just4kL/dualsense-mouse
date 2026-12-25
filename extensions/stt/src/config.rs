@@ -4,7 +4,8 @@
 //!
 //! 0.2.0 adds the voice-operator fields additively: `voice_mode`, `wake_word`,
 //! `dry_run`, `shell_enabled`, `volume_step`, `app_aliases` and
-//! `custom_commands`. Old 0.1.x configs load unchanged with safe defaults.
+//! `custom_commands`. 0.2.4 adds `wake_word_required` (default false: commands
+//! work without «Jarvis»). Old configs load unchanged with safe defaults.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -78,6 +79,10 @@ pub struct Config {
     /// Command wake word (default `jarvis`); the built-in Russian and English
     /// forms `jarvis` / `джарвис` / `жарвис` are always accepted for Jarvis.
     pub wake_word: String,
+    /// Require the wake word before commands (default **false** since 0.2.4:
+    /// commands work without «Jarvis»; the wake word is still accepted when
+    /// spoken). Set `true` to restore the strict "Jarvis, …" guard.
+    pub wake_word_required: bool,
     /// Never perform side effects: only parse/route and show/print what would
     /// be done (used by QA and `--route-command`).
     pub dry_run: bool,
@@ -104,6 +109,7 @@ impl Default for Config {
             mute_button: true,
             voice_mode: "auto".into(),
             wake_word: "jarvis".into(),
+            wake_word_required: false,
             dry_run: false,
             shell_enabled: false,
             volume_step: 10,
@@ -139,6 +145,42 @@ pub fn system_ui_language() -> u16 {
 impl Config {
     pub fn resolved_language(&self) -> &'static str {
         resolve_language(&self.language, system_ui_language())
+    }
+
+    /// Phrases for tinyasr context biasing (STT 0.2.4): the wake word,
+    /// application aliases and user-defined command phrases. Keeps short,
+    /// deduplicated entries only (common words are filtered by tinyasr).
+    pub fn hotwords(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push = |s: &str| {
+            let t = s.trim();
+            if t.is_empty() || t.chars().count() > 64 || out.len() >= 64 {
+                return;
+            }
+            let low = t.to_lowercase();
+            if !out.iter().any(|x| x.eq_ignore_ascii_case(&low)) {
+                out.push(low);
+            }
+        };
+        push(&self.wake_word);
+        push("Jarvis");
+        push("Джарвис");
+        for (k, v) in &self.app_aliases {
+            push(k);
+            let base = v
+                .trim()
+                .trim_end_matches(".exe")
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(v);
+            push(base);
+        }
+        for cmd in &self.custom_commands {
+            for p in &cmd.phrases {
+                push(p);
+            }
+        }
+        out
     }
 
     pub fn clamped(&self) -> Self {

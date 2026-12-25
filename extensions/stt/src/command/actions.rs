@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 pub enum Action {
     VolumeUp,
     VolumeDown,
+    VolumeUpBy(u8),
+    VolumeDownBy(u8),
     VolumeSet(u8),
     Mute,
     Unmute,
@@ -99,6 +101,14 @@ pub fn describe(action: &Action, cfg: &Config, lang: Lang) -> String {
         Action::VolumeDown => match lang {
             Lang::Ru => format!("Убавить громкость на {}%", cfg.volume_step),
             Lang::En => format!("Volume down {}%", cfg.volume_step),
+        },
+        Action::VolumeUpBy(n) => match lang {
+            Lang::Ru => format!("Прибавить громкость на {n}%"),
+            Lang::En => format!("Volume up {n}%"),
+        },
+        Action::VolumeDownBy(n) => match lang {
+            Lang::Ru => format!("Убавить громкость на {n}%"),
+            Lang::En => format!("Volume down {n}%"),
         },
         Action::VolumeSet(n) => match lang {
             Lang::Ru => format!("Громкость {n}%"),
@@ -234,12 +244,14 @@ fn send_key(lang: Lang, action: &Action, inj: &mut Injector) -> ExecOutcome {
 /// handles pending confirmation before calling this).
 pub fn execute(action: &Action, cfg: &Config, lang: Lang, alarms: &mut AlarmStore, now_unix: u64, journal: Option<&Path>) -> ExecOutcome {
     match action {
-        Action::VolumeUp | Action::VolumeDown | Action::VolumeSet(_) => {
+        Action::VolumeUp | Action::VolumeDown | Action::VolumeUpBy(_) | Action::VolumeDownBy(_) | Action::VolumeSet(_) => {
             let step = cfg.volume_step as i32;
             let target = match action {
                 Action::VolumeSet(n) => Ok((*n).min(100)),
                 Action::VolumeUp => super::volume::get_percent().map(|cur| (cur as i32 + step).clamp(0, 100) as u8),
                 Action::VolumeDown => super::volume::get_percent().map(|cur| (cur as i32 - step).clamp(0, 100) as u8),
+                Action::VolumeUpBy(n) => super::volume::get_percent().map(|cur| (cur as i32 + *n as i32).clamp(0, 100) as u8),
+                Action::VolumeDownBy(n) => super::volume::get_percent().map(|cur| (cur as i32 - *n as i32).clamp(0, 100) as u8),
                 _ => Err(tr(lang, "Недопустимое действие громкости", "Invalid volume action").to_string()),
             };
             let res = target.and_then(|p| super::volume::set_percent(p));
@@ -536,6 +548,8 @@ mod tests {
         let cfg = Config::default();
         assert!(describe(&Action::VolumeUp, &cfg, Lang::Ru).contains("10%"));
         assert!(describe(&Action::VolumeUp, &cfg, Lang::En).contains("10%"));
+        assert_eq!(describe(&Action::VolumeUpBy(20), &cfg, Lang::Ru), "Прибавить громкость на 20%");
+        assert_eq!(describe(&Action::VolumeDownBy(15), &cfg, Lang::En), "Volume down 15%");
         let launch = Action::Launch(AppCandidate {
             display: "Microsoft Solitaire Collection".into(),
             kind: apps::LaunchKind::Uwp("id".into()),

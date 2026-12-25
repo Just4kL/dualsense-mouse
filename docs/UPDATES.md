@@ -40,6 +40,17 @@ Enter/Esc, видно в записи экрана; скрытие от захв
   программа (MSI-перезапуск) последней; при отмене PIN очередь очищается.
 Подробности и честная модель угроз — `docs/TRUST.md`, `docs/ROUNDTABLE-0.2.9.md`.
 
+В **0.2.10-beta-rc9.3** схема настроек ядра остаётся **v11**; обновлены приложение/UI и модуль
+**STT 0.2.4** (драйвер 1.1.0 и Swipe-KeyPad 0.3.1 без пересборки). STT: кодовое слово «Jarvis»
+необязательно (`wake_word_required=false` по умолчанию; тумблер в карточке «Голосовой ввод»),
+распознавание коротких записей одним фрагментом с hotwords, относительная громкость
+«прибавь/убавь звук на N процентов», живой оверлей с осциллограммой/пиком/RMS и явные итоги
+записи. Приложение получило оптимизированную многоразмерную иконку (16–256 px, 71 903 байта) и
+`VERSIONINFO` в ресурсе EXE, ту же иконку в трее/ярлыках, `/favicon.ico` и MSI/ARP.
+Артефакты релиза — `DualSenseMouse-0.2.10-beta-rc9.3-x64.msi` / `-win64.zip`, `stt-0.2.4.zip`,
+`swipe-keypad-0.3.1.zip`, `dsmvmouse-1.1.0.zip`, `update-manifest.json.sig`, `SHA256SUMS.txt`.
+Подробности — `docs/ROUNDTABLE-0.2.10-rc9.3.md`, `docs/release-notes-0.2.10-beta-rc9.3.md`.
+
 В **0.2.10-beta-rc9.2** схема настроек ядра и модули не меняются (драйвер 1.1.0, STT 0.2.3,
 Swipe-KeyPad 0.3.1 без пересборки): обновлён установщик MSI. При установке поверх старой версии
 он определяет установленную версию (полную из `HKCU\Software\DualSenseMouse\Installer\Version`
@@ -441,7 +452,7 @@ RSA-3072 PSS с SHA-256 и длиной соли 32 (`RSASignaturePadding.Pss` �
 | --- | --- | --- |
 | `update-manifest.json` | обязательный манифест | schema 1, см. выше |
 | `update-manifest.json.sig` | обязательная подпись манифеста | 384 байта RSA-3072 PSS/SHA-256 |
-| `DualSenseMouse-<version>-x64.msi` | модуль `app` | per-user MSI: `DualSenseMouse.exe`, `DualSenseMouse.exe.sig`, `dsm-security.exe`, `dsm-security.sig`, `doom.exe`, `doom1.wad`, ярлыки/иконка |
+| `DualSenseMouse-<version>-x64.msi` | модуль `app` | per-user MSI: `DualSenseMouse.exe`, `DualSenseMouse.exe.sig`, `dsm-security.exe`, `dsm-security.sig`, `doom.exe`, `doom1.wad`, ярлыки/иконка (с RC9.3 — многоразмерный `dsm.ico` 16–256 px и встроенный ресурс иконки/версии EXE) |
 | `swipe-keypad-<ext>.zip` | модуль `swipe-keypad` | плоско: `swipe-keypad.exe`, `extension.json`, `model.json`, `lexicon.bin` |
 | `dsmvmouse-<driver>.zip` | модуль `hid-driver` | плоско: `dsmvmouse.inf`, `dsmvmouse.dll`, `dsmvmouse.cat` |
 | `DualSenseMouse-<version>-win64.zip` | portable-сборка (не используется апдейтером) | `DualSenseMouse.exe`, `DualSenseMouse.exe.sig`, `dsm-security.exe`, `dsm-security.sig`, `doom.exe`, `doom1.wad`, `doom\LICENSE`, `doom\README.md`; расширение и драйвер не входят |

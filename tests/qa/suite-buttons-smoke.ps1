@@ -28,8 +28,15 @@ try {
             $other = @($boot.config.profiles | Where-Object { $_.id -ne 'desktop' -and $_.enabled -ne $false } | Select-Object -First 1)
             if ($other.Count -gt 0) {
                 $pid0 = [string]$other[0].id
-                [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/profile/active' -Body @{ id = $pid0 })
-                $sel = Wait-QaUntil -TimeoutSec 5 -Condition { $d = Invoke-QaApi -App $app -Path '/api/live'; if ([string]$d.display.active_profile -eq $pid0) { $d } else { $null } }
+                # The watcher clears a manual pin when the cursor/foreground target
+                # changes (by design). On a busy host that can happen while polling,
+                # so re-apply the selection until the live state reflects it (5 s).
+                $sel = Wait-QaUntil -TimeoutSec 5 -StepMs 60 -Condition {
+                    [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/profile/active' -Body @{ id = $pid0 })
+                    Start-Sleep -Milliseconds 90
+                    $d = Invoke-QaApi -App $app -Path '/api/live'
+                    if ([string]$d.display.active_profile -eq $pid0 -and $d.display.manual -eq $true) { $d } else { $null }
+                }
                 Assert-Qa -Name 'profile_select_control' -Condition ($null -ne $sel) -Detail ("profile=" + $pid0) -Severity 'moderate' -Category 'buttons'
                 [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/profile/active' -Body @{ id = $null })
                 $auto = Wait-QaUntil -TimeoutSec 5 -Condition { $d = Invoke-QaApi -App $app -Path '/api/live'; if ($d.display.manual -eq $false) { $d } else { $null } }

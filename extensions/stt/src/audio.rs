@@ -468,11 +468,21 @@ pub struct CaptureOutcome {
     pub samples: Vec<f32>,
     pub error: Option<String>,
     pub capped: bool,
+    /// Maximum absolute sample value 0..1+ over the recording.
+    pub peak: f32,
+    /// RMS level of the recording in dBFS (-100 for silence).
+    pub rms_db: f32,
+}
+
+pub fn rms_to_dbfs(rms: f32) -> f32 {
+    20.0 * rms.max(1e-5).log10()
 }
 
 pub struct MicCapture {
     stop: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
+    dbfs: Arc<AtomicU32>,
+    peak: Arc<AtomicU32>,
     handle: Option<JoinHandle<CaptureOutcome>>,
 }
 
@@ -482,18 +492,26 @@ impl MicCapture {
     pub fn start(max_samples: usize) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let dbfs_v = Arc::new(AtomicU32::new(rms_to_dbfs(0.0).to_bits()));
+        let peak_v = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let (ready_tx, ready_rx) = sync_channel::<Result<(), String>>(0);
         let stop_thr = stop.clone();
         let level_thr = level.clone();
+        let dbfs_thr = dbfs_v.clone();
+        let peak_thr = peak_v.clone();
         let handle = std::thread::Builder::new()
             .name("stt-mic".into())
             .stack_size(256 * 1024)
-            .spawn(move || capture_thread(stop_thr, level_thr, ready_tx, max_samples))
+            .spawn(move || {
+                capture_thread(stop_thr, level_thr, dbfs_thr, peak_thr, ready_tx, max_samples)
+            })
             .map_err(|e| format!("Microphone thread not started / Поток микрофона не запущен: {e}"))?;
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
             Ok(Ok(())) => Ok(Self {
                 stop,
                 level,
+                dbfs: dbfs_v,
+                peak: peak_v,
                 handle: Some(handle),
             }),
             Ok(Err(e)) => {
@@ -518,6 +536,16 @@ impl MicCapture {
         f32::from_bits(self.level.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     }
 
+    /// Instantaneous RMS level of the last captured block in dBFS (-100..0).
+    pub fn dbfs(&self) -> f32 {
+        f32::from_bits(self.dbfs.load(Ordering::Relaxed)).clamp(-100.0, 0.0)
+    }
+
+    /// Peak absolute amplitude seen since capture started (0..1+).
+    pub fn peak(&self) -> f32 {
+        f32::from_bits(self.peak.load(Ordering::Relaxed)).clamp(0.0, 1.5)
+    }
+
     /// Stop the capture thread and release the microphone. Returns after the
     /// thread has stopped WASAPI, released all COM objects and called
     /// CoUninitialize; only then may the caller run recognition/insertion.
@@ -529,11 +557,15 @@ impl MicCapture {
                 samples: Vec::new(),
                 error: Some("Microphone thread crashed / Поток микрофона аварийно завершился".into()),
                 capped: false,
+                peak: 0.0,
+                rms_db: rms_to_dbfs(0.0),
             },
             None => CaptureOutcome {
                 samples: Vec::new(),
                 error: Some("Microphone already stopped / Микрофон уже остановлен".into()),
                 capped: false,
+                peak: 0.0,
+                rms_db: rms_to_dbfs(0.0),
             },
         }
     }
@@ -551,6 +583,8 @@ impl Drop for MicCapture {
 fn capture_thread(
     stop: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
+    dbfs: Arc<AtomicU32>,
+    peak: Arc<AtomicU32>,
     ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
     max_samples: usize,
 ) -> CaptureOutcome {
@@ -565,6 +599,8 @@ fn capture_thread(
                 samples: Vec::new(),
                 error: Some(e),
                 capped: false,
+                peak: 0.0,
+                rms_db: rms_to_dbfs(0.0),
             };
         }
     };
@@ -616,10 +652,10 @@ fn capture_thread(
                 break;
             }
             let mut new_energy = 0.0f32;
+            scratch.clear();
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT as u32) == 0 && !data.is_null() {
                 let bytes = frames as usize * mix.channels as usize * (mix.bits as usize / 8);
                 let buf = unsafe { std::slice::from_raw_parts(data, bytes) };
-                scratch.clear();
                 let fmt = if direct {
                     MixFormat {
                         channels: 1,
@@ -649,11 +685,24 @@ fn capture_thread(
             unsafe {
                 let _ = (capture_vtbl(capture).release_buffer)(capture, frames);
             }
+            // Smoothed level for the overlay meter, instantaneous RMS dBFS and
+            // the running peak: all updated even for silent blocks so the UI
+            // decays instead of freezing at the last loud value.
+            let rms = if scratch.is_empty() {
+                0.0
+            } else {
+                (new_energy / scratch.len() as f32).sqrt()
+            };
+            let prev = f32::from_bits(level.load(Ordering::Relaxed));
+            let lvl = (rms * 5.0).max(prev * 0.82).clamp(0.0, 1.0);
+            level.store(lvl.to_bits(), Ordering::Relaxed);
+            dbfs.store(rms_to_dbfs(rms).to_bits(), Ordering::Relaxed);
             if !scratch.is_empty() {
-                let rms = (new_energy / scratch.len().max(1) as f32).sqrt();
-                let prev = f32::from_bits(level.load(Ordering::Relaxed));
-                let lvl = (rms * 5.0).max(prev * 0.82).clamp(0.0, 1.0);
-                level.store(lvl.to_bits(), Ordering::Relaxed);
+                let mut p = f32::from_bits(peak.load(Ordering::Relaxed));
+                for &s in &scratch {
+                    p = p.max(s.abs());
+                }
+                peak.store(p.to_bits(), Ordering::Relaxed);
             }
             if (direct && samples.len() >= max_samples)
                 || (!direct && mix_mono.len() >= max_src)
@@ -688,10 +737,16 @@ fn capture_thread(
         resample_to_16k(&mix_mono, mix.rate)
     };
     out.truncate(max_samples);
+    let peak_val = out.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+    let rms_sum: f32 = out.iter().map(|&s| s * s).sum();
+    let rms_all = (rms_sum / out.len().max(1) as f32).sqrt();
+    let rms_db = rms_to_dbfs(rms_all);
     CaptureOutcome {
         samples: out,
         error,
         capped,
+        peak: peak_val,
+        rms_db,
     }
 }
 

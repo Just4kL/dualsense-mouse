@@ -18,9 +18,13 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   без свойств и проверки `upgrade_*` (старая версия в журнале MSI, `Version`/`PreviousVersion`
   в реестре, сохранение `InstallDir` и автозапуска, замена всех 6 payload-файлов по SHA-256
   из `payload-sha256.json`, одна запись ARP, сохранность пользовательских данных).
+  Временная запись `HKCU\...\Run` (`AUTOSTART=1`) может быть обработана логин-шеллом
+  с задержкой, поэтому stage 10 останавливает авто-запущенный экземпляр после шага 1
+  и в конце, а stage 20 — ещё раз перед запуском тестового экземпляра (иначе второй
+  экземпляр не получит single-instance mutex и просто откроет браузер первого).
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
   совпадает с `version.txt`/Cargo.toml, метка «Бета», версии Swipe-KeyPad/STT читаются
-  из `C:\Test\extensions\*\extension.json` (0.3.1 / 0.2.3) — API 2, STT в
+  из `C:\Test\extensions\*\extension.json` (0.3.1 / 0.2.4) — API 2, STT в
   расширениях и в модулях обновлений, capability `input.observe` без
   `input.capture`, `gamepad_feedback`, энергосбережение `energy_saver=true` по
   умолчанию, игровая отдача Forza `game_haptics.enabled=false` по умолчанию,
@@ -31,12 +35,13 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   `display.controller_name/controller_kind`, `live.motion`/`live.aim` с
   `vx_dps`/`vy_dps`, `live.energy` с порогами 60/300/1800 с и
   `live.game_haptics`, приём синтетического 324-байтного UDP-пакета Forza
-  Horizon Data Out и активная отдача в live, голосовой оператор Jarvis (STT
-  0.2.1): `--version`/`--selftest`, CLI `--route-command` dry-run (громкость,
-  guard без кодового слова, алиас `танки → tanki.exe`, shell off,
-  подтверждение dry-run, обязательность подтверждения shell даже при
-  `confirm:false`, «12 am» = 00:00, минуты > 59 отклоняются),
-  `/api/stt/config` defaults/roundtrip и перезапуск
+  Horizon Data Out и активная отдача в live, голосовой оператор (STT 0.2.4):
+  `--version`/`--selftest`, CLI `--route-command` dry-run (громкость без
+  кодового слова по умолчанию, строгий guard при `wake_word_required=true`,
+  алиас `танки → tanki.exe`, shell off, подтверждение dry-run, обязательность
+  подтверждения shell даже при `confirm:false`, «12 am» = 00:00, минуты > 59
+  отклоняются), `/api/stt/config` defaults/roundtrip (`wake_word_required`) и
+  перезапуск
   STT при сохранении настроек), запуск Swipe-KeyPad
   с gyro-данными через `/api/dev/pad`, `stt.exe --mic-test` в
   VM без микрофона, запуск/остановка STT в хосте, mock GitHub endpoint, кнопки
@@ -73,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 Либо вручную:
 
 ```powershell
-# RC9.2: проверка обновления RC9.1 -> RC9.2 (необязательно, путь к старому MSI)
+# RC9.3: проверка обновления RC9.1 -> RC9.3 (необязательно, путь к старому MSI)
 $env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.1-x64.msi'
 python tests\vm\build_app_media.py
 python tests\vm\run_app_vm.py

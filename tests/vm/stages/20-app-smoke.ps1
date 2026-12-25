@@ -47,6 +47,14 @@ $script:mockJob = Start-Job -ArgumentList $mockPort, $script:mockReqFile -Script
 }
 Start-Sleep -Milliseconds 1000
 
+# The stage-10 upgrade test temporarily creates HKCU\...\Run (AUTOSTART=1)
+# while the logon shell is still processing startup entries; the shell can
+# auto-start the installed app after stage 10's cleanup and hold the global
+# single-instance mutex (the test instance would then just open the browser
+# UI of the auto-started instance and never write DSM_TEST_URL_FILE). Stop any
+# such instance right before launching our own.
+Get-Process -Name 'DualSenseMouse' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 900
 $appData = Join-Path $testDir 'appdata'
 $urlFile = Join-Path $testDir 'url.txt'
 Remove-Item -LiteralPath $urlFile -ErrorAction SilentlyContinue
@@ -226,8 +234,15 @@ if ($boot) {
         [IO.File]::WriteAllText((Join-Path $vmRouteDir 'stt\config.json'), $vmRouteCfg, (New-Object System.Text.UTF8Encoding($false)))
         $vmVol = (& $sttExe --route-command 'Jarvis, volume up' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
         Assert 'stt_route_volume_dry_run_in_vm' ($vmVol.dry_run -eq $true -and $vmVol.outcomes[0].kind -eq 'done' -and [string]$vmVol.outcomes[0].subtitle -match 'Volume up 10%') ($vmVol | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmNoWake = (& $sttExe --route-command 'volume up' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
+        Assert 'stt_route_no_wake_default_in_vm' ($vmNoWake.dry_run -eq $true -and $vmNoWake.outcomes[0].kind -eq 'done' -and [string]$vmNoWake.outcomes[0].subtitle -match 'Volume up 10%') ($vmNoWake | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmRouteCfgStrict = Get-Content (Join-Path $vmRouteDir 'stt\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $vmRouteCfgStrict | Add-Member -NotePropertyName wake_word_required -NotePropertyValue $true -Force
+        [IO.File]::WriteAllText((Join-Path $vmRouteDir 'stt\config.json'), ($vmRouteCfgStrict | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         $vmWake = (& $sttExe --route-command 'volume up' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
-        Assert 'stt_route_wake_guard_in_vm' ($vmWake.outcomes[0].kind -eq 'hint' -and [string]$vmWake.outcomes[0].subtitle -match 'Jarvis') ($vmWake | ConvertTo-Json -Compress -Depth 6) 'severe'
+        Assert 'stt_route_wake_guard_when_required_in_vm' ($vmWake.outcomes[0].kind -eq 'hint' -and [string]$vmWake.outcomes[0].subtitle -match 'Jarvis') ($vmWake | ConvertTo-Json -Compress -Depth 6) 'severe'
+        $vmRouteCfgStrict.wake_word_required = $false
+        [IO.File]::WriteAllText((Join-Path $vmRouteDir 'stt\config.json'), ($vmRouteCfgStrict | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         $vmAlias = (& $sttExe --route-command 'Jarvis, launch tanki' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
         Assert 'stt_route_app_alias_in_vm' ($vmAlias.outcomes[0].kind -eq 'done' -and [string]$vmAlias.outcomes[0].subtitle -match 'tanki') ($vmAlias | ConvertTo-Json -Compress -Depth 6) 'severe'
         $vmShellOff = (& $sttExe --route-command 'Jarvis, run cleanup' --data-dir $vmRouteDir 2>&1 | Out-String) | ConvertFrom-Json
@@ -248,9 +263,9 @@ if ($boot) {
         $sttMicCode = $LASTEXITCODE
         Assert 'stt_mic_absent_clean_error' (($sttMicCode -eq 0 -and $sttMic -match 'MIC OK:') -or ($sttMicCode -eq 5 -and $sttMic -match 'MIC ERROR')) ("exit=" + $sttMicCode + " out=" + $sttMic.Trim()) 'moderate'
         $sttCfg0 = Invoke-Api 'GET' '/api/stt/config'
-        Assert 'stt_api_config_defaults_in_vm' ($sttCfg0.ok -eq $true -and [string]$sttCfg0.config.language -eq 'auto' -and [string]$sttCfg0.config.voice_mode -eq 'auto' -and [string]$sttCfg0.config.wake_word -eq 'jarvis' -and $sttCfg0.config.shell_enabled -eq $false) ($sttCfg0.config | ConvertTo-Json -Compress) 'severe'
-        $sttPut1 = Invoke-Api 'PUT' '/api/stt/config' @{ language = 'en'; voice_mode = 'commands'; dry_run = $true; shell_enabled = $true; volume_step = 25 }
-        Assert 'stt_api_config_roundtrip_in_vm' ($sttPut1.ok -eq $true -and [string]$sttPut1.config.language -eq 'en' -and [string]$sttPut1.config.voice_mode -eq 'commands' -and $sttPut1.config.dry_run -eq $true -and $sttPut1.config.shell_enabled -eq $true -and [int]$sttPut1.config.volume_step -eq 25) ($sttPut1.config | ConvertTo-Json -Compress) 'severe'
+        Assert 'stt_api_config_defaults_in_vm' ($sttCfg0.ok -eq $true -and [string]$sttCfg0.config.language -eq 'auto' -and [string]$sttCfg0.config.voice_mode -eq 'auto' -and [string]$sttCfg0.config.wake_word -eq 'jarvis' -and $sttCfg0.config.wake_word_required -eq $false -and $sttCfg0.config.shell_enabled -eq $false) ($sttCfg0.config | ConvertTo-Json -Compress) 'severe'
+        $sttPut1 = Invoke-Api 'PUT' '/api/stt/config' @{ language = 'en'; voice_mode = 'commands'; wake_word_required = $true; dry_run = $true; shell_enabled = $true; volume_step = 25 }
+        Assert 'stt_api_config_roundtrip_in_vm' ($sttPut1.ok -eq $true -and [string]$sttPut1.config.language -eq 'en' -and [string]$sttPut1.config.voice_mode -eq 'commands' -and $sttPut1.config.wake_word_required -eq $true -and $sttPut1.config.dry_run -eq $true -and $sttPut1.config.shell_enabled -eq $true -and [int]$sttPut1.config.volume_step -eq 25) ($sttPut1.config | ConvertTo-Json -Compress) 'severe'
         [void](Invoke-Api 'POST' '/api/extensions/toggle' @{ id = 'stt'; enabled = $true })
         $sttRun = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/extensions'; $x = @($d.extensions | Where-Object { $_.id -eq 'stt' }); if ($x.Count -eq 1 -and $x[0].valid -eq $true -and $x[0].running -eq $true -and $null -eq $x[0].error) { $d } else { $null } } 12
         Assert 'extension_stt_runs_in_vm' ($null -ne $sttRun) '' 'severe'
@@ -258,8 +273,8 @@ if ($boot) {
         $sttAfter = Invoke-Api 'GET' '/api/extensions'
         $sx = @($sttAfter.extensions | Where-Object { $_.id -eq 'stt' })
         Assert 'extension_stt_alive_without_mic' ($sx.Count -eq 1 -and $sx[0].running -eq $true -and -not $app.HasExited) '' 'severe'
-        $sttPut2 = Invoke-Api 'PUT' '/api/stt/config' @{ language = 'ru'; voice_mode = 'auto'; dry_run = $false; shell_enabled = $false; volume_step = 10 }
-        Assert 'stt_api_config_restart_in_vm' ($sttPut2.ok -eq $true -and $sttPut2.restarted -eq $true -and [string]$sttPut2.config.language -eq 'ru' -and [string]$sttPut2.config.voice_mode -eq 'auto') ("restarted=" + $sttPut2.restarted + " cfg=" + ($sttPut2.config | ConvertTo-Json -Compress)) 'severe'
+        $sttPut2 = Invoke-Api 'PUT' '/api/stt/config' @{ language = 'ru'; voice_mode = 'auto'; wake_word_required = $false; dry_run = $false; shell_enabled = $false; volume_step = 10 }
+        Assert 'stt_api_config_restart_in_vm' ($sttPut2.ok -eq $true -and $sttPut2.restarted -eq $true -and [string]$sttPut2.config.language -eq 'ru' -and [string]$sttPut2.config.voice_mode -eq 'auto' -and $sttPut2.config.wake_word_required -eq $false) ("restarted=" + $sttPut2.restarted + " cfg=" + ($sttPut2.config | ConvertTo-Json -Compress)) 'severe'
         $sttRun2 = Wait-ApiUntil { $d = Invoke-Api 'GET' '/api/extensions'; $z = @($d.extensions | Where-Object { $_.id -eq 'stt' }); if ($z.Count -eq 1 -and $z[0].running -eq $true -and $null -eq $z[0].error) { $d } else { $null } } 15
         Assert 'extension_stt_running_after_config_restart_in_vm' ($null -ne $sttRun2 -and -not $app.HasExited) '' 'severe'
         Assert 'extension_stt_observes_input_readonly' ($sx.Count -eq 1 -and (@($sx[0].capabilities) -contains 'input.observe') -and (@($sx[0].capabilities) -notcontains 'input.capture')) ("caps=" + (@($sx[0].capabilities) -join ',')) 'severe'

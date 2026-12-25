@@ -3,9 +3,9 @@
 //! The STT extension itself never writes config (it only reads at startup).
 //! The web UI edits a small, validated subset of fields through
 //! `/api/stt/config`: language (auto/ru/en), voice_mode
-//! (auto/dictation/commands), dry_run, shell_enabled, mute_button and
-//! volume_step. All other fields (hotkeys, aliases, PowerShell/cmd
-//! `custom_commands`) are preserved untouched.
+//! (auto/dictation/commands), wake_word, wake_word_required, dry_run,
+//! shell_enabled, mute_button and volume_step. All other fields (hotkeys,
+//! aliases, PowerShell/cmd `custom_commands`) are preserved untouched.
 
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ pub const UI_KEYS: &[&str] = &[
     "language",
     "voice_mode",
     "wake_word",
+    "wake_word_required",
     "dry_run",
     "shell_enabled",
     "mute_button",
@@ -29,6 +30,7 @@ fn defaults() -> Map<String, Value> {
     m.insert("language".into(), json!("auto"));
     m.insert("voice_mode".into(), json!("auto"));
     m.insert("wake_word".into(), json!("jarvis"));
+    m.insert("wake_word_required".into(), json!(false));
     m.insert("dry_run".into(), json!(false));
     m.insert("shell_enabled".into(), json!(false));
     m.insert("mute_button".into(), json!(true));
@@ -96,7 +98,7 @@ fn sanitize_field(key: &str, value: &Value) -> Option<Value> {
                 .collect();
             Some(json!(if cleaned.is_empty() { "jarvis".to_string() } else { cleaned }))
         }
-        "dry_run" | "shell_enabled" | "mute_button" => {
+        "dry_run" | "shell_enabled" | "mute_button" | "wake_word_required" => {
             Some(json!(value.as_bool().unwrap_or_else(|| defaults().get(key).and_then(Value::as_bool).unwrap_or(false))))
         }
         "volume_step" => {
@@ -212,6 +214,7 @@ mod tests {
         assert_eq!(v["language"], "auto");
         assert_eq!(v["voice_mode"], "auto");
         assert_eq!(v["wake_word"], "jarvis");
+        assert_eq!(v["wake_word_required"], false);
         assert_eq!(v["dry_run"], false);
         assert_eq!(v["shell_enabled"], false);
         assert_eq!(v["mute_button"], true);
@@ -238,6 +241,7 @@ mod tests {
             &json!({
                 "language": "en",
                 "voice_mode": "commands",
+                "wake_word_required": true,
                 "dry_run": true,
                 "shell_enabled": true,
                 "mute_button": false,
@@ -250,6 +254,7 @@ mod tests {
         .unwrap();
         assert_eq!(saved["language"], "en");
         assert_eq!(saved["voice_mode"], "commands");
+        assert_eq!(saved["wake_word_required"], true);
         assert_eq!(saved["dry_run"], true);
         assert_eq!(saved["shell_enabled"], true);
         assert_eq!(saved["mute_button"], false);
@@ -266,13 +271,14 @@ mod tests {
         // Invalid values fall back to safe defaults.
         let saved2 = save_patch_at(
             &p,
-            &json!({ "language": "de", "voice_mode": "hack", "volume_step": 0, "dry_run": "yes" }),
+            &json!({ "language": "de", "voice_mode": "hack", "volume_step": 0, "dry_run": "yes", "wake_word_required": "yes" }),
         )
         .unwrap();
         assert_eq!(saved2["language"], "auto");
         assert_eq!(saved2["voice_mode"], "auto");
         assert_eq!(saved2["volume_step"], 1);
         assert_eq!(saved2["dry_run"], false);
+        assert_eq!(saved2["wake_word_required"], false);
         assert!(save_patch_at(&p, &json!(["not", "an", "object"])).is_err());
         let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
     }

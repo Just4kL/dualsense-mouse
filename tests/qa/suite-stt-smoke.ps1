@@ -77,8 +77,22 @@ try {
         try {
             $rVol = (& $sttExe --route-command 'Jarvis, volume up' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             Assert-Qa -Name 'stt_route_command_volume_dry_run' -Condition ($rVol.dry_run -eq $true -and $rVol.outcomes[0].kind -eq 'done' -and [string]$rVol.outcomes[0].subtitle -match 'Volume up 10%') ($rVol | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            # STT 0.2.4: the wake word is optional by default; commands work without
+            # «Jarvis», Russian ASR suffixes are tolerated, relative volume parses.
+            $rNoWake = (& $sttExe --route-command 'volume up' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_route_no_wake_word_default' -Condition ($rNoWake.outcomes[0].kind -eq 'done' -and [string]$rNoWake.outcomes[0].subtitle -match 'Volume up 10%') ($rNoWake | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            $rRuNoWake = (& $sttExe --route-command 'прибавь звук на 20 процентов' --lang ru --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_route_russian_volume_delta_without_wake' -Condition ($rRuNoWake.outcomes[0].kind -eq 'done' -and [string]$rRuNoWake.outcomes[0].subtitle -match '20%') ($rRuNoWake | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            $rRuWake = (& $sttExe --route-command 'Джарвист, прибавь звук' --lang ru --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_route_russian_asr_wake_suffix' -Condition ($rRuWake.outcomes[0].kind -eq 'done' -and [string]$rRuWake.outcomes[0].subtitle -match '10%') ($rRuWake | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            # wake_word_required=true keeps the strict legacy guard.
+            $cfgStrict = Get-Content (Join-Path $routeDir 'stt\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $cfgStrict | Add-Member -NotePropertyName wake_word_required -NotePropertyValue $true -Force
+            [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgStrict | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
             $rWake = (& $sttExe --route-command 'volume up' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
-            Assert-Qa -Name 'stt_route_wake_word_guard' -Condition ($rWake.outcomes[0].kind -eq 'hint' -and [string]$rWake.outcomes[0].subtitle -match 'Jarvis') ($rWake | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            Assert-Qa -Name 'stt_route_wake_word_guard_when_required' -Condition ($rWake.outcomes[0].kind -eq 'hint' -and [string]$rWake.outcomes[0].subtitle -match 'Jarvis') ($rWake | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            $cfgStrict.wake_word_required = $false
+            [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgStrict | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
             $rDict = (& $sttExe --route-command 'just some dictation text' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             Assert-Qa -Name 'stt_route_auto_dictation' -Condition ($rDict.outcomes[0].kind -eq 'dictation') ($rDict | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
             $rAlias = (& $sttExe --route-command 'Jarvis, launch tanki' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
@@ -91,7 +105,7 @@ try {
             $cfgOn.shell_enabled = $true; $cfgOn.dry_run = $true
             [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgOn | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
             $chk1 = (& $sttExe --check-config --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
-            Assert-Qa -Name 'stt_check_config_ok_with_shell_enabled' -Condition ($chk1.ok -eq $true -and $chk1.shell_enabled -eq $true -and @($chk1.errors).Count -eq 0 -and [string]$chk1.voice_mode -eq 'auto') ($chk1 | ConvertTo-Json -Compress -Depth 6) -Severity 'moderate' -Category 'stt'
+            Assert-Qa -Name 'stt_check_config_ok_with_shell_enabled' -Condition ($chk1.ok -eq $true -and $chk1.shell_enabled -eq $true -and $chk1.wake_word_required -eq $false -and @($chk1.errors).Count -eq 0 -and [string]$chk1.voice_mode -eq 'auto') ($chk1 | ConvertTo-Json -Compress -Depth 6) -Severity 'moderate' -Category 'stt'
             $rShellOn = (& $sttExe --route-command 'Jarvis, run cleanup' --route-confirm --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             $promptOk = (@($rShellOn.outcomes)[0].kind -eq 'prompt')
             $doneOk = (@($rShellOn.outcomes)[1].kind -eq 'done' -and [string]@($rShellOn.outcomes)[1].subtitle -match 'PowerShell')
@@ -180,9 +194,9 @@ try {
                 $e = @($boot.extensions | Where-Object { $_.id -eq 'stt' })
                 Assert-Qa -Name 'stt_discovered_valid_disabled' -Condition ($e.Count -eq 1 -and $e[0].valid -eq $true -and $e[0].enabled -eq $false -and [string]$e[0].version -eq $ver) -Detail (($e | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'stt'
                 $sttCfg0 = Invoke-QaApi -App $app -Path '/api/stt/config'
-                Assert-Qa -Name 'stt_api_config_defaults' -Condition ($sttCfg0.ok -eq $true -and [string]$sttCfg0.config.language -eq 'auto' -and [string]$sttCfg0.config.voice_mode -eq 'auto' -and [string]$sttCfg0.config.wake_word -eq 'jarvis' -and $sttCfg0.config.dry_run -eq $false -and $sttCfg0.config.shell_enabled -eq $false -and [int]$sttCfg0.config.volume_step -eq 10) -Detail ($sttCfg0.config | ConvertTo-Json -Compress) -Severity 'severe' -Category 'stt'
-                $sttPut1 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ language = 'en'; voice_mode = 'commands'; dry_run = $true; shell_enabled = $true; mute_button = $true; volume_step = 25 }
-                Assert-Qa -Name 'stt_api_config_roundtrip' -Condition ($sttPut1.ok -eq $true -and [string]$sttPut1.config.language -eq 'en' -and [string]$sttPut1.config.voice_mode -eq 'commands' -and $sttPut1.config.dry_run -eq $true -and $sttPut1.config.shell_enabled -eq $true -and [int]$sttPut1.config.volume_step -eq 25) -Detail ($sttPut1.config | ConvertTo-Json -Compress) -Severity 'severe' -Category 'stt'
+                Assert-Qa -Name 'stt_api_config_defaults' -Condition ($sttCfg0.ok -eq $true -and [string]$sttCfg0.config.language -eq 'auto' -and [string]$sttCfg0.config.voice_mode -eq 'auto' -and [string]$sttCfg0.config.wake_word -eq 'jarvis' -and $sttCfg0.config.wake_word_required -eq $false -and $sttCfg0.config.dry_run -eq $false -and $sttCfg0.config.shell_enabled -eq $false -and [int]$sttCfg0.config.volume_step -eq 10) -Detail ($sttCfg0.config | ConvertTo-Json -Compress) -Severity 'severe' -Category 'stt'
+                $sttPut1 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ language = 'en'; voice_mode = 'commands'; wake_word_required = $true; dry_run = $true; shell_enabled = $true; mute_button = $true; volume_step = 25 }
+                Assert-Qa -Name 'stt_api_config_roundtrip' -Condition ($sttPut1.ok -eq $true -and [string]$sttPut1.config.language -eq 'en' -and [string]$sttPut1.config.voice_mode -eq 'commands' -and $sttPut1.config.wake_word_required -eq $true -and $sttPut1.config.dry_run -eq $true -and $sttPut1.config.shell_enabled -eq $true -and [int]$sttPut1.config.volume_step -eq 25) -Detail ($sttPut1.config | ConvertTo-Json -Compress) -Severity 'severe' -Category 'stt'
                 [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/extensions/toggle' -Body @{ id = 'stt'; enabled = $true })
                 $run = Wait-QaUntil -TimeoutSec 12 -Condition { $d = Invoke-QaApi -App $app -Path '/api/extensions'; $x = @($d.extensions | Where-Object { $_.id -eq 'stt' }); if ($x.Count -eq 1 -and $x[0].valid -eq $true -and $x[0].running -eq $true -and $x[0].status -eq 'running' -and $null -eq $x[0].error) { $d } else { $null } }
                 Assert-Qa -Name 'stt_extension_runs_in_host' -Condition ($null -ne $run) -Detail '' -Severity 'severe' -Category 'stt'
@@ -191,8 +205,8 @@ try {
                 $x = @($live.extensions | Where-Object { $_.id -eq 'stt' })
                 Assert-Qa -Name 'stt_alive_idle_without_capture' -Condition ($x.Count -eq 1 -and $x[0].running -eq $true -and $x[0].status -eq 'running' -and -not $app.Proc.HasExited) -Detail ("status=" + $x[0].status) -Severity 'severe' -Category 'stt'
                 # Saving settings while STT is running restarts the extension so the new language/mode applies immediately.
-                $sttPut2 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ language = 'ru'; voice_mode = 'auto'; dry_run = $false; shell_enabled = $false; volume_step = 10 }
-                Assert-Qa -Name 'stt_api_config_restart_requested' -Condition ($sttPut2.ok -eq $true -and $sttPut2.restarted -eq $true -and [string]$sttPut2.config.language -eq 'ru' -and [string]$sttPut2.config.voice_mode -eq 'auto' -and $sttPut2.config.shell_enabled -eq $false) -Detail ("restarted=" + $sttPut2.restarted + " cfg=" + ($sttPut2.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'stt'
+                $sttPut2 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ language = 'ru'; voice_mode = 'auto'; wake_word_required = $false; dry_run = $false; shell_enabled = $false; volume_step = 10 }
+                Assert-Qa -Name 'stt_api_config_restart_requested' -Condition ($sttPut2.ok -eq $true -and $sttPut2.restarted -eq $true -and [string]$sttPut2.config.language -eq 'ru' -and [string]$sttPut2.config.voice_mode -eq 'auto' -and $sttPut2.config.wake_word_required -eq $false -and $sttPut2.config.shell_enabled -eq $false) -Detail ("restarted=" + $sttPut2.restarted + " cfg=" + ($sttPut2.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'stt'
                 $run2 = Wait-QaUntil -TimeoutSec 12 -Condition { $d = Invoke-QaApi -App $app -Path '/api/extensions'; $y = @($d.extensions | Where-Object { $_.id -eq 'stt' }); if ($y.Count -eq 1 -and $y[0].running -eq $true -and $y[0].status -eq 'running' -and $null -eq $y[0].error) { $d } else { $null } }
                 Assert-Qa -Name 'stt_running_after_config_restart' -Condition ($null -ne $run2 -and -not $app.Proc.HasExited) -Detail '' -Severity 'severe' -Category 'stt'
             }

@@ -82,7 +82,7 @@ try {
         Assert-Qa -Name 'recommendations_guide_folded' -Condition ($page.Content -match '<details class="rec-fold" id="rec-guide"') -Detail '' -Severity 'moderate' -Category 'ui'
 
         # 0.2.7 voice operator (STT 0.2.0): Jarvis card, language/mode/permits.
-        $hasSttUi = ($js.Content -match 'sttCardHtml') -and ($js.Content -match 'data-stt-lang') -and ($js.Content -match 'data-stt-mode') -and ($js.Content -match 'data-stt-toggle') -and ($js.Content -match '/api/stt/config') -and ($css.Content -match '\.stt-grid') -and ($css.Content -match '\.stt-examples')
+        $hasSttUi = ($js.Content -match 'sttCardHtml') -and ($js.Content -match 'data-stt-lang') -and ($js.Content -match 'data-stt-mode') -and ($js.Content -match 'data-stt-toggle') -and ($js.Content -match 'wake_word_required') -and ($js.Content -match '/api/stt/config') -and ($css.Content -match '\.stt-grid') -and ($css.Content -match '\.stt-examples')
         Assert-Qa -Name 'stt_voice_operator_ui_present' -Condition $hasSttUi -Detail '' -Severity 'severe' -Category 'ui'
         # 0.2.8/0.2.9 updater safety toggles: auto-install and PIN are opt-in, capture exclusion opt-in.
         $hasUpdSafetyUi = ($js.Content -match 'auto_update: app\.auto_update === true') -and ($js.Content -match 'pin_required: app\.update_pin_required === true') -and ($js.Content -match 'data-app-toggle="update_pin_required"|data-simple-app-toggle="update_pin_required"') -and ($js.Content -match 'data-app-toggle="hide_pin_from_capture"|data-simple-app-toggle="hide_pin_from_capture"') -and ($js.Content -match "auto_update: false")
@@ -91,7 +91,7 @@ try {
         $hasUpdNewUi = ($js.Content -match 'data-update-install-all') -and ($js.Content -match 'installAllUpdates') -and ($js.Content -match '/api/updates/install-all') -and ($js.Content -match 'openUpdatesSection') -and ($js.Content -match 'focusUpdatesCard') -and ($js.Content -match 'data-banner-action="open-updates"') -and ($js.Content -match "k === 'go'") -and ($js.Content -match 'state\.deepLink')
         Assert-Qa -Name 'updates_install_all_banner_deeplink_ui_present' -Condition $hasUpdNewUi -Detail '' -Severity 'severe' -Category 'ui'
         $sttUi = Invoke-QaApi -App $app -Path '/api/stt/config'
-        $sttUiOk = ($sttUi.ok -eq $true) -and ($null -ne $sttUi.config) -and ([string]$sttUi.config.language -eq 'auto') -and ([string]$sttUi.config.voice_mode -eq 'auto') -and ([string]$sttUi.config.wake_word -eq 'jarvis') -and ($sttUi.config.shell_enabled -eq $false) -and ($sttUi.config.dry_run -eq $false)
+        $sttUiOk = ($sttUi.ok -eq $true) -and ($null -ne $sttUi.config) -and ([string]$sttUi.config.language -eq 'auto') -and ([string]$sttUi.config.voice_mode -eq 'auto') -and ([string]$sttUi.config.wake_word -eq 'jarvis') -and ($sttUi.config.wake_word_required -eq $false) -and ($sttUi.config.shell_enabled -eq $false) -and ($sttUi.config.dry_run -eq $false)
         Assert-Qa -Name 'stt_config_api_defaults' -Condition $sttUiOk -Detail ("config=" + ($sttUi.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
 
         $live = Invoke-QaApi -App $app -Path '/api/live'
@@ -227,6 +227,10 @@ try {
         $driverInf = Get-Content (Join-Path $repo 'driver\vmouse\dsmvmouse.inf') -Raw -Encoding UTF8
         $hasRc91Assets = ($i18nJs.StatusCode -eq 200) -and ($i18nEn.StatusCode -eq 200) -and ($i18nJs.Content -match 'MutationObserver') -and ($i18nJs.Content -match 'window\.DSM_I18N') -and ($i18nEn.Content -match 'DSM_I18N_EN') -and ($i18nEn.Content -match 'Виртуальный геймпад') -and ($page.Content -match 'id="hdr-lang-seg"') -and ($page.Content -match 'src="i18n\.js"') -and ($js.Content -match 'applyUiLang') -and ($js.Content -match 'sys-legacy-gamepad') -and ($js.Content -match 'M118 38 C86 34') -and ($js.Content -match 'ds-dpad-hub') -and ($js.Content -match 'data-pad-stick="r"><circle cx="262" cy="162"') -and ($css.Content -match '\.lang-toggle') -and ($css.Content -match '\.ds-pad \.ds-dpad-hub')
         Assert-Qa -Name 'rc91_i18n_and_legacy_gamepad_ui_assets' -Condition $hasRc91Assets -Detail ("i18n=" + $i18nJs.Content.Length + " en=" + $i18nEn.Content.Length + " lang=" + ($page.Content -match 'hdr-lang-seg') + " toggle=" + ($js.Content -match 'sys-legacy-gamepad')) -Severity 'severe' -Category 'ui'
+        # 0.2.10-beta-rc9.3: multi-size application icon (favicon + page link).
+        $fav = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/favicon.ico') -TimeoutSec 15
+        $favOk = ($fav.StatusCode -eq 200) -and ([int]$fav.RawContentLength -gt 40000) -and ([int]$fav.RawContentLength -lt 100000) -and ($page.Content -match 'rel="icon"') -and ($page.Content -match 'href="/favicon\.ico"')
+        Assert-Qa -Name 'rc93_favicon_served_and_linked' -Condition $favOk -Detail ("status=" + $fav.StatusCode + " bytes=" + $fav.RawContentLength + " link=" + ($page.Content -match 'rel="icon"')) -Severity 'moderate' -Category 'ui'
         $hasRc91Driver = ($driverH -match 'DSM_VMOUSE_ABI_VERSION 2u') -and ($driverH -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverH -match 'DSM_HAT_CENTERED') -and ($driverC -match 'DSM_VMOUSE_GAMEPAD_REPORT_ID 2u') -and ($driverC -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverC -match 'DsmBuildGamepadReport') -and ($driverC -match 'Game Pad') -and ($driverInf -match '12/25/2026,1\.1\.0\.0')
         Assert-Qa -Name 'rc91_driver_abi2_gamepad_sources' -Condition $hasRc91Driver -Detail ("abi2=" + ($driverH -match 'ABI_VERSION 2u') + " ioctl=" + ($driverC -match 'GAMEPAD') + " inf=" + ($driverInf -match '1\.1\.0\.0')) -Severity 'severe' -Category 'driver'
         # STT 0.2.3 host integration: package discovery + corrupt config backup warning.

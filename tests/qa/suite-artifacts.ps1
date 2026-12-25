@@ -151,4 +151,36 @@ if (Test-Path -LiteralPath $msi) {
     Assert-Qa -Name 'rc92_msi_upgrade_dialog_and_metadata' -Condition $ok -Detail ($details -join '; ') -Severity 'severe' -Category 'artifacts'
 }
 
+# RC9.3: multi-size application ICO + embedded exe icon and version resource.
+$exePath = Join-Path $dist 'DualSenseMouse.exe'
+$icoPath = Join-Path $repo 'installer\assets\dsm.ico'
+$icoOk = $false
+$exeResOk = $false
+$icoDetail = ''
+if (Test-Path -LiteralPath $icoPath) {
+    $ib = [IO.File]::ReadAllBytes($icoPath)
+    if ($ib.Length -ge 22) {
+        $count = [int]$ib[4] + ([int]$ib[5] -shl 8)
+        $sizes = @()
+        for ($i = 0; $i -lt $count; $i++) {
+            $e = 6 + 16 * $i
+            if ($e + 16 -le $ib.Length) { $sizes += $(if ($ib[$e] -eq 0) { 256 } else { [int]$ib[$e] }) }
+        }
+        $icoOk = ($count -eq 9) -and ($sizes -contains 16) -and ($sizes -contains 32) -and ($sizes -contains 48) -and ($sizes -contains 256) -and ($ib.Length -gt 50000) -and ($ib.Length -lt 90000)
+        $icoDetail = "ico=$($ib.Length)B/$count sizes=$($sizes -join ',')"
+    }
+}
+if (Test-Path -LiteralPath $exePath) {
+    $vi = $null
+    try {
+        $vi = (Get-Item -LiteralPath $exePath).VersionInfo
+        Add-Type -AssemblyName System.Drawing
+        $ei = [System.Drawing.Icon]::ExtractAssociatedIcon($exePath)
+        $exeResOk = ([string]$vi.FileDescription -eq 'Just4Sense Mouse') -and ([string]$vi.ProductName -eq 'Just4Sense Mouse') -and ([string]$vi.CompanyName -match 'Just4') -and ([string]$vi.ProductVersion -eq $Version) -and ($null -ne $ei) -and ($ei.Width -ge 32)
+        if ($ei) { $ei.Dispose() }
+    } catch { $exeResOk = $false }
+    $icoDetail += (" exeRes=" + $exeResOk + " ver=" + $(if ($vi) { [string]$vi.ProductVersion } else { '' }))
+}
+Assert-Qa -Name 'rc93_app_icon_multisize_and_exe_resources' -Condition ($icoOk -and $exeResOk) -Detail $icoDetail -Severity 'severe' -Category 'artifacts'
+
 [void](Save-QaReport -Path $OutFile)

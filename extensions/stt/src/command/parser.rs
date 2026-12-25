@@ -12,6 +12,8 @@ use crate::config::Config;
 pub enum Parsed {
     VolumeUp,
     VolumeDown,
+    VolumeUpBy(u8),
+    VolumeDownBy(u8),
     VolumeSet(u8),
     Mute,
     Unmute,
@@ -69,7 +71,13 @@ pub fn normalize(raw: &str) -> String {
 }
 
 fn wake_tokens(cfg: &Config) -> Vec<String> {
-    let mut out = vec!["jarvis".to_string(), "джарвис".to_string(), "жарвис".to_string()];
+    let mut out = vec![
+        "jarvis".to_string(),
+        "джарвис".to_string(),
+        "жарвис".to_string(),
+        "джарвиз".to_string(),
+        "жарвиз".to_string(),
+    ];
     let custom = normalize(&cfg.wake_word);
     if !custom.is_empty() && !out.iter().any(|w| w == &custom) {
         // A custom wake word may be multi-word; compare the joined prefix
@@ -79,6 +87,24 @@ fn wake_tokens(cfg: &Config) -> Vec<String> {
         }
     }
     out
+}
+
+/// ASR often appends one or two sounds to the Russian wake word
+/// («Джарвист», «Джарвиса», «Жарвиса»): treat a Russian built-in wake token
+/// with up to two trailing letters as the wake word. English `jarvis` stays
+/// exact; custom wake words are matched exactly (or as a whole multi-word
+/// prefix below).
+fn is_wake_suffix(tok: &str) -> bool {
+    ["джарвис", "жарвис", "джарвиз", "жарвиз"].iter().any(|w| {
+        tok.strip_prefix(w).is_some_and(|rest| {
+            let n = rest.chars().count();
+            (1..=2).contains(&n) && rest.chars().all(|c| c.is_alphabetic())
+        })
+    })
+}
+
+fn wake_matches(tok: &str, wake: &[String]) -> bool {
+    wake.iter().any(|w| w == tok) || is_wake_suffix(tok)
 }
 
 /// Returns the command body after the wake word (`Jarvis`, `Джарвис`,
@@ -92,14 +118,14 @@ pub fn strip_wake(norm: &str, cfg: &Config) -> Option<String> {
     let wake = wake_tokens(cfg);
     let mut i = 0usize;
     if matches!(tokens.first().copied(), Some("hey" | "эй" | "ок" | "окей" | "ok" | "okay")) {
-        if tokens.len() > 1 && wake.iter().any(|w| w == tokens[1]) {
+        if tokens.len() > 1 && wake_matches(tokens[1], &wake) {
             i = 1;
         }
     }
     if i >= tokens.len() {
         return None;
     }
-    if !wake.iter().any(|w| w == tokens[i]) {
+    if !wake_matches(tokens[i], &wake) {
         // Multi-word custom wake word.
         let custom = normalize(&cfg.wake_word);
         let parts: Vec<&str> = custom.split_whitespace().collect();
@@ -244,6 +270,66 @@ fn parse_number_tokens(tokens: &[String]) -> Option<u32> {
 fn starts_with_tokens(tokens: &[String], prefix: &[&str]) -> bool {
     tokens.len() >= prefix.len()
         && tokens.iter().zip(prefix.iter()).all(|(a, b)| a == b)
+}
+
+/// Relative volume: "прибавь/увеличь/подними/добавь звук|громкость на N [процентов]",
+/// "убавь/уменьши/опусти/сбавь/снизь звук|громкость на N [процентов]",
+/// "turn up/down the volume by N percent", "increase/lower volume by N".
+fn try_volume_delta(tokens: &[String]) -> Option<Parsed> {
+    let verb = tokens.first()?.as_str();
+    let (mut up, mut i) = match verb {
+        "прибавь" | "увеличь" | "подними" | "добавь" | "повысь" => (Some(true), 1),
+        "убавь" | "уменьши" | "опусти" | "сбавь" | "снизь" | "приглуши" => (Some(false), 1),
+        "increase" | "raise" => (Some(true), 1),
+        "decrease" | "lower" | "reduce" => (Some(false), 1),
+        // "turn up the volume by N" / "turn volume down by N"
+        "turn" => match tokens.get(1).map(String::as_str) {
+            Some("up") => (Some(true), 2),
+            Some("down") => (Some(false), 2),
+            Some(_) => (None, 1),
+            None => return None,
+        },
+        _ => return None,
+    };
+    if tokens.get(i).map(String::as_str) == Some("the") {
+        i += 1;
+    }
+    let obj = tokens.get(i)?.as_str();
+    if !matches!(obj, "звук" | "громкость" | "громкости" | "volume" | "sound") {
+        return None;
+    }
+    i += 1;
+    // Direction may follow the object ("turn volume up by N" / "volume up").
+    match (tokens.get(i).map(String::as_str), up) {
+        (Some("up"), None) => {
+            up = Some(true);
+            i += 1;
+        }
+        (Some("down"), None) => {
+            up = Some(false);
+            i += 1;
+        }
+        (Some("up"), Some(true)) | (Some("down"), Some(false)) => i += 1,
+        _ => {}
+    }
+    let up = up?;
+    if !matches!(tokens.get(i).map(String::as_str), Some("на" | "by")) {
+        return None;
+    }
+    i += 1;
+    let (value, consumed) = parse_number_at(tokens, i)?;
+    let mut k = i + consumed;
+    while k < tokens.len() {
+        match tokens[k].as_str() {
+            "процентов" | "процента" | "процент" | "проц" | "percent" | "percents" | "поинтов" | "поинта" | "points" | "point" => k += 1,
+            _ => return None,
+        }
+    }
+    if value == 0 || value > 100 {
+        return Some(Parsed::Invalid("volume_range"));
+    }
+    let n = value as u8;
+    Some(if up { Parsed::VolumeUpBy(n) } else { Parsed::VolumeDownBy(n) })
 }
 
 /// Volume set: "громкость [на] N [процентов]", "звук на N", "volume [to] N [percent]".
@@ -815,6 +901,9 @@ pub fn parse_builtin(clean: &str) -> Option<Parsed> {
     let tokens = clean_tokens(clean);
     let clean = tokens.join(" ");
 
+    if let Some(p) = try_volume_delta(&tokens) {
+        return Some(p);
+    }
     if let Some(p) = try_volume_set(&tokens) {
         return Some(p);
     }
@@ -923,6 +1012,18 @@ mod tests {
         assert_eq!(parse_prefixed("Jarvis, set volume to 40 percent"), Some(Parsed::VolumeSet(40)));
         assert_eq!(parse_prefixed("Jarvis, volume 75"), Some(Parsed::VolumeSet(75)));
         assert_eq!(parse_prefixed("Джарвис, громкость 300"), Some(Parsed::Invalid("volume_range")));
+        // Relative volume (0.2.4): natural «прибавь звук на 20 процентов» must
+        // not fall through to dictation; ASR usually writes "20%" -> "20".
+        assert_eq!(parse_prefixed("Джарвис, прибавь звук на 20"), Some(Parsed::VolumeUpBy(20)));
+        assert_eq!(parse_prefixed("Джарвис, прибавь звук на 20 процентов"), Some(Parsed::VolumeUpBy(20)));
+        assert_eq!(parse_prefixed("Джарвис, прибавь громкость на десять процентов"), Some(Parsed::VolumeUpBy(10)));
+        assert_eq!(parse_prefixed("Джарвис, увеличь громкость на 15"), Some(Parsed::VolumeUpBy(15)));
+        assert_eq!(parse_prefixed("Джарвис, убавь звук на 10 процентов"), Some(Parsed::VolumeDownBy(10)));
+        assert_eq!(parse_prefixed("Джарвис, сбавь громкость на 5"), Some(Parsed::VolumeDownBy(5)));
+        assert_eq!(parse_prefixed("Jarvis, turn up the volume by 20 percent"), Some(Parsed::VolumeUpBy(20)));
+        assert_eq!(parse_prefixed("Jarvis, turn volume down by 10"), Some(Parsed::VolumeDownBy(10)));
+        assert_eq!(parse_prefixed("Джарвис, прибавь звук на 200"), Some(Parsed::Invalid("volume_range")));
+        assert_eq!(parse_prefixed("Джарвис, прибавь звук на ноль"), Some(Parsed::Invalid("volume_range")));
         assert_eq!(parse_prefixed("Джарвис, выключи звук"), Some(Parsed::Mute));
         assert_eq!(parse_prefixed("Джарвис, включи звук"), Some(Parsed::Unmute));
         assert_eq!(parse_prefixed("Jarvis, mute"), Some(Parsed::Mute));

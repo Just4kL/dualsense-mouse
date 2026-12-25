@@ -175,3 +175,7 @@ Install-Token (New-Token ('cd' * 32) $now ($now + 86400) 'replay')
 $r = Test-InstalledLicense
 Assert 'license_other_device_rejected_again' (($r.code -ne 0) -and $r.json -and ($r.json.valid -eq $false)) '' 'severe'
 $licRsa.Dispose()
+# The logon shell can still auto-start the app from the temporary AUTOSTART=1
+# Run entry created by the upgrade test above. Stop it again before stage 20
+# (stage 20 also re-checks before taking the single-instance mutex).
+Get-Process -Name 'DualSenseMouse' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

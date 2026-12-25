@@ -144,6 +144,8 @@ fn parsed_to_action(p: Parsed) -> Option<Action> {
     Some(match p {
         Parsed::VolumeUp => Action::VolumeUp,
         Parsed::VolumeDown => Action::VolumeDown,
+        Parsed::VolumeUpBy(n) => Action::VolumeUpBy(n),
+        Parsed::VolumeDownBy(n) => Action::VolumeDownBy(n),
         Parsed::VolumeSet(n) => Action::VolumeSet(n),
         Parsed::Mute => Action::Mute,
         Parsed::Unmute => Action::Unmute,
@@ -264,83 +266,109 @@ impl Router {
         if self.pending.as_ref().map(|p| now_unix >= p.expires_unix()).unwrap_or(false) {
             self.pending = None;
         }
-        if let Some(body_norm) = parser::strip_wake(&norm, cfg) {
-            let cleaned = parser::clean_body(&body_norm);
-            if self.pending.is_some() {
-                // Check the pending reply against the raw wake-word body first:
-                // confirm words like "давай"/"ок"/"ok" are fillers removed by
-                // clean_body, so checking only `cleaned` turned "Jarvis, давай"
-                // into an empty "Listening" hint instead of a confirmation.
-                // The cleaned form still covers phrases like "подтверди,
-                // пожалуйста".
-                let reply = match parser::parse_pending_reply(&body_norm) {
-                    PendingReply::None => parser::parse_pending_reply(&cleaned),
-                    raw => raw,
-                };
-                match reply {
-                    PendingReply::Confirm => return self.resolve_pending_confirm(cfg, lang, now_unix),
-                    PendingReply::Cancel => {
-                        self.pending = None;
-                        if alarm_ringing {
-                            return Outcome::done(
-                                lang,
-                                "Отменено",
-                                "Cancelled",
-                                tr(lang, "Сигнал будильника остановлен", "Alarm signal stopped"),
-                            );
-                        }
-                        return Outcome::done(lang, "Отменено", "Cancelled", "");
+        // 0.2.4: the wake word is optional by default (`wake_word_required =
+        // false`). If it was spoken («Jarvis, …», «Джарвист, …») it is still
+        // stripped; otherwise the whole phrase is the command body.
+        let (body_norm, had_wake) = match parser::strip_wake(&norm, cfg) {
+            Some(body) => (body, true),
+            None if !cfg.wake_word_required => (norm.clone(), false),
+            None => {
+                // Strict legacy mode: wake word required.
+                if mode == "commands" {
+                    return Outcome::hint(
+                        lang,
+                        "Нужно кодовое слово",
+                        "Wake word required",
+                        tr(lang, "Начните команду со слова «Jarvis»", "Start the command with \"Jarvis\""),
+                    );
+                }
+                // auto mode: a clear command shape without wake word is not inserted
+                // into the document and is not executed — show a short hint instead.
+                self.pending = None;
+                let whole = parser::clean_body(&norm);
+                if !whole.is_empty() && self.looks_like_strong_command(&whole, cfg) {
+                    return Outcome::hint(
+                        lang,
+                        "Похоже на команду",
+                        "Looks like a command",
+                        tr(
+                            lang,
+                            "Скажите: «Jarvis, …» — в текст не вставлено",
+                            "Say: \"Jarvis, …\" — not inserted into text",
+                        ),
+                    );
+                }
+                return Outcome::dictation();
+            }
+        };
+        let cleaned = parser::clean_body(&body_norm);
+        if self.pending.is_some() {
+            // Check the pending reply against the raw body first: confirm
+            // words like "давай"/"ок"/"ok" are fillers removed by clean_body,
+            // so checking only `cleaned` turned "Jarvis, давай" into an empty
+            // "Listening" hint instead of a confirmation. The cleaned form
+            // still covers phrases like "подтверди, пожалуйста".
+            let reply = match parser::parse_pending_reply(&body_norm) {
+                PendingReply::None => parser::parse_pending_reply(&cleaned),
+                raw => raw,
+            };
+            match reply {
+                PendingReply::Confirm => return self.resolve_pending_confirm(cfg, lang, now_unix),
+                PendingReply::Cancel => {
+                    self.pending = None;
+                    if alarm_ringing {
+                        return Outcome::done(
+                            lang,
+                            "Отменено",
+                            "Cancelled",
+                            tr(lang, "Сигнал будильника остановлен", "Alarm signal stopped"),
+                        );
                     }
-                    PendingReply::Choice(n) => return self.resolve_pending_choice(n, cfg, lang, now_unix),
-                    PendingReply::None => {
-                        if cleaned.is_empty() {
+                    return Outcome::done(lang, "Отменено", "Cancelled", "");
+                }
+                PendingReply::Choice(n) => return self.resolve_pending_choice(n, cfg, lang, now_unix),
+                PendingReply::None => {
+                    if cleaned.is_empty() {
+                        if had_wake {
                             return Outcome::hint(
                                 lang,
                                 "Слушаю",
                                 "Listening",
-                                tr(lang, "Скажите команду после «Jarvis»", "Say a command after \"Jarvis\""),
+                                tr(lang, "Скажите команду", "Say a command"),
                             );
                         }
-                        // A different command replaces the pending prompt.
-                        self.pending = None;
+                        return if mode == "auto" {
+                            Outcome::dictation()
+                        } else {
+                            Outcome::hint(lang, "Скажите команду", "Say a command", "")
+                        };
                     }
+                    // A different command replaces the pending prompt.
+                    self.pending = None;
                 }
-            } else if cleaned.is_empty() {
+            }
+        } else if cleaned.is_empty() {
+            if had_wake {
                 return Outcome::hint(
                     lang,
                     "Слушаю",
                     "Listening",
-                    tr(lang, "Скажите команду после «Jarvis»", "Say a command after \"Jarvis\""),
+                    tr(lang, "Скажите команду", "Say a command"),
                 );
             }
-            return self.handle_command(&body_norm, &cleaned, cfg, lang, now_unix, alarm_ringing);
+            return if mode == "auto" {
+                Outcome::dictation()
+            } else {
+                Outcome::hint(lang, "Скажите команду", "Say a command", "")
+            };
         }
-        // No wake word.
-        if mode == "commands" {
-            return Outcome::hint(
-                lang,
-                "Нужно кодовое слово",
-                "Wake word required",
-                tr(lang, "Начните команду со слова «Jarvis»", "Start the command with \"Jarvis\""),
-            );
+        // Without a spoken wake word in `auto` mode only clear command shapes
+        // (built-in/custom commands, known apps) are executed; ordinary speech
+        // stays dictation. `commands` mode routes every phrase as a command.
+        if !had_wake && mode == "auto" && !self.looks_like_strong_command(&cleaned, cfg) {
+            return Outcome::dictation();
         }
-        // auto mode: a clear command shape without wake word is not inserted
-        // into the document and is not executed — show a short hint instead.
-        self.pending = None;
-        let whole = parser::clean_body(&norm);
-        if !whole.is_empty() && self.looks_like_strong_command(&whole, cfg) {
-            return Outcome::hint(
-                lang,
-                "Похоже на команду",
-                "Looks like a command",
-                tr(
-                    lang,
-                    "Скажите: «Jarvis, …» — в текст не вставлено",
-                    "Say: \"Jarvis, …\" — not inserted into text",
-                ),
-            );
-        }
-        Outcome::dictation()
+        self.handle_command(&body_norm, &cleaned, cfg, lang, now_unix, alarm_ringing)
     }
 
     fn looks_like_strong_command(&mut self, clean: &str, cfg: &Config) -> bool {
@@ -632,9 +660,10 @@ mod tests {
 
     #[test]
     fn auto_mode_separates_dictation_commands_and_guard_hints() {
-        let dir = tmp_dir("auto");
+        // Strict legacy mode: wake word required (opt-in since 0.2.4).
+        let dir = tmp_dir("auto_strict");
         let mut r = Router::with_catalog(&dir, catalog());
-        let cfg = dry_cfg();
+        let cfg = Config { wake_word_required: true, ..dry_cfg() };
         let o = r.on_text("обычная фраза для документа", &cfg, Lang::Ru, 1000);
         assert_eq!(o.kind, OutcomeKind::Dictation);
         // Strong command without the wake word: hint, never dictation.
@@ -648,7 +677,7 @@ mod tests {
         let o = r.on_text("открой письмо", &cfg, Lang::Ru, 1000);
         assert_eq!(o.kind, OutcomeKind::Dictation);
         // Commands mode never dictates and hints at the wake word.
-        let cmds = Config { voice_mode: "commands".into(), ..dry_cfg() };
+        let cmds = Config { voice_mode: "commands".into(), ..cfg };
         let o = r.on_text("обычная фраза", &cmds, Lang::Ru, 1000);
         assert_eq!(o.kind, OutcomeKind::Hint);
         assert!(o.title.contains("кодовое слово"));
@@ -656,6 +685,46 @@ mod tests {
         let dict = Config { voice_mode: "dictation".into(), ..dry_cfg() };
         let o = r.on_text("Jarvis, прибавь звук", &dict, Lang::Ru, 1000);
         assert_eq!(o.kind, OutcomeKind::Dictation);
+    }
+
+    #[test]
+    fn optional_wake_word_executes_commands_and_keeps_dictation() {
+        // Default 0.2.4: `wake_word_required = false` — commands work without
+        // «Jarvis»; the wake word is still accepted (and tolerant to ASR
+        // trailing sounds like «Джарвист»).
+        let dir = tmp_dir("auto_optional");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        assert!(!cfg.wake_word_required, "wake word must be optional by default");
+        let o = r.on_text("обычная фраза для документа", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Dictation);
+        let o = r.on_text("прибавь звук", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "{o:?}");
+        assert!(o.subtitle.contains("10%"));
+        // ASR text «прибавь звук на 20%» normalizes to "на 20" and must be a
+        // relative command, not dictation.
+        let o = r.on_text("прибавь звук на 20%", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "{o:?}");
+        assert!(o.subtitle.contains("20%"), "{}", o.subtitle);
+        let o = r.on_text("Джарвист, убавь звук на 10 процентов", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "{o:?}");
+        let o = r.on_text("открой telegram", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "{o:?}");
+        // Ordinary speech starting with a launch verb still stays dictation.
+        let o = r.on_text("открой письмо", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Dictation);
+        // The wake word is optional, not forbidden; ASR trailing sounds are tolerated.
+        let o = r.on_text("Джарвист, прибавь звук", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "{o:?}");
+        let o = r.on_text("Jarvis, volume up", &cfg, Lang::En, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "{o:?}");
+        // Commands mode routes every phrase as a command (no wake-word hint).
+        let cmds = Config { voice_mode: "commands".into(), ..dry_cfg() };
+        let o = r.on_text("обычная фраза", &cmds, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Error);
+        assert!(o.title.contains("не распознана"));
+        let o = r.on_text("прибавь звук", &cmds, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done, "{o:?}");
     }
 
     #[test]

@@ -16,10 +16,19 @@ pub const MAX_TEXT_CHARS: usize = 4000;
 pub struct Asr {
     models: tinyasr::Models,
     language: String,
+    /// Command phrases / app names / aliases used for tinyasr context biasing.
+    hotwords: Vec<String>,
 }
 
+/// STT 0.2.4: short push-to-talk recordings (<= 20 s) are decoded as one
+/// full-context piece instead of being cut at pauses by the end-of-turn head.
+/// Recording stops on key release, so the last word often has no trailing
+/// silence; pad it so the model finishes it cleanly.
+const SINGLE_PIECE_MAX_SAMPLES: usize = 20 * 16_000;
+const TRAILING_SILENCE_SAMPLES: usize = 3_200; // 0.2 s at 16 kHz
+
 impl Asr {
-    pub fn load(dir: &Path, language: &str) -> Result<Self, String> {
+    pub fn load(dir: &Path, language: &str, hotwords: &[String]) -> Result<Self, String> {
         let asr_path = dir.join(ASR_FILE);
         let vad_path = dir.join(VAD_FILE);
         if !asr_path.is_file() || !vad_path.is_file() {
@@ -40,6 +49,7 @@ impl Asr {
         Ok(Self {
             models,
             language: language.to_string(),
+            hotwords: hotwords.to_vec(),
         })
     }
 
@@ -63,10 +73,23 @@ impl Asr {
             _ => vec!["ru"],
         };
         let mut tr = tinyasr::Transcription::new(&self.models, &langs, 4);
+        if !self.hotwords.is_empty() {
+            let phrases: Vec<&str> = self.hotwords.iter().map(String::as_str).collect();
+            tr.set_context_phrases(&phrases, 0.0);
+        }
+        let single_piece = pcm.len() <= SINGLE_PIECE_MAX_SAMPLES;
+        tr.set_single_piece(single_piece);
         // Chunked push keeps temporary memory bounded; the model itself does
         // the framing/VAD and cross-chunk context.
         for chunk in pcm.chunks(16_000) {
             tr.push(chunk);
+        }
+        // A short trailing silence lets the last word be decoded cleanly
+        // (the model writes the final word only once it has heard some
+        // silence) without adding much decode time to every command.
+        let silence = [0.0f32; 800]; // 50 ms
+        for _ in 0..(TRAILING_SILENCE_SAMPLES / silence.len()) {
+            tr.push(&silence);
         }
         tr.finish();
         let mut out = String::new();

@@ -1,4 +1,4 @@
-//! Desktop / Start Menu shortcuts and a small application icon.
+//! Desktop / Start Menu shortcuts and the embedded application icon.
 //!
 //! The app has no main window, so a visible desktop shortcut is the reliable
 //! way back to the browser settings (the tray icon can hide in the Windows 11
@@ -54,140 +54,18 @@ struct IPersistFileVtbl {
 }
 
 // ---------------------------------------------------------------------------
-// Application icon (32x32 32bpp ICO, generated in memory)
+// Application icon: multi-size ICO embedded into the executable
 // ---------------------------------------------------------------------------
 
-const ICON_SIZE: i32 = 32;
+/// Optimized multi-size icon (16..256 px) built from the master artwork by
+/// `scripts/build-icon.py`. Embedded so the tray and shortcuts always match
+/// the executable resource, MSI icon and favicon without depending on extra
+/// files next to the binary.
+const APP_ICON_ICO: &[u8] = include_bytes!("../installer/assets/dsm.ico");
 
-struct Canvas {
-    w: i32,
-    h: i32,
-    /// Straight RGBA floats 0..1, top-down.
-    px: Vec<[f32; 4]>,
-}
-
-impl Canvas {
-    fn new(w: i32, h: i32) -> Self {
-        Self { w, h, px: vec![[0.0; 4]; (w * h) as usize] }
-    }
-
-    fn blend(&mut self, x: i32, y: i32, rgb: (f32, f32, f32), cov: f32) {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h || cov <= 0.0 {
-            return;
-        }
-        let a = cov.clamp(0.0, 1.0);
-        let p = &mut self.px[(y * self.w + x) as usize];
-        let da = p[3];
-        let out_a = a + da * (1.0 - a);
-        if out_a <= 1e-6 {
-            return;
-        }
-        p[0] = (rgb.0 * a + p[0] * da * (1.0 - a)) / out_a;
-        p[1] = (rgb.1 * a + p[1] * da * (1.0 - a)) / out_a;
-        p[2] = (rgb.2 * a + p[2] * da * (1.0 - a)) / out_a;
-        p[3] = out_a;
-    }
-
-    fn round_rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, rgb: (f32, f32, f32), alpha: f32) {
-        let r = r.max(0.0).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
-        for py in 0..self.h {
-            for px in 0..self.w {
-                let cx = px as f32 + 0.5;
-                let cy = py as f32 + 0.5;
-                if cx < x0 - 0.5 || cx > x1 + 0.5 || cy < y0 - 0.5 || cy > y1 + 0.5 {
-                    continue;
-                }
-                let dx = (x0 + r - cx).max(0.0).max(cx - (x1 - r));
-                let dy = (y0 + r - cy).max(0.0).max(cy - (y1 - r));
-                let dist = dx.hypot(dy);
-                let cov = if r <= 0.01 {
-                    if cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1 { 1.0 } else { 0.0 }
-                } else {
-                    (r - dist + 0.5).clamp(0.0, 1.0)
-                };
-                self.blend(px, py, rgb, cov * alpha);
-            }
-        }
-    }
-
-    fn circle(&mut self, cx: f32, cy: f32, r: f32, rgb: (f32, f32, f32), alpha: f32) {
-        for py in 0..self.h {
-            for px in 0..self.w {
-                let d = ((px as f32 + 0.5) - cx).hypot((py as f32 + 0.5) - cy);
-                let cov = (r - d + 0.5).clamp(0.0, 1.0);
-                self.blend(px, py, rgb, cov * alpha);
-            }
-        }
-    }
-}
-
-/// Render the purple rounded-square gamepad icon into an ICO byte vector.
+/// Return the application icon as ICO bytes.
 pub fn build_ico() -> Vec<u8> {
-    let mut c = Canvas::new(ICON_SIZE, ICON_SIZE);
-    let purple = (0.42, 0.35, 0.96);
-    let gradient2 = (0.31, 0.27, 0.86);
-    c.round_rect(2.0, 2.0, 30.0, 30.0, 7.0, purple, 1.0);
-    // subtle bottom shade
-    c.round_rect(2.0, 17.0, 30.0, 30.0, 7.0, gradient2, 0.35);
-
-    let white = (0.95, 0.96, 1.0);
-    // Gamepad grips + body.
-    c.circle(9.0, 21.0, 3.6, white, 1.0);
-    c.circle(23.0, 21.0, 3.6, white, 1.0);
-    c.round_rect(5.5, 11.5, 26.5, 21.5, 4.8, white, 1.0);
-    // Touchpad
-    c.round_rect(13.5, 12.6, 18.5, 15.0, 0.9, (0.42, 0.35, 0.96), 0.95);
-    // D-pad cutout
-    c.round_rect(7.4, 15.9, 13.0, 17.7, 0.7, (0.31, 0.27, 0.86), 1.0);
-    c.round_rect(9.3, 14.0, 11.1, 19.6, 0.7, (0.31, 0.27, 0.86), 1.0);
-    // Face buttons (blue dots)
-    let blue = (0.38, 0.65, 0.98);
-    c.circle(20.6, 15.0, 1.0, blue, 1.0);
-    c.circle(22.3, 16.6, 1.0, blue, 1.0);
-    c.circle(20.6, 18.2, 1.0, blue, 1.0);
-    c.circle(18.9, 16.6, 1.0, blue, 1.0);
-
-    let xor: Vec<u8> = {
-        let mut v = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-        for y in (0..ICON_SIZE).rev() {
-            for x in 0..ICON_SIZE {
-                let p = c.px[(y * ICON_SIZE + x) as usize];
-                v.push((p[2].clamp(0.0, 1.0) * 255.0).round() as u8);
-                v.push((p[1].clamp(0.0, 1.0) * 255.0).round() as u8);
-                v.push((p[0].clamp(0.0, 1.0) * 255.0).round() as u8);
-                v.push((p[3].clamp(0.0, 1.0) * 255.0).round() as u8);
-            }
-        }
-        v
-    };
-    let and_mask = vec![0u8; 32 * 4]; // 32 rows * 4 bytes, opaque
-    let bitmap = 40 + xor.len() + and_mask.len();
-    let mut ico = Vec::with_capacity(22 + bitmap);
-    // ICONDIR
-    ico.extend_from_slice(&0u16.to_le_bytes());
-    ico.extend_from_slice(&1u16.to_le_bytes());
-    ico.extend_from_slice(&1u16.to_le_bytes());
-    // ICONDIRENTRY
-    ico.push(32);
-    ico.push(32);
-    ico.push(0);
-    ico.push(0);
-    ico.extend_from_slice(&1u16.to_le_bytes());
-    ico.extend_from_slice(&32u16.to_le_bytes());
-    ico.extend_from_slice(&(bitmap as u32).to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    // BITMAPINFOHEADER: height is doubled for XOR + AND masks.
-    ico.extend_from_slice(&40u32.to_le_bytes());
-    ico.extend_from_slice(&32i32.to_le_bytes());
-    ico.extend_from_slice(&64i32.to_le_bytes());
-    ico.extend_from_slice(&1u16.to_le_bytes());
-    ico.extend_from_slice(&32u16.to_le_bytes());
-    ico.extend_from_slice(&0u32.to_le_bytes());
-    ico.extend_from_slice(&((xor.len() + and_mask.len()) as u32).to_le_bytes());
-    ico.extend_from_slice(&[0u8; 16]);
-    ico.extend_from_slice(&xor);
-    ico.extend_from_slice(&and_mask);
-    ico
+    APP_ICON_ICO.to_vec()
 }
 
 pub fn icon_path() -> PathBuf {
@@ -209,7 +87,7 @@ fn ensure_icon() -> PathBuf {
     path
 }
 
-/// Load the generated icon file for the tray (falls back to the stock icon).
+/// Load the embedded icon file for the tray (falls back to the stock icon).
 pub fn load_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         LoadIconW, LoadImageW, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
@@ -393,19 +271,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ico_is_valid_32x32_and_has_alpha() {
+    fn ico_is_valid_multi_size() {
         let ico = build_ico();
-        assert_eq!(ico.len(), 22 + 40 + 32 * 32 * 4 + 32 * 4);
-        assert_eq!(&ico[0..6], &[0, 0, 1, 0, 1, 0]);
-        assert_eq!(ico[6], 32);
-        assert_eq!(ico[7], 32);
-        let offset = u32::from_le_bytes(ico[18..22].try_into().unwrap()) as usize;
-        assert_eq!(offset, 22);
-        let xor_off = 22 + 40;
-        let center = xor_off + (16 * 32 + 16) * 4;
+        assert_eq!(ico.len(), APP_ICON_ICO.len());
+        assert!(ico.len() > 40_000 && ico.len() < 100_000, "unexpected icon size {}", ico.len());
+        assert_eq!(&ico[0..6], &[0, 0, 1, 0, 9, 0]);
+        let mut sizes = Vec::new();
+        for i in 0..9 {
+            let e = 6 + i * 16;
+            let w = if ico[e] == 0 { 256 } else { ico[e] as usize };
+            let h = if ico[e + 1] == 0 { 256 } else { ico[e + 1] as usize };
+            assert_eq!(w, h);
+            let bytes = u32::from_le_bytes(ico[e + 8..e + 12].try_into().unwrap()) as usize;
+            let off = u32::from_le_bytes(ico[e + 12..e + 16].try_into().unwrap()) as usize;
+            assert!(off + bytes <= ico.len(), "frame {w} out of range");
+            assert!(bytes > 0);
+            sizes.push(w);
+        }
+        assert_eq!(sizes, vec![16, 20, 24, 32, 40, 48, 64, 128, 256]);
+        // The 32 px frame is a 32bpp BMP (header + XOR + AND) with an opaque center.
+        let idx = sizes.iter().position(|&s| s == 32).unwrap();
+        let e = 6 + idx * 16;
+        let off = u32::from_le_bytes(ico[e + 12..e + 16].try_into().unwrap()) as usize;
+        assert_eq!(u32::from_le_bytes(ico[off..off + 4].try_into().unwrap()), 40);
+        let center = off + 40 + (16 * 32 + 16) * 4;
         assert!(ico[center + 3] > 200, "center alpha {}", ico[center + 3]);
-        let corner = xor_off + 3;
-        assert_eq!(ico[corner + 3], 0, "corner must be transparent");
+        // 128/256 px frames are PNG-compressed to keep the binary small.
+        for &s in &[128usize, 256usize] {
+            let idx = sizes.iter().position(|&x| x == s).unwrap();
+            let e = 6 + idx * 16;
+            let off = u32::from_le_bytes(ico[e + 12..e + 16].try_into().unwrap()) as usize;
+            assert_eq!(&ico[off..off + 8], b"\x89PNG\r\n\x1a\n");
+        }
     }
 
     #[test]

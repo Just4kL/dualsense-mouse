@@ -215,6 +215,38 @@ fn snippet(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Overlay subtitle while recording: what will happen on release/toggle and
+/// how to stop. Reflects the optional wake word (0.2.4) and toggle mode.
+fn recording_hint(cfg: &config::Config, ui_lang: Lang, editable: bool) -> String {
+    let stop = if cfg.toggle {
+        command::tr(ui_lang, "нажмите ещё раз, чтобы остановить", "press again to stop")
+    } else {
+        command::tr(ui_lang, "отпустите клавишу, чтобы остановить", "release the key to stop")
+    };
+    let what = if cfg.voice_mode == "dictation" {
+        command::tr(ui_lang, "Текст вставится в активное поле", "Text is inserted into the active field")
+    } else if cfg.voice_mode == "commands" || !editable {
+        if cfg.wake_word_required {
+            command::tr(ui_lang, "Скажите: «Jarvis, …»", "Say: \"Jarvis, …\"")
+        } else {
+            command::tr(ui_lang, "Говорите команду — «Jarvis» не обязателен", "Say the command — \"Jarvis\" is optional")
+        }
+    } else if cfg.wake_word_required {
+        command::tr(
+            ui_lang,
+            "«Jarvis, …» — команда; иначе текст вставится в поле",
+            "\"Jarvis, …\" is a command; otherwise text is inserted",
+        )
+    } else {
+        command::tr(
+            ui_lang,
+            "Команда выполнится сразу; обычный текст вставится в поле",
+            "Commands run immediately; ordinary speech is inserted",
+        )
+    };
+    format!("{what} · {stop}")
+}
+
 enum State {
     Idle,
     Recording {
@@ -304,6 +336,7 @@ fn main() {
             "version": VERSION,
             "voice_mode": cfg.voice_mode,
             "wake_word": cfg.wake_word,
+            "wake_word_required": cfg.wake_word_required,
             "shell_enabled": cfg.shell_enabled,
             "dry_run": cfg.dry_run,
             "mute_button": cfg.mute_button,
@@ -318,7 +351,7 @@ fn main() {
     }
     if args.selftest {
         let lang = lang_override.unwrap_or_else(|| "ru".into());
-        match Asr::load(&models_dir, &lang) {
+        match Asr::load(&models_dir, &lang, &[]) {
             Ok(asr) => {
                 println!(
                     "STT SELFTEST PASS version={VERSION} tinyasr={} langs={}",
@@ -335,7 +368,9 @@ fn main() {
     }
     if let Some(wav) = args.feed_wav.as_ref() {
         let cfg_lang = lang_override.unwrap_or_else(|| "ru".into());
-        let asr = match Asr::load(&models_dir, &cfg_lang) {
+        let data_dir = args.data_dir.clone().unwrap_or_else(exe_dir);
+        let hotwords = Config::load(&data_dir).clamped().hotwords();
+        let asr = match Asr::load(&models_dir, &cfg_lang, &hotwords) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("stt: {e}");
@@ -365,7 +400,7 @@ fn main() {
     if let Some(ms) = args.mic_test_ms {
         // Diagnostic: real WASAPI capture for N ms, mic released, then ASR.
         let cfg_lang = lang_override.unwrap_or_else(|| "ru".into());
-        let asr = match Asr::load(&models_dir, &cfg_lang) {
+        let asr = match Asr::load(&models_dir, &cfg_lang, &[]) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("stt: {e}");
@@ -384,10 +419,12 @@ fn main() {
         let outcome = mic.stop();
         let peak = outcome.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         println!(
-            "MIC OK: {} samples ({:.2} s), peak={:.3}, capped={}, error={:?}",
+            "MIC OK: {} samples ({:.2} s), peak={:.3} ({:.0} dBFS), rms={:.1} dBFS, capped={}, error={:?}",
             outcome.samples.len(),
             outcome.samples.len() as f64 / audio::TARGET_RATE as f64,
             peak,
+            audio::rms_to_dbfs(peak),
+            outcome.rms_db,
             outcome.capped,
             outcome.error
         );
@@ -397,8 +434,12 @@ fn main() {
         }
         let mut pcm = outcome.samples;
         clamp_pcm(&mut pcm);
+        let t_asr = Instant::now();
         match asr.transcribe(&pcm) {
-            Ok(text) => println!("TEXT: {text}"),
+            Ok(text) => {
+                println!("ASR: {} ms", t_asr.elapsed().as_millis());
+                println!("TEXT: {text}");
+            }
             Err(e) => {
                 eprintln!("stt: {e}");
                 std::process::exit(3);
@@ -478,6 +519,7 @@ fn main() {
     }
     let resolved_lang = cfg.resolved_language();
     let ui_lang = Lang::from_code(resolved_lang);
+    let hotwords = cfg.hotwords();
     let report_dir = data_dir.clone();
     let initial_ctx = reporter_ctx(&args.app_version, &cfg, false, false, "starting");
     dsm_reporter::context::init_process(&report_dir);
@@ -486,7 +528,7 @@ fn main() {
     let heartbeat = Arc::new(AtomicU64::new(mono_ms()));
     spawn_hang_watchdog(heartbeat.clone(), report_dir);
 
-    let loaded = Asr::load(&models_dir, resolved_lang);
+    let loaded = Asr::load(&models_dir, resolved_lang, &hotwords);
     let (asr, asr_err) = match loaded {
         Ok(a) => (Some(a), None),
         Err(e) => (None, Some(e)),
@@ -643,28 +685,9 @@ fn main() {
                                         start_fg: fg,
                                         started: now,
                                     };
-                                    let (title, subtitle) = if cfg.voice_mode == "dictation" {
-                                        (
-                                            command::tr(ui_lang, "● Запись…", "● Recording…"),
-                                            command::tr(ui_lang, "Отпустите клавишу — текст вставится в активное поле", "Release the key — text will be inserted into the active field"),
-                                        )
-                                    } else if cfg.voice_mode == "commands" {
-                                        (
-                                            command::tr(ui_lang, "● Слушаю команду…", "● Listening for a command…"),
-                                            command::tr(ui_lang, "Скажите: «Jarvis, …» · отпустите клавишу", "Say: \"Jarvis, …\" · release the key"),
-                                        )
-                                    } else if probe.editable() {
-                                        (
-                                            command::tr(ui_lang, "● Слушаю…", "● Listening…"),
-                                            command::tr(ui_lang, "«Jarvis, …» — команда; иначе текст вставится в поле", "\"Jarvis, …\" is a command; otherwise text is inserted"),
-                                        )
-                                    } else {
-                                        (
-                                            command::tr(ui_lang, "● Слушаю команду…", "● Listening for a command…"),
-                                            command::tr(ui_lang, "Скажите: «Jarvis, …» · отпустите клавишу", "Say: \"Jarvis, …\" · release the key"),
-                                        )
-                                    };
-                                    ext.show(Kind::Rec, title, subtitle, 0.0);
+                                    let hint = recording_hint(&cfg, ui_lang, probe.editable());
+                                    ext.show(Kind::Rec, command::tr(ui_lang, "● Запись…", "● Recording…"), &hint, 0.0);
+                                    ext.pump();
                                 }
                                 Err(e) => {
                                     let title = command::tr(ui_lang, "Микрофон недоступен", "Microphone unavailable");
@@ -688,27 +711,14 @@ fn main() {
                 }
             }
             State::Recording { mic, start_fg, started } => {
-                let fg_now = unsafe { GetForegroundWindow() } as isize;
+                // Focus changes no longer discard an in-flight recording
+                // (STT 0.2.4): the microphone is closed on release/toggle/cap
+                // only, and dictation still verifies the active field and
+                // foreground window before inserting text. `start_fg` is kept
+                // for that safety check.
                 let max_dur = Duration::from_secs(cfg.max_record_secs as u64);
                 let capped = started.elapsed() >= max_dur + Duration::from_millis(40);
-                let focus_lost = fg_now != *start_fg;
-                if focus_lost {
-                    alarm_interrupted = false;
-                    if let Some(m) = mic.take() {
-                        let _ = m.stop(); // discard: microphone released first
-                    }
-                    let title = command::tr(ui_lang, "Запись отменена", "Recording cancelled");
-                    let sub = command::tr(ui_lang, "Активное окно изменилось — микрофон выключен", "The active window changed — microphone turned off");
-                    ext.show(Kind::Err, title, sub, 0.0);
-                    state = State::Notice {
-                        until: now + Duration::from_millis(2200),
-                        kind: Kind::Err,
-                        title: title.into(),
-                        subtitle: sub.into(),
-                    };
-                    block_until_release = !cfg.toggle;
-                    toggle_active = false;
-                } else if !want || capped {
+                if !want || capped {
                     // ---- Stop and JOIN capture BEFORE recognition ----
                     let outcome = match mic.take() {
                         Some(m) => m.stop(),
@@ -716,21 +726,33 @@ fn main() {
                             samples: Vec::new(),
                             error: Some("Microphone already stopped / Микрофон уже остановлен".into()),
                             capped: false,
+                            peak: 0.0,
+                            rms_db: audio::rms_to_dbfs(0.0),
                         },
                     };
                     let alarm_ctx = alarm_interrupted;
                     alarm_interrupted = false;
                     // Microphone is closed here: no COM/WASAPI handle remains.
-                    let mut dur_s = started.elapsed().as_secs_f32();
+                    let dur_s = started.elapsed().as_secs_f32();
+                    let peak = outcome.peak;
+                    let peak_db = audio::rms_to_dbfs(peak);
+                    let rec_summary = |lang: Lang| match lang {
+                        Lang::Ru => format!("Запись {:.1} с · пик {:.0} дБ", dur_s, peak_db),
+                        Lang::En => format!("Recorded {:.1} s · peak {:.0} dB", dur_s, peak_db),
+                    };
                     if dur_s < 0.15 {
                         let title = command::tr(ui_lang, "Слишком коротко", "Too short");
-                        let sub_show = command::tr(ui_lang, "Удерживайте клавишу, пока говорите — микрофон выключен", "Hold the key while speaking — microphone is off");
+                        let sub_show = command::tr(
+                            ui_lang,
+                            "Удерживайте клавишу, пока говорите (или включите режим переключателя)",
+                            "Hold the key while speaking (or enable toggle mode)",
+                        );
                         ext.show(Kind::Hint, title, sub_show, 0.0);
                         state = State::Notice {
-                            until: now + Duration::from_millis(1500),
+                            until: now + Duration::from_millis(2400),
                             kind: Kind::Hint,
                             title: title.into(),
-                            subtitle: command::tr(ui_lang, "Удерживайте клавишу, пока говорите", "Hold the key while speaking").into(),
+                            subtitle: format!("{sub_show} · {:.1} с", dur_s),
                         };
                         block_until_release = !cfg.toggle;
                         toggle_active = false;
@@ -738,45 +760,68 @@ fn main() {
                         let title = command::tr(ui_lang, "Ошибка микрофона", "Microphone error");
                         ext.show(Kind::Err, title, &snippet(&err, 80), 0.0);
                         state = State::Notice {
-                            until: now + Duration::from_millis(2800),
+                            until: now + Duration::from_millis(3400),
                             kind: Kind::Err,
                             title: title.into(),
                             subtitle: snippet(&err, 120),
                         };
                         block_until_release = !cfg.toggle;
                         toggle_active = false;
+                    } else if peak < 0.005 && outcome.rms_db < -55.0 {
+                        // Nothing but silence reached the microphone: tell the
+                        // user explicitly instead of showing "nothing recognized".
+                        let mut pcm = outcome.samples;
+                        for s in &mut pcm {
+                            *s = 0.0;
+                        }
+                        let title = command::tr(ui_lang, "Речь не записана — тишина", "No speech captured — silence");
+                        let sub = match ui_lang {
+                            Lang::Ru => format!("{} · проверьте микрофон и говорите ближе к нему", rec_summary(ui_lang)),
+                            Lang::En => format!("{} · check the microphone and speak closer", rec_summary(ui_lang)),
+                        };
+                        ext.show(Kind::Err, title, &sub, 0.0);
+                        state = State::Notice {
+                            until: now + Duration::from_millis(3600),
+                            kind: Kind::Err,
+                            title: title.into(),
+                            subtitle: sub,
+                        };
+                        block_until_release = !cfg.toggle;
+                        toggle_active = false;
                     } else {
                         let mut pcm = outcome.samples;
+                        let busy_sub = match ui_lang {
+                            Lang::Ru => format!("{} · микрофон выключен, идёт распознавание", rec_summary(ui_lang)),
+                            Lang::En => format!("{} · microphone off, recognizing", rec_summary(ui_lang)),
+                        };
                         ext.show(
                             Kind::Busy,
                             command::tr(ui_lang, "Распознавание…", "Recognizing…"),
-                            command::tr(ui_lang, "Микрофон уже выключен · офлайн tinyasr", "Microphone is off · offline tinyasr"),
+                            &busy_sub,
                             0.0,
                         );
+                        // Paint the "Recognizing…" frame before the blocking decode.
+                        ext.pump();
+                        let decode_t = Instant::now();
                         let text_res = match asr.as_ref() {
                             Some(a) => a.transcribe(&pcm),
                             None => Err("model not loaded / модель не загружена".to_string()),
                         };
+                        let decode_ms = decode_t.elapsed().as_millis() as u64;
                         // Wipe captured PCM promptly; nothing was written to disk.
                         for s in &mut pcm {
                             *s = 0.0;
                         }
-                        dur_s = dur_s.max(0.0);
                         match text_res {
                             Ok(text) if text.is_empty() => {
-                                let title = command::tr(ui_lang, "Ничего не распознано", "Nothing recognized");
-                                ext.show(
-                                    Kind::Hint,
-                                    title,
-                                    command::tr(ui_lang, "Попробуйте ещё раз ближе к микрофону", "Try again closer to the microphone"),
-                                    0.0,
-                                );
+                                let title = command::tr(ui_lang, "Речь не распознана", "Speech not recognized");
                                 let sub = match ui_lang {
-                                    Lang::Ru => format!("Запись {:.1} с · микрофон выключен", dur_s),
-                                    Lang::En => format!("Recorded {:.1} s · microphone off", dur_s),
+                                    Lang::Ru => format!("{} · попробуйте ещё раз ближе к микрофону", rec_summary(ui_lang)),
+                                    Lang::En => format!("{} · try again closer to the microphone", rec_summary(ui_lang)),
                                 };
+                                ext.show(Kind::Hint, title, &sub, 0.0);
                                 state = State::Notice {
-                                    until: now + Duration::from_millis(1800),
+                                    until: now + Duration::from_millis(3000),
                                     kind: Kind::Hint,
                                     title: title.into(),
                                     subtitle: sub,
@@ -810,15 +855,15 @@ fn main() {
                                         block_until_release = !cfg.toggle;
                                         toggle_active = false;
                                     } else if injector.type_str(&text) {
-                                        let sn = snippet(&text, 90);
-                                        let title = command::tr(ui_lang, "Готово", "Done");
+                                        let sn = snippet(&text, 80);
+                                        let title = command::tr(ui_lang, "✓ Готово", "✓ Done");
                                         let sub = match ui_lang {
-                                            Lang::Ru => format!("{sn} · {dur_s:.1} с"),
-                                            Lang::En => format!("{sn} · {dur_s:.1} s"),
+                                            Lang::Ru => format!("{sn} · запись {dur_s:.1} с · распознано за {:.1} с", decode_ms as f32 / 1000.0),
+                                            Lang::En => format!("{sn} · recorded {dur_s:.1} s · recognized in {:.1} s", decode_ms as f32 / 1000.0),
                                         };
                                         ext.show(Kind::Done, title, &sub, 0.0);
                                         state = State::Notice {
-                                            until: now + Duration::from_millis(1900),
+                                            until: now + Duration::from_millis(3400),
                                             kind: Kind::Done,
                                             title: title.into(),
                                             subtitle: sub,
@@ -834,7 +879,7 @@ fn main() {
                                         };
                                         ext.show(Kind::Err, title, &sub, 0.0);
                                         state = State::Notice {
-                                            until: now + Duration::from_millis(2800),
+                                            until: now + Duration::from_millis(3600),
                                             kind: Kind::Err,
                                             title: title.into(),
                                             subtitle: sub,
@@ -850,13 +895,38 @@ fn main() {
                                         OutcomeKind::Error => Kind::Err,
                                         OutcomeKind::Dictation => Kind::Done,
                                     };
-                                    let shown_sub = snippet(&out.subtitle, 140);
-                                    ext.show(kind_ui, &out.title, &shown_sub, 0.0);
+                                    let heard = snippet(&text, 44);
+                                    let shown_sub = if out.subtitle.is_empty() {
+                                        match ui_lang {
+                                            Lang::Ru => format!("Услышано: «{heard}»"),
+                                            Lang::En => format!("Heard: “{heard}”"),
+                                        }
+                                    } else {
+                                        match ui_lang {
+                                            Lang::Ru => format!("«{heard}» → {}", snippet(&out.subtitle, 100)),
+                                            Lang::En => format!("“{heard}” → {}", snippet(&out.subtitle, 100)),
+                                        }
+                                    };
+                                    let hold_ms = match out.kind {
+                                        OutcomeKind::Prompt => out.hold_ms.max(6000),
+                                        OutcomeKind::Done => out.hold_ms.max(3400),
+                                        OutcomeKind::Error => out.hold_ms.max(4400),
+                                        _ => out.hold_ms.max(3000),
+                                    };
+                                    let title = if out.kind == OutcomeKind::Done {
+                                        match ui_lang {
+                                            Lang::Ru => format!("✓ {}", out.title),
+                                            Lang::En => format!("✓ {}", out.title),
+                                        }
+                                    } else {
+                                        out.title.clone()
+                                    };
+                                    ext.show(kind_ui, &title, &shown_sub, 0.0);
                                     state = State::Notice {
-                                        until: now + Duration::from_millis(out.hold_ms.max(1200)),
+                                        until: now + Duration::from_millis(hold_ms),
                                         kind: kind_ui,
-                                        title: out.title,
-                                        subtitle: out.subtitle,
+                                        title,
+                                        subtitle: shown_sub,
                                     };
                                     block_until_release = !cfg.toggle;
                                     toggle_active = false;
@@ -864,12 +934,13 @@ fn main() {
                             }
                             Err(e) => {
                                 let title = command::tr(ui_lang, "Ошибка распознавания", "Recognition error");
-                                ext.show(Kind::Err, title, &snippet(&e, 80), 0.0);
+                                let sub = format!("{} · {}", snippet(&e, 100), rec_summary(ui_lang));
+                                ext.show(Kind::Err, title, &sub, 0.0);
                                 state = State::Notice {
-                                    until: now + Duration::from_millis(2800),
+                                    until: now + Duration::from_millis(3600),
                                     kind: Kind::Err,
                                     title: title.into(),
-                                    subtitle: snippet(&e, 120),
+                                    subtitle: sub,
                                 };
                                 block_until_release = !cfg.toggle;
                                 toggle_active = false;
@@ -878,14 +949,23 @@ fn main() {
                     }
                 } else if let Some(m) = mic.as_ref() {
                     let elapsed = started.elapsed().as_secs_f32();
-                    let title = format!("● {:.0}:{:02}", elapsed as u32 / 60, (elapsed as u32) % 60);
-                    let level_sub = if cfg.voice_mode == "dictation" {
-                        command::tr(ui_lang, "Отпустите клавишу — микрофон выключится, текст вставится", "Release — microphone turns off and text is inserted")
+                    let title = format!("● Запись {:.0}:{:02}", elapsed as u32 / 60, (elapsed as u32) % 60);
+                    let hint = recording_hint(&cfg, ui_lang, probe.editable());
+                    let db = m.dbfs();
+                    let peak = m.peak();
+                    let peak_db = audio::rms_to_dbfs(peak);
+                    let meter = if elapsed > 1.0 && peak < 0.02 {
+                        command::tr(ui_lang, "тихо / нет сигнала — проверьте микрофон", "quiet / no signal — check microphone").to_string()
+                    } else if peak >= 0.02 {
+                        match ui_lang {
+                            Lang::Ru => format!("RMS {:.0} дБ · пик {:.0} дБ", db, peak_db),
+                            Lang::En => format!("RMS {:.0} dB · peak {:.0} dB", db, peak_db),
+                        }
                     } else {
-                        command::tr(ui_lang, "Отпустите клавишу — микрофон выключится", "Release — the microphone turns off")
+                        command::tr(ui_lang, "слушаю…", "listening…").to_string()
                     };
                     if let Some(o) = ext.overlay.as_mut() {
-                        o.set_level(m.level(), &title, level_sub);
+                        o.set_level(m.level(), db, peak, &meter, &title, &hint);
                     }
                 }
             }

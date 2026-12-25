@@ -25,6 +25,7 @@ const THEME_EARLY_JS: &str = include_str!("ui/theme-early.js");
 const I18N_EN_JS: &str = include_str!("ui/i18n-en.js");
 const I18N_JS: &str = include_str!("ui/i18n.js");
 const CREDIT_SPLASH_SVG: &str = include_str!("../assets/credit-splash.svg");
+const APP_ICO: &[u8] = include_bytes!("../installer/assets/dsm.ico");
 const ELECTRONIKA_JS: &str = include_str!("ui/electronika.js");
 const ELECTRONIKA_GAMES_JS: &str = include_str!("ui/electronika-games.js");
 const ELECTRONIKA_CSS: &str = include_str!("ui/electronika.css");
@@ -1034,7 +1035,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             "/electronika.js" => ("electronika.js", "application/javascript; charset=utf-8"),
             "/electronika-games.js" => ("electronika-games.js", "application/javascript; charset=utf-8"),
             "/favicon.ico" => {
-                send_response(stream, 204, "image/x-icon", &[], &[]);
+                send_response(stream, 200, "image/x-icon", APP_ICO, &[]);
                 return Ok(());
             }
             _ => return Err((404, "Не найдено".into())),

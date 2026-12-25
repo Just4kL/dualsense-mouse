@@ -307,7 +307,7 @@ pub fn run(shared: Arc<Shared>) {
             Arc::as_ptr(&shared) as isize,
         );
     }
-    // Generated purple gamepad icon (%LOCALAPPDATA%\DualSenseMouse\dsm.ico).
+    // Embedded application icon (%LOCALAPPDATA%\DualSenseMouse\dsm.ico).
     let hicon = crate::shortcut::load_icon();
     let mut nid = build_nid(hwnd, hicon);
     copy_wide(&mut nid.szTip, &tip_text(&shared));

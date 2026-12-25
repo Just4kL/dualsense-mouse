@@ -46,6 +46,7 @@ pub struct Transcription<'m> {
     pending: alloc::collections::VecDeque<(Vec<Word>, usize)>, // multi-piece lookahead (~4 pieces) when tinypar is bound
     ctx_graphs: Vec<Option<crate::context::ContextGraph>>,     // per-language context biasing graphs (empty = disabled)
     eof: bool,
+    single_piece: bool, // local patch (STT 0.2.4): no pause/EOU cuts for short recordings
 }
 
 impl<'m> Transcription<'m> {
@@ -60,8 +61,18 @@ impl<'m> Transcription<'m> {
             vad: VadState::new(), vad_in: false, vad_done: 0,
             lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
             para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(),
-            ctx_graphs: Vec::new(), eof: false,
+            ctx_graphs: Vec::new(), eof: false, single_piece: false,
         }
+    }
+
+    /// Local patch (DualSense Mouse STT 0.2.4): decode the whole recording as
+    /// one piece instead of cutting it at short pauses with the end-of-turn
+    /// head / 3 s silence. For short push-to-talk commands this avoids
+    /// splitting a phrase at an internal pause (accuracy) and removes the
+    /// extra encoder/head passes (latency). Recordings longer than the 20 s
+    /// cap still continue in pieces; call [`Self::finish`] before iterating.
+    pub fn set_single_piece(&mut self, on: bool) {
+        self.single_piece = on;
     }
 
     /// Bias beam search toward rare / OOV words automatically extracted from prioritized raw text sources
@@ -291,11 +302,11 @@ impl Transcription<'_> {
             let (mut b, mut quiet, mut eou) = (first, 0, false);
             let mut pre = None; // the frame map and encoder output the head read
             let mut heard = None; // and where its audio stops (s)
-            while b < n && b < cap_end && quiet < LONG {
+            while b < n && b < cap_end && (self.single_piece || quiet < LONG) {
                 quiet = if self.vf_at(b) { 0 } else { quiet + 1 };
                 b += 1;
                 // 0.24 s into a pause: has the speaker finished? (the turn so far, <= 30 s; ended at 0.48 s of silence)
-                if quiet == 6 && self.m.asr.has_head() {
+                if quiet == 6 && !self.single_piece && self.m.asr.has_head() {
                     if !self.audio_eof && b + 6 + tail_pad > n {
                         // Need 0.24 s to confirm the pause + 1.0 s lookahead for `spans` before running EOU.
                         return None;
@@ -325,11 +336,11 @@ impl Transcription<'_> {
                     }
                 }
             }
-            let end = eou || quiet >= LONG; // the sentence is over: a dot if the model wrote none
+            let end = eou || (!self.single_piece && quiet >= LONG); // the sentence is over: a dot if the model wrote none
             if !self.audio_eof {
                 // Before EOF, wait until the piece reaches a boundary (EOU, 3 s silence, or 20 s cap)
-                // plus 1 s of VAD lookahead for `spans`.
-                if (!end && b < cap_end) || b + tail_pad > n {
+                // plus 1 s of VAD lookahead for `spans`. In single-piece mode wait for finish().
+                if self.single_piece || (!end && b < cap_end) || b + tail_pad > n {
                     return None;
                 }
             }
@@ -369,7 +380,7 @@ impl Transcription<'_> {
                             last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
                         }
                     }
-                } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
+                } else if last && !self.single_piece && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
                     // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
                     // live, on the turn with at least 0.24 s of silence after it) gives a full stop if the speaker had
                     // finished, "..." if not
