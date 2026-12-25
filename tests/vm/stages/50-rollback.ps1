@@ -20,7 +20,7 @@ try {
     $job = [ordered]@{
         schema = 1; msi = $badMsi; sha256 = $badHash; size = [int64]$badSize
         parent_pid = $dp.Id; open_ui = $false; autostart = $false; tray = $true
-        from_version = '0.2.10-beta-rc3'; target_version = '9.9.9'
+        from_version = '0.2.10-beta-rc4'; target_version = '9.9.9'
     }
     $jobPath = Join-Path $rbDir 'update-job.json'
     [IO.File]::WriteAllText($jobPath, ($job | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
@@ -37,7 +37,7 @@ try {
     if (Test-Path -LiteralPath $resultPath) {
         try { $res = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
     }
-    $resOk = ($null -ne $res -and [string]$res.module -eq 'app' -and $res.ok -eq $false -and $res.rolled_back -eq $true -and [string]$res.from_version -eq '0.2.10-beta-rc3' -and [string]$res.to_version -eq '9.9.9')
+    $resOk = ($null -ne $res -and [string]$res.module -eq 'app' -and $res.ok -eq $false -and $res.rolled_back -eq $true -and [string]$res.from_version -eq '0.2.10-beta-rc4' -and [string]$res.to_version -eq '9.9.9')
     $resDetail = if ($res) { "ok=" + $res.ok + " rolled_back=" + $res.rolled_back + " from=" + $res.from_version + " to=" + $res.to_version } else { 'no result file' }
     Assert 'rollback_result_written' $resOk $resDetail 'severe'
     Assert 'rollback_transaction_cleared' (-not (Test-Path -LiteralPath (Join-Path $appData 'updates\update-state.json'))) '' 'severe'

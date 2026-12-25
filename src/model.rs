@@ -668,6 +668,25 @@ impl Default for UiEffectsMode {
     }
 }
 
+/// Seasonal effect theme on the top canvas layer (0.2.10-beta-rc4). `auto`
+/// picks by month: snow (Dec–Feb), rain (Mar–May), pollen (Jun–Aug), leaves
+/// (Sep–Nov). Additive field (schema v11, no migration).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiEffectTheme {
+    Auto,
+    Snow,
+    Rain,
+    Leaves,
+    Pollen,
+}
+
+impl Default for UiEffectTheme {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 /// Presentation mode of the web UI. Existing configs are migrated to
 /// `Advanced` (the full set of screens), brand-new configs start in `Simple`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -949,8 +968,13 @@ pub struct AppSettings {
     pub prefer_bt: bool,
     pub keepalive_bt: bool,
     pub ui_theme: ThemeMode,
-    /// Decorative effects layer: `auto` (seasonal snow Dec–Feb), `on`, `off`.
+    /// Decorative effects layer: `auto` (seasonal), `on`, `off`.
     pub ui_effects: UiEffectsMode,
+    /// Seasonal effect theme: `auto` by month, or explicit snow/rain/leaves/pollen.
+    pub ui_effect_theme: UiEffectTheme,
+    /// Opt-in local Steam wallpaper in the lower layer: top games of the last
+    /// 2 weeks from local Steam files only (no network). Default off.
+    pub ui_steam_wallpaper: bool,
     pub pad_shape: PadShape,
     pub onboarding: OnboardingStage,
     /// Cursor stick: left (default) or right.
@@ -1002,6 +1026,8 @@ impl Default for AppSettings {
             prefer_bt: false,
             ui_theme: ThemeMode::Auto,
             ui_effects: UiEffectsMode::Auto,
+            ui_effect_theme: UiEffectTheme::Auto,
+            ui_steam_wallpaper: false,
             pad_shape: PadShape::Neutral,
             onboarding: OnboardingStage::NotStarted,
             mouse_stick: MouseStick::Left,

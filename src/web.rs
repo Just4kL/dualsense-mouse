@@ -1723,6 +1723,21 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         ("GET", "/api/battery") => {
             send_json(stream, 200, &json!({"ok": true, "battery": crate::battery::json(shared)}));
         }
+        ("GET", "/api/battery/history") => {
+            send_json(
+                stream,
+                200,
+                &json!({"ok": true, "history": crate::battery::history_json(shared)}),
+            );
+        }
+        ("GET", "/api/steam/recent") => {
+            let cfg = shared.cfg_arc();
+            send_json(
+                stream,
+                200,
+                &json!({"ok": true, "steam": crate::steam_art::api_json(cfg.app.ui_steam_wallpaper)}),
+            );
+        }
         ("GET", "/api/license") => {
             send_json(
                 stream,

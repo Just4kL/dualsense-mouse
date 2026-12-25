@@ -36,6 +36,7 @@ mod reporter;
 mod secure_pin;
 mod shortcut;
 mod state;
+mod steam_art;
 mod stt_config;
 mod tester;
 mod tray;

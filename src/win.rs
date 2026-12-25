@@ -345,6 +345,53 @@ pub fn autostart_query() -> AutostartInfo {
 }
 
 /// Enable/disable autostart for the current executable path.
+/// Read a REG_SZ value from `HKCU\<subkey>` (None when missing or unreadable).
+/// Read-only; used for Steam's install path (`Software\Valve\Steam\SteamPath`).
+pub fn reg_query_hkcu_sz(subkey: &str, value: &str) -> Option<String> {
+    let subkey_w = to_wide(subkey);
+    let value_w = to_wide(value);
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) != 0
+            || key.is_null()
+        {
+            return None;
+        }
+        let mut ty: u32 = 0;
+        let mut len: u32 = 0;
+        let mut out = None;
+        let rc = RegQueryValueExW(
+            key,
+            value_w.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            std::ptr::null_mut(),
+            &mut len,
+        );
+        if rc == 0 && ty == REG_SZ && len >= 2 && len <= 32_768 {
+            let mut buf = vec![0u8; len as usize];
+            let rc2 = RegQueryValueExW(
+                key,
+                value_w.as_ptr(),
+                std::ptr::null(),
+                &mut ty,
+                buf.as_mut_ptr(),
+                &mut len,
+            );
+            if rc2 == 0 {
+                let units: Vec<u16> = buf[..len as usize]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+                out = Some(String::from_utf16_lossy(&units[..end]));
+            }
+        }
+        RegCloseKey(key);
+        out.filter(|s| !s.trim().is_empty())
+    }
+}
+
 pub fn autostart_set(enabled: bool, tray: bool) -> Result<AutostartInfo, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Не удалось определить путь программы: {e}"))?;

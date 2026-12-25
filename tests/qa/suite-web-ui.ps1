@@ -25,6 +25,11 @@ try {
             Assert-Qa -Name 'bootstrap_version' -Condition ([string]$boot.version -eq $version) -Detail ("version=" + $boot.version) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'license_status_defaults' -Condition ($null -ne $boot.license -and $boot.license.gating_enabled -eq $false -and [string]$boot.license.source -eq 'none' -and $boot.license.active -eq $false) -Detail ("source=" + $boot.license.source) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'ui_effects_default_auto' -Condition ([string]$boot.config.app.ui_effects -eq 'auto') -Detail ("value=" + $boot.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'ui_effect_theme_default_auto' -Condition ([string]$boot.config.app.ui_effect_theme -eq 'auto') -Detail ("value=" + $boot.config.app.ui_effect_theme) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'ui_steam_wallpaper_default_off' -Condition ($boot.config.app.ui_steam_wallpaper -eq $false) -Detail ("value=" + $boot.config.app.ui_steam_wallpaper) -Severity 'moderate' -Category 'ui'
+            $steamOff = Invoke-QaApi -App $app -Path '/api/steam/recent'
+            $steamOffOk = ($steamOff.ok -eq $true) -and ($steamOff.steam.enabled -eq $false) -and ($null -eq $steamOff.steam.wallpaper) -and (@($steamOff.steam.games).Count -eq 0)
+            Assert-Qa -Name 'steam_recent_disabled_by_default' -Condition $steamOffOk -Detail ("enabled=" + $steamOff.steam.enabled) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'battery_residual_status_defaults' -Condition ([string]$boot.battery_health.residual_status -eq 'not_measured' -and [int]$boot.battery_health.measurements_count -eq 0 -and $boot.battery_health.PSObject.Properties.Name -contains 'collector_alive') -Detail ("status=" + $boot.battery_health.residual_status) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'extension_swipe_discovered' -Condition (@($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' -and $_.valid -eq $true -and [string]$_.version -eq $extVersion }).Count -eq 1) -Detail ("ext=" + $extVersion) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'updates_pin_optional_by_default' -Condition ($boot.updates.security.pin_required -eq $false) -Detail ("sec=" + $boot.updates.security.pin_required) -Severity 'severe' -Category 'ui'
@@ -88,10 +93,48 @@ try {
         $hasLicUi = ($js.Content -match 'data-license-source') -and ($js.Content -match 'sys-license-card') -and ($js.Content -match 'data-battery-export') -and ($js.Content -match '/api/battery/export.csv') -and ($js.Content -match 'data-battery-residual-status')
         Assert-Qa -Name 'license_and_battery_rc2_ui_present' -Condition $hasLicUi -Detail '' -Severity 'severe' -Category 'ui'
         # 0.2.10-rc3: first-run theme, daypart widget, snow layer, SOS find-gamepad, gamepad diagram.
-        $hasRc3Ui = ($js.Content -match 'data-ob-theme') -and ($js.Content -match 'dataset\.daypart') -and ($js.Content -match 'fx-over') -and ($js.Content -match 'startSnow') -and ($js.Content -match 'data-find-gamepad') -and ($js.Content -match '/api/gamepad/find') -and ($js.Content -match 'gamepadSvgHtml') -and ($js.Content -match 'data-pad-btn') -and ($js.Content -match 'data-simple-effects') -and ($js.Content -match 'data-app-effects')
+        $hasRc3Ui = ($js.Content -match 'data-ob-theme') -and ($js.Content -match 'dataset\.daypart') -and ($js.Content -match 'fx-over') -and ($js.Content -match 'startFx') -and ($js.Content -match 'data-find-gamepad') -and ($js.Content -match '/api/gamepad/find') -and ($js.Content -match 'gamepadSvgHtml') -and ($js.Content -match 'data-pad-btn') -and ($js.Content -match 'data-simple-effects') -and ($js.Content -match 'data-app-effects')
         Assert-Qa -Name 'rc3_theme_daypart_fx_gamepad_js_present' -Condition $hasRc3Ui -Detail '' -Severity 'severe' -Category 'ui'
         $hasRc3Css = ($css.Content -match 'fx-under') -and ($css.Content -match 'fx-over') -and ($css.Content -match '\.daypart-chip') -and ($css.Content -match '\.ds-pad') -and ($css.Content -match 'data-slot="0"') -and ($css.Content -match 'data-slot="11"')
         Assert-Qa -Name 'rc3_theme_daypart_fx_gamepad_css_present' -Condition $hasRc3Css -Detail '' -Severity 'severe' -Category 'ui'
+        # 0.2.10-rc4: 12 mini-scenes, seasonal effects, local Steam wallpapers,
+        # battery history/trend/reminder, WCAG AA token contrast.
+        $sceneCount = ([regex]::Matches($js.Content, "\{ key: '")).Count
+        $hasRc4Ui = ($sceneCount -eq 12) -and ($js.Content -match 'DAYPART_SCENES') -and ($js.Content -match 'daypart-scene') -and ($js.Content -match 'data-scene=') -and ($js.Content -match 'seasonEffectsKind') -and ($js.Content -match 'makeFxParticle') -and ($js.Content -match 'fx-wallpaper') -and ($js.Content -match '/api/steam/recent') -and ($js.Content -match '/api/battery/history') -and ($js.Content -match 'batteryTrendHtml') -and ($js.Content -match 'data-simple-effect-theme') -and ($js.Content -match 'data-simple-steam-wallpaper')
+        Assert-Qa -Name 'rc4_scenes_seasonal_steam_battery_js_present' -Condition $hasRc4Ui -Detail ("scenes=" + $sceneCount) -Severity 'severe' -Category 'ui'
+        $hasRc4Css = ($css.Content -match '\.fx-wallpaper') -and ($css.Content -match 'dpTwinkle') -and ($css.Content -match '\.battery-history') -and ($css.Content -match '\.simple-effects-row')
+        Assert-Qa -Name 'rc4_scenes_steam_battery_css_present' -Condition $hasRc4Css -Detail '' -Severity 'severe' -Category 'ui'
+        function Get-Rc4Luminance([string]$hex) {
+            $h = $hex.TrimStart('#')
+            $vals = @(0, 2, 4) | ForEach-Object {
+                $c = [Convert]::ToInt32($h.Substring($_, 2), 16) / 255.0
+                if ($c -le 0.03928) { $c / 12.92 } else { [Math]::Pow(($c + 0.055) / 1.055, 2.4) }
+            }
+            return 0.2126 * $vals[0] + 0.7152 * $vals[1] + 0.0722 * $vals[2]
+        }
+        function Get-Rc4Tokens([string]$block) {
+            $map = @{}
+            foreach ($m in [regex]::Matches($block, '--([\w-]+):\s*(#[0-9A-Fa-f]{6})')) { $map[$m.Groups[1].Value] = $m.Groups[2].Value }
+            return $map
+        }
+        $cssText = [string]$css.Content
+        $darkM = [regex]::Match($cssText, '(?s):root\s*\{([^}]*)\}')
+        $lightM = [regex]::Match($cssText, '(?s):root\[data-theme="light"\]\s*\{([^}]*)\}')
+        $themes = @{ dark = (Get-Rc4Tokens $darkM.Groups[1].Value); light = (Get-Rc4Tokens $lightM.Groups[1].Value) }
+        $tokenMin = 99.0; $tokenWorst = ''
+        foreach ($themeName in @('dark', 'light')) {
+            $tk = $themes[$themeName]
+            foreach ($fg in @('text', 'text-2', 'muted', 'faint', 'blue-ink', 'violet-ink', 'green-ink', 'amber-ink', 'red-ink')) {
+                foreach ($bg in @('bg', 'bg-soft', 'surface', 'surface-2', 'surface-3')) {
+                    if (-not ($tk.ContainsKey($fg) -and $tk.ContainsKey($bg))) { continue }
+                    $l1 = Get-Rc4Luminance $tk[$fg]; $l2 = Get-Rc4Luminance $tk[$bg]
+                    $ratio = ([Math]::Max($l1, $l2) + 0.05) / ([Math]::Min($l1, $l2) + 0.05)
+                    if ($ratio -lt $tokenMin) { $tokenMin = $ratio; $tokenWorst = "$themeName $fg/$bg" }
+                }
+            }
+        }
+        $contrastOk = ($tokenMin -ge 4.5) -and $darkM.Success -and $lightM.Success
+        Assert-Qa -Name 'rc4_theme_contrast_tokens_aa' -Condition $contrastOk -Detail ("min=" + [Math]::Round($tokenMin, 2) + " (" + $tokenWorst + ")") -Severity 'severe' -Category 'ui'
         $findGet = Invoke-QaApi -App $app -Path '/api/gamepad/find'
         $findIdle = ($findGet.ok -eq $true) -and ($findGet.locator.active -eq $false) -and ([int]$findGet.locator.period_ms -eq 5000) -and ([int]$findGet.locator.repeats -eq 6) -and ([string]$findGet.locator.pattern -eq 'SOS')
         Assert-Qa -Name 'gamepad_find_idle_contract' -Condition $findIdle -Detail ("loc=" + ($findGet.locator | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
@@ -118,6 +161,9 @@ try {
         Assert-Qa -Name 'battery_telemetry_persisted_locally' -Condition $batPersist -Detail ("exists=" + (Test-Path -LiteralPath $batPath)) -Severity 'severe' -Category 'ui'
         $batGet = Invoke-QaApi -App $app -Path '/api/battery'
         Assert-Qa -Name 'battery_measurement_visible_in_api' -Condition ($null -ne $batGet.battery.measurement -and ([string]$batGet.battery.recommendation.level -eq 'replace')) -Detail '' -Severity 'severe' -Category 'ui'
+        $batHist = Invoke-QaApi -App $app -Path '/api/battery/history'
+        $batHistOk = ($batHist.ok -eq $true) -and ($null -ne $batHist.history) -and ([int]$batHist.history.count -ge 1) -and ([double]$batHist.history.measurements[0].residual_percent -eq 78.5) -and ($batGet.battery.PSObject.Properties.Name -contains 'reminder') -and ($batGet.battery.PSObject.Properties.Name -contains 'trend')
+        Assert-Qa -Name 'battery_history_api_and_reminder_fields' -Condition $batHistOk -Detail ("count=" + $batHist.history.count + " reminder=" + ($batGet.battery.reminder | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
         $csvResp = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/api/battery/export.csv') -Headers $app.Headers -TimeoutSec 15
         $csvText = [Text.Encoding]::UTF8.GetString($csvResp.RawContentStream.ToArray())
         if (-not $csvText -or $csvText -notmatch 'summary,') { $csvText = [string]$csvResp.Content }
@@ -131,6 +177,8 @@ try {
             $cfg.app.auto_update = $false
             $cfg.app.update_pin_required = $true
             $cfg.app.ui_effects = 'off'
+            $cfg.app.ui_effect_theme = 'rain'
+            $cfg.app.ui_steam_wallpaper = $true
             $cfg.app.hide_pin_from_capture = $true
             $cfg.app.energy_saver = $false
             $cfg.app.game_haptics.enabled = $true
@@ -145,6 +193,12 @@ try {
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg)
             $boot2 = Invoke-QaApi -App $app -Path '/api/bootstrap'
             Assert-Qa -Name 'ui_effects_roundtrip_off' -Condition ([string]$boot2.config.app.ui_effects -eq 'off') -Detail ("value=" + $boot2.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'ui_effect_theme_roundtrip_rain' -Condition ([string]$boot2.config.app.ui_effect_theme -eq 'rain') -Detail ("value=" + $boot2.config.app.ui_effect_theme) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'ui_steam_wallpaper_roundtrip_on' -Condition ($boot2.config.app.ui_steam_wallpaper -eq $true) -Detail ("value=" + $boot2.config.app.ui_steam_wallpaper) -Severity 'moderate' -Category 'ui'
+            $steamOn = Invoke-QaApi -App $app -Path '/api/steam/recent'
+            $sw = $steamOn.steam
+            $steamOnOk = ($steamOn.ok -eq $true) -and ($sw.enabled -eq $true) -and ($sw.PSObject.Properties.Name -contains 'games') -and ($sw.PSObject.Properties.Name -contains 'note') -and (($null -eq $sw.wallpaper) -or ([string]$sw.wallpaper.data_url -match '^data:image/'))
+            Assert-Qa -Name 'steam_recent_enabled_local_contract' -Condition $steamOnOk -Detail ("steam_found=" + $sw.steam_found + " games=" + @($sw.games).Count + " wp=" + ($null -ne $sw.wallpaper)) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'config_feedback_roundtrip_off' -Condition ([string]$boot2.config.app.gamepad_feedback -eq 'off') -Detail ("value=" + $boot2.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             $cfgBack2 = $boot2.config
             $ghRt = $cfgBack2.app.game_haptics
@@ -159,6 +213,8 @@ try {
             $cfg2.app.gamepad_feedback = 'auto'
             $cfg2.app.update_pin_required = $false
             $cfg2.app.ui_effects = 'auto'
+            $cfg2.app.ui_effect_theme = 'auto'
+            $cfg2.app.ui_steam_wallpaper = $false
             $cfg2.app.hide_pin_from_capture = $false
             $cfg2.app.energy_saver = $true
             $cfg2.app.game_haptics.enabled = $false
@@ -171,6 +227,10 @@ try {
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg2)
             $boot3 = Invoke-QaApi -App $app -Path '/api/bootstrap'
             Assert-Qa -Name 'ui_effects_restored_auto' -Condition ([string]$boot3.config.app.ui_effects -eq 'auto') -Detail ("value=" + $boot3.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'ui_effect_theme_restored_auto' -Condition ([string]$boot3.config.app.ui_effect_theme -eq 'auto') -Detail ("value=" + $boot3.config.app.ui_effect_theme) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'ui_steam_wallpaper_restored_off' -Condition ($boot3.config.app.ui_steam_wallpaper -eq $false) -Detail ("value=" + $boot3.config.app.ui_steam_wallpaper) -Severity 'moderate' -Category 'ui'
+            $steamOff2 = Invoke-QaApi -App $app -Path '/api/steam/recent'
+            Assert-Qa -Name 'steam_recent_disabled_again' -Condition ($steamOff2.ok -eq $true -and $steamOff2.steam.enabled -eq $false) -Detail ("enabled=" + $steamOff2.steam.enabled) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'config_feedback_roundtrip_auto' -Condition ([string]$boot3.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot3.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             $cfgBack3 = $boot3.config
             $ghRestored = $cfgBack3.app.game_haptics
@@ -242,6 +302,8 @@ try {
             $cfg4.app.onboarding = 'done'
             $cfg4.app.ui_mode = 'simple'
             $cfg4.app.ui_effects = 'on'
+            $cfg4.app.ui_effect_theme = 'auto'
+            $cfg4.app.ui_steam_wallpaper = $true
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' $cfg4)
         }
 
@@ -276,7 +338,9 @@ try {
             $hasLicLine = ($dom -match 'simple-license-line') -and ($dom -match 'data-license-source="none"') -and ($dom -match 'data-license-gating="off"') -and ($dom -match 'data-battery-residual-status="external"') -and ($dom -match 'data-battery-export="1"')
             Assert-Qa -Name 'edge_license_and_battery_rc2_markers' -Condition $hasLicLine -Detail ("lic=" + ($dom -match 'simple-license-line') + " exp=" + ($dom -match 'data-battery-export="1"')) -Severity 'severe' -Category 'ui'
             $hasRc3Simple = ($dom -match 'id="hdr-daypart"') -and ($dom -match 'data-daypart="(morning|day|evening|night)"') -and ($dom -match 'data-slot="([0-9]|1[01])"') -and ($dom -match 'fx-under') -and ($dom -match 'fx-over') -and ($dom -match 'data-fx="snow"') -and ($dom -match 'simple-gamepad-card') -and ($dom -match 'data-pad-btn="cross"') -and ($dom -match 'data-pad-btn="touch_click"') -and ($dom -match 'data-pad-stick="l"') -and ($dom -match 'data-find-gamepad="1"') -and ($dom -match 'data-simple-effects="on"')
-            Assert-Qa -Name 'edge_rc3_daypart_snow_gamepad_rendered' -Condition $hasRc3Simple -Detail ("daypart=" + ($dom -match 'data-daypart="') + " fx=" + ($dom -match 'data-fx="snow"') + " pad=" + ($dom -match 'simple-gamepad-card') + " find=" + ($dom -match 'data-find-gamepad="1"')) -Severity 'severe' -Category 'ui' 
+            Assert-Qa -Name 'edge_rc3_daypart_snow_gamepad_rendered' -Condition $hasRc3Simple -Detail ("daypart=" + ($dom -match 'data-daypart="') + " fx=" + ($dom -match 'data-fx="snow"') + " pad=" + ($dom -match 'simple-gamepad-card') + " find=" + ($dom -match 'data-find-gamepad="1"')) -Severity 'severe' -Category 'ui'
+            $hasRc4Simple = ($dom -match 'class="daypart-scene"') -and ($dom -match 'data-scene="[a-z-]+"') -and ($dom -match 'data-scene-index="([0-9]|1[01])"') -and ($dom -match 'data-fx-theme="auto"') -and ($dom -match 'id="simple-effect-theme"') -and ($dom -match 'data-simple-steam-wallpaper') -and ($dom -match 'data-steam-wallpaper="(on|empty)"') -and ($dom -match 'data-battery-reminder="(ok|due)"') -and ($dom -match 'data-battery-history="1"')
+            Assert-Qa -Name 'edge_rc4_scenes_steam_battery_rendered' -Condition $hasRc4Simple -Detail ("scene=" + ($dom -match 'daypart-scene') + " steam=" + ($dom -match 'data-steam-wallpaper=') + " hist=" + ($dom -match 'data-battery-history=')) -Severity 'severe' -Category 'ui'
             # Deep link (#t=...&go=updates) in Advanced mode opens System -> Updates.
             $bAdv = Invoke-QaApi -App $app -Path '/api/bootstrap'
             $cfgAdv = $bAdv.config
@@ -293,6 +357,7 @@ try {
             Assert-Qa -Name 'edge_advanced_battery_card_present' -Condition ([bool]($domDeep -match 'sys-battery-card') -and [bool]($domDeep -match 'data-battery-recommendation="replace"')) -Detail '' -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_license_card_present' -Condition ([bool]($domDeep -match 'sys-license-card') -and [bool]($domDeep -match 'data-license-source="none"')) -Detail '' -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_rc3_effects_and_find_controls' -Condition ([bool]($domDeep -match 'data-app-effects="(auto|on|off)"') -and [bool]($domDeep -match 'data-find-gamepad="1"') -and [bool]($domDeep -match 'sys-effects-field')) -Detail '' -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'edge_advanced_rc4_effects_steam_controls' -Condition ([bool]($domDeep -match 'data-app-select="ui_effect_theme"') -and [bool]($domDeep -match 'data-app-toggle="ui_steam_wallpaper"') -and [bool]($domDeep -match 'id="sys-effects-note"') -and [bool]($domDeep -match 'id="sys-steam-wallpaper-note"')) -Detail '' -Severity 'moderate' -Category 'ui'
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })
@@ -315,12 +380,17 @@ try {
             $h2 = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 78.5; method = 'QA history'; note = 'second' }
             $hOk1 = ($h1.ok -eq $true) -and ($h2.ok -eq $true) -and ([int]$h2.battery.measurements_count -eq 2) -and ([double]$h2.battery.measurement.residual_percent -eq 78.5)
             Assert-Qa -Name 'battery_measurement_history_append' -Condition $hOk1 -Detail ("count=" + $h2.battery.measurements_count) -Severity 'severe' -Category 'ui'
+            $hist2 = Invoke-QaApi -App $app -Path '/api/battery/history'
+            $hist2Ok = ($hist2.ok -eq $true) -and ([int]$hist2.history.count -eq 2) -and ([double]$hist2.history.measurements[0].residual_percent -eq 78.5) -and ([double]$hist2.history.measurements[1].residual_percent -eq 82) -and ($null -ne $h2.battery.trend) -and ([math]::Abs([double]$h2.battery.trend.delta + 3.5) -lt 0.01) -and ([string]$h2.battery.trend.direction -eq 'down')
+            Assert-Qa -Name 'battery_history_newest_first_and_trend' -Condition $hist2Ok -Detail ("count=" + $hist2.history.count + " trend=" + ($h2.battery.trend | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
             $hDel1 = Invoke-QaApi -App $app -Method 'DELETE' -Path '/api/battery/measurement'
             $fallbackOk = ($hDel1.ok -eq $true) -and ([int]$hDel1.battery.measurements_count -eq 1) -and ([double]$hDel1.battery.measurement.residual_percent -eq 82) -and ([string]$hDel1.battery.recommendation.level -eq 'monitor') -and ([string]$hDel1.battery.residual_status -eq 'external')
             Assert-Qa -Name 'battery_measurement_history_fallback_to_previous' -Condition $fallbackOk -Detail ("count=" + $hDel1.battery.measurements_count + " rec=" + $hDel1.battery.recommendation.level) -Severity 'severe' -Category 'ui'
             $hDel2 = Invoke-QaApi -App $app -Method 'DELETE' -Path '/api/battery/measurement'
             $emptyOk = ($hDel2.ok -eq $true) -and ($null -eq $hDel2.battery.measurement) -and ([int]$hDel2.battery.measurements_count -eq 0) -and ([string]$hDel2.battery.recommendation.level -eq 'insufficient') -and ([string]$hDel2.battery.residual_status -eq 'not_measured')
             Assert-Qa -Name 'battery_measurement_history_cleared' -Condition $emptyOk -Detail ("count=" + $hDel2.battery.measurements_count + " status=" + $hDel2.battery.residual_status) -Severity 'severe' -Category 'ui'
+            $histEmpty = Invoke-QaApi -App $app -Path '/api/battery/history'
+            Assert-Qa -Name 'battery_history_empty_after_clear' -Condition ($histEmpty.ok -eq $true -and [int]$histEmpty.history.count -eq 0) -Detail ("count=" + $histEmpty.history.count) -Severity 'moderate' -Category 'ui'
         } catch { Assert-Qa -Name 'battery_measurement_history_append' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
         # Restore update state after synthetic-release checks.
         try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/updates' -Body @{ clear = $true }) } catch {}

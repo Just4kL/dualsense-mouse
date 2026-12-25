@@ -319,6 +319,11 @@
     batteryHealth: null,
     batteryBusy: false,
     _battSig: '',
+    batteryHistory: null,
+    _battHistBusy: false,
+    // 0.2.10-rc4: local Steam wallpaper (opt-in)
+    steamWallpaper: null,
+    _steamBusy: false,
     // Entitlement provider status (rc2 skeleton; gating is disabled)
     license: null,
     // 0.2.10-rc3: SOS find-gamepad locator, gamepad diagram signature
@@ -872,6 +877,7 @@
     }
     renderDaypartChip();
     applyEffectsSettings();
+    applySteamWallpaperDom();
   }
   function initThemeEarly() {
     document.documentElement.dataset.theme = darkMq.matches ? 'dark' : 'light';
@@ -2889,6 +2895,7 @@
     if (data.battery_health && typeof data.battery_health === 'object') {
       state.batteryHealth = data.battery_health;
       state._battSig = JSON.stringify(data.battery_health);
+      loadBatteryHistory(false);
     }
     if (data.license && typeof data.license === 'object') {
       state.license = data.license;
@@ -2908,6 +2915,7 @@
     updateDaypart();
     refreshLocatorDom();
     applyEffectsSettings();
+    refreshSteamWallpaper(false);
 
     if (initial) {
       if (!state.selectedProfileId) {
@@ -3551,6 +3559,60 @@
     if (!ts) return '—';
     try { return new Date(Number(ts) * 1000).toLocaleDateString('ru-RU'); } catch (_) { return '—'; }
   }
+  function fmtBatteryDelta(delta) {
+    const n = Number(delta) || 0;
+    const sign = n > 0 ? '+' : (n < 0 ? '−' : '');
+    return sign + Math.abs(n).toFixed(1).replace('.', ',') + ' п.п.';
+  }
+  function batteryTrendHtml(trend) {
+    if (!trend || typeof trend !== 'object') return '';
+    const dir = trend.direction === 'down' ? 'снижение' : (trend.direction === 'up' ? 'рост' : 'без изменений');
+    const prev = Number(trend.previous_percent);
+    const delta = Number(trend.delta);
+    const latest = isFinite(prev) && isFinite(delta) ? Math.round((prev + delta) * 10) / 10 : null;
+    const detail = (isFinite(prev) && latest != null)
+      ? (' (' + String(prev).replace('.', ',') + '% → ' + String(latest).replace('.', ',') + '%)')
+      : '';
+    return '<p class="hint" data-battery-trend="' + escAttr(String(trend.direction || 'stable')) + '"><b>Тренд:</b> ' +
+      esc(fmtBatteryDelta(delta) + ' к предыдущему измерению — ' + dir + detail) + '</p>';
+  }
+  function batteryReminderHtml(rem) {
+    if (!rem || typeof rem !== 'object') return '';
+    const due = !!rem.due;
+    return '<div class="callout ' + (due ? 'callout-warn' : 'callout-info') + '" data-battery-reminder="' + (due ? 'due' : 'ok') + '">' + ICON.info +
+      '<div><b>' + esc(rem.title || '') + '</b> ' + esc(rem.text || '') + '</div></div>';
+  }
+  function batteryHistoryHtml(h, hist) {
+    if (!h || !Number(h.measurements_count)) return '';
+    if (!hist || !Array.isArray(hist.measurements)) {
+      return '<p class="hint" data-battery-history="loading">История измерений загружается…</p>';
+    }
+    const list = hist.measurements.map(function (m) {
+      return '<li><span class="battery-hist-val">' + esc(String(m.residual_percent)) + '%</span>' +
+        '<span class="battery-hist-meta">' + esc(fmtBatteryDate(m.measured_at)) +
+        (m.method ? ' · ' + esc(m.method) : '') + '</span>' +
+        (m.note ? '<small class="battery-hist-note">' + esc(m.note) + '</small>' : '') + '</li>';
+    }).join('');
+    return '<details class="battery-history" data-battery-history="' + escAttr(String(hist.measurements.length)) + '">' +
+      '<summary>История измерений (' + esc(String(hist.measurements.length)) + ')</summary>' +
+      '<ul class="battery-hist-list">' + list + '</ul></details>';
+  }
+  async function loadBatteryHistory(force) {
+    const h = state.batteryHealth;
+    if (!h || !h.measurements_count) {
+      state.batteryHistory = { count: 0, measurements: [] };
+      return;
+    }
+    if (state._battHistBusy) return;
+    if (!force && state.batteryHistory && state.batteryHistory.count === h.measurements_count) return;
+    state._battHistBusy = true;
+    try {
+      const data = await api('/api/battery/history');
+      if (data && data.history) state.batteryHistory = data.history;
+    } catch (err) { /* non-fatal: the card keeps the summary */ }
+    state._battHistBusy = false;
+    refreshBatteryDom();
+  }
   function batteryBodyHtml() {
     const h = state.batteryHealth;
     if (!h || typeof h !== 'object') return '<p class="hint">Загрузка статистики батареи…</p>';
@@ -3592,12 +3654,15 @@
       ' data-battery-cycles="' + escAttr(String(cycles)) + '">' +
       '<p class="hint"><b>Сейчас:</b> ' + esc(curText) + '</p>' +
       '<p class="hint" data-battery-residual-line="1"><b>' + esc(residualText) + '</b></p>' +
+      batteryTrendHtml(h.trend) +
+      batteryReminderHtml(h.reminder) +
       '<div class="stat-grid">' + statsHtml + '</div>' +
       '<div class="callout ' + tone + '">' + ICON.info + '<div><b>' + esc(rec.title || '') + '</b> ' + esc(rec.text || '') + '</div></div>' +
       '<div class="ov-pos-actions"><button type="button" class="btn btn-soft btn-sm" data-battery-export="1"' + (state.batteryBusy ? ' disabled' : '') + '>Экспорт CSV</button></div>' +
       '<p class="hint">' + esc(h.level_note || '') + '</p>' +
       '<p class="hint">' + esc(h.method_note || '') + '</p>' +
       measHtml +
+      batteryHistoryHtml(h, state.batteryHistory) +
       '</div>';
   }
   function refreshBatteryDom() {
@@ -3637,6 +3702,7 @@
         note: noteEl ? String(noteEl.value || '') : '',
       } });
       if (data && data.battery) { state.batteryHealth = data.battery; state._battSig = JSON.stringify(data.battery); }
+      loadBatteryHistory(true);
       makeToast('Внешнее измерение сохранено', 'success', 2600);
     } catch (err) {
       if (!err.unauthorized) makeToast('Не удалось сохранить измерение: ' + err.message, 'error', 5000);
@@ -3650,6 +3716,7 @@
     try {
       const data = await api('/api/battery/measurement', { method: 'DELETE' });
       if (data && data.battery) { state.batteryHealth = data.battery; state._battSig = JSON.stringify(data.battery); }
+      loadBatteryHistory(true);
       makeToast('Последнее внешнее измерение удалено', 'info', 2400);
     } catch (err) {
       if (!err.unauthorized) makeToast('Не удалось удалить измерение: ' + err.message, 'error', 5000);
@@ -4086,99 +4153,230 @@
     }, 185);
   }
 
-  // ---- 0.2.10-rc3: theme/effects helpers, daypart widget, snow layer ----
+  // ---- 0.2.10-rc4: 12 daypart scenes, seasonal effects, Steam wallpaper ----
   function simpleEffectsSegHtml(cur) {
     return [['auto', 'Авто'], ['on', 'Вкл'], ['off', 'Выкл']].map(function (t) {
       const on = cur === t[0];
       return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-simple-effects="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
     }).join('');
   }
+  const EFFECT_THEMES = [['auto', 'Авто (по сезону)'], ['snow', 'Снег'], ['rain', 'Дождь'], ['leaves', 'Листья'], ['pollen', 'Пыльца']];
+  const EFFECT_LABELS = { snow: 'Снег', rain: 'Дождь', leaves: 'Листья', pollen: 'Пыльца', none: 'Выкл' };
+  function effectThemeOptionsHtml(cur) {
+    return EFFECT_THEMES.map(function (t) {
+      return '<option value="' + t[0] + '"' + (cur === t[0] ? ' selected' : '') + '>' + t[1] + '</option>';
+    }).join('');
+  }
+  function normalizeEffectTheme(v) {
+    return (v === 'snow' || v === 'rain' || v === 'leaves' || v === 'pollen') ? v : 'auto';
+  }
   const DAYPART_LABELS = { morning: 'Утро', day: 'День', evening: 'Вечер', night: 'Ночь' };
+  // 12 two-hour mini-scenes (SVG/CSS only, no external images).
+  const DAYPART_SCENES = [
+    { key: 'midnight', name: 'Глубокая ночь', sky: ['#070d26', '#111b45', '#24336b'], glow: '#5f7cff', orb: 'moon', orbColor: '#f7f2dc', stars: 9, clouds: 0, horizon: 'city' },
+    { key: 'starlit', name: 'Звёздная ночь', sky: ['#08102c', '#142250', '#33467e'], glow: '#7b8cff', orb: 'moon', orbColor: '#f7f2dc', stars: 8, clouds: 1, horizon: 'city' },
+    { key: 'predawn', name: 'Предрассветные сумерки', sky: ['#121a3d', '#3d3a74', '#c97b6b'], glow: '#ff9d7a', orb: 'moon', orbColor: '#f7f2dc', stars: 5, clouds: 2, horizon: 'hills' },
+    { key: 'sunrise', name: 'Рассвет', sky: ['#2b2a5c', '#d9685b', '#ffc27a'], glow: '#ffb066', orb: 'sun', orbColor: '#ffd27a', stars: 1, clouds: 2, horizon: 'hills' },
+    { key: 'morning', name: 'Утро', sky: ['#3f7ec9', '#8cc4ee', '#ffe1ad'], glow: '#fff2c2', orb: 'sun', orbColor: '#ffe08a', stars: 0, clouds: 2, horizon: 'hills' },
+    { key: 'late-morning', name: 'Перед полуднем', sky: ['#2f7bd0', '#7cb6ef', '#d8efff'], glow: '#fff7d6', orb: 'sun', orbColor: '#fff0a8', stars: 0, clouds: 1, horizon: 'hills' },
+    { key: 'noon', name: 'Полдень', sky: ['#1f6fd0', '#69b2f0', '#d9f1ff'], glow: '#ffffff', orb: 'sun', orbColor: '#fff6c4', stars: 0, clouds: 1, horizon: 'sea', rays: true },
+    { key: 'afternoon', name: 'После полудня', sky: ['#2e71c2', '#86b8e6', '#ffe0a4'], glow: '#fff1c4', orb: 'sun', orbColor: '#ffe08a', stars: 0, clouds: 2, horizon: 'hills' },
+    { key: 'golden-hour', name: 'Золотой час', sky: ['#3b3f86', '#e07a55', '#ffc76a'], glow: '#ffb35c', orb: 'sun', orbColor: '#ffd27a', stars: 0, clouds: 2, horizon: 'city' },
+    { key: 'sunset', name: 'Закат', sky: ['#2b2359', '#a34c7a', '#ff8b5c'], glow: '#ff7e58', orb: 'sun', orbColor: '#ffb066', stars: 1, clouds: 2, horizon: 'hills' },
+    { key: 'dusk', name: 'Сумерки', sky: ['#141a3f', '#3b3476', '#a75f83'], glow: '#ff8f9a', orb: 'moon', orbColor: '#f7f2dc', stars: 5, clouds: 1, horizon: 'city' },
+    { key: 'night', name: 'Ночь', sky: ['#070c22', '#101a42', '#27356a'], glow: '#6f86ff', orb: 'moon', orbColor: '#f7f2dc', stars: 9, clouds: 0, horizon: 'city' },
+  ];
+  const DAYPART_STARS = [[9, 8], [18, 4], [27, 10], [36, 5], [47, 3], [58, 7], [69, 4], [81, 9], [90, 6], [14, 15], [52, 13], [74, 15], [31, 15], [64, 17]];
   function daypartInfo(d) {
-    d = d || new Date();
-    const h = d.getHours(), m = d.getMinutes();
+    // Optional preview/QA override: `?scene=0..11` shows any 2-hour mini-scene.
+    let forced = null;
+    try {
+      const q = new URLSearchParams(window.location.search || '').get('scene');
+      if (q !== null && /^\d{1,2}$/.test(q)) forced = Math.max(0, Math.min(11, parseInt(q, 10)));
+    } catch (_) { /* ignore */ }
+    let h, m;
+    if (forced !== null) { h = forced * 2; m = 30; }
+    else { d = d || new Date(); h = d.getHours(); m = d.getMinutes(); }
     const daypart = (h >= 6 && h < 11) ? 'morning' : (h >= 11 && h < 17) ? 'day' : (h >= 17 && h < 22) ? 'evening' : 'night';
     const slot = Math.max(0, Math.min(11, Math.floor(h / 2)));
+    const sc = DAYPART_SCENES[slot];
     return {
       daypart: daypart, slot: slot, label: DAYPART_LABELS[daypart],
+      sceneKey: sc.key, sceneName: sc.name,
       time: (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m,
       hour: h + m / 60,
     };
   }
+  function daypartStarsSvg(sc) {
+    if (!sc.stars) return '';
+    let out = '<g fill="#ffffff">';
+    const n = Math.min(sc.stars, DAYPART_STARS.length);
+    for (let i = 0; i < n; i++) {
+      const p = DAYPART_STARS[i];
+      const r = i % 3 === 0 ? '0.95' : '0.65';
+      out += '<circle class="dp-star" cx="' + p[0] + '" cy="' + p[1] + '" r="' + r + '" opacity="' + (0.5 + (i % 4) * 0.12).toFixed(2) + '"/>';
+    }
+    return out + '</g>';
+  }
+  function daypartCloudsSvg(sc, slot) {
+    if (!sc.clouds) return '';
+    let out = '';
+    for (let i = 0; i < sc.clouds; i++) {
+      const x = 14 + ((i * 37 + slot * 13) % 52);
+      const y = 11 + ((i * 9 + slot * 5) % 12);
+      const op = sc.orb === 'moon' ? 0.20 : 0.62;
+      out += '<g opacity="' + op + '" fill="#ffffff">' +
+        '<ellipse cx="' + x + '" cy="' + y + '" rx="9" ry="2.6"/>' +
+        '<ellipse cx="' + (x + 6) + '" cy="' + (y - 1.6) + '" rx="6" ry="2.2"/>' +
+        '<ellipse cx="' + (x - 5) + '" cy="' + (y + 0.6) + '" rx="5" ry="1.8"/></g>';
+    }
+    return out;
+  }
+  function daypartHorizonSvg(sc, slot) {
+    const lit = sc.orb === 'moon' || slot >= 8;
+    if (sc.horizon === 'city') {
+      const hs = [6, 10, 4, 12, 7, 10, 5, 13, 8, 11, 6, 9];
+      let s = '<g>';
+      for (let i = 0; i < hs.length; i++) {
+        const x = 2 + i * 7.8;
+        const h = hs[i];
+        s += '<rect x="' + x.toFixed(1) + '" y="' + (46 - h) + '" width="6.6" height="' + h + '" fill="#0c1226" opacity="0.9"/>';
+        if (lit) {
+          for (let j = 0; j < 2; j++) {
+            const wy = 46 - h + 2 + j * 3.2;
+            if (wy < 45) s += '<rect x="' + (x + 1.2 + (j ? 2.6 : 0)).toFixed(1) + '" y="' + wy.toFixed(1) + '" width="1.2" height="1.2" fill="#ffd98a" opacity="0.85"/>';
+          }
+        }
+      }
+      return s + '</g>';
+    }
+    if (sc.horizon === 'sea') {
+      return '<rect x="0" y="38" width="96" height="10" fill="#0b1a36" opacity="0.82"/>' +
+        '<path d="M0 38 C18 36.6 34 39 52 37.8 C68 36.8 82 38.6 96 37.4 L96 40 L0 40 Z" fill="#12305a" opacity="0.7"/>' +
+        '<path d="M16 42 H34 M42 43.5 H58 M66 42 H82" stroke="#cfe8ff" stroke-width="0.7" stroke-linecap="round" opacity="0.35"/>';
+    }
+    return '<path d="M0 39 C11 32 21 33 31 37 C42 40 51 30 64 33 C77 36 86 34 96 39 L96 48 L0 48 Z" fill="#0c1226" opacity="0.86"/>' +
+      '<path d="M0 42 C16 38 28 40 42 42 C58 44 72 39 96 42 L96 48 L0 48 Z" fill="#080d1c" opacity="0.72"/>';
+  }
+  function daypartOrbSvg(sc, cx, cy, isMoon) {
+    if (isMoon) {
+      return '<circle cx="' + cx + '" cy="' + cy + '" r="10" fill="#dfe8ff" opacity="0.16"/>' +
+        '<circle cx="' + cx + '" cy="' + cy + '" r="4.6" fill="' + sc.orbColor + '" mask="url(#dp-moonmask)"/>';
+    }
+    let s = '<circle cx="' + cx + '" cy="' + cy + '" r="15" fill="url(#dp-sunGlow)"/>';
+    if (sc.rays) {
+      for (let i = 0; i < 8; i++) {
+        const ang = i * Math.PI / 4;
+        s += '<line x1="' + (Number(cx) + Math.cos(ang) * 7.2).toFixed(1) + '" y1="' + (Number(cy) + Math.sin(ang) * 7.2).toFixed(1) +
+          '" x2="' + (Number(cx) + Math.cos(ang) * 9.6).toFixed(1) + '" y2="' + (Number(cy) + Math.sin(ang) * 9.6).toFixed(1) +
+          '" stroke="' + sc.orbColor + '" stroke-width="1" stroke-linecap="round" opacity="0.75"/>';
+      }
+    }
+    return s + '<circle cx="' + cx + '" cy="' + cy + '" r="4.8" fill="' + sc.orbColor + '"/>';
+  }
   function daypartIconSvg(info) {
-    const isNight = info.daypart === 'night';
+    const sc = DAYPART_SCENES[info.slot] || DAYPART_SCENES[6];
+    const isMoon = sc.orb === 'moon';
     let t;
-    if (isNight) {
+    if (isMoon) {
       const hh = info.hour >= 18 ? info.hour - 18 : info.hour + 6;
       t = Math.max(0, Math.min(1, hh / 12));
     } else {
-      t = Math.max(0, Math.min(1, (info.hour - 6) / 12));
+      // 18:00-20:00 lets the sun sink below the horizon instead of sticking to it.
+      t = Math.max(0, Math.min(1.3, (info.hour - 6) / 12));
     }
     const a = Math.PI * (1 - t);
-    const cx = (28 + 21 * Math.cos(a)).toFixed(1);
-    const cy = (23 - 17 * Math.sin(a)).toFixed(1);
-    let body = '';
-    if (isNight) {
-      let stars = '';
-      for (let i = 0; i < 5; i++) {
-        const sx = 6 + i * 11, sy = 5 + ((i * 5) % 9);
-        stars += '<circle cx="' + sx + '" cy="' + sy + '" r="0.9" fill="currentColor" opacity="0.7"/>';
-      }
-      body = stars + '<circle cx="' + cx + '" cy="' + cy + '" r="5" fill="currentColor"/>' +
-        '<circle cx="' + (Number(cx) + 2.2).toFixed(1) + '" cy="' + (Number(cy) - 1.6).toFixed(1) + '" r="4.2" fill="var(--surface-2)"/>';
-    } else {
-      let rays = '';
-      for (let i = 0; i < 8; i++) {
-        const ang = i * Math.PI / 4;
-        const x1 = (Number(cx) + Math.cos(ang) * 6.4).toFixed(1), y1 = (Number(cy) + Math.sin(ang) * 6.4).toFixed(1);
-        const x2 = (Number(cx) + Math.cos(ang) * 8.6).toFixed(1), y2 = (Number(cy) + Math.sin(ang) * 8.6).toFixed(1);
-        rays += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>';
-      }
-      body = '<circle cx="' + cx + '" cy="' + cy + '" r="4.6" fill="currentColor"/>' + rays +
-        '<line x1="4" y1="24" x2="52" y2="24" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.35"/>';
-    }
-    return '<svg viewBox="0 0 56 28" width="56" height="28" fill="none" aria-hidden="true">' + body + '</svg>';
+    const cx = (48 + 36 * Math.cos(a)).toFixed(1);
+    const cy = (34 - 23 * Math.sin(a)).toFixed(1);
+    const moonMask = isMoon
+      ? '<mask id="dp-moonmask"><rect width="96" height="48" fill="#fff"/><circle cx="' + (Number(cx) + 2).toFixed(1) + '" cy="' + (Number(cy) - 1.2).toFixed(1) + '" r="4.1" fill="#000"/></mask>'
+      : '';
+    return '<svg viewBox="0 0 96 48" width="96" height="48" class="daypart-scene" data-scene="' + sc.key + '" data-scene-index="' + info.slot + '" fill="none" aria-hidden="true">' +
+      '<defs>' +
+        '<clipPath id="dp-win"><rect x="0.5" y="0.5" width="95" height="47" rx="10"/></clipPath>' +
+        '<linearGradient id="dp-sky" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0" stop-color="' + sc.sky[0] + '"/><stop offset="0.58" stop-color="' + sc.sky[1] + '"/><stop offset="1" stop-color="' + sc.sky[2] + '"/>' +
+        '</linearGradient>' +
+        '<radialGradient id="dp-sunGlow"><stop offset="0" stop-color="' + sc.glow + '" stop-opacity="0.72"/><stop offset="0.55" stop-color="' + sc.glow + '" stop-opacity="0.25"/><stop offset="1" stop-color="' + sc.glow + '" stop-opacity="0"/></radialGradient>' +
+        moonMask +
+      '</defs>' +
+      '<g clip-path="url(#dp-win)">' +
+        '<rect width="96" height="48" fill="url(#dp-sky)"/>' +
+        '<ellipse cx="48" cy="40" rx="46" ry="16" fill="' + sc.glow + '" opacity="0.24"/>' +
+        daypartStarsSvg(sc) +
+        daypartOrbSvg(sc, cx, cy, isMoon) +
+        daypartCloudsSvg(sc, info.slot) +
+        daypartHorizonSvg(sc, info.slot) +
+      '</g>' +
+      '<rect x="0.6" y="0.6" width="94.8" height="46.8" rx="10" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.2"/>' +
+      '<path d="M14 3.6 H82" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1" stroke-linecap="round"/>' +
+    '</svg>';
   }
   function renderDaypartChip() {
     const info = daypartInfo();
     const root = document.documentElement;
     root.dataset.daypart = info.daypart;
     root.dataset.slot = String(info.slot);
+    root.dataset.scene = info.sceneKey;
     const chip = $('#hdr-daypart');
     if (chip) {
       chip.dataset.daypart = info.daypart;
       chip.dataset.slot = String(info.slot);
-      chip.title = 'За окном: ' + info.label.toLowerCase() + ' · ' + info.time;
+      chip.dataset.scene = info.sceneKey;
+      chip.title = 'За окном: ' + info.label.toLowerCase() + ' · ' + info.time + ' · ' + info.sceneName;
     }
     const icon = $('#hdr-daypart-icon');
     if (icon) icon.innerHTML = daypartIconSvg(info);
     setText($('#hdr-daypart-text'), info.label);
+    updateEffectsNotes();
   }
   function updateDaypart() {
     renderDaypartChip();
     if (!state._daypartTimer) state._daypartTimer = setInterval(renderDaypartChip, 60000);
   }
 
-  // ---- 0.2.10-rc3: bottom sky layer (CSS) + top snow canvas ----
-  const FX = { active: false, raf: 0, flakes: [], w: 0, h: 0 };
-  // prefersReducedMotion() is defined once near the top helpers.
+  // ---- 0.2.10-rc4: seasonal canvas layer (snow / rain / leaves / pollen) ----
+  const FX = { active: false, raf: 0, kind: 'none', parts: [], w: 0, h: 0 };
+  const LEAF_COLORS_DARK = ['245,158,11', '234,88,12', '217,119,6', '250,204,21'];
+  const LEAF_COLORS_LIGHT = ['180,83,9', '194,65,12', '161,98,7', '202,138,4'];
   function effectsSetting() {
     return (state.config && state.config.app && state.config.app.ui_effects) || 'auto';
+  }
+  function effectsThemeSetting() {
+    return normalizeEffectTheme(state.config && state.config.app && state.config.app.ui_effect_theme);
+  }
+  function seasonEffectsKind(month) {
+    if (month === 11 || month === 0 || month === 1) return 'snow';
+    if (month >= 2 && month <= 4) return 'rain';
+    if (month >= 5 && month <= 7) return 'pollen';
+    return 'leaves';
   }
   function effectsKind() {
     const p = effectsSetting();
     if (p === 'off') return 'none';
+    const theme = effectsThemeSetting();
+    if (theme !== 'auto') return theme;
+    // "Вкл" + "Авто" keeps the rc3 meaning: snow all year round.
     if (p === 'on') return 'snow';
-    const m = new Date().getMonth();
-    return (m === 11 || m === 0 || m === 1) ? 'snow' : 'none';
+    return seasonEffectsKind(new Date().getMonth());
   }
-  function stopSnow() {
+  function updateEffectsNotes(kind) {
+    const k = kind || (prefersReducedMotion() ? 'none' : effectsKind());
+    const reduced = prefersReducedMotion();
+    let text;
+    if (reduced) text = 'Анимация эффектов отключена системой (prefers-reduced-motion).';
+    else if (k === 'none') text = 'Эффекты выключены.';
+    else text = 'Сейчас: ' + (EFFECT_LABELS[k] || k).toLowerCase() + (effectsThemeSetting() === 'auto' ? ' (по сезону)' : '') + '. Слой не перехватывает клики и не влияет на раскладку.';
+    setText($('#simple-effects-note'), text);
+    setText($('#sys-effects-note'), text);
+  }
+  function stopFx() {
     if (FX.raf) cancelAnimationFrame(FX.raf);
-    FX.raf = 0; FX.active = false; FX.flakes = [];
+    FX.raf = 0; FX.active = false; FX.kind = 'none'; FX.parts = [];
     const c = $('#fx-over');
     if (c) { const ctx = c.getContext('2d'); if (ctx) ctx.clearRect(0, 0, c.width, c.height); }
   }
-  function sizeSnow(canvas) {
+  function sizeFx(canvas) {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     FX.w = window.innerWidth; FX.h = window.innerHeight;
     canvas.width = Math.floor(FX.w * dpr); canvas.height = Math.floor(FX.h * dpr);
@@ -4186,29 +4384,87 @@
     const ctx = canvas.getContext('2d');
     if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
-  function makeFlake(x, y) {
-    return {
-      x: x, y: y, r: 2.2 + Math.random() * 3.2,
-      vy: 10 + Math.random() * 16, drift: (Math.random() - 0.5) * 9,
-      phase: Math.random() * Math.PI * 2, alpha: 0.22 + Math.random() * 0.36,
-    };
+  function makeFxParticle(kind, x, y) {
+    if (kind === 'rain') {
+      return { x: x, y: y, len: 9 + Math.random() * 10, vy: 250 + Math.random() * 170, drift: -55 - Math.random() * 45, alpha: 0.16 + Math.random() * 0.18, w: 0.8 + Math.random() * 0.8 };
+    }
+    if (kind === 'leaves') {
+      return { x: x, y: y, r: 4 + Math.random() * 3.2, vy: 24 + Math.random() * 28, drift: (Math.random() - 0.5) * 26, phase: Math.random() * Math.PI * 2, alpha: 0.34 + Math.random() * 0.3, spin: 0.5 + Math.random() * 1.1, rot: Math.random() * Math.PI * 2, color: Math.floor(Math.random() * 4) };
+    }
+    if (kind === 'pollen') {
+      return { x: x, y: y, r: 1 + Math.random() * 1.6, vy: 4 + Math.random() * 10, drift: (Math.random() - 0.5) * 14, phase: Math.random() * Math.PI * 2, alpha: 0.26 + Math.random() * 0.3, pulse: 0.7 + Math.random() * 0.8 };
+    }
+    return { x: x, y: y, r: 2.2 + Math.random() * 3.2, vy: 10 + Math.random() * 16, drift: (Math.random() - 0.5) * 9, phase: Math.random() * Math.PI * 2, rot: Math.random() * Math.PI, spin: 0.4 + Math.random() * 0.5, alpha: 0.22 + Math.random() * 0.36 };
   }
-  function seedSnow() {
-    FX.flakes = [];
-    for (let i = 0; i < 22; i++) FX.flakes.push(makeFlake(Math.random() * FX.w, Math.random() * FX.h));
+  function seedFx(kind) {
+    const n = kind === 'rain' ? 34 : kind === 'leaves' ? 16 : kind === 'pollen' ? 30 : 22;
+    FX.parts = [];
+    for (let i = 0; i < n; i++) FX.parts.push(makeFxParticle(kind, Math.random() * FX.w, Math.random() * FX.h));
   }
-  function drawFlake(ctx, f, light) {
-    ctx.save();
-    ctx.translate(f.x, f.y);
-    ctx.rotate(f.phase * 0.25);
-    ctx.strokeStyle = light ? 'rgba(70,110,170,' + (f.alpha * 0.9).toFixed(3) + ')' : 'rgba(235,244,255,' + f.alpha.toFixed(3) + ')';
-    ctx.lineWidth = Math.max(0.8, f.r * 0.22);
-    ctx.lineCap = 'round';
-    for (let k = 0; k < 3; k++) {
-      const a = k * Math.PI / 3;
+  function stepFxPart(p, dt, kind) {
+    if (kind === 'rain') {
+      p.y += p.vy * dt; p.x += p.drift * dt;
+      if (p.y > FX.h + p.len + 8) { p.y = -p.len - Math.random() * 60; p.x = Math.random() * (FX.w + 120) - 30; }
+    } else if (kind === 'leaves') {
+      p.phase += dt * (0.7 + p.spin * 0.35); p.rot += p.spin * dt;
+      p.y += p.vy * dt; p.x += (Math.sin(p.phase) * 20 + p.drift) * dt;
+      if (p.y - p.r > FX.h + 10) { p.y = -p.r - Math.random() * 40; p.x = Math.random() * FX.w; }
+      if (p.x < -20) p.x = FX.w + 14; else if (p.x > FX.w + 20) p.x = -14;
+    } else if (kind === 'pollen') {
+      p.phase += dt * p.pulse;
+      p.y += p.vy * dt + Math.sin(p.phase) * 2.2 * dt;
+      p.x += (Math.sin(p.phase * 0.7) * 11 + p.drift) * dt;
+      if (p.y - 6 > FX.h) { p.y = -4 - Math.random() * 20; p.x = Math.random() * FX.w; }
+      if (p.x < -10) p.x = FX.w + 8; else if (p.x > FX.w + 10) p.x = -8;
+    } else {
+      p.phase += dt * 0.6; p.rot = (p.rot || 0) + dt * p.spin;
+      p.y += p.vy * dt; p.x += Math.sin(p.phase) * 8 * dt + p.drift * dt;
+      if (p.y - p.r > FX.h) { p.y = -p.r - Math.random() * 40; p.x = Math.random() * FX.w; }
+      if (p.x < -14) p.x = FX.w + 10; else if (p.x > FX.w + 14) p.x = -10;
+    }
+    if (p.x < -60) p.x = FX.w + 40; else if (p.x > FX.w + 60) p.x = -40;
+  }
+  function drawFxPart(ctx, kind, p, light) {
+    if (kind === 'rain') {
+      const dx = (p.drift / p.vy) * p.len;
+      ctx.strokeStyle = light ? 'rgba(37,99,235,' + p.alpha.toFixed(3) + ')' : 'rgba(165,205,255,' + p.alpha.toFixed(3) + ')';
+      ctx.lineWidth = p.w; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + dx, p.y + p.len); ctx.stroke();
+      return;
+    }
+    if (kind === 'leaves') {
+      const cols = light ? LEAF_COLORS_LIGHT : LEAF_COLORS_DARK;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.globalAlpha = p.alpha;
+      ctx.fillStyle = 'rgb(' + cols[p.color % 4] + ')';
       ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * f.r, Math.sin(a) * f.r);
-      ctx.lineTo(-Math.cos(a) * f.r, -Math.sin(a) * f.r);
+      ctx.moveTo(0, -p.r);
+      ctx.bezierCurveTo(p.r * 0.95, -p.r * 0.45, p.r * 0.95, p.r * 0.45, 0, p.r);
+      ctx.bezierCurveTo(-p.r * 0.95, p.r * 0.45, -p.r * 0.95, -p.r * 0.45, 0, -p.r);
+      ctx.fill();
+      ctx.strokeStyle = light ? 'rgba(255,255,255,.55)' : 'rgba(255,235,190,.5)';
+      ctx.lineWidth = Math.max(0.6, p.r * 0.14);
+      ctx.beginPath(); ctx.moveTo(0, -p.r * 0.82); ctx.lineTo(0, p.r * 0.82); ctx.stroke();
+      ctx.restore(); ctx.globalAlpha = 1;
+      return;
+    }
+    if (kind === 'pollen') {
+      const pulse = 0.65 + 0.35 * Math.sin(p.phase * 1.6);
+      const a = p.alpha * pulse;
+      ctx.fillStyle = light ? 'rgba(180,120,10,' + (a * 0.28).toFixed(3) + ')' : 'rgba(255,225,140,' + (a * 0.30).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 2.8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = light ? 'rgba(161,98,7,' + a.toFixed(3) + ')' : 'rgba(255,236,170,' + a.toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      return;
+    }
+    // snow: 3-axis flake
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0);
+    ctx.strokeStyle = light ? 'rgba(70,110,170,' + (p.alpha * 0.9).toFixed(3) + ')' : 'rgba(235,244,255,' + p.alpha.toFixed(3) + ')';
+    ctx.lineWidth = Math.max(0.8, p.r * 0.22); ctx.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      const ang = k * Math.PI / 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * p.r, Math.sin(ang) * p.r);
+      ctx.lineTo(-Math.cos(ang) * p.r, -Math.sin(ang) * p.r);
       ctx.stroke();
     }
     ctx.restore();
@@ -4217,19 +4473,19 @@
     if (document.hidden) {
       if (FX.raf) cancelAnimationFrame(FX.raf);
       FX.raf = 0;
-    } else if (FX.active && !FX.raf) {
+    } else if (FX.active && FX.kind !== 'none' && !FX.raf) {
       const c = $('#fx-over');
-      if (c) { FX.active = false; startSnow(c); }
+      if (c) { FX.active = false; startFx(c, FX.kind); }
     }
   }
-  function startSnow(canvas) {
+  function startFx(canvas, kind) {
     if (FX.active) return;
-    FX.active = true;
-    sizeSnow(canvas);
-    seedSnow();
+    FX.active = true; FX.kind = kind;
+    sizeFx(canvas);
+    seedFx(kind);
     let last = performance.now();
     function draw(now) {
-      if (!FX.active) return;
+      if (!FX.active || FX.kind !== kind) return;
       if (document.hidden) { FX.raf = 0; return; }
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
@@ -4237,14 +4493,9 @@
       if (!ctx) return;
       ctx.clearRect(0, 0, FX.w, FX.h);
       const light = document.documentElement.dataset.theme === 'light';
-      for (let i = 0; i < FX.flakes.length; i++) {
-        const f = FX.flakes[i];
-        f.phase += dt * 0.6;
-        f.y += f.vy * dt;
-        f.x += Math.sin(f.phase) * 8 * dt + f.drift * dt;
-        if (f.y - f.r > FX.h) { f.y = -f.r - Math.random() * 40; f.x = Math.random() * FX.w; }
-        if (f.x < -14) f.x = FX.w + 10; else if (f.x > FX.w + 14) f.x = -10;
-        drawFlake(ctx, f, light);
+      for (let i = 0; i < FX.parts.length; i++) {
+        stepFxPart(FX.parts[i], dt, kind);
+        drawFxPart(ctx, kind, FX.parts[i], light);
       }
       FX.raf = requestAnimationFrame(draw);
     }
@@ -4255,10 +4506,77 @@
   function applyEffectsSettings() {
     const kind = prefersReducedMotion() ? 'none' : effectsKind();
     document.documentElement.dataset.fx = kind;
+    document.documentElement.dataset.fxTheme = effectsThemeSetting();
     const canvas = $('#fx-over');
-    if (kind !== 'snow' || !canvas) { stopSnow(); return; }
-    if (FX.active) { sizeSnow(canvas); return; }
-    startSnow(canvas);
+    if (kind === 'none' || !canvas) {
+      stopFx();
+    } else if (FX.active && FX.kind === kind) {
+      sizeFx(canvas);
+    } else {
+      stopFx();
+      startFx(canvas, kind);
+    }
+    updateEffectsNotes(kind);
+  }
+
+  // ---- 0.2.10-rc4: opt-in local Steam wallpaper in the lower layer ----
+  async function refreshSteamWallpaper(force) {
+    const enabled = !!(state.config && state.config.app && state.config.app.ui_steam_wallpaper);
+    if (!enabled) {
+      state.steamWallpaper = null;
+      applySteamWallpaperDom();
+      return;
+    }
+    if (state._steamBusy) return;
+    if (!force && state.steamWallpaper) { applySteamWallpaperDom(); return; }
+    state._steamBusy = true;
+    try {
+      const data = await api('/api/steam/recent');
+      state.steamWallpaper = (data && data.steam) || null;
+    } catch (err) {
+      if (!err.unauthorized) state.steamWallpaper = { enabled: true, available: false, wallpaper: null, games: [], note: 'Не удалось прочитать локальные файлы Steam.' };
+    }
+    state._steamBusy = false;
+    applySteamWallpaperDom();
+  }
+  function updateSteamWallpaperNote() {
+    const enabled = !!(state.config && state.config.app && state.config.app.ui_steam_wallpaper);
+    const sw = state.steamWallpaper;
+    let text = 'Только локальные файлы Steam, без сети; обои затемняются и размываются, чтобы не мешать интерфейсу.';
+    if (enabled && sw) {
+      if (sw.wallpaper) text = 'Обложка: ' + sw.wallpaper.name + '. ' + (sw.note || '');
+      else if (sw.note) text = sw.note;
+    } else if (!enabled) {
+      text = 'Выключено. При включении читает только локальные файлы Steam (игры за 2 недели), без сети.';
+    }
+    setText($('#simple-steam-wallpaper-note'), text);
+    setText($('#sys-steam-wallpaper-note'), text);
+  }
+  function applySteamWallpaperDom() {
+    const enabled = !!(state.config && state.config.app && state.config.app.ui_steam_wallpaper);
+    const under = $('#fx-under');
+    const sw = state.steamWallpaper;
+    const wp = enabled && sw && sw.wallpaper && sw.wallpaper.data_url ? sw.wallpaper : null;
+    if (under && wp) {
+      let el = $('#fx-wallpaper');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'fx-wallpaper';
+        el.className = 'fx-wallpaper';
+        el.setAttribute('aria-hidden', 'true');
+        under.insertBefore(el, under.firstChild);
+      }
+      if (el.dataset.appid !== String(wp.appid)) {
+        el.dataset.appid = String(wp.appid);
+        el.style.backgroundImage = 'url("' + wp.data_url + '")';
+      }
+    }
+    const el = $('#fx-wallpaper');
+    if (el) el.classList.toggle('is-on', !!wp);
+    document.documentElement.dataset.steamWallpaper = enabled ? (wp ? 'on' : 'empty') : 'off';
+    if (wp) document.documentElement.dataset.steamAppid = String(wp.appid);
+    else delete document.documentElement.dataset.steamAppid;
+    updateSteamWallpaperNote();
   }
 
   // ---- 0.2.10-rc3: SOS "Find gamepad" ----
@@ -4386,7 +4704,9 @@
           '<label class="switch-row simple-enabled-row"><span class="switch switch-lg"><input type="checkbox" id="simple-enabled" checked><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b id="simple-enabled-title">Ввод включён</b><small id="simple-enabled-hint">Кнопки геймпада управляют мышью и клавиатурой в активном профиле.</small></span></label>' +
           '<div class="simple-theme"><span class="simple-label">Тема</span><div class="seg" id="simple-theme-seg" role="group" aria-label="Тема оформления">' + simpleThemeSegHtml(app.ui_theme || 'auto') + '</div></div>' +
-          '<div class="simple-theme"><span class="simple-label">Эффекты</span><div class="seg" id="simple-effects-seg" role="group" aria-label="Эффекты оформления">' + simpleEffectsSegHtml(app.ui_effects || 'auto') + '</div></div>' +
+          '<div class="simple-theme simple-theme-effects"><span class="simple-label">Эффекты</span><div class="simple-effects-row"><div class="seg" id="simple-effects-seg" role="group" aria-label="Эффекты оформления">' + simpleEffectsSegHtml(app.ui_effects || 'auto') + '</div>' +
+            '<select class="select simple-effects-select" id="simple-effect-theme" data-simple-effect-theme="1" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select></div>' +
+            '<small class="hint simple-effects-note" id="simple-effects-note"></small></div>' +
           '<div class="simple-find"><button type="button" class="btn btn-soft btn-sm" data-find-gamepad="1" aria-pressed="false">Найти геймпад</button><small class="hint" id="simple-find-note">SOS-вибрация 6×5 с; остановить — любая кнопка геймпада.</small></div>' +
         '</div>' +
       '</section>' +
@@ -4433,6 +4753,9 @@
           '<span class="switch-copy"><b>Оверлей заряда</b><small>Вертикальный столб заряда DualSense у края экрана.</small></span></label>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-ov="hide_in_games"><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>Скрывать оверлей в играх</b><small>В полноэкранных играх столб заряда не показывается.</small></span></label>' +
+        '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-steam-wallpaper="1"><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры, в которую вы играли за последние 2 недели. Только локальные файлы Steam, без сети; обои затемняются и размываются.</small></span></label>' +
+        '<p class="hint" id="simple-steam-wallpaper-note"></p>' +
         '<details class="simple-help"><summary>Что умеют кнопки</summary><ul>' +
           '<li><b>×</b> — левая кнопка мыши, <b>○</b> — правая (в профиле «Рабочий стол»), <b>△</b> — Esc.</li>' +
           '<li><b>Левая ручка</b> двигает курсор, вторая ручка — прокрутка.</li>' +
@@ -4581,6 +4904,18 @@
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    const effCur = app.ui_effects || 'auto';
+    $$('#screen-simple [data-simple-effects]').forEach(function (b) {
+      const on = b.dataset.simpleEffects === effCur;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const themeSel = $('#simple-effect-theme');
+    if (themeSel) themeSel.value = normalizeEffectTheme(app.ui_effect_theme);
+    const steamCb = $('#screen-simple [data-simple-steam-wallpaper]');
+    if (steamCb) steamCb.checked = !!app.ui_steam_wallpaper;
+    updateEffectsNotes();
+    updateSteamWallpaperNote();
     $$('#screen-simple [data-simple-ov]').forEach(function (cb) {
       cb.checked = !!ov[cb.dataset.simpleOv];
     });
@@ -4670,6 +5005,23 @@
     const el = e.target;
     if (!el || !el.matches || !state.config) return;
     if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
+    if (el.matches('[data-simple-effect-theme]')) {
+      const a = appCfgMut();
+      a.ui_effect_theme = normalizeEffectTheme(el.value);
+      applyTheme();
+      updateSimpleDom();
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-simple-steam-wallpaper]')) {
+      const a = appCfgMut();
+      a.ui_steam_wallpaper = !!el.checked;
+      applySteamWallpaperDom();
+      refreshSteamWallpaper(false);
+      updateSimpleDom();
+      scheduleSave();
+      return;
+    }
     if (handleGyroChange(el)) return;
     if (el.matches('[data-simple-app-toggle]')) {
       const a = appCfgMut();
@@ -6768,7 +7120,11 @@
           '</div>' +
           '<p class="hint">USB-кабель всегда в приоритете: он даёт полный отчёт (тачпад, заряд) и мгновенное переключение. Bluetooth используется, когда кабель не подключён.</p>' +
           '<div class="mini-field sys-theme-field"><span>Тема интерфейса</span><div class="seg" role="group" aria-label="Тема интерфейса">' + themeSeg + '</div></div>' +
-          '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Снежинки зимой (авто), всегда или выключены; слой не перехватывает клики и не влияет на раскладку.</span></div>' +
+          '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
+          '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
+          '<div class="mini-field sys-steam-field"><label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="ui_steam_wallpaper"' + (app.ui_steam_wallpaper ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.</small></span></label>' +
+            '<span class="hint" id="sys-steam-wallpaper-note"></span></div>' +
         '</div>' +
 
         '<div class="card sys-card" id="sys-autostart-card">' +
@@ -7004,6 +7360,18 @@
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    const appNow = (state.config && state.config.app) || {};
+    $$('#screen-system [data-app-effects]').forEach(function (b) {
+      const on = b.dataset.appEffects === (appNow.ui_effects || 'auto');
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const etSel = $('#screen-system [data-app-select="ui_effect_theme"]');
+    if (etSel) etSel.value = normalizeEffectTheme(appNow.ui_effect_theme);
+    const steamCb = $('#screen-system [data-app-toggle="ui_steam_wallpaper"]');
+    if (steamCb) steamCb.checked = !!appNow.ui_steam_wallpaper;
+    updateEffectsNotes();
+    updateSteamWallpaperNote();
   }
 
   async function copyCurrentPath() {
@@ -7334,6 +7702,13 @@
     if (el.matches('[data-app-select]')) {
       if (!state.config.app) state.config.app = {};
       state.config.app[el.dataset.appSelect] = el.value;
+      if (el.dataset.appSelect === 'ui_effect_theme') {
+        state.config.app.ui_effect_theme = normalizeEffectTheme(el.value);
+        el.value = state.config.app.ui_effect_theme;
+        applyTheme();
+        scheduleSave();
+        return;
+      }
       if (el.dataset.appSelect === 'mouse_stick') {
         const echo = $('#sys-stick-echo');
         if (echo) echo.textContent = stickEchoText(el.value === 'right' ? 'right' : 'left');
@@ -7350,6 +7725,10 @@
       scheduleSave();
       if (el.dataset.appToggle === 'auto_update' || el.dataset.appToggle === 'hide_pin_from_capture' || el.dataset.appToggle === 'update_pin_required') refreshUpdatesDom(true);
       if (el.dataset.appToggle === 'energy_saver') updateEnergyDom();
+      if (el.dataset.appToggle === 'ui_steam_wallpaper') {
+        applySteamWallpaperDom();
+        refreshSteamWallpaper(false);
+      }
     }
   }
 

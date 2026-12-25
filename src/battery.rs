@@ -369,10 +369,97 @@ impl BatteryStats {
             },
             "measurement": measurement,
             "measurements_count": self.measurements.len(),
+            "trend": self.measurement_trend(),
+            "reminder": self.measurement_reminder_at(now_unix()),
             "residual_status": if self.measurement.is_some() { "external" } else { "not_measured" },
             "recommendation": self.recommendation(),
             "level_note": LEVEL_NOTE,
             "method_note": METHOD_NOTE,
+        })
+    }
+
+    /// Days between recommended external measurements for the latest result:
+    /// >= 90% -> 180 days, >= 80% -> 90 days, below 80% -> 60 days.
+    pub fn measurement_interval_days(&self) -> Option<i64> {
+        self.measurement.as_ref().map(|m| {
+            if m.residual_percent >= 90.0 {
+                180
+            } else if m.residual_percent >= 80.0 {
+                90
+            } else {
+                60
+            }
+        })
+    }
+
+    /// Conservative "repeat the external test" reminder at `now`.
+    pub fn measurement_reminder_at(&self, now: i64) -> Option<Value> {
+        let m = self.measurement.as_ref()?;
+        let interval = self.measurement_interval_days()?;
+        let age = (now.saturating_sub(m.measured_at)).max(0) / 86_400;
+        let due = age >= interval;
+        let days_left = (interval - age).max(0);
+        let text = if due {
+            format!(
+                "Последнему внешнему измерению {age} дн. (интервал ~{interval} дн. для {:.1}%). Пора повторить тест остаточной ёмкости — только он показывает реальный износ.",
+                m.residual_percent
+            )
+        } else {
+            format!("Следующее внешнее измерение ориентировочно через {days_left} дн. (интервал ~{interval} дн.).")
+        };
+        Some(json!({
+            "due": due,
+            "age_days": age,
+            "interval_days": interval,
+            "days_left": days_left,
+            "title": if due { "Пора повторить внешнее измерение" } else { "Внешнее измерение актуально" },
+            "text": text,
+        }))
+    }
+
+    /// Difference between the latest two external measurements (percentage
+    /// points; negative = capacity decreased). None with fewer than two.
+    pub fn measurement_trend(&self) -> Option<Value> {
+        if self.measurements.len() < 2 {
+            return None;
+        }
+        let prev = self.measurements.iter().rev().nth(1)?;
+        let latest = self.measurement.as_ref()?;
+        let delta = ((latest.residual_percent - prev.residual_percent) * 10.0).round() / 10.0;
+        let direction = if delta <= -0.05 {
+            "down"
+        } else if delta >= 0.05 {
+            "up"
+        } else {
+            "stable"
+        };
+        Some(json!({
+            "delta": delta,
+            "direction": direction,
+            "previous_percent": prev.residual_percent,
+            "previous_at": prev.measured_at,
+            "latest_at": latest.measured_at,
+        }))
+    }
+
+    /// Full external-measurement history, newest first (for `/api/battery/history`).
+    pub fn history_view(&self) -> Value {
+        let items: Vec<Value> = self
+            .measurements
+            .iter()
+            .rev()
+            .map(|m| {
+                json!({
+                    "residual_percent": m.residual_percent,
+                    "measured_at": m.measured_at,
+                    "method": m.method,
+                    "note": m.note,
+                })
+            })
+            .collect();
+        json!({
+            "count": items.len(),
+            "measurements": items,
         })
     }
 
@@ -669,6 +756,16 @@ pub fn clear_measurement(shared: &Arc<Shared>) -> Result<Value, String> {
     Ok(json(shared))
 }
 
+/// Full external-measurement history for `GET /api/battery/history` (kept out
+/// of the live frame to avoid sending the list on every poll).
+pub fn history_json(shared: &Shared) -> Value {
+    shared
+        .battery
+        .lock()
+        .map(|mon| mon.stats.history_view())
+        .unwrap_or_else(|_| BatteryStats::default().history_view())
+}
+
 /// CSV export text for `GET /api/battery/export.csv`.
 pub fn export_csv(shared: &Shared) -> String {
     let stats = shared
@@ -933,5 +1030,43 @@ mod tests {
         let missing = std::env::temp_dir().join(format!("dsm-battery-missing-{}.json", std::process::id()));
         let def = load(&missing);
         assert_eq!(def.samples, 0);
+    }
+
+    #[test]
+    fn measurement_trend_reminder_and_history_view() {
+        let mut s = BatteryStats::default();
+        assert!(s.measurement_trend().is_none());
+        assert!(s.measurement_reminder_at(1_000_000).is_none());
+        s.set_measurement(90.0, "сервис", "первое", 100 * 86_400).unwrap();
+        assert!(s.measurement_trend().is_none());
+        let rem = s.measurement_reminder_at(100 * 86_400 + 10 * 86_400).unwrap();
+        assert_eq!(rem["due"], false);
+        assert_eq!(rem["interval_days"], 180);
+        assert_eq!(rem["days_left"], 170);
+        // 90% -> 85%: delta -5.0, down; interval becomes 90 days.
+        s.set_measurement(85.0, "сервис", "второе", 150 * 86_400).unwrap();
+        let t = s.measurement_trend().unwrap();
+        assert_eq!(t["delta"], -5.0);
+        assert_eq!(t["direction"], "down");
+        assert_eq!(t["previous_percent"], 90.0);
+        assert_eq!(s.measurement_interval_days(), Some(90));
+        assert_eq!(s.measurement_reminder_at(150 * 86_400 + 89 * 86_400).unwrap()["due"], false);
+        let due = s.measurement_reminder_at(150 * 86_400 + 90 * 86_400).unwrap();
+        assert_eq!(due["due"], true);
+        assert_eq!(due["age_days"], 90);
+        // Under 80% the reminder interval is 60 days; equal results are stable.
+        s.set_measurement(78.0, "лаборатория", "", 160 * 86_400).unwrap();
+        assert_eq!(s.measurement_trend().unwrap()["direction"], "down");
+        s.set_measurement(78.0, "лаборатория", "", 170 * 86_400).unwrap();
+        let t2 = s.measurement_trend().unwrap();
+        assert_eq!(t2["delta"], 0.0);
+        assert_eq!(t2["direction"], "stable");
+        assert_eq!(s.measurement_interval_days(), Some(60));
+        assert_eq!(s.measurement_reminder_at(170 * 86_400 + 60 * 86_400).unwrap()["due"], true);
+        let h = s.history_view();
+        assert_eq!(h["count"], 4);
+        assert_eq!(h["measurements"][0]["residual_percent"], 78.0);
+        assert_eq!(h["measurements"][3]["residual_percent"], 90.0);
+        assert_eq!(h["measurements"][0]["method"], "лаборатория");
     }
 }
