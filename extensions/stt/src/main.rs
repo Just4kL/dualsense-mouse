@@ -60,6 +60,8 @@ struct Args {
     route_command: Option<String>,
     route_run: bool,
     route_confirm: bool,
+    router_bridge: bool,
+    bridge_allow_shell: bool,
 }
 
 fn parse_args() -> Args {
@@ -80,6 +82,8 @@ fn parse_args() -> Args {
         route_command: None,
         route_run: false,
         route_confirm: false,
+        router_bridge: false,
+        bridge_allow_shell: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -112,6 +116,8 @@ fn parse_args() -> Args {
             "--route-command" => a.route_command = next(),
             "--route-run" => a.route_run = true,
             "--route-confirm" => a.route_confirm = true,
+            "--router-bridge" => a.router_bridge = true,
+            "--bridge-allow-shell" => a.bridge_allow_shell = true,
             _ => {}
         }
         i += 1;
@@ -273,6 +279,122 @@ fn outcome_json(o: &command::Outcome) -> serde_json::Value {
         "subtitle": o.subtitle,
         "hold_ms": o.hold_ms,
     })
+}
+
+fn run_router_bridge(args: &Args) -> i32 {
+    use std::io::{BufRead, Write};
+
+    let data_dir = args.data_dir.clone().unwrap_or_else(exe_dir);
+    let lang_override = args.lang.clone();
+    let mut router = command::Router::new(&data_dir);
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let req: serde_json::Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                let resp = serde_json::json!({
+                    "id": serde_json::Value::Null,
+                    "ok": false,
+                    "error": format!("invalid json: {e}"),
+                });
+                let _ = writeln!(out, "{resp}");
+                let _ = out.flush();
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+        let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("route");
+        if op == "ping" {
+            let resp = serde_json::json!({
+                "id": id,
+                "ok": true,
+                "pong": true,
+                "version": VERSION,
+            });
+            let _ = writeln!(out, "{resp}");
+            let _ = out.flush();
+            continue;
+        }
+        if op != "route" {
+            let resp = serde_json::json!({
+                "id": id,
+                "ok": false,
+                "error": format!("unsupported op: {op}"),
+            });
+            let _ = writeln!(out, "{resp}");
+            let _ = out.flush();
+            continue;
+        }
+        let text = match req.get("text").and_then(|v| v.as_str()).map(str::trim) {
+            Some(t) if !t.is_empty() => t,
+            _ => {
+                let resp = serde_json::json!({
+                    "id": id,
+                    "ok": false,
+                    "error": "text is required",
+                });
+                let _ = writeln!(out, "{resp}");
+                let _ = out.flush();
+                continue;
+            }
+        };
+
+        // Re-read config per request so local UI changes (e.g. shell_enabled,
+        // wake_word, voice_mode) apply without restarting the bridge.
+        let mut cfg = Config::load(&data_dir).clamped();
+        if let Some(l) = lang_override.as_ref() {
+            cfg.language = l.clone();
+            cfg = cfg.clamped();
+        }
+        cfg.dry_run = !args.route_run;
+        if !args.bridge_allow_shell {
+            cfg.shell_enabled = false;
+        }
+        let lang = Lang::from_code(cfg.resolved_language());
+
+        // The phone UI sends the command body without any brand/wake word;
+        // the bridge supplies the configured wake word itself. If a caller
+        // already included it, the phrase is routed unchanged.
+        let norm = command::parser::normalize(text);
+        let routed = if command::parser::strip_wake(&norm, &cfg).is_some() {
+            text.to_string()
+        } else {
+            let wake = cfg.wake_word.trim();
+            if wake.is_empty() {
+                text.to_string()
+            } else {
+                format!("{wake}, {text}")
+            }
+        };
+
+        let now = command::alarm::unix_now();
+        let outcome = router.on_text(&routed, &cfg, lang, now);
+        let resp = serde_json::json!({
+            "id": id,
+            "ok": true,
+            "dry_run": cfg.dry_run,
+            "language": match lang { Lang::Ru => "ru", Lang::En => "en" },
+            "voice_mode": cfg.voice_mode,
+            "outcome": outcome_json(&outcome),
+            "pending_after": router.pending_kind(),
+            "choices": router.pending_choices(),
+            "pending_ttl_secs": command::PENDING_TTL_SECS,
+        });
+        let _ = writeln!(out, "{resp}");
+        let _ = out.flush();
+    }
+    0
 }
 
 fn spawn_alarm_sound() {
@@ -453,6 +575,17 @@ fn main() {
         });
         println!("{out}");
         return;
+    }
+
+    // ---- Additive JSON router bridge (for NotifyBridge / remote voice) ----
+    // Reads newline-delimited JSON requests on stdin and writes one JSON
+    // response per line on stdout. The Router instance lives for the whole
+    // session, so pending confirmations/choices keep their HWND binding and
+    // original 15 s TTL. Dry-run unless --route-run is passed; shell commands
+    // stay disabled unless --bridge-allow-shell is passed in addition to the
+    // STT config's own shell_enabled flag.
+    if args.router_bridge {
+        std::process::exit(run_router_bridge(&args));
     }
 
     if args.api != shm::EXT_API {

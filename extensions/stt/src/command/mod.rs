@@ -219,6 +219,18 @@ impl Router {
         }
     }
 
+    /// Display labels of the currently offered application choices (max 4).
+    /// Used by the additive JSON bridge so a remote UI can render the same
+    /// options without parsing the human-readable subtitle.
+    pub fn pending_choices(&self) -> Vec<String> {
+        match &self.pending {
+            Some(Pending::ChooseApp { candidates, .. }) => {
+                candidates.iter().map(|c| c.display.clone()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn resolve_query(&mut self, query: &str, cfg: &Config) -> Resolution {
         if self.catalog.is_none() {
             self.catalog = Some(AppCatalog::from_system());
