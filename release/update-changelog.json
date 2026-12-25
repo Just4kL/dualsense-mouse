@@ -3,6 +3,15 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.10-beta-rc9",
+        "date": "2026-12-25",
+        "notes": [
+          "Credit: копирайт внизу — © 2026 Just4Sense product of Just4KL brand. All rights reserved. (API /api/about, футер Credit и SVG-заставка).",
+          "Электроника СССР: новый экран «Электроника» (simple и advanced) с лёгким LCD-движком и парсером картриджей (parseCartridge/Game/Frame/Canvas), панелью «Парсер картриджа и состояние» и self-тестами; 4 оригинальных векторных картриджа — Автослалом, Ну погоди!, Весёлый повар, Тайны океана; управление ←/→/A/D, Enter/Space и кнопки под экраном.",
+          "Звук: картриджи испускают звуковые события (start/catch/miss/crash/over и др.), UI показывает последние; воспроизведение через dsm-audio v0.1.1 (WASAPI, этап 4) — следующий шаг, без WebAudio."
+        ]
+      },
+      {
         "version": "0.2.10-beta-rc8",
         "date": "2026-12-25",
         "notes": [

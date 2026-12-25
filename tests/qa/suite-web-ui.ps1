@@ -193,7 +193,7 @@ try {
         Assert-Qa -Name 'rc7_swipe_settings_card_present' -Condition $hasSwipeUi -Detail '' -Severity 'severe' -Category 'ui'
         # 0.2.10-beta-rc8: Credit / About screen, bundled offline docs and DOOM controls.
         $aboutSvg = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/credit-splash.svg') -TimeoutSec 15
-        $hasRc8Splash = ($aboutSvg.StatusCode -eq 200) -and ($aboutSvg.Content -match '<svg') -and ($aboutSvg.Content -match 'Just4Sense')
+        $hasRc8Splash = ($aboutSvg.StatusCode -eq 200) -and ($aboutSvg.Content -match '<svg') -and ($aboutSvg.Content -match 'Just4Sense') -and ($aboutSvg.Content -match 'Just4KL brand')
         Assert-Qa -Name 'rc8_credit_splash_svg_served' -Condition $hasRc8Splash -Detail ("status=" + $aboutSvg.StatusCode + " len=" + $aboutSvg.Content.Length) -Severity 'severe' -Category 'ui'
         $aboutApi = Invoke-QaApi -App $app -Path '/api/about'
         $aboutSecs = if ($aboutApi.ok -eq $true -and $null -ne $aboutApi.about) { $aboutApi.about.sections } else { $null }
@@ -202,11 +202,19 @@ try {
             $sv = if ($null -ne $aboutSecs) { [string]$aboutSecs.$k } else { '' }
             if ($sv.Length -lt 80) { $aboutSecLenOk = $false }
         }
-        $aboutApiOk = ($aboutApi.ok -eq $true) -and ($null -ne $aboutApi.about) -and ([string]$aboutApi.about.version -eq $version) -and ([string]$aboutApi.about.copyright -match '2026.*All rights reserved') -and ([string]$aboutApi.about.edition -eq 'direct') -and ([string]$aboutApi.about.splash -eq '/credit-splash.svg') -and $aboutSecLenOk -and ($null -ne $aboutApi.about.license)
+        $aboutApiOk = ($aboutApi.ok -eq $true) -and ($null -ne $aboutApi.about) -and ([string]$aboutApi.about.version -eq $version) -and ([string]$aboutApi.about.copyright -match '^© 2026 Just4Sense product of Just4KL brand\. All rights reserved\.$') -and ([string]$aboutApi.about.edition -eq 'direct') -and ([string]$aboutApi.about.splash -eq '/credit-splash.svg') -and $aboutSecLenOk -and ($null -ne $aboutApi.about.license)
         Assert-Qa -Name 'rc8_about_api_bundled_docs' -Condition $aboutApiOk -Detail ("version=" + $aboutApi.about.version + " edition=" + $aboutApi.about.edition + " secs=" + $aboutSecLenOk) -Severity 'severe' -Category 'ui'
-        $hasRc8AboutUi = ($page.Content -match 'data-nav="about"') -and ($page.Content -match 'id="screen-about"') -and ($js.Content -match 'renderAboutScreen') -and ($js.Content -match 'aboutMdToHtml') -and ($js.Content -match '/api/about') -and ($js.Content -match '© 2026 Just4Sense\. All rights reserved\.') -and ($css.Content -match '\.about-hero') -and ($css.Content -match '\.md-body') -and ($css.Content -match ':not\(\[data-nav="about"\]\)') -and ($js.Content -notmatch 'sys-about-fold')
+        $hasRc8AboutUi = ($page.Content -match 'data-nav="about"') -and ($page.Content -match 'id="screen-about"') -and ($js.Content -match 'renderAboutScreen') -and ($js.Content -match 'aboutMdToHtml') -and ($js.Content -match '/api/about') -and ($js.Content -match '© 2026 Just4Sense product of Just4KL brand\. All rights reserved\.') -and ($css.Content -match '\.about-hero') -and ($css.Content -match '\.md-body') -and ($css.Content -match ':not\(\[data-nav="about"\]\)') -and ($js.Content -notmatch 'sys-about-fold')
         $hasRc8DoomUi = ($js.Content -match "cross:\s*'jump'") -and ($js.Content -match "square:\s*'fire'") -and ($js.Content -match "l1:\s*'prev_weapon'") -and ($js.Content -match "r1:\s*'next_weapon'") -and ($js.Content -match "DOOM_LAYOUTS = \[\['classic', 'Стандарт'\]\]") -and ($js.Content -match 'Прыжок \(×\)') -and ($js.Content -match 'Предыдущее оружие')
         Assert-Qa -Name 'rc8_about_ui_and_doom_controls_static' -Condition ($hasRc8AboutUi -and $hasRc8DoomUi) -Detail ("about=" + $hasRc8AboutUi + " doom=" + $hasRc8DoomUi) -Severity 'severe' -Category 'ui'
+        # 0.2.10-beta-rc9: Электроника СССР — engine assets, screen, copyright correction.
+        $elJs = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/electronika.js') -TimeoutSec 15
+        $elGames = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/electronika-games.js') -TimeoutSec 15
+        $elCss = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/electronika.css') -TimeoutSec 15
+        $hasRc9Assets = ($elJs.StatusCode -eq 200) -and ($elGames.StatusCode -eq 200) -and ($elCss.StatusCode -eq 200) -and ($elJs.Content -match 'parseCartridge') -and ($elJs.Content -match '__test') -and ($elJs.Content -match 'drawSegDigit') -and ($elGames.Content -match "id: 'avtoslalom'") -and ($elGames.Content -match "id: 'nu-pogodi'") -and ($elGames.Content -match "id: 'vesely-povar'") -and ($elGames.Content -match "id: 'tainy-okeana'") -and ($elGames.Content -match 'registerCartridge') -and ($elCss.Content -match '\.el-wrap') -and ($elCss.Content -match '\.el-canvas')
+        Assert-Qa -Name 'rc9_electronika_assets_served' -Condition $hasRc9Assets -Detail ("js=" + $elJs.Content.Length + " games=" + $elGames.Content.Length + " css=" + $elCss.Content.Length) -Severity 'severe' -Category 'ui'
+        $hasRc9Ui = ($page.Content -match 'data-nav="electronika"') -and ($page.Content -match 'id="screen-electronika"') -and ($page.Content -match 'src="electronika\.js"') -and ($page.Content -match 'src="electronika-games\.js"') -and ($page.Content -match 'href="electronika\.css"') -and ($js.Content -match 'renderElectronikaScreen') -and ($js.Content -match "screen === 'electronika'") -and ($css.Content -match ':not\(\[data-nav="electronika"\]\)') -and ([string]$aboutApi.about.copyright -match 'Just4KL brand') -and ($aboutSvg.Content -match 'Just4KL brand')
+        Assert-Qa -Name 'rc9_electronika_screen_and_copyright_static' -Condition $hasRc9Ui -Detail ("nav=" + ($page.Content -match 'data-nav="electronika"') + " copyright=" + ([string]$aboutApi.about.copyright -match 'Just4KL brand')) -Severity 'severe' -Category 'ui'
         # STT 0.2.3 host integration: package discovery + corrupt config backup warning.
         $sttExtHost = @($boot.extensions | Where-Object { $_.id -eq 'stt' -and $_.valid -eq $true })
         Assert-Qa -Name 'extension_stt_discovered_host' -Condition ($sttExtHost.Count -eq 1 -and [string]$sttExtHost[0].version -eq $sttVersion) -Detail ("stt=" + $sttVersion) -Severity 'severe' -Category 'ui'
@@ -612,10 +620,10 @@ JSON.stringify((function(){
                 foreach ($k in @('release_notes', 'third_party', 'eula', 'license_policy', 'license')) {
                     if (-not ($about.docs.PSObject.Properties.Name -contains $k) -or [int]$about.docs.$k -lt 80) { $aboutDocsOk = $false }
                 }
-                $aboutOk = ($about.active -eq 'screen-about') -and ($about.navActive -eq 'about') -and ([string]$about.version -match [regex]::Escape($version)) -and ([string]$about.edition -match 'Direct') -and ($about.imgOk -eq $true) -and $aboutDocsOk -and ([string]$about.copyright -match '2026.*All rights reserved') -and ($about.licenseSource -eq 'none') -and ([int]$about.sections -ge 5) -and ([int]$about.scrollW -le [int]$about.innerW + 1)
+                $aboutOk = ($about.active -eq 'screen-about') -and ($about.navActive -eq 'about') -and ([string]$about.version -match [regex]::Escape($version)) -and ([string]$about.edition -match 'Direct') -and ($about.imgOk -eq $true) -and $aboutDocsOk -and ([string]$about.copyright -match '^© 2026 Just4Sense product of Just4KL brand\. All rights reserved\.$') -and ($about.licenseSource -eq 'none') -and ([int]$about.sections -ge 5) -and ([int]$about.scrollW -le [int]$about.innerW + 1)
                 Assert-Qa -Name 'rc8_credit_about_screen_rendered' -Condition $aboutOk -Detail ("active=" + $about.active + " img=" + $about.imgOk + " docs=" + ($about.docs | ConvertTo-Json -Compress) + " scroll=" + $about.scrollW + "/" + $about.innerW) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc8_credit_about_screen_rendered' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
-            # RC8: Credit is reachable in Simple mode too (mobile 390x844 shows Главная + О программе).
+            # RC8/RC9: Credit and Электроника are reachable in Simple mode too (mobile 390x844: Главная + Электроника + О программе).
             $bSimple = Invoke-QaApi -App $app -Path '/api/bootstrap'
             $cfgSimple = $bSimple.config
             $cfgSimple.app.ui_mode = 'simple'
@@ -624,7 +632,7 @@ JSON.stringify((function(){
             $aboutSimpleExpr = 'JSON.stringify((function(){ const q=s=>document.querySelector(s); const visible=[...document.querySelectorAll("#nav [data-nav]")].filter(b=>getComputedStyle(b).display!=="none" && b.getBoundingClientRect().width>0).map(b=>b.dataset.nav); return {active:(q(".screen.is-active")||{}).id||null, nav:visible, mode: document.documentElement.dataset.uiMode, scrollW: document.documentElement.scrollWidth, innerW: innerWidth}; })())'
             try {
                 $abSimple = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 4000 -PreExpression $aboutSimplePre -Expression $aboutSimpleExpr).Value | ConvertFrom-Json
-                $abSimpleOk = ($abSimple.active -eq 'screen-about') -and ($abSimple.mode -eq 'simple') -and (@($abSimple.nav) -contains 'simple') -and (@($abSimple.nav) -contains 'about') -and (@($abSimple.nav).Count -eq 2) -and ([int]$abSimple.scrollW -le [int]$abSimple.innerW + 1)
+                $abSimpleOk = ($abSimple.active -eq 'screen-about') -and ($abSimple.mode -eq 'simple') -and (@($abSimple.nav) -contains 'simple') -and (@($abSimple.nav) -contains 'electronika') -and (@($abSimple.nav) -contains 'about') -and (@($abSimple.nav).Count -eq 3) -and ([int]$abSimple.scrollW -le [int]$abSimple.innerW + 1)
                 Assert-Qa -Name 'rc8_credit_accessible_in_simple_mode_mobile' -Condition $abSimpleOk -Detail ("active=" + $abSimple.active + " nav=" + (@($abSimple.nav) -join ',') + " scroll=" + $abSimple.scrollW + "/" + $abSimple.innerW) -Severity 'moderate' -Category 'ui'
             } catch { Assert-Qa -Name 'rc8_credit_accessible_in_simple_mode_mobile' -Condition $false -Detail ($_.Exception.Message) -Severity 'moderate' -Category 'ui' }
             $bRestore = Invoke-QaApi -App $app -Path '/api/bootstrap'
@@ -649,6 +657,46 @@ JSON.stringify((function(){
                 $doomUiOk = ($doomUi.present -eq $true) -and ($doomUi.cross -eq 'jump') -and ($doomUi.square -eq 'fire') -and ($doomUi.l1 -eq 'prev_weapon') -and ($doomUi.r1 -eq 'next_weapon') -and ($doomUi.lsLeft -eq 'strafe_left') -and ($doomUi.rsLeft -eq 'turn_left') -and ($doomUi.hasJump -eq $true) -and ($doomUi.hasPrev -eq $true) -and ($doomUi.hasNext -eq $true)
                 Assert-Qa -Name 'rc8_doom_editor_renders_new_standard_bindings' -Condition $doomUiOk -Detail ("cross=" + $doomUi.cross + " square=" + $doomUi.square + " l1=" + $doomUi.l1 + " r1=" + $doomUi.r1 + " jumpAction=" + $doomUi.hasJump) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc8_doom_editor_renders_new_standard_bindings' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # RC9: Электроника СССР — parser self-tests, LCD render and four cartridges (CDP 1440x900).
+            $elPre = 'new Promise(res => { const n=document.querySelector(".nav-item[data-nav=\"electronika\"]"); if(n) n.click(); setTimeout(res, 1900); })'
+            $elExpr = @'
+JSON.stringify((function(){
+  const q = s => document.querySelector(s);
+  const canvas = q('#el-canvas'); let dark = 0;
+  if (canvas) { const ctx = canvas.getContext('2d'); const d = ctx.getImageData(140, 62, 480, 280).data; for (let i = 0; i < d.length; i += 16) { if (d[i] + d[i+1] + d[i+2] < 200) dark++; } }
+  const t = window.Electronika && window.Electronika.__test ? window.Electronika.__test.run() : null;
+  let stateOk = false; try { const st = JSON.parse((q('#el-state') || {}).textContent || '{}'); stateOk = !!st.id && st.mode === 'playing'; } catch (_) {}
+  return { active: (q('.screen.is-active') || {}).id || null, engine: window.Electronika ? window.Electronika.version : null,
+    cards: [...document.querySelectorAll('[data-el-game]')].map(b => b.dataset.elGame), activeCard: q('[data-el-game].is-active') ? q('[data-el-game].is-active').dataset.elGame : null,
+    canvas: canvas ? [canvas.width, canvas.height, dark] : null, test: t, parsed: (q('#el-parsed') || {}).textContent || '', stateOk: stateOk,
+    scrollW: document.documentElement.scrollWidth, innerW: innerWidth };
+})())
+'@
+            try {
+                $el = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $elPre -Expression $elExpr).Value | ConvertFrom-Json
+                $elTest = $el.test
+                $elTestOk = ($null -ne $elTest) -and ($elTest.ok -eq $true) -and (@($elTest.games).Count -eq 4) -and (@($elTest.parsed).Count -eq 4) -and (@($elTest.errors).Count -eq 0)
+                $elCards = @($el.cards)
+                $elCardsOk = ($elCards.Count -eq 4) -and ($elCards -contains 'avtoslalom') -and ($elCards -contains 'nu-pogodi') -and ($elCards -contains 'vesely-povar') -and ($elCards -contains 'tainy-okeana')
+                $elOk = ($el.active -eq 'screen-electronika') -and ($el.engine -eq '1.0.0') -and $elCardsOk -and ($el.activeCard -eq 'avtoslalom') -and ($null -ne $el.canvas) -and ([int]$el.canvas[0] -eq 760) -and ([int]$el.canvas[1] -eq 480) -and ([int]$el.canvas[2] -gt 100) -and $elTestOk -and ([string]$el.parsed -match 'Парсер: OK') -and ($el.stateOk -eq $true) -and ([int]$el.scrollW -le [int]$el.innerW + 1)
+                Assert-Qa -Name 'rc9_electronika_engine_parse_render_selftest' -Condition $elOk -Detail ("active=" + $el.active + " eng=" + $el.engine + " cards=" + ($elCards -join ',') + " canvas=" + ($el.canvas -join 'x') + " testOk=" + $elTestOk) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc9_electronika_engine_parse_render_selftest' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # RC9: switch cartridge to Тайны океана and drive the diver right with ArrowRight.
+            $elPre2 = 'new Promise(res => { const nav=document.querySelector(".nav-item[data-nav=\"electronika\"]"); if(nav) nav.click(); setTimeout(() => { const c=document.querySelector("[data-el-game=\"tainy-okeana\"]"); if(c) c.click(); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keydown",{code:"ArrowRight",bubbles:true})); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keyup",{code:"ArrowRight",bubbles:true})); setTimeout(res, 420); }, 360); }, 950); }, 850); })'
+            $elExpr2 = @'
+JSON.stringify((function(){
+  const q = s => document.querySelector(s);
+  const canvas = q('#el-canvas'); let dark = 0;
+  if (canvas) { const ctx = canvas.getContext('2d'); const d = ctx.getImageData(140, 62, 480, 280).data; for (let i = 0; i < d.length; i += 16) { if (d[i] + d[i+1] + d[i+2] < 200) dark++; } }
+  let st = {}; try { st = JSON.parse((q('#el-state') || {}).textContent || '{}'); } catch (_) {}
+  return { activeCard: q('[data-el-game].is-active') ? q('[data-el-game].is-active').dataset.elGame : null, title: (q('.el-info-title') || {}).textContent || '', mode: st.mode || '', px: st.vars ? st.vars.px : null, dark: dark, parsed: (q('#el-parsed') || {}).textContent || '', status: (q('#el-status') || {}).textContent || '' };
+})())
+'@
+            try {
+                $el2 = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $elPre2 -Expression $elExpr2).Value | ConvertFrom-Json
+                $el2Ok = ($el2.activeCard -eq 'tainy-okeana') -and ($el2.title -eq 'Тайны океана') -and ($el2.mode -eq 'playing') -and ($null -ne $el2.px) -and ([double]$el2.px -gt 1.5) -and ([int]$el2.dark -gt 100) -and ([string]$el2.parsed -match 'tainy-okeana')
+                Assert-Qa -Name 'rc9_electronika_cartridge_switch_keyboard_input' -Condition $el2Ok -Detail ("card=" + $el2.activeCard + " title=" + $el2.title + " px=" + $el2.px + " dark=" + $el2.dark) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc9_electronika_cartridge_switch_keyboard_input' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })

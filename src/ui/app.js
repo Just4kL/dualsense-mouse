@@ -177,6 +177,7 @@
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
     system: { title: 'Система', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
+    electronika: { title: 'Электроника', subtitle: 'Карманные LCD-игры: Автослалом, Ну погоди!, Весёлый повар, Тайны океана' },
     about: { title: 'О программе', subtitle: 'Credit: версия, release notes, документы и сторонние компоненты' },
   };
 
@@ -4034,7 +4035,7 @@
           '<div id="sys-license-body" class="about-license-body"></div>' +
         '</section>' +
       '</div>' +
-      '<footer class="about-foot"><span id="about-copyright">© 2026 Just4Sense. All rights reserved.</span></footer>' +
+      '<footer class="about-foot"><span id="about-copyright">© 2026 Just4Sense product of Just4KL brand. All rights reserved.</span></footer>' +
     '</div>';
   }
   function fillAboutDom() {
@@ -4078,6 +4079,16 @@
     const host = $('#screen-about'); if (!host) return;
     if (!host.dataset.ready) { host.innerHTML = aboutShellHtml(); host.dataset.ready = '1'; }
     if (state.about) fillAboutDom(); else { updateLicenseDom(); loadAbout(false); }
+  }
+
+  function renderElectronikaScreen() {
+    const host = $('#screen-electronika'); if (!host) return;
+    if (window.Electronika && typeof window.Electronika.mount === 'function') {
+      window.Electronika.mount(host);
+      window.Electronika.setActive(true);
+    } else {
+      host.innerHTML = '<div class="card about-doc"><div class="about-doc-body"><p class="hint">Движок «Электроники» не загружен.</p></div></div>';
+    }
   }
 
   function handleBatteryControlClick(e) {
@@ -5430,7 +5441,7 @@
     opts = opts || {};
     if (!SCREENS[screen]) screen = 'gamepad';
     const mode = uiMode();
-    if (mode === 'simple' && screen !== 'simple' && screen !== 'about') {
+    if (mode === 'simple' && screen !== 'simple' && screen !== 'about' && screen !== 'electronika') {
       if (state.config) state.advScreen = screen;
       screen = 'simple';
     } else if (mode === 'advanced' && screen === 'simple') {
@@ -5449,6 +5460,9 @@
     setText($('#hdr-title'), SCREENS[screen].title);
     setText($('#hdr-subtitle'), SCREENS[screen].subtitle);
     renderScreen(screen, opts);
+    if (window.Electronika && typeof window.Electronika.setActive === 'function') {
+      window.Electronika.setActive(screen === 'electronika');
+    }
     renderBanners();
     manageLogPolling();
     if (!opts.keepScroll) { try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) { window.scrollTo(0, 0); } }
@@ -5483,6 +5497,8 @@
       fetchLogs(false);
     } else if (screen === 'about') {
       renderAboutScreen();
+    } else if (screen === 'electronika') {
+      renderElectronikaScreen();
     }
   }
 

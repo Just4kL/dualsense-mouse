@@ -23,6 +23,9 @@ const STYLE_CSS: &str = include_str!("ui/style.css");
 const APP_JS: &str = include_str!("ui/app.js");
 const THEME_EARLY_JS: &str = include_str!("ui/theme-early.js");
 const CREDIT_SPLASH_SVG: &str = include_str!("../assets/credit-splash.svg");
+const ELECTRONIKA_JS: &str = include_str!("ui/electronika.js");
+const ELECTRONIKA_GAMES_JS: &str = include_str!("ui/electronika-games.js");
+const ELECTRONIKA_CSS: &str = include_str!("ui/electronika.css");
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -94,6 +97,9 @@ fn embedded_asset(name: &str) -> Option<&'static str> {
         "app.js" => Some(APP_JS),
         "theme-early.js" => Some(THEME_EARLY_JS),
         "credit-splash.svg" => Some(CREDIT_SPLASH_SVG),
+        "electronika.css" => Some(ELECTRONIKA_CSS),
+        "electronika.js" => Some(ELECTRONIKA_JS),
+        "electronika-games.js" => Some(ELECTRONIKA_GAMES_JS),
         _ => None,
     }
 }
@@ -1004,6 +1010,9 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             "/app.js" => ("app.js", "application/javascript; charset=utf-8"),
             "/theme-early.js" => ("theme-early.js", "application/javascript; charset=utf-8"),
             "/credit-splash.svg" => ("credit-splash.svg", "image/svg+xml; charset=utf-8"),
+            "/electronika.css" => ("electronika.css", "text/css; charset=utf-8"),
+            "/electronika.js" => ("electronika.js", "application/javascript; charset=utf-8"),
+            "/electronika-games.js" => ("electronika-games.js", "application/javascript; charset=utf-8"),
             "/favicon.ico" => {
                 send_response(stream, 204, "image/x-icon", &[], &[]);
                 return Ok(());

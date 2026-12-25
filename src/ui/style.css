@@ -2157,7 +2157,7 @@ body.is-onboarding { overflow: hidden; }
 /* ==========================================================================
    UI MODES (Simple / Advanced) + MODE CURTAIN + MOUSE DRIVER CARD
    ========================================================================== */
-html[data-ui-mode="simple"] #nav [data-nav]:not([data-nav="simple"]):not([data-nav="about"]) { display: none; }
+html[data-ui-mode="simple"] #nav [data-nav]:not([data-nav="simple"]):not([data-nav="about"]):not([data-nav="electronika"]) { display: none; }
 html:not([data-ui-mode="simple"]) #nav [data-nav="simple"] { display: none; }
 html[data-ui-mode="simple"] #hdr-backend,
 html[data-ui-mode="simple"] #hdr-path { display: none; }

@@ -53,6 +53,6 @@
     <text x="452" y="232" font-size="64" font-weight="700" letter-spacing="-1.2">Just4Sense Mouse</text>
     <text x="454" y="278" font-size="25" font-weight="500" fill="#b9c8ea" letter-spacing="0.4">DualSense Mouse v2 · геймпад, мышь и голос</text>
     <path d="M454 318h316" stroke="url(#accent)" stroke-width="3" stroke-linecap="round"/>
-    <text x="454" y="356" font-size="17" fill="#93a7cf">© 2026 Just4Sense. All rights reserved.</text>
+    <text x="454" y="356" font-size="15.5" fill="#93a7cf">© 2026 Just4Sense product of Just4KL brand. All rights reserved.</text>
   </g>
 </svg>

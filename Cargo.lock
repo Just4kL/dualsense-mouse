@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "dualsense-mouse"
-version = "0.2.10-beta-rc8"
+version = "0.2.10-beta-rc9"
 dependencies = [
  "argon2",
  "dsm-reporter",

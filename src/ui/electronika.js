@@ -1,0 +1,904 @@
+/* ==========================================================================
+ *  Электроника СССР — lightweight LCD game engine (parser + runner + canvas)
+ *
+ *  Cartridges are compact data + tiny hook functions ("лёгкий код"):
+ *    { id, title, label, tag, hint, tickMs, controls, vars, lcd, sounds,
+ *      init(g), step(g, dt), ghosts(f, g), render(f, g) }
+ *  parseCartridge() validates and normalises a cartridge; Frame collects a
+ *  display list (rect/line/circle/ellipse/poly/text/7-seg digits); the canvas
+ *  renders a ghost (unlit) layer and the lit LCD ink layer inside a retro
+ *  handheld shell. Everything is local/offline; no network, no eval, no audio
+ *  yet — cartridges emit sound events through g.sfx(name) for the upcoming
+ *  dsm-audio integration.
+ * ========================================================================== */
+(function () {
+  'use strict';
+
+  var ENGINE_VERSION = '1.0.0';
+  var LCD_W = 480;
+  var LCD_H = 280;
+  var CONTROLS = ['left', 'right', 'up', 'down', 'action'];
+  var BEST_KEY = 'dsm-electronika-best-v1';
+  var registry = new Map();
+
+  function fail(msg) { throw new Error('Electronika: ' + msg); }
+  function isFn(v) { return typeof v === 'function'; }
+  function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+  function clone(v) { return JSON.parse(JSON.stringify(v)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function padScore(v) {
+    var n = Math.max(0, Math.floor(Number(v) || 0));
+    return String(n);
+  }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Parser: validates and normalises a lightweight cartridge definition
+   * ---------------------------------------------------------------------- */
+  function parseCartridge(def) {
+    if (!isObj(def)) fail('cartridge must be an object');
+    var id = String(def.id || '');
+    if (!/^[a-z0-9][a-z0-9-]{1,31}$/.test(id)) fail('bad cartridge id: ' + id);
+    var title = String(def.title || '').trim();
+    if (!title) fail('[' + id + '] title is required');
+    var tickMs = def.tickMs === undefined ? 50 : Number(def.tickMs);
+    if (!isFinite(tickMs) || tickMs < 20 || tickMs > 200) fail('[' + id + '] tickMs must be 20..200');
+    var controls = Array.isArray(def.controls) ? def.controls.slice() : [];
+    if (!controls.length) fail('[' + id + '] controls are required');
+    controls.forEach(function (c) {
+      if (CONTROLS.indexOf(c) < 0) fail('[' + id + '] unknown control: ' + c);
+    });
+    if (!isFn(def.render)) fail('[' + id + '] render() is required');
+    if (def.step !== undefined && !isFn(def.step)) fail('[' + id + '] step must be a function');
+    if (def.init !== undefined && !isFn(def.init)) fail('[' + id + '] init must be a function');
+    if (def.ghosts !== undefined && !isFn(def.ghosts)) fail('[' + id + '] ghosts must be a function');
+    if (def.vars !== undefined && !isObj(def.vars)) fail('[' + id + '] vars must be an object');
+    var vars = {};
+    var rawVars = def.vars || {};
+    Object.keys(rawVars).forEach(function (k) {
+      var v = rawVars[k];
+      var t = typeof v;
+      if (!(v === null || t === 'number' || t === 'string' || t === 'boolean' || Array.isArray(v) || isObj(v))) {
+        fail('[' + id + '] var ' + k + ' must be JSON data');
+      }
+      try { JSON.stringify(v); } catch (_) { fail('[' + id + '] var ' + k + ' is not JSON-serializable'); }
+      vars[k] = clone(v);
+    });
+    var lcd = Object.assign({ bg: '#aebda6', ink: '#17231b', ghost: 'rgba(23,35,27,0.16)' }, isObj(def.lcd) ? def.lcd : {});
+    ['bg', 'ink', 'ghost'].forEach(function (k) {
+      if (typeof lcd[k] !== 'string' || !lcd[k]) fail('[' + id + '] lcd.' + k + ' must be a non-empty string');
+    });
+    var sounds = Array.isArray(def.sounds) ? def.sounds.map(function (s) { return String(s); }) : [];
+    var hooks = [];
+    if (def.init) hooks.push('init');
+    if (def.step) hooks.push('step');
+    hooks.push('render');
+    if (def.ghosts) hooks.push('ghosts');
+    return {
+      id: id,
+      title: title,
+      label: String(def.label || title).toUpperCase(),
+      tag: String(def.tag || ''),
+      hint: String(def.hint || ''),
+      tickMs: tickMs,
+      controls: controls,
+      vars: vars,
+      lcd: { bg: lcd.bg, ink: lcd.ink, ghost: lcd.ghost },
+      sounds: sounds,
+      init: def.init || null,
+      step: def.step || null,
+      render: def.render,
+      ghosts: def.ghosts || null,
+      parsed: {
+        hooks: hooks,
+        varKeys: Object.keys(vars),
+        controls: controls.slice(),
+        sounds: sounds.slice(),
+        tickMs: tickMs,
+        lcdSize: [LCD_W, LCD_H]
+      }
+    };
+  }
+
+  function registerCartridge(def) {
+    var cart = parseCartridge(def);
+    if (registry.has(cart.id)) fail('duplicate cartridge id: ' + cart.id);
+    registry.set(cart.id, cart);
+    return cart;
+  }
+  function getCartridges() { return Array.from(registry.values()); }
+  function getCartridge(id) {
+    var c = registry.get(id);
+    if (!c) fail('unknown cartridge: ' + id);
+    return c;
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Frame: vector display list for the 480x280 LCD
+   * ---------------------------------------------------------------------- */
+  function Frame() { this.ops = []; }
+  Frame.prototype.rect = function (x, y, w, h, o) {
+    o = o || {};
+    this.ops.push({ k: 'rect', x: x, y: y, w: w, h: h, rx: o.rx || 0, stroke: !!o.stroke, lw: o.lw || 2 });
+    return this;
+  };
+  Frame.prototype.rrect = function (x, y, w, h, rx, o) {
+    o = Object.assign({}, o || {}); o.rx = rx === undefined ? 6 : rx;
+    return this.rect(x, y, w, h, o);
+  };
+  Frame.prototype.line = function (x1, y1, x2, y2, lw) {
+    this.ops.push({ k: 'line', x1: x1, y1: y1, x2: x2, y2: y2, lw: lw || 2 });
+    return this;
+  };
+  Frame.prototype.circle = function (cx, cy, r, o) {
+    o = o || {};
+    this.ops.push({ k: 'circle', cx: cx, cy: cy, r: r, stroke: !!o.stroke, lw: o.lw || 2 });
+    return this;
+  };
+  Frame.prototype.ellipse = function (cx, cy, rx, ry, o) {
+    o = o || {};
+    this.ops.push({ k: 'ellipse', cx: cx, cy: cy, rx: rx, ry: ry, stroke: !!o.stroke, lw: o.lw || 2 });
+    return this;
+  };
+  Frame.prototype.poly = function (pts, o) {
+    o = o || {};
+    this.ops.push({ k: 'poly', pts: pts.map(function (p) { return [p[0], p[1]]; }), close: o.close !== false, stroke: !!o.stroke, lw: o.lw || 2 });
+    return this;
+  };
+  Frame.prototype.text = function (str, x, y, size, o) {
+    o = o || {};
+    this.ops.push({ k: 'text', str: String(str == null ? '' : str), x: x, y: y, size: size || 12, align: o.align || 'left', weight: o.weight || 700, baseline: o.baseline || 'alphabetic' });
+    return this;
+  };
+  Frame.prototype.digits = function (value, x, y, count, size, o) {
+    o = o || {};
+    var str = String(value == null ? '' : value).replace(/[^0-9]/g, '');
+    var n = Math.max(1, count || 1);
+    while (str.length < n) str = '0' + str;
+    if (str.length > n) str = str.slice(-n);
+    this.ops.push({ k: 'digits', value: str, x: x, y: y, count: n, size: size || 20, align: o.align || 'left' });
+    return this;
+  };
+
+  /* ---------------------------------------------------------------------- *
+   *  Game: deterministic tiny rule runner
+   * ---------------------------------------------------------------------- */
+  function Game(cart, opts) {
+    this.cart = cart;
+    this.opts = opts || {};
+    this.seed = (this.opts.seed === undefined ? 0x1a2b3c4d : (Number(this.opts.seed) >>> 0)) || 1;
+    this.rand = mulberry32(this.seed);
+    this.events = [];
+    this.lastError = null;
+    this.reset();
+  }
+  Game.prototype.reset = function () {
+    this.vars = clone(this.cart.vars);
+    this.mode = 'idle';
+    this.paused = false;
+    this.ticks = 0;
+    this.acc = 0;
+    this.input = { left: false, right: false, up: false, down: false, action: false };
+    this.pressed = {};
+    this.events = [];
+  };
+  Game.prototype.start = function () {
+    this.reset();
+    this.mode = 'playing';
+    if (this.cart.init) {
+      try { this.cart.init(this); } catch (err) { this.lastError = String(err && err.message || err); }
+    }
+    this.sfx('start');
+    return this;
+  };
+  Game.prototype.restart = function () { return this.start(); };
+  Game.prototype.setPaused = function (paused) {
+    if (this.mode !== 'playing') return;
+    this.paused = !!paused;
+  };
+  Game.prototype.press = function (control, down) {
+    if (CONTROLS.indexOf(control) < 0) return;
+    down = !!down;
+    if (down && !this.input[control]) this.pressed[control] = true;
+    this.input[control] = down;
+  };
+  Game.prototype.releaseAll = function () {
+    var self = this;
+    CONTROLS.forEach(function (c) { self.input[c] = false; });
+  };
+  Game.prototype.sfx = function (name) {
+    if (!name) return;
+    var ev = { tick: this.ticks, name: String(name) };
+    this.events.push(ev);
+    if (this.events.length > 64) this.events.shift();
+    if (this.opts.onSound) { try { this.opts.onSound(ev, this); } catch (_) { /* sound sink must never break the game */ } }
+  };
+  Game.prototype.end = function () {
+    if (this.mode === 'over') return;
+    this.mode = 'over';
+    this.paused = false;
+    this.sfx('over');
+    if (this.opts.onOver) { try { this.opts.onOver(this); } catch (_) { /* ignore UI errors */ } }
+  };
+  Game.prototype.stepOnce = function () {
+    if (this.mode !== 'playing' || this.paused) return;
+    if (this.cart.step) {
+      try { this.cart.step(this, this.cart.tickMs); } catch (err) {
+        this.lastError = String(err && err.message || err);
+        this.end();
+      }
+    }
+    this.ticks += 1;
+    this.pressed = {};
+  };
+  Game.prototype.advance = function (ms) {
+    if (this.mode !== 'playing' || this.paused) { this.acc = 0; return; }
+    var dt = Math.max(0, Math.min(250, Number(ms) || 0));
+    this.acc += dt;
+    var steps = 0;
+    while (this.acc >= this.cart.tickMs && steps < 10) {
+      this.stepOnce();
+      this.acc -= this.cart.tickMs;
+      steps += 1;
+      if (this.mode !== 'playing') break;
+    }
+    if (this.acc > this.cart.tickMs * 2) this.acc = 0;
+  };
+  Game.prototype.snapshot = function () {
+    return {
+      id: this.cart.id,
+      mode: this.mode,
+      paused: !!this.paused,
+      ticks: this.ticks,
+      vars: clone(this.vars),
+      input: Object.assign({}, this.input),
+      events: this.events.slice(-8).map(function (e) { return e.name; }),
+      lastError: this.lastError
+    };
+  };
+  Game.prototype.renderOps = function () {
+    var f = new Frame();
+    var ghostCount = 0;
+    try {
+      if (this.cart.ghosts) {
+        this.cart.ghosts(f, this);
+        ghostCount = f.ops.length;
+      }
+      this.cart.render(f, this);
+      return { ops: f.ops, ghostCount: ghostCount };
+    } catch (err) {
+      this.lastError = String(err && err.message || err);
+      return { ops: [], ghostCount: 0, error: this.lastError };
+    }
+  };
+
+  /* ---------------------------------------------------------------------- *
+   *  Canvas renderer: LCD display list + retro handheld shell
+   * ---------------------------------------------------------------------- */
+  var CANVAS_W = 760, CANVAS_H = 480;
+  var LCD_X = 140, LCD_Y = 62;
+
+  function rr(ctx, x, y, w, h, r) {
+    var rad = Math.min(r || 0, Math.abs(w) / 2, Math.abs(h) / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function drawSegDigit(ctx, ch, x, y, size) {
+    var w = Math.round(size * 0.58);
+    var t = Math.max(2, Math.round(size * 0.13));
+    var g = Math.max(1, Math.round(size * 0.045));
+    var h = size;
+    var hw = w - t - 2 * g;
+    var vh = Math.round(h / 2) - t - g;
+    var segs = {
+      '0': 'abcdef', '1': 'bc', '2': 'abdeg', '3': 'abcdg', '4': 'bcfg', '5': 'acdfg',
+      '6': 'acdefg', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg', '8x': 'abcdefg', '-': 'g', ' ': ''
+    };
+    var on = segs[ch] !== undefined ? segs[ch] : 'abcdefg';
+    function bar(bx, by, bw, bh) { rr(ctx, bx, by, bw, bh, Math.max(1, Math.round(Math.min(bw, bh) / 2))); ctx.fill(); }
+    if (on.indexOf('a') >= 0) bar(x + t / 2 + g, y, hw, t);
+    if (on.indexOf('g') >= 0) bar(x + t / 2 + g, y + h / 2 - t / 2, hw, t);
+    if (on.indexOf('d') >= 0) bar(x + t / 2 + g, y + h - t, hw, t);
+    if (on.indexOf('f') >= 0) bar(x, y + t / 2 + g, t, vh);
+    if (on.indexOf('b') >= 0) bar(x + w - t, y + t / 2 + g, t, vh);
+    if (on.indexOf('e') >= 0) bar(x, y + h / 2 + g / 2, t, vh);
+    if (on.indexOf('c') >= 0) bar(x + w - t, y + h / 2 + g / 2, t, vh);
+  }
+
+  function drawOps(ctx, ops, start, end, color) {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (var i = start || 0; i < (end === undefined ? ops.length : end); i++) {
+      var op = ops[i];
+      if (!op) continue;
+      switch (op.k) {
+        case 'rect':
+          if (op.rx > 0) rr(ctx, op.x, op.y, op.w, op.h, op.rx); else { ctx.beginPath(); ctx.rect(op.x, op.y, op.w, op.h); }
+          if (op.stroke) { ctx.lineWidth = op.lw; ctx.stroke(); } else ctx.fill();
+          break;
+        case 'line':
+          ctx.lineWidth = op.lw; ctx.beginPath(); ctx.moveTo(op.x1, op.y1); ctx.lineTo(op.x2, op.y2); ctx.stroke();
+          break;
+        case 'circle':
+          ctx.lineWidth = op.lw; ctx.beginPath(); ctx.arc(op.cx, op.cy, Math.max(0, op.r), 0, Math.PI * 2);
+          if (op.stroke) ctx.stroke(); else ctx.fill();
+          break;
+        case 'ellipse':
+          ctx.lineWidth = op.lw; ctx.beginPath(); ctx.ellipse(op.cx, op.cy, Math.max(0, op.rx), Math.max(0, op.ry), 0, 0, Math.PI * 2);
+          if (op.stroke) ctx.stroke(); else ctx.fill();
+          break;
+        case 'poly':
+          ctx.lineWidth = op.lw; ctx.beginPath();
+          if (op.pts && op.pts.length) {
+            ctx.moveTo(op.pts[0][0], op.pts[0][1]);
+            for (var j = 1; j < op.pts.length; j++) ctx.lineTo(op.pts[j][0], op.pts[j][1]);
+            if (op.close) ctx.closePath();
+            if (op.stroke) ctx.stroke(); else ctx.fill();
+          }
+          break;
+        case 'text':
+          ctx.font = op.weight + ' ' + op.size + 'px "Segoe UI", Arial, sans-serif';
+          ctx.textAlign = op.align; ctx.textBaseline = op.baseline;
+          ctx.fillText(op.str, op.x, op.y);
+          break;
+        case 'digits':
+          var size = op.size || 20;
+          var dw = Math.round(size * 0.58);
+          var gap = Math.max(2, Math.round(size * 0.16));
+          var total = op.count * dw + (op.count - 1) * gap;
+          var sx = op.align === 'right' ? op.x - total : op.x;
+          for (var d = 0; d < op.count; d++) {
+            drawSegDigit(ctx, op.value.charAt(d) || ' ', sx + d * (dw + gap), op.y, size);
+          }
+          break;
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawOverlay(ctx, cart, title, sub, sub2) {
+    var x = LCD_X + 70, y = LCD_Y + 78, w = LCD_W - 140, h = 124;
+    ctx.save();
+    ctx.globalAlpha = 0.93;
+    ctx.fillStyle = cart.lcd.bg;
+    rr(ctx, x, y, w, h, 10); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = cart.lcd.ink; ctx.lineWidth = 3;
+    rr(ctx, x, y, w, h, 10); ctx.stroke();
+    ctx.fillStyle = cart.lcd.ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '800 19px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(title, LCD_X + LCD_W / 2, y + 30);
+    if (sub) {
+      ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(sub, LCD_X + LCD_W / 2, y + 62);
+    }
+    if (sub2) {
+      ctx.font = '600 11px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(sub2, LCD_X + LCD_W / 2, y + 94);
+    }
+    ctx.restore();
+  }
+
+  function drawDevice(ctx, cart, game, rendered) {
+    ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    // Body: silver plastic handheld shell.
+    var body = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    body.addColorStop(0, '#f3f2ee'); body.addColorStop(0.55, '#d9dadd'); body.addColorStop(1, '#b9bdc4');
+    ctx.fillStyle = body; rr(ctx, 8, 8, CANVAS_W - 16, CANVAS_H - 16, 28); ctx.fill();
+    ctx.strokeStyle = '#8b929c'; ctx.lineWidth = 2; rr(ctx, 8, 8, CANVAS_W - 16, CANVAS_H - 16, 28); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)'; rr(ctx, 20, 14, CANVAS_W - 40, 10, 5); ctx.fill();
+
+    // Header: brand + cartridge tag.
+    ctx.fillStyle = '#3d444e'; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+    ctx.font = '800 15px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('ЭЛЕКТРОНИКА', 40, 34);
+    ctx.font = '600 10px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#69717c';
+    ctx.fillText('СССР · LCD GAME', 40, 47);
+    if (cart.tag) {
+      ctx.textAlign = 'right'; ctx.font = '700 11px "Segoe UI", Arial, sans-serif'; ctx.fillStyle = '#5d6672';
+      ctx.fillText(cart.tag, CANVAS_W - 40, 34);
+    }
+
+    // Screen bezel.
+    var bezel = ctx.createLinearGradient(0, 44, 0, 380);
+    bezel.addColorStop(0, '#3a3f47'); bezel.addColorStop(1, '#1d2127');
+    ctx.fillStyle = bezel; rr(ctx, 118, 44, 524, 336, 22); ctx.fill();
+    ctx.strokeStyle = '#11151a'; ctx.lineWidth = 2; rr(ctx, 118, 44, 524, 336, 22); ctx.stroke();
+
+    // LCD panel.
+    ctx.save();
+    rr(ctx, LCD_X, LCD_Y, LCD_W, LCD_H, 6); ctx.clip();
+    ctx.fillStyle = cart.lcd.bg; ctx.fillRect(LCD_X, LCD_Y, LCD_W, LCD_H);
+    var sheen = ctx.createLinearGradient(LCD_X, LCD_Y, LCD_X + LCD_W, LCD_Y + LCD_H);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.20)'); sheen.addColorStop(0.45, 'rgba(255,255,255,0.02)'); sheen.addColorStop(1, 'rgba(0,0,0,0.06)');
+    ctx.fillStyle = sheen; ctx.fillRect(LCD_X, LCD_Y, LCD_W, LCD_H);
+    ctx.translate(LCD_X, LCD_Y);
+    var ops = rendered.ops || [];
+    if (rendered.ghostCount > 0) drawOps(ctx, ops, 0, rendered.ghostCount, cart.lcd.ghost);
+    drawOps(ctx, ops, rendered.ghostCount, ops.length, cart.lcd.ink);
+    if (rendered.error) {
+      ctx.fillStyle = cart.lcd.ink; ctx.font = '700 12px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('Ошибка картриджа: ' + rendered.error, 12, 272);
+    }
+    if (game.mode === 'over') {
+      drawOverlay(ctx, cart, 'ИГРА ОКОНЧЕНА', 'СЧЁТ: ' + padScore(game.vars.score), 'ЗАНОВО — START / ENTER');
+    } else if (game.paused) {
+      drawOverlay(ctx, cart, 'ПАУЗА', 'START / ENTER — ПРОДОЛЖИТЬ');
+    }
+    ctx.restore();
+    ctx.strokeStyle = '#0e1217'; ctx.lineWidth = 3; rr(ctx, LCD_X - 1, LCD_Y - 1, LCD_W + 2, LCD_H + 2, 6); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 1; rr(ctx, LCD_X + 1, LCD_Y + 1, LCD_W - 2, LCD_H - 2, 5); ctx.stroke();
+
+    // Nameplate under the screen.
+    ctx.fillStyle = '#e5e6e8'; ctx.strokeStyle = '#8e949c'; ctx.lineWidth = 1.5;
+    rr(ctx, 170, 368, 420, 26, 6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#272c33'; ctx.font = '800 13px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(cart.label, 380, 382);
+
+    // Decorative red buttons (the real controls are HTML buttons / keyboard below).
+    function redButton(cx, cy, label) {
+      var grad = ctx.createRadialGradient(cx - 5, cy - 6, 2, cx, cy, 18);
+      grad.addColorStop(0, '#ff7a70'); grad.addColorStop(0.5, '#d8372e'); grad.addColorStop(1, '#8f1d18');
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(cx, cy, 17, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#6b1511'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#fff5f2'; ctx.font = '800 11px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(label, cx, cy + 0.5);
+    }
+    redButton(72, 392, '◀'); redButton(72, 438, '▶');
+    redButton(688, 392, '↻'); redButton(688, 438, '▶');
+    ctx.fillStyle = '#6f7782'; ctx.font = '700 9px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('УПРАВЛЕНИЕ', 104, 418); ctx.fillText('СТАРТ / СБРОС', 590, 418);
+    ctx.fillStyle = '#5f6873'; ctx.font = '600 10px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Оригинальная LCD-интерпретация · Just4Sense', 380, 470);
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Interactive screen controller (UI + game loop + keyboard/pointer)
+   * ---------------------------------------------------------------------- */
+  var ui = null;
+
+  function loadBests() {
+    try {
+      var raw = window.localStorage.getItem(BEST_KEY);
+      var obj = raw ? JSON.parse(raw) : {};
+      return isObj(obj) ? obj : {};
+    } catch (_) { return {}; }
+  }
+  function storeBests(bests) {
+    try { window.localStorage.setItem(BEST_KEY, JSON.stringify(bests || {})); } catch (_) { /* private mode */ }
+  }
+  function getBest(id) { return ui && ui.bests ? (Number(ui.bests[id]) || 0) : 0; }
+  function noteBest(id, score) {
+    if (!ui) return;
+    var n = Math.max(0, Math.floor(Number(score) || 0));
+    if (n > getBest(id)) { ui.bests[id] = n; storeBests(ui.bests); }
+  }
+
+  function modeLabel(game) {
+    if (!game) return '—';
+    if (game.mode === 'over') return 'Игра окончена';
+    if (game.paused) return 'Пауза';
+    if (game.mode === 'playing') return 'Идёт игра';
+    return 'Готово';
+  }
+
+  function parsedHtml(cart) {
+    var p = cart.parsed;
+    function row(k, v) { return '<div class="el-kv"><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>'; }
+    return row('id', cart.id) + row('title', cart.title) + row('tickMs', String(p.tickMs) + ' мс') +
+      row('controls', p.controls.join(', ')) + row('hooks', p.hooks.join(', ')) +
+      row('vars', p.varKeys.join(', ')) + row('sounds', p.sounds.length ? p.sounds.join(', ') : '—') +
+      row('lcd', p.lcdSize[0] + '×' + p.lcdSize[1]) + '<p class="hint el-parse-ok">Парсер: OK · картридж нормализован</p>';
+  }
+
+  function buildUi(host) {
+    host.innerHTML =
+      '<div class="el-wrap">' +
+        '<div class="card el-stage-card">' +
+          '<div class="el-canvas-holder"><canvas id="el-canvas" class="el-canvas" width="760" height="480" role="img" aria-label="Электроника СССР — LCD-экран"></canvas></div>' +
+          '<div class="el-pad" role="group" aria-label="Управление игрой">' +
+            '<button type="button" class="btn btn-soft el-pad-btn" data-el-ctrl="left" aria-label="Влево">◀ Влево</button>' +
+            '<button type="button" class="btn btn-soft el-pad-btn" data-el-ctrl="right" aria-label="Вправо">Вправо ▶</button>' +
+            '<button type="button" class="btn btn-primary el-pad-btn" data-el-action="restart">Заново</button>' +
+            '<button type="button" class="btn btn-ghost el-pad-btn" data-el-action="pause">Пауза</button>' +
+          '</div>' +
+          '<p class="el-status hint" id="el-status" role="status" aria-live="polite"></p>' +
+        '</div>' +
+        '<aside class="el-side">' +
+          '<section class="card el-games-card">' +
+            '<div class="eyebrow">Электроника СССР</div>' +
+            '<h2 class="card-title">Карманные LCD-игры</h2>' +
+            '<p class="card-desc">Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети. Управление: ←/→ или кнопки под экраном.</p>' +
+            '<div class="el-games" id="el-games" role="group" aria-label="Игровые картриджи"></div>' +
+          '</section>' +
+          '<section class="card el-info-card" id="el-info"></section>' +
+          '<details class="card el-code-card" id="el-code-card">' +
+            '<summary>Парсер картриджа и состояние</summary>' +
+            '<div id="el-parsed" class="el-parsed"></div>' +
+            '<div class="el-sound-row"><span class="el-mini-label">Звуковые события</span><span id="el-sound" class="el-sound">—</span></div>' +
+            '<pre id="el-state" class="el-state" aria-label="Состояние игры"></pre>' +
+          '</details>' +
+        '</aside>' +
+      '</div>';
+  }
+
+  function bindUi(host) {
+    var cards = host.querySelector('#el-games');
+    if (cards) {
+      cards.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-el-game]');
+        if (b && ui) selectCartridge(b.dataset.elGame);
+      });
+    }
+    host.addEventListener('click', function (e) {
+      if (!ui) return;
+      var act = e.target.closest('[data-el-action]');
+      if (!act) return;
+      if (act.dataset.elAction === 'restart') restartGame();
+      else if (act.dataset.elAction === 'pause') togglePause();
+    });
+    host.addEventListener('pointerdown', function (e) {
+      if (!ui || !ui.game) return;
+      var c = e.target.closest('[data-el-ctrl]');
+      if (!c) return;
+      e.preventDefault();
+      ui.game.press(c.dataset.elCtrl, true);
+      try { c.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    });
+    function releasePointer(e) {
+      if (!ui || !ui.game) return;
+      var c = e.target.closest && e.target.closest('[data-el-ctrl]');
+      if (c) ui.game.press(c.dataset.elCtrl, false);
+      if (e.pointerId !== undefined) {
+        var all = host.querySelectorAll('[data-el-ctrl]');
+        for (var i = 0; i < all.length; i++) {
+          try { if (all[i].hasPointerCapture && all[i].hasPointerCapture(e.pointerId)) ui.game.press(all[i].dataset.elCtrl, false); } catch (_) { /* ignore */ }
+        }
+      }
+    }
+    host.addEventListener('pointerup', releasePointer);
+    host.addEventListener('pointercancel', releasePointer);
+    host.addEventListener('pointerleave', releasePointer, true);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', function () { if (ui && ui.game) ui.game.releaseAll(); });
+  }
+
+  function keyControl(e) {
+    switch (e.code || e.key) {
+      case 'ArrowLeft': case 'KeyA': case 'a': case 'A': case 'ф': case 'Ф': return 'left';
+      case 'ArrowRight': case 'KeyD': case 'd': case 'D': case 'в': case 'В': return 'right';
+      case 'ArrowUp': case 'KeyW': case 'w': case 'W': case 'ц': case 'Ц': return 'up';
+      case 'ArrowDown': case 'KeyS': case 's': case 'S': case 'ы': case 'Ы': return 'down';
+      case 'Space': case 'Enter': case 'NumpadEnter': return 'action';
+      default: return '';
+    }
+  }
+  function isTypingTarget(t) {
+    if (!t || !t.tagName) return false;
+    var tag = t.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable;
+  }
+  function onKeyDown(e) {
+    if (!ui || !ui.active || !ui.game) return;
+    if (isTypingTarget(e.target)) return;
+    var c = keyControl(e);
+    if (!c) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (c === 'action') {
+      e.preventDefault();
+      if (ui.game.mode === 'over') { restartGame(); return; }
+      if (ui.game.paused) { togglePause(); return; }
+      if (e.repeat) return;
+      if (ui.game.cart.controls.indexOf('action') >= 0) ui.game.press('action', true);
+      return;
+    }
+    if (ui.game.cart.controls.indexOf(c) >= 0) {
+      e.preventDefault();
+      ui.game.press(c, true);
+    }
+  }
+  function onKeyUp(e) {
+    if (!ui || !ui.active || !ui.game) return;
+    var c = keyControl(e);
+    if (!c) return;
+    if (c === 'action') { if (ui.game.cart.controls.indexOf('action') >= 0) ui.game.press('action', false); return; }
+    if (ui.game.cart.controls.indexOf(c) >= 0) { e.preventDefault(); ui.game.press(c, false); }
+  }
+
+  function makeGame(cart) {
+    var seed = ((Date.now() & 0xffffffff) ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+    var g = new Game(cart, {
+      seed: seed,
+      onSound: function (ev) {
+        if (!ui) return;
+        ui.sound.push(ev.name);
+        if (ui.sound.length > 8) ui.sound.shift();
+        ui.lastDom = 0;
+      },
+      onOver: function (game) {
+        noteBest(game.cart.id, game.vars.score);
+        ui.lastDom = 0;
+      }
+    });
+    return g;
+  }
+
+  function selectCartridge(id) {
+    if (!ui) return;
+    var cart = getCartridge(id);
+    ui.currentId = id;
+    ui.sound = [];
+    ui.lastDom = 0;
+    try { window.localStorage.setItem('dsm-electronika-last', id); } catch (_) { /* ignore */ }
+    ui.game = makeGame(cart);
+    ui.game.start();
+    var cards = ui.host.querySelectorAll('[data-el-game]');
+    for (var i = 0; i < cards.length; i++) {
+      var on = cards[i].dataset.elGame === id;
+      cards[i].classList.toggle('is-active', on);
+      cards[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    var parsed = ui.host.querySelector('#el-parsed');
+    if (parsed) parsed.innerHTML = parsedHtml(cart);
+    updateDom();
+    renderOnce();
+  }
+
+  function restartGame() {
+    if (!ui || !ui.game) return;
+    ui.game.restart();
+    ui.sound = [];
+    ui.lastDom = 0;
+    updateDom();
+    renderOnce();
+  }
+  function togglePause() {
+    if (!ui || !ui.game) return;
+    if (ui.game.mode === 'over') { restartGame(); return; }
+    ui.game.setPaused(!ui.game.paused);
+    ui.lastDom = 0;
+    updateDom();
+    renderOnce();
+  }
+
+  function updateDom() {
+    if (!ui || !ui.game) return;
+    var g = ui.game, cart = g.cart, host = ui.host;
+    var cards = host.querySelectorAll('[data-el-game]');
+    for (var i = 0; i < cards.length; i++) {
+      var on = cards[i].dataset.elGame === cart.id;
+      cards[i].classList.toggle('is-active', on);
+      cards[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    var info = host.querySelector('#el-info');
+    if (info) {
+      info.innerHTML =
+        '<div class="eyebrow">' + esc(cart.tag || 'Электроника') + '</div>' +
+        '<h3 class="el-info-title">' + esc(cart.title) + '</h3>' +
+        '<p class="el-info-hint">' + esc(cart.hint) + '</p>' +
+        '<div class="el-stats">' +
+          '<div><span>Счёт</span><b id="el-score">' + esc(padScore(g.vars.score)) + '</b></div>' +
+          '<div><span>Рекорд</span><b id="el-best">' + esc(padScore(getBest(cart.id))) + '</b></div>' +
+          '<div><span>Статус</span><b id="el-mode">' + esc(modeLabel(g)) + '</b></div>' +
+        '</div>' +
+        '<p class="hint el-keys">' + (cart.controls.indexOf('left') >= 0 || cart.controls.indexOf('right') >= 0 ? '← / → (A / D) — движение · ' : '') + 'Enter / Space — старт, заново или продолжить.</p>';
+    }
+    var status = host.querySelector('#el-status');
+    if (status) status.textContent = cart.title + ' · ' + modeLabel(g) + ' · счёт ' + padScore(g.vars.score) + ' · рекорд ' + padScore(getBest(cart.id)) + (g.lastError ? ' · ошибка: ' + g.lastError : '');
+    var pauseBtn = host.querySelector('[data-el-action="pause"]');
+    if (pauseBtn) pauseBtn.textContent = (g.mode === 'over') ? 'Заново' : (g.paused ? 'Продолжить' : 'Пауза');
+    var sound = host.querySelector('#el-sound');
+    if (sound) sound.textContent = ui.sound && ui.sound.length ? ui.sound.slice(-4).join(' · ') : '—';
+    var state = host.querySelector('#el-state');
+    if (state) state.textContent = JSON.stringify(g.snapshot(), null, 1);
+  }
+
+  function renderOnce() {
+    if (!ui || !ui.game || !ui.ctx) return;
+    var r = ui.game.renderOps();
+    drawDevice(ui.ctx, ui.game.cart, ui.game, r);
+  }
+
+  function frame(ts) {
+    if (!ui || !ui.active) { if (ui) ui.raf = 0; return; }
+    ui.raf = window.requestAnimationFrame(frame);
+    if (!ui.lastTs) ui.lastTs = ts;
+    var dt = Math.max(0, Math.min(120, ts - ui.lastTs));
+    ui.lastTs = ts;
+    if (ui.game) ui.game.advance(dt);
+    renderOnce();
+    if (ts - ui.lastDom > 120) { ui.lastDom = ts; updateDom(); }
+  }
+
+  function mount(host) {
+    if (!host) return;
+    if (ui && ui.host === host) return;
+    var carts = getCartridges();
+    if (!carts.length) {
+      host.innerHTML = '<div class="card about-doc"><div class="about-doc-body"><p class="hint">Картриджи «Электроники» не загружены.</p></div></div>';
+      return;
+    }
+    buildUi(host);
+    var canvas = host.querySelector('#el-canvas');
+    var ctx = canvas ? canvas.getContext('2d') : null;
+    ui = {
+      host: host, canvas: canvas, ctx: ctx, active: false, raf: 0, lastTs: 0, lastDom: 0,
+      carts: carts, currentId: '', game: null, bests: loadBests(), sound: []
+    };
+    var games = host.querySelector('#el-games');
+    if (games) {
+      games.innerHTML = carts.map(function (c) {
+        return '<button type="button" class="el-game-card" data-el-game="' + esc(c.id) + '" aria-pressed="false">' +
+          '<span class="el-game-title">' + esc(c.title) + '</span>' +
+          '<span class="el-game-tag">' + esc(c.tag || c.id) + '</span></button>';
+      }).join('');
+    }
+    bindUi(host);
+    var last = '';
+    try { last = window.localStorage.getItem('dsm-electronika-last') || ''; } catch (_) { last = ''; }
+    var first = carts.some(function (c) { return c.id === last; }) ? last : (carts[0] && carts[0].id);
+    if (first) selectCartridge(first);
+  }
+
+  function setActive(active) {
+    if (!ui) return;
+    active = !!active;
+    if (ui.active === active) {
+      if (active) { ui.lastTs = 0; if (!ui.raf) ui.raf = window.requestAnimationFrame(frame); updateDom(); renderOnce(); }
+      return;
+    }
+    ui.active = active;
+    if (active) {
+      ui.lastTs = 0; ui.lastDom = 0;
+      if (!ui.raf) ui.raf = window.requestAnimationFrame(frame);
+      updateDom(); renderOnce();
+    } else {
+      if (ui.raf) { window.cancelAnimationFrame(ui.raf); ui.raf = 0; }
+      if (ui.game) ui.game.releaseAll();
+    }
+  }
+
+  function unmount() {
+    if (!ui) return;
+    if (ui.raf) window.cancelAnimationFrame(ui.raf);
+    ui.active = false; ui.raf = 0;
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Self-tests (used by CDP QA and available from the console)
+   * ---------------------------------------------------------------------- */
+  function runSelfTests() {
+    var report = { ok: true, parsed: [], games: [], errors: [] };
+    function err(msg) { report.ok = false; report.errors.push(String(msg)); }
+    // Parser rejects malformed cartridges.
+    try { parseCartridge({}); err('parser accepted an empty cartridge'); } catch (_) { /* expected */ }
+    try { parseCartridge({ id: 'x', title: 'X', controls: ['nope'], render: function () {} }); err('parser accepted an unknown control'); } catch (_) { /* expected */ }
+    var carts = getCartridges();
+    if (carts.length < 4) err('expected at least 4 cartridges, got ' + carts.length);
+    carts.forEach(function (c) {
+      report.parsed.push({ id: c.id, title: c.title, controls: c.controls.length, vars: c.parsed.varKeys.length, hooks: c.parsed.hooks.length, tickMs: c.tickMs });
+      var row = { id: c.id, ok: false, score: 0, ticks: 0, mode: '', renderOps: 0, events: [] };
+      try {
+        var g = new Game(c, { seed: 0x5eed1234 });
+        g.start();
+        if (g.mode !== 'playing') err(c.id + ': did not start');
+        if (!g.events.some(function (e) { return e.name === 'start'; })) err(c.id + ': no start sound event');
+        var ops = g.renderOps();
+        row.renderOps = ops.ops.length;
+        if (ops.error) err(c.id + ': render error: ' + ops.error);
+        if (row.renderOps < 8) err(c.id + ': too few LCD ops: ' + row.renderOps);
+        // Input response.
+        var x0 = Number(g.vars.px !== undefined ? g.vars.px : g.vars.carX);
+        if (c.controls.indexOf('right') >= 0) {
+          g.press('right', true);
+          for (var i = 0; i < 5; i++) g.stepOnce();
+          g.press('right', false);
+          for (var j = 0; j < 2; j++) g.stepOnce();
+          var x1 = Number(g.vars.px !== undefined ? g.vars.px : g.vars.carX);
+          if (!(x1 > x0)) err(c.id + ': right input did not move player (' + x0 + ' -> ' + x1 + ')');
+          g.restart();
+        }
+        // Simple deterministic bot: catch good items / dodge bad ones; race game just drives.
+        var steps = 0;
+        for (var t = 0; t < 520 && g.mode === 'playing'; t++) {
+          g.input.left = false; g.input.right = false;
+          if (c.id === 'avtoslalom') {
+            // choose the lane farthest from the nearest obstacle above the car
+            var obs = Array.isArray(g.vars.obstacles) ? g.vars.obstacles : [];
+            var lane = 1.5;
+            var bestScore = 1e9;
+            for (var li = 0; li < 4; li++) {
+              var danger = 0;
+              for (var oi = 0; oi < obs.length; oi++) {
+                if (Math.abs(obs[oi].lane - li) < 0.75) danger += 1 / (Math.max(8, 250 - obs[oi].y));
+              }
+              var cost = danger * 1000 + Math.abs(li - g.vars.carX) * 0.1;
+              if (cost < bestScore) { bestScore = cost; lane = li; }
+            }
+            if (g.vars.carX < lane - 0.15) g.input.right = true;
+            else if (g.vars.carX > lane + 0.15) g.input.left = true;
+          } else {
+            var items = Array.isArray(g.vars.items) ? g.vars.items : (Array.isArray(g.vars.eggs) ? g.vars.eggs : []);
+            var bad = c.id === 'vesely-povar' ? { coal: 1 } : (c.id === 'tainy-okeana' ? { jelly: 1 } : {});
+            var target = 1.5, bestY = -1;
+            for (var k = 0; k < items.length; k++) {
+              var it = items[k];
+              if (!bad[it.type] && it.y > bestY) { bestY = it.y; target = it.lane + 0.5; }
+            }
+            if (bestY < 0) target = 1.5;
+            // dodge a nearby bad item on our lane when it is about to land
+            for (var b = 0; b < items.length; b++) {
+              var bi = items[b];
+              if (bad[bi.type] && bi.y > 150 && Math.abs((bi.lane + 0.5) - g.vars.px) < 0.75) {
+                target = (bi.lane + 0.5) < g.vars.px ? Math.min(3, bi.lane + 1.6) : Math.max(0, bi.lane - 1.6);
+              }
+            }
+            if (g.vars.px < target - 0.12) g.input.right = true;
+            else if (g.vars.px > target + 0.12) g.input.left = true;
+          }
+          g.stepOnce();
+          steps += 1;
+        }
+        row.ticks = g.ticks;
+        row.mode = g.mode;
+        row.score = Number(g.vars.score) || 0;
+        row.events = g.events.slice(-6).map(function (e) { return e.name; });
+        row.lastError = g.lastError;
+        if (g.lastError) err(c.id + ': runtime error: ' + g.lastError);
+        if (row.ticks < 50) err(c.id + ': simulation too short (' + row.ticks + ')');
+        if (row.score <= 0) err(c.id + ': bot scored 0 after ' + row.ticks + ' ticks');
+        row.ok = true;
+      } catch (ex) {
+        row.error = String(ex && ex.message || ex);
+        err(c.id + ': ' + row.error);
+      }
+      report.games.push(row);
+    });
+    return report;
+  }
+
+  window.Electronika = {
+    version: ENGINE_VERSION,
+    LCD_W: LCD_W, LCD_H: LCD_H,
+    parseCartridge: parseCartridge,
+    registerCartridge: registerCartridge,
+    getCartridges: getCartridges,
+    getCartridge: getCartridge,
+    createGame: function (idOrCart, opts) {
+      var cart = typeof idOrCart === 'string' ? getCartridge(idOrCart) : parseCartridge(idOrCart);
+      return new Game(cart, opts || {});
+    },
+    mount: mount,
+    unmount: unmount,
+    setActive: setActive,
+    __test: { run: runSelfTests }
+  };
+})();

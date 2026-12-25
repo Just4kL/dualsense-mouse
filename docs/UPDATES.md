@@ -40,6 +40,15 @@ Enter/Esc, видно в записи экрана; скрытие от захв
   программа (MSI-перезапуск) последней; при отмене PIN очередь очищается.
 Подробности и честная модель угроз — `docs/TRUST.md`, `docs/ROUNDTABLE-0.2.9.md`.
 
+В **0.2.10-beta-rc9** схема настроек ядра остаётся **v11** (без изменений): копирайт Credit —
+`© 2026 Just4Sense product of Just4KL brand. All rights reserved.`; новый экран **«Электроника»**
+(simple и advanced): лёгкий LCD-движок и парсер картриджей (`src/ui/electronika.js`),
+визуализация через Canvas и панель парсера/состояния, 4 оригинальных картриджа
+(`electronika-games.js`: Автослалом, Ну погоди!, Весёлый повар, Тайны океана); звуковые события
+готовы, воспроизведение через `dsm-audio v0.1.1` — следующий шаг. STT 0.2.3, Swipe-KeyPad 0.3.1
+и драйвер 1.0.0 не менялись. Артефакты релиза — `DualSenseMouse-0.2.10-beta-rc9-x64.msi` /
+`-win64.zip`, `stt-0.2.3.zip`, `swipe-keypad-0.3.1.zip`, `dsmvmouse-1.0.0.zip`.
+
 В **0.2.10-beta-rc8** схема настроек ядра остаётся **v11** (без изменений): отдельный экран
 **Credit / «О программе»** (`/api/about`: встроенные release notes, EULA, THIRD-PARTY-NOTICES,
 LICENSE-POLICY, LICENSE; SVG-заставка `/credit-splash.svg`; статус лицензии), исправленное

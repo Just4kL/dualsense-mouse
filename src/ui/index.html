@@ -8,7 +8,10 @@
   <title>Just4Sense Mouse — панель управления</title>
   <script src="/theme-early.js"></script>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="electronika.css">
   <script defer src="app.js"></script>
+  <script defer src="electronika.js"></script>
+  <script defer src="electronika-games.js"></script>
 </head>
 <body>
 <div id="fx-under" class="fx-under" aria-hidden="true"></div>
@@ -58,6 +61,10 @@
       <button type="button" class="nav-item" data-nav="logs">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 6.5h11.5M8.5 12h11.5M8.5 17.5h11.5"/><circle cx="4.2" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="4.2" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4.2" cy="17.5" r="1" fill="currentColor" stroke="none"/></svg>
         <span>Журнал</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="electronika">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="2.4"/><path d="M7 10.5h3M8.5 9v3M14.2 10.3h.01M16.4 12.6h.01M15.6 14.4h.01" stroke-width="1.8"/><path d="M8 21h8"/></svg>
+        <span>Электроника</span>
       </button>
       <button type="button" class="nav-item" data-nav="about">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 10.6v5.3"/><circle cx="12" cy="7.7" r=".95" fill="currentColor" stroke="none"/></svg>
@@ -907,6 +914,9 @@
           <div id="logs-body" class="logs-body"></div>
         </div>
       </section>
+
+      <!-- ============================== ЭЛЕКТРОНИКА СССР ============================== -->
+      <section class="screen" id="screen-electronika" data-screen="electronika" aria-label="Электроника"></section>
 
       <!-- ============================== CREDIT / О ПРОГРАММЕ ============================== -->
       <section class="screen" id="screen-about" data-screen="about" aria-label="О программе"></section>

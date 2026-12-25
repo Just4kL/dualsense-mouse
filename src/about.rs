@@ -16,7 +16,7 @@ const THIRD_PARTY: &str = include_str!("../THIRD-PARTY-NOTICES.md");
 const LICENSE_POLICY: &str = include_str!("../LICENSE-POLICY.md");
 const LICENSE_TEXT: &str = include_str!("../LICENSE");
 
-pub const COPYRIGHT: &str = "© 2026 Just4Sense. All rights reserved.";
+pub const COPYRIGHT: &str = "© 2026 Just4Sense product of Just4KL brand. All rights reserved.";
 
 /// JSON payload for `GET /api/about` (token-protected like every other API).
 pub fn json(data_dir: &Path) -> Value {
@@ -51,7 +51,7 @@ mod tests {
         assert!(THIRD_PARTY.contains("Third-party") || THIRD_PARTY.contains("сторонних"));
         assert!(LICENSE_POLICY.contains("Лицензионная политика"));
         assert!(LICENSE_TEXT.contains("All rights reserved"));
-        assert!(COPYRIGHT.contains("2026") && COPYRIGHT.contains("All rights reserved"));
+        assert!(COPYRIGHT.contains("2026") && COPYRIGHT.contains("Just4KL brand") && COPYRIGHT.contains("All rights reserved"));
     }
 
     #[test]
