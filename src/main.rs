@@ -11,6 +11,7 @@
     windows_subsystem = "windows"
 )]
 
+mod about;
 mod anticheat;
 mod audio;
 mod battery;

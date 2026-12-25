@@ -152,6 +152,32 @@
   отдельный экран DOOM, `crates/dsm-uia`/`dsm-ext-proto`, декомпозиция
   `updater.rs`/`web.rs`, оптимизация декодера Swipe, UX-второй проход.
 
+## A6. RC8 — Credit, управление DOOM и подготовка к «Электронике» (сделано)
+
+Стол переговоров: `docs/ROUNDTABLE-0.2.10-rc8.md`.
+
+- [x] **Credit / «О программе»:** отдельный пункт навигации (доступен в simple и advanced),
+  SVG-заставка (`assets/credit-splash.svg` — оригинальная заглушка, маршрут `/credit-splash.svg`),
+  API `/api/about` с встроенными офлайн-документами (release notes, `THIRD-PARTY-NOTICES.md`,
+  `EULA.md`, `LICENSE-POLICY.md`, `LICENSE`), статус лицензии, копирайт
+  `© 2026 Just4Sense. All rights reserved.`; безопасный markdown-рендер; старый
+  `sys-about-fold` убран из «Системы».
+- [x] **DOOM:** новая стандартная раскладка (LS — вперёд/назад/стрейф, RS — поворот,
+  `□` — огонь, `×` — прыжок, `L1/R1` — оружие, `L2` — использовать, `R2` — огонь, `L3` — бег);
+  действия `jump`/`prev_weapon`/`next_weapon`; патч `doomgeneric` (`p_user.c` — прыжок,
+  `G_KeyDown` и фиксированные `[`/`]` в `g_game.c/h`, дефолты в `m_controls.c`), пересобран
+  `dist/doom.exe`; старые пресеты `classic`/`modern` сводятся к «Стандарту», `custom` сохраняется;
+  схема v11 без изменений.
+- [x] **Документы/QA:** `docs/ROUNDTABLE-0.2.10-rc8.md`, `docs/release-notes-0.2.10-beta-rc8.md`,
+  `LICENSE-POLICY.md`, README/TRUST/UPDATES/BATTERY/TODO, `doom/README.md`, changelog rc8;
+  host QA 227/227 (`qa-20261225-160025`, web-ui 136/136); VM QA 375/375, включая `windows-vm` 148/148 (`qa-20261225-160211`); unit 271/4 ignored + helper 16/1 ignored, STT 72,
+  Swipe 65+2, reporter 11; MSI установлен и проверен; релиз `v0.2.10-beta-rc8` опубликован.
+- [ ] **«Электроника СССР» + звук (следующий шаг, после аудиодвижка):** оригинальные
+  LCD-«картриджи» (лови яйца, баскетбол, рыбалка и т.п.) со случайным выбором, звук и синтез
+  только через готовый собственный аудиодвижок (`Open Audio engine`/`dsm-audio`), демонстрация
+  триггеров и вибрации; без копирования авторских персонажей/мелодий. Не начинать до передачи
+  движка.
+
 ## B. UX/UI-фишки (после rc3, кандидаты в rc4/0.2.11)
 
 - [x] **«Найти геймпад» (SOS-вибрация)** *(сделано в rc3)*: кнопка в простом/продвинутом

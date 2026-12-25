@@ -15,6 +15,7 @@ doom/
 ├─ smoke.png              скриншот smoke-теста (PrintWindow)
 └─ doomgeneric/           исходники ozkl/doomgeneric (master)
    ├─ doomgeneric_win.c   Win32 GDI-бэкенд (адаптирован, см. ниже)
+   ├─ p_user.c / g_game.c / g_game.h / m_controls.c  прыжок и смена оружия (RC8, см. ниже)
    ├─ Makefile.mingw      сборочный файл для MinGW-w64
    ├─ LICENSE             копия GPL-2.0
    ├─ README.upstream.md  README из upstream
@@ -49,8 +50,9 @@ dist/
 
 ## Что изменено в `doomgeneric_win.c`
 
-За основу взят upstream-файл `doomgeneric_win.c`; остальные `.c/.h` upstream
-не тронуты. Отличия:
+За основу взят upstream-файл `doomgeneric_win.c`; в RC8 дополнительно точечно
+изменены `p_user.c`, `g_game.c`, `g_game.h` и `m_controls.c` (см. следующий
+раздел), остальные `.c/.h` upstream не тронуты. Отличия Win32-бэкенда:
 
 - **Окно:** `WNDCLASSEXW` + `RegisterClassExW` + `CreateWindowExW`,
   `WS_OVERLAPPEDWINDOW`, заголовок `DOOM — DualSense Mouse` (с длинным тире).
@@ -88,6 +90,31 @@ dist/
   `main` вызывает `doomgeneric_Create(argc, argv)` и крутит
   `doomgeneric_Tick()`. Звук не подключён (`FEATURE_SOUND` не включён).
 
+## RC8: управление геймпадом, прыжок и смена оружия
+
+Стандартная раскладка геймпада в приложении (RC8): левый стик — вперёд/назад и
+стрейф, правый стик — поворот, D-pad — дубль движения, `□` — огонь, `×` —
+прыжок, `L1/R1` — предыдущее/следующее оружие, `L2` — использовать, `R2` —
+огонь, `L3` — бег. Приложение передаёт в `doom.exe` через общую память
+удерживаемые клавиши и одноразовые нажатия; изменения в порте:
+
+- **`p_user.c` — прыжок.** В ванильном Doom прыжка нет. В `P_MovePlayer`
+  при `onground && momz == 0` и зажатой `key_jump` (`'/'`, 0x2F) игроку
+  задаётся импульс `momz = 8*FRACUNIT` и `z += FRACUNIT`; дальше работает
+  штатная гравитация и проверка потолка.
+- **`g_game.c` / `g_game.h` — `G_KeyDown(int)`.** Открывает состояние
+  зажатых клавиш `gamekeydown[]` для проверки прыжка из `p_user.c`.
+- **`g_game.c` — фиксированные `[` / `]`.** В `G_Responder` смена оружия
+  срабатывает и по `key_prevweapon`/`key_nextweapon`, и по фиксированным
+  кодам `[` (0x5B) / `]` (0x5D) — это работает, даже если старый
+  `default.cfg` хранит для этих клавиш `0`.
+- **`m_controls.c` — дефолты.** `key_prevweapon = '['`,
+  `key_nextweapon = ']'` (рядом с upstream-дефолтом `key_jump = '/'`).
+- **Совместимость:** `key_jump`/`key_prevweapon`/`key_nextweapon` остаются
+  обычными настройками Doom; физическая клавиатура и мышь работают как
+  раньше. Правый стик поворачивает по горизонтали (вертикального обзора
+  в оригинальном Doom нет).
+
 ## Сборка (без Python)
 
 Инструменты: MinGW-w64 UCRT (WinLibs, gcc 16.2.0), `mingw32-make`.
@@ -112,7 +139,10 @@ Copy-Item ..\doom1.wad '..\..\dist\doom1.wad' -Force
 Флаги сборки: `gcc -O2 -Wall -std=gnu99 -D_DEFAULT_SOURCE`, линковка
 `-O2 -s -mwindows ... -lgdi32 -luser32 -lm`. Получается PE32+ (x64),
 подсистема Windows GUI (без консольного окна), 477 696 байт.
-SHA-256 лежащего в `dist\` exe:
+SHA-256 лежащего в `dist\` exe (RC8, с прыжком и сменой оружия):
+`36e5a777d221f02b052e53190370600704d76c7d04122c6bffebe62ebd69fa85`
+
+Предыдущая сборка RC6 (без патча управления):
 `9db5c457452bb4ff0f3ba48718e7091324a21fa1f9930c6f45045ce291af3343`
 (у пересобранного заново файла хеш может отличаться из-за метки времени PE;
 размер и поведение те же — проверено чистой пересборкой).

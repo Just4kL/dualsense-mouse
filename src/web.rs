@@ -22,6 +22,7 @@ const INDEX_HTML: &str = include_str!("ui/index.html");
 const STYLE_CSS: &str = include_str!("ui/style.css");
 const APP_JS: &str = include_str!("ui/app.js");
 const THEME_EARLY_JS: &str = include_str!("ui/theme-early.js");
+const CREDIT_SPLASH_SVG: &str = include_str!("../assets/credit-splash.svg");
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -92,6 +93,7 @@ fn embedded_asset(name: &str) -> Option<&'static str> {
         "style.css" => Some(STYLE_CSS),
         "app.js" => Some(APP_JS),
         "theme-early.js" => Some(THEME_EARLY_JS),
+        "credit-splash.svg" => Some(CREDIT_SPLASH_SVG),
         _ => None,
     }
 }
@@ -1001,6 +1003,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             "/style.css" => ("style.css", "text/css; charset=utf-8"),
             "/app.js" => ("app.js", "application/javascript; charset=utf-8"),
             "/theme-early.js" => ("theme-early.js", "application/javascript; charset=utf-8"),
+            "/credit-splash.svg" => ("credit-splash.svg", "image/svg+xml; charset=utf-8"),
             "/favicon.ico" => {
                 send_response(stream, 204, "image/x-icon", &[], &[]);
                 return Ok(());
@@ -1788,6 +1791,13 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 stream,
                 200,
                 &json!({"ok": true, "steam": crate::steam_art::api_json(cfg.app.ui_steam_wallpaper)}),
+            );
+        }
+        ("GET", "/api/about") => {
+            send_json(
+                stream,
+                200,
+                &json!({"ok": true, "about": crate::about::json(&crate::v2config::data_dir())}),
             );
         }
         ("GET", "/api/license") => {

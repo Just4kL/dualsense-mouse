@@ -69,6 +69,17 @@ impl Edition {
             Self::Steam => "Steam-редакция: права определяются через Steamworks.",
         }
     }
+
+    /// Human-readable edition title for the About / Credit screen.
+    #[allow(dead_code)] // unused by the small dsm-security helper binary
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Direct => "Direct (напрямую)",
+            Self::Free => "Free (бесплатная)",
+            Self::Shareware => "Shareware",
+            Self::Steam => "Steam",
+        }
+    }
 }
 
 /// What this edition may do with updates and bundled content. Pure data so

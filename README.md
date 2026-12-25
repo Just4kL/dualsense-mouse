@@ -5,7 +5,7 @@ Xbox Wireless Controller (Xbox One / Series X|S / Elite) работают как
 клавиатура с профилями под активные окна, передачей управления играм, оверлеем заряда,
 веб-UI и необязательными модулями.
 
-**Текущая версия:** `0.2.10-beta-rc7` (Бета, RC7) · Swipe-KeyPad `0.3.1` · голосовой оператор STT `0.2.3` · драйвер HID `1.0.0`.
+**Текущая версия:** `0.2.10-beta-rc8` (Бета, RC8) · Swipe-KeyPad `0.3.1` · голосовой оператор STT `0.2.3` · драйвер HID `1.0.0`.
 Написан на Rust + Win32 API; Python используется только во вспомогательных VM-скриптах
 `tests/vm/*.py` и в поставку не входит.
 
@@ -16,6 +16,14 @@ Xbox Wireless Controller (Xbox One / Series X|S / Elite) работают как
   гироскоп/акселерометр; светодиод и вибрация отправляются в формате конкретной
   модели (DualSense 0x02/0x31, DualShock 4 0x05/0x11). Подробности —
   `docs/DUALSHOCK4.md`.
+- **RC8 — Credit, управление DOOM и подготовка к «Электронике» (0.2.10-beta-rc8):** отдельный экран
+  **Credit (О программе)** в навигации (доступен в простом и расширенном режиме): SVG-заставка
+  (заглушка `assets/credit-splash.svg`), встроенные офлайн release notes, third-party components,
+  EULA, лицензионная политика и статус лицензии, копирайт; исправлено управление **DOOM**:
+  левый стик — вперёд/назад/стрейф, правый — поворот, `□` — огонь, `×` — прыжок, `L1/R1` —
+  предыдущее/следующее оружие (патч `doomgeneric` + пересобранный `doom.exe`, старые пресеты
+  обновляются автоматически); мини-игра «Электроника СССР» и звук через собственный аудиодвижок
+  запланированы после его готовности.
 - **RC7 — тонкая настройка и подготовка к Steam / User Market (0.2.10-beta-rc7):** единый числовой
   компаратор версий (`beta-rc6 < rc7 < rc10`) для апдейтера и расширений; compile-time
   редакции `Direct/Free/Shareware/Steam` и `UpdatePolicy` (`src/edition.rs`, поле `edition`
@@ -161,13 +169,13 @@ Set / 2.7 МБ Private WS, веб-UI — 500.1 МБ Working Set / 150.1 МБ Pri
 
 Готовые файлы — в GitHub Releases (название релиза — `DualSense Mouse <версия>`):
 
-- `DualSenseMouse-0.2.10-beta-rc7-x64.msi` — per-user установщик;
-- `DualSenseMouse-0.2.10-beta-rc7-win64.zip` — portable-сборка (без драйвера);
+- `DualSenseMouse-0.2.10-beta-rc8-x64.msi` — per-user установщик;
+- `DualSenseMouse-0.2.10-beta-rc8-win64.zip` — portable-сборка (без драйвера);
 - `swipe-keypad-0.3.1.zip`, `stt-0.2.3.zip`, `dsmvmouse-1.0.0.zip` — модули (обновления из «Система → Обновления»);
 - `update-manifest.json` + `.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.10-beta-rc7-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.10-beta-rc8-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -277,20 +285,22 @@ powershell -File scripts\build-update-manifest.ps1
 
 ## Документация
 
-- `docs/TRUST.md` — доверие и ограничения 0.2.10-beta-rc7: что подписано, что нет, сеть, драйвер, PIN, приватность, батарея, лицензия, редакции/гейтинг, эффекты оформления, локальные обои Steam, Xbox Wireless Controller и SOS-поиск геймпада.
-- `EULA.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` — черновик проприетарной EULA для Just4Sense Mouse, лицензия ядра и уведомления сторонних компонентов (GPL STT/tinyasr, DOOM, Swipe-KeyPad, Rust-крейты).
+- `docs/TRUST.md` — доверие и ограничения 0.2.10-beta-rc8: что подписано, что нет, сеть, драйвер, PIN, приватность, батарея, лицензия, редакции/гейтинг, Credit (офлайн-документы), управление DOOM, эффекты оформления, локальные обои Steam, Xbox Wireless Controller и SOS-поиск геймпада.
+- `EULA.md`, `LICENSE`, `LICENSE-POLICY.md`, `THIRD-PARTY-NOTICES.md` — черновик проприетарной EULA для Just4Sense Mouse, лицензия ядра, пользовательская лицензионная политика и уведомления сторонних компонентов (GPL STT/tinyasr, DOOM, Swipe-KeyPad, Rust-крейты).
 - `docs/STEAM-SALES-ADVISORY.md` — рекомендации по продаже в Steam, лицензиям и DMCA/брендовым рискам (не юридическая консультация).
 - `docs/HID-DRIVER.md` — аудит HID-драйвера 1.0.0 (0.2.10-beta-rc2, включая откат pnputil), остаточные риски и чек-лист коммерческой подписи/attestation.
 - `docs/BATTERY.md` — батарея DualSense: что даёт HID (уровень 0–10 и статус), почему метод Chalmers недоступен через HID, формулы оценок, внешнее измерение остаточной ёмкости, API и формат `battery/telemetry.json`.
 - `docs/STEAM-LICENSE.md` — лицензии, офлайн-токены и архитектура будущей продажи через Steam.
 - `docs/ROUNDTABLE-0.2.10-rc1.md` — стол переговоров RC-цикла 0.2.10: батарея, драйвер, лицензия/Steam.
-- `docs/release-notes-0.2.10-beta-rc7.md` — изменения текущей версии (версии/редакции/лицензии, безопасность отката драйвера, UX/UI-полировка, STT 0.2.3 и Swipe-KeyPad 0.3.1).
+- `docs/release-notes-0.2.10-beta-rc8.md` — изменения текущей версии (Credit / «О программе» с офлайн-документами, исправленное управление DOOM, подготовка к «Электронике» после аудиодвижка).
+- `docs/release-notes-0.2.10-beta-rc7.md` — предыдущий RC (версии/редакции/лицензии, безопасность отката драйвера, UX/UI-полировка, STT 0.2.3 и Swipe-KeyPad 0.3.1).
 - `docs/release-notes-0.2.10-beta-rc6.md` — предыдущий RC (Xbox Wireless Controller по проводу и Bluetooth, вкладка «Оформление» с превью обложки, закрытие legacy- и QA-долгов).
 - `docs/release-notes-0.2.10-beta-rc5.md` — предыдущий RC (полировка кода, глобальный переключатель Авто/Солнце/Луна, реорганизация вкладок и меню, мобильная шапка, визуальная полировка).
 - `docs/release-notes-0.2.10-beta-rc4.md` — предыдущий RC (12 мини-сценок «что за окно», сезонные эффекты, локальные обои Steam, история/тренд/напоминание батареи, контраст AA).
 - `docs/release-notes-0.2.10-beta-rc3.md` — предыдущий RC (тема на первом запуске, виджет «что за окно», слои эффектов и снег, SOS «Найти геймпад», схема геймпада, исправление кодирования вибрации).
 - `docs/release-notes-0.2.10-beta-rc2.md` — предыдущий RC (исправления батареи, EULA/бренд/лицензия, откат драйвера, zip 9.10.1, STT 0.2.2).
 - `docs/ROUNDTABLE-0.2.10-rc4-UX.md` — стол rc4: 12 мини-сценок, сезонные эффекты, локальные обои Steam (opt-in), история/тренд/напоминание батареи, контраст AA.
+- `docs/ROUNDTABLE-0.2.10-rc8.md` — стол переговоров RC8: Credit / «О программе», управление DOOM, план мини-игры «Электроника СССР» после готовности аудиодвижка.
 - `docs/ROUNDTABLE-0.2.10-rc7.md` — стол переговоров RC7: пять ревизий (UX/UI, STT, Swipe-KeyPad, драйвер, архитектура/Steam/User Market), план RC7 и дорожная карта RC7–RC10.
 - `docs/ROUNDTABLE-0.2.10-rc6.md` — основной план RC6: Xbox Wireless Controller, вкладка «Оформление» и превью обложек, UX-тест обоев, закрытие legacy- и QA-долгов.
 - `docs/ROUNDTABLE-0.2.10-rc5-POLISH.md` — основной план RC5: полировка кода всех компонентов, UX/UI-полировка, меню/подменю, глобальный переключатель день/ночь.

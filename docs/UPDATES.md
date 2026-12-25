@@ -40,6 +40,16 @@ Enter/Esc, видно в записи экрана; скрытие от захв
   программа (MSI-перезапуск) последней; при отмене PIN очередь очищается.
 Подробности и честная модель угроз — `docs/TRUST.md`, `docs/ROUNDTABLE-0.2.9.md`.
 
+В **0.2.10-beta-rc8** схема настроек ядра остаётся **v11** (без изменений): отдельный экран
+**Credit / «О программе»** (`/api/about`: встроенные release notes, EULA, THIRD-PARTY-NOTICES,
+LICENSE-POLICY, LICENSE; SVG-заставка `/credit-splash.svg`; статус лицензии), исправленное
+управление **DOOM** (`jump`/`prev_weapon`/`next_weapon` в `model.rs` и UI, патч `doomgeneric`:
+прыжок и фиксированные `[`/`]`, пересобранный `doom.exe`; старые пресеты сводятся к «Стандарту»,
+ручные `custom` сохраняются). STT 0.2.3, Swipe-KeyPad 0.3.1 и драйвер 1.0.0 не менялись;
+мини-игра «Электроника СССР» и звук — после готовности собственного аудиодвижка. Артефакты
+релиза — `DualSenseMouse-0.2.10-beta-rc8-x64.msi` / `-win64.zip`, `stt-0.2.3.zip`,
+`swipe-keypad-0.3.1.zip`, `dsmvmouse-1.0.0.zip`.
+
 В **0.2.10-beta-rc7** схема настроек ядра остаётся **v11** (без изменений): единый числовой
 компаратор версий (`beta-rc6 < rc7 < rc10`) для апдейтера и расширений; compile-time
 редакции (`Direct`/`Free`/`Shareware`/`Steam`) и `UpdatePolicy` в `src/edition.rs`;

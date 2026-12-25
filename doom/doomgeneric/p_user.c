@@ -27,6 +27,8 @@
 #include "p_local.h"
 
 #include "doomstat.h"
+#include "g_game.h"
+#include "m_controls.h"
 
 
 
@@ -149,6 +151,16 @@ void P_MovePlayer (player_t* player)
     // Do not let the player control movement
     //  if not onground.
     onground = (player->mo->z <= player->mo->floorz);
+
+    // DualSense Mouse: jump (X / key_jump). Vanilla Doom has no jump;
+    // a short upward impulse while standing on the floor is enough for
+    // the gamepad layout requested for the built-in DOOM port.
+    if (onground && player->mo->momz == 0
+        && (G_KeyDown(key_jump) || G_KeyDown('/')))
+    {
+        player->mo->momz = 8*FRACUNIT;
+        player->mo->z += FRACUNIT;
+    }
 	
     if (cmd->forwardmove && onground)
 	P_Thrust (player, player->mo->angle, cmd->forwardmove*2048);

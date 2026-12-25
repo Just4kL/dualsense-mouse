@@ -605,8 +605,10 @@ mod tests {
         assert_eq!(loaded.doom.mouse_sensitivity, 1.0);
         assert!(!loaded.doom.mouse_invert_y);
         assert!(!loaded.doom.discovered);
-        assert_eq!(loaded.doom.action_for("cross"), "accept_fire");
-        assert_eq!(loaded.doom.action_for("r1"), "run");
+        assert_eq!(loaded.doom.action_for("cross"), "jump");
+        assert_eq!(loaded.doom.action_for("square"), "fire");
+        assert_eq!(loaded.doom.action_for("l1"), "prev_weapon");
+        assert_eq!(loaded.doom.action_for("r1"), "next_weapon");
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(raw["schema_version"], 11);
         assert_eq!(raw["app"]["ui_mode"], "advanced");

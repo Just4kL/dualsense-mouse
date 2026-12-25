@@ -126,9 +126,16 @@ pub const DK_ESCAPE: u16 = 27;
 pub const DK_TAB: u16 = 9;
 pub const DK_SHIFT: u16 = 0x80 + 0x36; // KEY_RSHIFT
 pub const DK_Y: u16 = b'y' as u16;
+/// RC8: jump and weapon cycling for the standard gamepad layout. Jump is sent
+/// as a held key (`key_jump` = '/'), while `[`/`]` are one-shot taps handled by
+/// G_Responder even when an old default.cfg stores 0 for the weapon keys.
+pub const DK_JUMP: u16 = b'/' as u16;
+pub const DK_PREV_WEAPON: u16 = b'[' as u16;
+pub const DK_NEXT_WEAPON: u16 = b']' as u16;
 /// Canonical order of held DOOM keys (stable output for tests and the sink).
-pub const DOOM_KEY_ORDER: [u16; 10] = [
-    DK_UP, DK_DOWN, DK_LEFT, DK_RIGHT, DK_STRAFE_L, DK_STRAFE_R, DK_FIRE, DK_USE, DK_SHIFT, DK_TAB,
+pub const DOOM_KEY_ORDER: [u16; 13] = [
+    DK_UP, DK_DOWN, DK_LEFT, DK_RIGHT, DK_STRAFE_L, DK_STRAFE_R, DK_FIRE, DK_USE, DK_SHIFT,
+    DK_JUMP, DK_TAB, DK_PREV_WEAPON, DK_NEXT_WEAPON,
 ];
 
 /// One tick of gamepad → DOOM bridge output, written to the shared memory
@@ -2263,6 +2270,21 @@ impl DoomInput {
                         held.push(DK_STRAFE_R);
                     }
                 }
+                "jump" => {
+                    if active {
+                        held.push(DK_JUMP);
+                    }
+                }
+                "prev_weapon" => {
+                    if pressed {
+                        taps.push(DK_PREV_WEAPON);
+                    }
+                }
+                "next_weapon" => {
+                    if pressed {
+                        taps.push(DK_NEXT_WEAPON);
+                    }
+                }
                 "fire" | "accept_fire" => {
                     if active {
                         held.push(DK_FIRE);
@@ -4370,12 +4392,12 @@ mod tests {
         let out = last_doom(&ev);
         assert!(out.active && out.held.is_empty() && out.taps.is_empty(), "{out:?}");
 
-        // × press (accept): fire held + Enter/Y taps for menus and Y/N prompts.
+        // × hold: jump held (key_jump); no menu tap in the RC8 standard layout.
         st.cross = true;
         r.tick_flags(10, &st, TickFlags::default());
         let out = last_doom(&r.take());
-        assert_eq!(out.held, vec![DK_FIRE]);
-        assert_eq!(out.taps, vec![DK_ENTER, DK_Y]);
+        assert_eq!(out.held, vec![DK_JUMP]);
+        assert!(out.taps.is_empty(), "{out:?}");
         st.cross = false;
         r.tick_flags(20, &st, TickFlags::default());
         let out = last_doom(&r.take());
@@ -4392,66 +4414,96 @@ mod tests {
         r.tick_flags(40, &st, TickFlags::default());
         assert!(last_doom(&r.take()).taps.is_empty());
 
-        // □ hold: use held until release; L2 also uses (threshold + hysteresis).
+        // □ hold: fire held until release.
         st.square = true;
         r.tick_flags(50, &st, TickFlags::default());
-        assert_eq!(last_doom(&r.take()).held, vec![DK_USE]);
+        assert_eq!(last_doom(&r.take()).held, vec![DK_FIRE]);
         st.square = false;
         r.tick_flags(60, &st, TickFlags::default());
         assert!(last_doom(&r.take()).held.is_empty());
-        st.l2 = 200;
+
+        // L1/R1: one-shot previous/next weapon taps on press, no repeat while held.
+        st.l1 = true;
         r.tick_flags(64, &st, TickFlags::default());
+        let out = last_doom(&r.take());
+        assert!(out.held.is_empty(), "{out:?}");
+        assert_eq!(out.taps, vec![DK_PREV_WEAPON]);
+        r.tick_flags(68, &st, TickFlags::default());
+        assert!(last_doom(&r.take()).taps.is_empty(), "held L1 must not repeat");
+        st.l1 = false;
+        r.tick_flags(70, &st, TickFlags::default());
+        st.r1 = true;
+        r.tick_flags(74, &st, TickFlags::default());
+        let out = last_doom(&r.take());
+        assert!(out.held.is_empty(), "{out:?}");
+        assert_eq!(out.taps, vec![DK_NEXT_WEAPON]);
+        r.tick_flags(78, &st, TickFlags::default());
+        assert!(last_doom(&r.take()).taps.is_empty(), "held R1 must not repeat");
+        st.r1 = false;
+        r.tick_flags(80, &st, TickFlags::default());
+
+        // L2 uses/opens (threshold + hysteresis).
+        st.l2 = 200;
+        r.tick_flags(84, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).held, vec![DK_USE]);
         st.l2 = 40; // above OFF threshold 24: stays on (hysteresis)
-        r.tick_flags(68, &st, TickFlags::default());
+        r.tick_flags(88, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).held, vec![DK_USE]);
         st.l2 = 0;
-        r.tick_flags(72, &st, TickFlags::default());
+        r.tick_flags(92, &st, TickFlags::default());
         assert!(last_doom(&r.take()).held.is_empty());
 
-        // Left stick up → forward; right stick left → strafe left.
+        // Left stick up → forward; left stick left → strafe left;
+        // right stick left → turn left (not strafe).
         st.ly = 0;
-        r.tick_flags(80, &st, TickFlags::default());
+        r.tick_flags(100, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).held, vec![DK_UP]);
         st.ly = 128;
-        st.rx = 0;
-        r.tick_flags(90, &st, TickFlags::default());
+        st.lx = 0;
+        r.tick_flags(110, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).held, vec![DK_STRAFE_L]);
+        st.lx = 128;
+        st.rx = 0;
+        r.tick_flags(120, &st, TickFlags::default());
+        assert_eq!(last_doom(&r.take()).held, vec![DK_LEFT]);
         st.rx = 128;
-        r.tick_flags(100, &st, TickFlags::default());
+        r.tick_flags(130, &st, TickFlags::default());
         assert!(last_doom(&r.take()).held.is_empty());
 
-        // △ → Tab (automap); Options → Esc; Create → Enter + Y; R1 → Shift held.
+        // △ → Tab (automap); Options → Esc; Create → Enter + Y; L3 → Shift held.
         st.triangle = true;
-        r.tick_flags(110, &st, TickFlags::default());
+        r.tick_flags(140, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).taps, vec![DK_TAB]);
         st.triangle = false;
-        r.tick_flags(114, &st, TickFlags::default());
+        r.tick_flags(144, &st, TickFlags::default());
         st.options = true;
-        r.tick_flags(118, &st, TickFlags::default());
+        r.tick_flags(148, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).taps, vec![DK_ESCAPE]);
         st.options = false;
+        r.tick_flags(152, &st, TickFlags::default());
         st.create = true;
-        r.tick_flags(122, &st, TickFlags::default());
+        r.tick_flags(156, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).taps, vec![DK_ENTER, DK_Y]);
         st.create = false;
-        st.r1 = true;
-        r.tick_flags(126, &st, TickFlags::default());
+        r.tick_flags(160, &st, TickFlags::default());
+        st.l3 = true;
+        r.tick_flags(164, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).held, vec![DK_SHIFT]);
-        st.r1 = false;
-        r.tick_flags(130, &st, TickFlags::default());
+        st.l3 = false;
+        r.tick_flags(168, &st, TickFlags::default());
         assert!(last_doom(&r.take()).held.is_empty());
 
         // D-pad works like the stick; R2 fires.
         st.dpad_down = true;
-        r.tick_flags(134, &st, TickFlags::default());
+        r.tick_flags(174, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).held, vec![DK_DOWN]);
         st.dpad_down = false;
+        r.tick_flags(178, &st, TickFlags::default());
         st.r2 = 200;
-        r.tick_flags(138, &st, TickFlags::default());
+        r.tick_flags(182, &st, TickFlags::default());
         assert_eq!(last_doom(&r.take()).held, vec![DK_FIRE]);
         st.r2 = 0;
-        r.tick_flags(142, &st, TickFlags::default());
+        r.tick_flags(186, &st, TickFlags::default());
         assert!(last_doom(&r.take()).held.is_empty());
     }
 
@@ -4459,14 +4511,14 @@ mod tests {
     fn doom_mode_latches_on_entry_and_supports_custom_controls() {
         let mut r = Rig::new("desktop");
         r.mode = Mode::Doom;
-        // Buttons already held when DOOM starts: movement/fire are held, but
+        // Buttons already held when DOOM starts: movement/jump are held, but
         // no menu tap fires (cross latched).
         let mut st = neutral();
         st.cross = true;
         st.ly = 0;
         r.tick_flags(4, &st, TickFlags::default());
         let out = last_doom(&r.take());
-        assert_eq!(out.held, vec![DK_UP, DK_FIRE], "canonical order");
+        assert_eq!(out.held, vec![DK_UP, DK_JUMP], "canonical order");
         assert!(out.taps.is_empty(), "no tap on entry: {out:?}");
         st.cross = false;
         st.ly = 128;
@@ -4521,9 +4573,9 @@ mod tests {
         let mut st = neutral();
         r.tick_flags(4, &st, TickFlags::default());
         r.take();
-        st.square = true; // hold use
+        st.square = true; // hold fire (RC8 standard layout)
         r.tick_flags(10, &st, TickFlags::default());
-        assert_eq!(last_doom(&r.take()).held, vec![DK_USE]);
+        assert_eq!(last_doom(&r.take()).held, vec![DK_FIRE]);
         // Hold PS ≥ 1 s → CloseDoom exactly once; held keys stay held.
         st.ps = true;
         let mut closed_at = None;
@@ -4535,7 +4587,7 @@ mod tests {
                 closed_at = Some(t);
             }
             let out = last_doom(&ev);
-            assert_eq!(out.held, vec![DK_USE], "held use must stay stable at {t} ms");
+            assert_eq!(out.held, vec![DK_FIRE], "held fire must stay stable at {t} ms");
             assert!(out.taps.is_empty(), "no key tap repeats: {out:?}");
         }
         let t_closed = closed_at.expect("holding PS for 1.5 s must request closing DOOM");
@@ -4620,7 +4672,7 @@ mod tests {
         let mut st = neutral();
         st.square = true;
         r.tick_flags(4, &st, TickFlags::default());
-        assert_eq!(last_doom(&r.take()).held, vec![DK_USE]);
+        assert_eq!(last_doom(&r.take()).held, vec![DK_FIRE]);
         // Controller report went stale: state = None while DOOM is still running.
         let now = r.t0 + Duration::from_millis(20);
         let cfg = r.cfg.clone();

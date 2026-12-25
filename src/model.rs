@@ -1099,9 +1099,12 @@ pub const DOOM_ACTIONS: &[(&str, &str)] = &[
     ("turn_right", "Повернуть вправо"),
     ("strafe_left", "Стрейф влево"),
     ("strafe_right", "Стрейф вправо"),
+    ("jump", "Прыжок"),
     ("fire", "Огонь (удержание)"),
     ("use", "Использовать / открыть"),
     ("run", "Бег"),
+    ("prev_weapon", "Предыдущее оружие"),
+    ("next_weapon", "Следующее оружие"),
     ("map", "Карта (Tab)"),
     ("confirm", "Подтвердить (Enter + Y)"),
     ("cancel", "Отмена / меню (Esc)"),
@@ -1111,8 +1114,7 @@ pub const DOOM_ACTIONS: &[(&str, &str)] = &[
 
 #[allow(dead_code)]
 pub const DOOM_LAYOUTS: &[(&str, &str)] = &[
-    ("classic", "Классика"),
-    ("modern", "Современная"),
+    ("classic", "Стандарт"),
     ("custom", "Своя раскладка"),
 ];
 
@@ -1120,7 +1122,7 @@ pub const DOOM_LAYOUTS: &[(&str, &str)] = &[
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DoomSettings {
-    /// "classic" | "modern" | "custom".
+    /// "classic" (RC8 standard layout) | "custom".
     pub layout: String,
     /// Physical mouse works in DOOM (native Raw Input in doom.exe).
     pub mouse_enabled: bool,
@@ -1149,39 +1151,9 @@ impl Default for DoomSettings {
     }
 }
 
+/// RC8 standard DOOM layout: left stick moves and strafes, right stick turns,
+/// □ fires, × jumps, L1/R1 cycle weapons, L2 uses, R2 fires, L3 runs.
 pub fn doom_bindings_classic() -> BTreeMap<String, String> {
-    let pairs = [
-        ("ls_up", "forward"),
-        ("ls_down", "backward"),
-        ("ls_left", "turn_left"),
-        ("ls_right", "turn_right"),
-        ("rs_up", "none"),
-        ("rs_down", "none"),
-        ("rs_left", "strafe_left"),
-        ("rs_right", "strafe_right"),
-        ("dpad_up", "forward"),
-        ("dpad_down", "backward"),
-        ("dpad_left", "turn_left"),
-        ("dpad_right", "turn_right"),
-        ("cross", "accept_fire"),
-        ("circle", "cancel"),
-        ("triangle", "map"),
-        ("square", "use"),
-        ("l1", "none"),
-        ("r1", "run"),
-        ("l2", "use"),
-        ("r2", "fire"),
-        ("l3", "none"),
-        ("r3", "none"),
-        ("create", "confirm"),
-        ("options", "cancel"),
-        ("touch_click", "none"),
-        ("ps", "close"),
-    ];
-    pairs.into_iter().map(|(c, a)| (c.to_string(), a.to_string())).collect()
-}
-
-pub fn doom_bindings_modern() -> BTreeMap<String, String> {
     let pairs = [
         ("ls_up", "forward"),
         ("ls_down", "backward"),
@@ -1195,12 +1167,12 @@ pub fn doom_bindings_modern() -> BTreeMap<String, String> {
         ("dpad_down", "backward"),
         ("dpad_left", "strafe_left"),
         ("dpad_right", "strafe_right"),
-        ("cross", "confirm"),
+        ("cross", "jump"),
         ("circle", "cancel"),
         ("triangle", "map"),
-        ("square", "use"),
-        ("l1", "none"),
-        ("r1", "run"),
+        ("square", "fire"),
+        ("l1", "prev_weapon"),
+        ("r1", "next_weapon"),
         ("l2", "use"),
         ("r2", "fire"),
         ("l3", "run"),
@@ -1225,14 +1197,14 @@ fn clean_doom_bindings(src: &BTreeMap<String, String>) -> BTreeMap<String, Strin
 
 impl DoomSettings {
     pub fn clamped(&self) -> Self {
+        // Old saved "modern"/"classic" presets both resolve to the RC8
+        // standard layout; only explicit "custom" bindings are preserved.
         let layout = match self.layout.as_str() {
-            "modern" => "modern",
             "custom" => "custom",
             _ => "classic",
         };
         let bindings = match layout {
             "classic" => doom_bindings_classic(),
-            "modern" => doom_bindings_modern(),
             _ => clean_doom_bindings(&self.bindings),
         };
         Self {
@@ -1803,21 +1775,30 @@ mod tests {
     fn doom_settings_presets_and_clamping() {
         let d = DoomSettings::default();
         assert_eq!(d.layout, "classic");
-        assert_eq!(d.action_for("cross"), "accept_fire");
+        assert_eq!(d.action_for("ls_up"), "forward");
+        assert_eq!(d.action_for("ls_left"), "strafe_left");
+        assert_eq!(d.action_for("rs_left"), "turn_left");
+        assert_eq!(d.action_for("square"), "fire");
+        assert_eq!(d.action_for("cross"), "jump");
+        assert_eq!(d.action_for("l1"), "prev_weapon");
+        assert_eq!(d.action_for("r1"), "next_weapon");
         assert_eq!(d.action_for("l2"), "use");
-        assert_eq!(d.action_for("rs_left"), "strafe_left");
+        assert_eq!(d.action_for("r2"), "fire");
+        assert_eq!(d.action_for("dpad_left"), "strafe_left");
         assert_eq!(d.action_for("circle"), "cancel");
         assert!(!d.discovered);
-        // Modern: left stick moves/strafes, right stick turns, R2 fires, L2 uses.
+        // Legacy "modern" preset from older configs resolves to the same RC8
+        // standard layout (never keeps the old strafe/turn swap).
         let mut m = DoomSettings::default();
         m.layout = "modern".into();
+        m.bindings.insert("ls_left".into(), "turn_left".into());
         let m = m.clamped();
-        assert_eq!(m.action_for("ls_up"), "forward");
+        assert_eq!(m.layout, "classic");
         assert_eq!(m.action_for("ls_left"), "strafe_left");
         assert_eq!(m.action_for("rs_left"), "turn_left");
-        assert_eq!(m.action_for("r2"), "fire");
-        assert_eq!(m.action_for("l2"), "use");
-        assert_eq!(m.action_for("dpad_left"), "strafe_left");
+        assert_eq!(m.action_for("cross"), "jump");
+        // Unknown legacy action ids are still cleaned for custom layouts.
+        assert_eq!(clean_doom_bindings(&d.bindings).len(), DOOM_CONTROLS.len());
         // Custom: unknown actions resolve to none, missing controls are filled,
         // sensitivity is clamped and NaN falls back to 1.0.
         let mut c = DoomSettings::default();

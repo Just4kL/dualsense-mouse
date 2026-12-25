@@ -123,26 +123,22 @@
     ['none', 'Ничего'], ['forward', 'Идти вперёд'], ['backward', 'Идти назад'],
     ['turn_left', 'Повернуть влево'], ['turn_right', 'Повернуть вправо'],
     ['strafe_left', 'Стрейф влево'], ['strafe_right', 'Стрейф вправо'],
+    ['jump', 'Прыжок (×)'],
     ['fire', 'Огонь (удержание)'], ['use', 'Использовать / открыть'], ['run', 'Бег'],
+    ['prev_weapon', 'Предыдущее оружие (L1)'], ['next_weapon', 'Следующее оружие (R1)'],
     ['map', 'Карта (Tab)'], ['confirm', 'Подтвердить (Enter + Y)'],
     ['cancel', 'Отмена / меню (Esc)'], ['accept_fire', 'Огонь + подтвердить (×)'],
     ['close', 'Закрыть DOOM (удержание 1 с)'],
   ];
-  const DOOM_LAYOUTS = [['classic', 'Классика'], ['modern', 'Современная']];
+  const DOOM_LAYOUTS = [['classic', 'Стандарт']];
+  // RC8 standard DOOM layout: LS moves/strafes, RS turns, □ fires, × jumps,
+  // L1/R1 cycle weapons. Mirrors doom_bindings_classic() in src/model.rs.
   const DOOM_CLASSIC = {
-    ls_up: 'forward', ls_down: 'backward', ls_left: 'turn_left', ls_right: 'turn_right',
-    rs_up: 'none', rs_down: 'none', rs_left: 'strafe_left', rs_right: 'strafe_right',
-    dpad_up: 'forward', dpad_down: 'backward', dpad_left: 'turn_left', dpad_right: 'turn_right',
-    cross: 'accept_fire', circle: 'cancel', triangle: 'map', square: 'use',
-    l1: 'none', r1: 'run', l2: 'use', r2: 'fire', l3: 'none', r3: 'none',
-    create: 'confirm', options: 'cancel', touch_click: 'none', ps: 'close',
-  };
-  const DOOM_MODERN = {
     ls_up: 'forward', ls_down: 'backward', ls_left: 'strafe_left', ls_right: 'strafe_right',
     rs_up: 'none', rs_down: 'none', rs_left: 'turn_left', rs_right: 'turn_right',
     dpad_up: 'forward', dpad_down: 'backward', dpad_left: 'strafe_left', dpad_right: 'strafe_right',
-    cross: 'confirm', circle: 'cancel', triangle: 'map', square: 'use',
-    l1: 'none', r1: 'run', l2: 'use', r2: 'fire', l3: 'run', r3: 'none',
+    cross: 'jump', circle: 'cancel', triangle: 'map', square: 'fire',
+    l1: 'prev_weapon', r1: 'next_weapon', l2: 'use', r2: 'fire', l3: 'run', r3: 'none',
     create: 'confirm', options: 'cancel', touch_click: 'none', ps: 'close',
   };
 
@@ -181,6 +177,7 @@
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
     system: { title: 'Система', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
+    about: { title: 'О программе', subtitle: 'Credit: версия, release notes, документы и сторонние компоненты' },
   };
 
   const ACTION_TYPES = [
@@ -326,6 +323,10 @@
     _steamBusy: false,
     // Entitlement provider status (edition-aware; default build is unlocked)
     license: null,
+    // 0.2.10-rc8: About / Credit screen payload (bundled docs, offline)
+    about: null,
+    aboutLoading: false,
+    aboutError: '',
     // 0.2.10-rc3: SOS find-gamepad locator, gamepad diagram signature
     locator: { active: false, remaining_ms: 0 },
     findBusy: false,
@@ -1462,26 +1463,32 @@
   }
 
   /* ---- DOOM control & mouse settings (config.doom) ---- */
+  function doomLayoutName(name) { return name === 'custom' ? 'custom' : 'classic'; }
   function doomCfg() {
     const raw = (state.config && state.config.doom && typeof state.config.doom === 'object') ? state.config.doom : {};
-    return Object.assign({
+    const d = Object.assign({
       layout: 'classic', mouse_enabled: true, mouse_sensitivity: 1.0, mouse_invert_y: false,
       discovered: false, bindings: Object.assign({}, DOOM_CLASSIC),
     }, raw);
+    // Old saved presets ("classic"/"modern") both map to the new RC8 standard.
+    d.layout = doomLayoutName(d.layout);
+    if (d.layout === 'classic') d.bindings = Object.assign({}, DOOM_CLASSIC);
+    return d;
   }
   function doomMut() {
     if (!state.config.doom || typeof state.config.doom !== 'object') {
       state.config.doom = { layout: 'classic', mouse_enabled: true, mouse_sensitivity: 1.0, mouse_invert_y: false, discovered: false, bindings: Object.assign({}, DOOM_CLASSIC) };
     }
     const d = state.config.doom;
+    d.layout = doomLayoutName(d.layout);
     if (!d.bindings || typeof d.bindings !== 'object') d.bindings = Object.assign({}, DOOM_CLASSIC);
+    if (d.layout === 'classic') d.bindings = Object.assign({}, DOOM_CLASSIC);
     return d;
   }
-  function doomLayoutBindings(name) { return Object.assign({}, name === 'modern' ? DOOM_MODERN : DOOM_CLASSIC); }
+  function doomLayoutBindings(_name) { return Object.assign({}, DOOM_CLASSIC); }
   function doomBindingsFor(d) {
-    if (d.layout === 'classic') return Object.assign({}, DOOM_CLASSIC);
-    if (d.layout === 'modern') return Object.assign({}, DOOM_MODERN);
-    return Object.assign({}, DOOM_CLASSIC, d.bindings || {});
+    if (d.layout === 'custom') return Object.assign({}, DOOM_CLASSIC, d.bindings || {});
+    return Object.assign({}, DOOM_CLASSIC);
   }
   function doomDiscovered() {
     const d = state.config && state.config.doom;
@@ -1491,7 +1498,7 @@
   function systemDoomControlsHtml() {
     const d = doomCfg();
     const bind = doomBindingsFor(d);
-    const layout = (d.layout === 'modern' || d.layout === 'custom') ? d.layout : 'classic';
+    const layout = d.layout === 'custom' ? 'custom' : 'classic';
     const layoutSeg = DOOM_LAYOUTS.map(function (l) {
       const on = layout === l[0];
       return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-doom-layout="' + l[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + l[1] + '</button>';
@@ -1520,7 +1527,7 @@
           '<div class="doom-ctl-block"><span class="doom-ctl-label">Раскладка геймпада</span>' +
             '<div class="doom-layout-row"><div class="seg" role="group" aria-label="Раскладка геймпада">' + layoutSeg + '</div>' +
               '<button type="button" class="btn btn-ghost btn-sm" data-doom-reset-layout>Сбросить к пресету</button></div>' +
-            '<p class="hint">«Классика» — левый стик и D-pad идут и поворачивают, правый стик ←→ стрейфит, × — огонь и подтверждение. «Современная» — левый стик бегает и стрейфит, правый стик поворачивает, R2 — огонь, L2 — использовать. Любая правка в списке ниже переводит раскладку в «Свою».</p></div>' +
+            '<p class="hint"><b>Стандарт:</b> левый стик и D-pad — вперёд/назад и стрейф, правый стик — поворот, □ — огонь, × — прыжок, L1/R1 — предыдущее/следующее оружие, L2 — использовать, R2 — огонь, L3 — бег. Любая правка в списке ниже переводит раскладку в «Свою».</p></div>' +
           '<div class="doom-ctl-block"><span class="doom-ctl-label">Мышь в DOOM</span>' +
             '<label class="switch-row"><span class="switch switch-sm"><input type="checkbox" data-doom-toggle="mouse_enabled"' + (!mouseOff ? ' checked' : '') + '><span class="switch-track"></span></span>' +
               '<span class="switch-copy"><b>Мышь работает в DOOM</b><small>В уровне курсор скрыт и удерживается в окне: мышь поворачивает, ЛКМ стреляет, ПКМ открывает двери и нажимает переключатели. В меню курсор свободен.</small></span></label>' +
@@ -3933,6 +3940,146 @@
     const body = $('#sys-license-body');
     if (body) body.innerHTML = licenseBodyHtml();
   }
+
+  /* ---------------------------------------------------------------------- *
+   *  About / Credit screen (0.2.10-rc8)
+   * ---------------------------------------------------------------------- */
+  const ABOUT_DOCS = [
+    ['release_notes', 'Release notes', 'Что нового в текущей версии'],
+    ['third_party', 'Third-party components', 'Сторонние компоненты и их лицензии'],
+    ['eula', 'Пользовательское соглашение', 'EULA — условия использования'],
+    ['license_policy', 'Лицензионная политика', 'Редакции, модули и обновления'],
+    ['license', 'Текст лицензии', 'LICENSE — краткая лицензия ядра'],
+  ];
+  function aboutInlineMd(s) {
+    let t = esc(String(s == null ? '' : s));
+    t = t.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return t;
+  }
+  // Small offline markdown renderer: headings, paragraphs, lists, bold, code
+  // and http(s) links. Everything is escaped first, so bundled docs can never
+  // inject HTML or scripts into the page.
+  function aboutMdToHtml(md) {
+    const lines = String(md == null ? '' : md).replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let para = [];
+    let list = null;
+    const flushPara = function () {
+      if (!para.length) return;
+      out.push('<p>' + para.map(aboutInlineMd).join(' ') + '</p>');
+      para = [];
+    };
+    const flushList = function () {
+      if (!list) return;
+      out.push('</' + list + '>');
+      list = null;
+    };
+    lines.forEach(function (raw) {
+      const line = raw.replace(/\s+$/, '');
+      if (!line.trim()) { flushPara(); flushList(); return; }
+      const h = line.match(/^(#{1,3})\s+(.+)$/);
+      if (h) {
+        flushPara(); flushList();
+        const tag = h[1].length === 1 ? 'h3' : (h[1].length === 2 ? 'h4' : 'h5');
+        out.push('<' + tag + ' class="md-h">' + aboutInlineMd(h[2]) + '</' + tag + '>');
+        return;
+      }
+      const ul = line.match(/^\s*[-*]\s+(.+)$/);
+      if (ul) {
+        flushPara();
+        if (list !== 'ul') { flushList(); out.push('<ul>'); list = 'ul'; }
+        out.push('<li>' + aboutInlineMd(ul[1]) + '</li>');
+        return;
+      }
+      const ol = line.match(/^\s*\d+[.)]\s+(.+)$/);
+      if (ol) {
+        flushPara();
+        if (list !== 'ol') { flushList(); out.push('<ol>'); list = 'ol'; }
+        out.push('<li>' + aboutInlineMd(ol[1]) + '</li>');
+        return;
+      }
+      flushList();
+      para.push(line.trim());
+    });
+    flushPara(); flushList();
+    return out.join('');
+  }
+  function aboutShellHtml() {
+    const docs = ABOUT_DOCS.map(function (d, i) {
+      return '<details class="card about-doc" data-about-doc="' + d[0] + '"' + (i === 0 ? ' open' : '') + '>' +
+        '<summary><span class="about-doc-title">' + esc(d[1]) + '</span><span class="about-doc-hint">' + esc(d[2]) + '</span></summary>' +
+        '<div class="about-doc-body md-body" data-about-body="' + d[0] + '"><p class="hint">Загрузка…</p></div></details>';
+    }).join('');
+    return '<div class="about-wrap">' +
+      '<div class="card about-hero">' +
+        '<div class="about-splash"><img id="about-splash-img" src="/credit-splash.svg" alt="Just4Sense Mouse — заставка Credit" width="1200" height="480" decoding="async"></div>' +
+        '<div class="about-hero-copy">' +
+          '<div class="eyebrow">Credit · О программе</div>' +
+          '<h2 class="about-title">Just4Sense Mouse</h2>' +
+          '<p class="about-lead">DualSense Mouse v2 — геймпад, мышь, клавиатура и голосовой оператор в одном приложении.</p>' +
+          '<dl class="about-meta">' +
+            '<div><dt>Версия</dt><dd id="about-version">—</dd></div>' +
+            '<div><dt>Редакция</dt><dd id="about-edition">—</dd></div>' +
+            '<div><dt>Документы</dt><dd>Встроены в приложение · работают офлайн</dd></div>' +
+          '</dl>' +
+          '<p class="about-error" id="about-error" role="status" hidden></p>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-about-retry hidden>Повторить загрузку</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="about-docs">' + docs +
+        '<section class="card about-doc about-license-card" id="sys-license-card" aria-label="Статус лицензии">' +
+          '<div class="about-license-head"><h3 class="about-doc-title">Лицензионный статус</h3><span class="about-doc-hint">Текущее состояние редакции и модулей</span></div>' +
+          '<div id="sys-license-body" class="about-license-body"></div>' +
+        '</section>' +
+      '</div>' +
+      '<footer class="about-foot"><span id="about-copyright">© 2026 Just4Sense. All rights reserved.</span></footer>' +
+    '</div>';
+  }
+  function fillAboutDom() {
+    const a = state.about;
+    if (!a || typeof a !== 'object') return;
+    const ver = $('#about-version'); if (ver) ver.textContent = [a.version || '', a.version_label || ''].filter(Boolean).join(' · ');
+    const ed = $('#about-edition'); if (ed) ed.textContent = a.edition_title || a.edition || '—';
+    const cp = $('#about-copyright'); if (cp && a.copyright) cp.textContent = a.copyright;
+    const secs = (a.sections && typeof a.sections === 'object') ? a.sections : {};
+    ABOUT_DOCS.forEach(function (d) {
+      const body = document.querySelector('[data-about-body="' + d[0] + '"]');
+      if (body) body.innerHTML = aboutMdToHtml(secs[d[0]] || '');
+    });
+    if (a.license && typeof a.license === 'object') state.license = a.license;
+    updateLicenseDom();
+  }
+  async function loadAbout(force) {
+    if (state.aboutLoading) return;
+    if (state.about && !force) { fillAboutDom(); return; }
+    state.aboutLoading = true; state.aboutError = '';
+    const errEl = $('#about-error'); if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    const retry = document.querySelector('#screen-about [data-about-retry]'); if (retry) retry.hidden = true;
+    try {
+      const resp = await api('/api/about');
+      if (resp && resp.about && typeof resp.about === 'object') {
+        state.about = resp.about;
+        fillAboutDom();
+      } else {
+        throw new Error('Пустой ответ о программе');
+      }
+    } catch (err) {
+      if (!err.unauthorized) {
+        state.aboutError = err.message || 'Не удалось загрузить сведения';
+        const e = $('#about-error'); if (e) { e.hidden = false; e.textContent = state.aboutError; }
+        const r = document.querySelector('#screen-about [data-about-retry]'); if (r) r.hidden = false;
+      }
+    }
+    state.aboutLoading = false;
+  }
+  function renderAboutScreen() {
+    const host = $('#screen-about'); if (!host) return;
+    if (!host.dataset.ready) { host.innerHTML = aboutShellHtml(); host.dataset.ready = '1'; }
+    if (state.about) fillAboutDom(); else { updateLicenseDom(); loadAbout(false); }
+  }
+
   function handleBatteryControlClick(e) {
     const save = e.target.closest('[data-battery-save]');
     if (save) {
@@ -4980,7 +5127,8 @@
           '<li><b>D-pad</b> — стрелки и навигация, <b>L3 + R3</b> — Alt+Tab.</li>' +
           '<li>Готовые сочетания для браузера, Telegram и других программ включаются кнопкой «Применить» выше.</li>' +
         '</ul></details>' +
-        '<details class="simple-about"><summary>О программе и лицензия</summary><p class="hint" id="simple-license-line" data-license-source="none" data-license-gating="off"></p></details>' +
+        '<details class="simple-about"><summary>О программе и лицензия</summary><p class="hint" id="simple-license-line" data-license-source="none" data-license-gating="off"></p>' +
+          '<button type="button" class="btn btn-soft btn-sm simple-about-open" data-open-about="1">Открыть Credit: документы и благодарности</button></details>' +
       '</section>' +
       '</div>' +
       '<p class="simple-foot">Нужны макросы, слой □, тестер ввода и тонкие настройки? Переключитесь в <b>Продвинутый режим</b> в шапке — все данные сохранятся.</p>' +
@@ -5282,7 +5430,7 @@
     opts = opts || {};
     if (!SCREENS[screen]) screen = 'gamepad';
     const mode = uiMode();
-    if (mode === 'simple' && screen !== 'simple') {
+    if (mode === 'simple' && screen !== 'simple' && screen !== 'about') {
       if (state.config) state.advScreen = screen;
       screen = 'simple';
     } else if (mode === 'advanced' && screen === 'simple') {
@@ -5333,6 +5481,8 @@
     } else if (screen === 'logs') {
       renderLogs();
       fetchLogs(false);
+    } else if (screen === 'about') {
+      renderAboutScreen();
     }
   }
 
@@ -7357,11 +7507,6 @@
           '<div class="callout callout-muted">' + ICON.info + '<div><b>Ограничение метода.</b> Физические L3/R3 и стрелки игра тоже видит — подавить их без драйвера нельзя. Поэтому L3+R3 и «стрелка + свайп» стоит использовать там, где стрелки не заняты.</div></div>' +
         '</div>' +
 
-        '<div class="card sys-card" id="sys-license-card">' +
-          '<div class="card-head"><div><h2 class="card-title">Лицензия</h2><p class="card-desc">Статус лицензии и доступных модулей. В бесплатной редакции все функции доступны.</p></div></div>' +
-          '<div id="sys-license-body"></div>' +
-        '</div>' +
-
         '<div class="card sys-card" id="sys-memory-card">' +
           '<div class="card-head"><div><h2 class="card-title">Память</h2><p class="card-desc">Сервис работает в фоне и освобождает ресурсы, когда вкладка закрыта или UI выгружен в трей.</p></div></div>' +
           '<div class="stat-grid">' +
@@ -7533,23 +7678,11 @@
     move('extensions', 'sys-stt-card');
     move('extensions', 'sys-swipe-card');
     move('updates', 'sys-updates-card');
-    // Задачи: файл настроек + автозапуск + память, «О программе и лицензия» в details, DOOM внизу.
+    // Задачи: файл настроек + автозапуск + память; DOOM внизу.
+    // «О программе» и лицензия переехали в отдельный экран Credit (RC8).
     move('system', 'sys-file-card');
     move('system', 'sys-autostart-card');
     move('system', 'sys-memory-card');
-    const about = document.createElement('details');
-    about.className = 'card sys-card sys-span2 sys-fold';
-    about.id = 'sys-about-fold';
-    about.innerHTML = '<summary><span class="sys-fold-title">О программе и лицензия</span>' +
-      '<span class="sys-fold-hint">Статус лицензии и будущего Steam-провайдера; в бесплатной редакции все функции доступны.</span></summary>' +
-      '<div class="sys-fold-body" id="sys-about-body"></div>';
-    const lic = take('sys-license-card');
-    if (lic) {
-      lic.classList.remove('card', 'sys-card', 'sys-span2');
-      lic.classList.add('sys-nested-block');
-      about.querySelector('#sys-about-body').appendChild(lic);
-    }
-    panels.system.appendChild(about);
     move('system', 'sys-doom-card');
     Object.keys(panels).forEach(function (k) { grid.appendChild(panels[k]); });
     grid.parentNode.insertBefore(nav, grid);
@@ -7775,9 +7908,9 @@
       if (!state.config) return;
       const d = doomMut();
       const name = doomLayoutBtn.dataset.doomLayout;
-      if (name === 'classic' || name === 'modern') {
-        d.layout = name;
-        d.bindings = doomLayoutBindings(name);
+      if (name === 'classic') {
+        d.layout = 'classic';
+        d.bindings = doomLayoutBindings('classic');
         refreshDoomControlsDom();
         scheduleSave();
       }
@@ -7786,9 +7919,8 @@
     if (e.target.closest('[data-doom-reset-layout]')) {
       if (!state.config) return;
       const d = doomMut();
-      const base = d.layout === 'modern' ? 'modern' : 'classic';
-      d.layout = base;
-      d.bindings = doomLayoutBindings(base);
+      d.layout = 'classic';
+      d.bindings = doomLayoutBindings('classic');
       refreshDoomControlsDom();
       scheduleSave();
       return;
@@ -8217,6 +8349,13 @@
     if (nav) nav.addEventListener('click', function (e) {
       const b = e.target.closest('[data-nav]');
       if (b) go(b.dataset.nav);
+    });
+    // About / Credit: open from the simple screen hint and retry the bundled
+    // docs request if it failed.
+    document.addEventListener('click', function (e) {
+      if (!e.target || !e.target.closest) return;
+      if (e.target.closest('[data-open-about]')) { go('about'); return; }
+      if (e.target.closest('[data-about-retry]')) { loadAbout(true); }
     });
     // Global day/night switch in the sticky header (available on every screen).
     const hdrThemeSeg = $('#hdr-theme-seg');

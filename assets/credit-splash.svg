@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+  <title id="title">Just4Sense Mouse — Credit</title>
+  <desc id="desc">Placeholder splash artwork for the About / Credit screen: geometric gamepad emblem on a dark blue gradient.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1326"/>
+      <stop offset="0.55" stop-color="#121f3d"/>
+      <stop offset="1" stop-color="#1a2a52"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.22" cy="0.28" r="0.55">
+      <stop offset="0" stop-color="#4f8cff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#4f8cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.84" cy="0.76" r="0.5">
+      <stop offset="0" stop-color="#9a6bff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#9a6bff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7fb2ff"/>
+      <stop offset="0.5" stop-color="#b59cff"/>
+      <stop offset="1" stop-color="#5ee0c0"/>
+    </linearGradient>
+    <linearGradient id="pad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.96"/>
+      <stop offset="1" stop-color="#c9d8ff" stop-opacity="0.82"/>
+    </linearGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#8fb4ff" stroke-opacity="0.12" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="480" rx="30" fill="url(#bg)"/>
+  <rect width="1200" height="480" rx="30" fill="url(#grid)"/>
+  <rect width="1200" height="480" rx="30" fill="url(#glowA)"/>
+  <rect width="1200" height="480" rx="30" fill="url(#glowB)"/>
+  <g opacity="0.5" fill="none" stroke="url(#accent)" stroke-width="1.4">
+    <circle cx="250" cy="248" r="148"/>
+    <circle cx="250" cy="248" r="112" stroke-dasharray="4 10"/>
+    <path d="M250 80v40M250 376v40M82 248h40M378 248h40"/>
+  </g>
+  <g transform="translate(250 248)">
+    <ellipse cx="0" cy="86" rx="116" ry="18" fill="#050a18" opacity="0.45"/>
+    <path d="M-92-28c8-42 38-64 92-64s84 22 92 64l12 54c6 28-12 50-38 50-18 0-30-10-42-26l-14-18h-20l-14 18c-12 16-24 26-42 26-26 0-44-22-38-50Z" fill="url(#pad)"/>
+    <path d="M-52-24v34M-69-7h34" stroke="#182a55" stroke-width="11" stroke-linecap="round"/>
+    <circle cx="45" cy="-20" r="9" fill="#3b6fe0"/>
+    <circle cx="66" cy="0" r="9" fill="#7f5fe6"/>
+    <circle cx="45" cy="20" r="9" fill="#2fa98f"/>
+    <circle cx="24" cy="0" r="9" fill="#d26a8a"/>
+    <rect x="-23" y="-58" width="46" height="9" rx="4.5" fill="#182a55" opacity="0.55"/>
+  </g>
+  <g font-family="'Segoe UI', Inter, Arial, sans-serif" fill="#ffffff">
+    <rect x="452" y="126" width="172" height="34" rx="17" fill="#ffffff" fill-opacity="0.1" stroke="#ffffff" stroke-opacity="0.22"/>
+    <text x="538" y="149" text-anchor="middle" font-size="15" font-weight="600" letter-spacing="2.4" fill="#bcd4ff">CREDIT · ABOUT</text>
+    <text x="452" y="232" font-size="64" font-weight="700" letter-spacing="-1.2">Just4Sense Mouse</text>
+    <text x="454" y="278" font-size="25" font-weight="500" fill="#b9c8ea" letter-spacing="0.4">DualSense Mouse v2 · геймпад, мышь и голос</text>
+    <path d="M454 318h316" stroke="url(#accent)" stroke-width="3" stroke-linecap="round"/>
+    <text x="454" y="356" font-size="17" fill="#93a7cf">© 2026 Just4Sense. All rights reserved.</text>
+  </g>
+</svg>

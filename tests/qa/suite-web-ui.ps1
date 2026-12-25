@@ -152,7 +152,7 @@ try {
         Assert-Qa -Name 'rc4_theme_contrast_tokens_aa' -Condition $contrastOk -Detail ("min=" + [Math]::Round($tokenMin, 2) + " (" + $tokenWorst + ")") -Severity 'severe' -Category 'ui'
         # 0.2.10-rc5: global Auto/Sun/Moon switch, renamed inner tabs, reorganized System.
         $hasThemeSeg = ($page.Content -match 'id="hdr-theme-seg"') -and ($page.Content -match 'data-hdr-theme="auto"') -and ($page.Content -match 'data-hdr-theme="light"') -and ($page.Content -match 'data-hdr-theme="dark"') -and ($page.Content -match 'id="theme-live"') -and ($page.Content -match 'id="logs-log-level"')
-        $hasRc5Ui = ($js.Content -match 'syncThemeControlsUi') -and ($js.Content -match 'is-resolved') -and ($js.Content -match "id: 'gamepad', label: 'Устройство'") -and ($js.Content -match "id: 'system', label: 'Задачи'") -and ($js.Content -match 'sys-about-fold') -and ($js.Content -match 'sys-relocate-fold') -and ($js.Content -match 'sizeFx\(c\)') -and ($js.Content -notmatch 'data-simple-theme') -and ($js.Content -notmatch 'data-app-theme')
+        $hasRc5Ui = ($js.Content -match 'syncThemeControlsUi') -and ($js.Content -match 'is-resolved') -and ($js.Content -match "id: 'gamepad', label: 'Устройство'") -and ($js.Content -match "id: 'system', label: 'Задачи'") -and ($js.Content -match 'renderAboutScreen') -and ($js.Content -match 'sys-relocate-fold') -and ($js.Content -match 'sizeFx\(c\)') -and ($js.Content -notmatch 'data-simple-theme') -and ($js.Content -notmatch 'data-app-theme')
         # 0.2.10-beta-rc6: "Оформление" is its own System tab (effects + Steam
         # wallpaper + selected-cover preview), no longer folded into "Ввод".
         $hasRc6Ui = ($js.Content -match "id: 'look', label: 'Оформление'") -and ($js.Content -match 'sys-look-card') -and ($js.Content -match 'steam-preview') -and ($js.Content -notmatch 'sys-look-fold')
@@ -191,6 +191,22 @@ try {
         Assert-Qa -Name 'rc7_swipe_config_reset_adaptation_one_shot' -Condition $swResetOk -Detail ("reset=" + $swReset.reset_adaptation) -Severity 'moderate' -Category 'ui'
         $hasSwipeUi = ($js.Content -match 'swipeCardHtml') -and ($js.Content -match 'sys-swipe-card') -and ($js.Content -match 'data-swipe-range') -and ($css.Content -match '\.swipe-replies-row')
         Assert-Qa -Name 'rc7_swipe_settings_card_present' -Condition $hasSwipeUi -Detail '' -Severity 'severe' -Category 'ui'
+        # 0.2.10-beta-rc8: Credit / About screen, bundled offline docs and DOOM controls.
+        $aboutSvg = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/credit-splash.svg') -TimeoutSec 15
+        $hasRc8Splash = ($aboutSvg.StatusCode -eq 200) -and ($aboutSvg.Content -match '<svg') -and ($aboutSvg.Content -match 'Just4Sense')
+        Assert-Qa -Name 'rc8_credit_splash_svg_served' -Condition $hasRc8Splash -Detail ("status=" + $aboutSvg.StatusCode + " len=" + $aboutSvg.Content.Length) -Severity 'severe' -Category 'ui'
+        $aboutApi = Invoke-QaApi -App $app -Path '/api/about'
+        $aboutSecs = if ($aboutApi.ok -eq $true -and $null -ne $aboutApi.about) { $aboutApi.about.sections } else { $null }
+        $aboutSecLenOk = $true
+        foreach ($k in @('release_notes', 'third_party', 'eula', 'license_policy', 'license')) {
+            $sv = if ($null -ne $aboutSecs) { [string]$aboutSecs.$k } else { '' }
+            if ($sv.Length -lt 80) { $aboutSecLenOk = $false }
+        }
+        $aboutApiOk = ($aboutApi.ok -eq $true) -and ($null -ne $aboutApi.about) -and ([string]$aboutApi.about.version -eq $version) -and ([string]$aboutApi.about.copyright -match '2026.*All rights reserved') -and ([string]$aboutApi.about.edition -eq 'direct') -and ([string]$aboutApi.about.splash -eq '/credit-splash.svg') -and $aboutSecLenOk -and ($null -ne $aboutApi.about.license)
+        Assert-Qa -Name 'rc8_about_api_bundled_docs' -Condition $aboutApiOk -Detail ("version=" + $aboutApi.about.version + " edition=" + $aboutApi.about.edition + " secs=" + $aboutSecLenOk) -Severity 'severe' -Category 'ui'
+        $hasRc8AboutUi = ($page.Content -match 'data-nav="about"') -and ($page.Content -match 'id="screen-about"') -and ($js.Content -match 'renderAboutScreen') -and ($js.Content -match 'aboutMdToHtml') -and ($js.Content -match '/api/about') -and ($js.Content -match '© 2026 Just4Sense\. All rights reserved\.') -and ($css.Content -match '\.about-hero') -and ($css.Content -match '\.md-body') -and ($css.Content -match ':not\(\[data-nav="about"\]\)') -and ($js.Content -notmatch 'sys-about-fold')
+        $hasRc8DoomUi = ($js.Content -match "cross:\s*'jump'") -and ($js.Content -match "square:\s*'fire'") -and ($js.Content -match "l1:\s*'prev_weapon'") -and ($js.Content -match "r1:\s*'next_weapon'") -and ($js.Content -match "DOOM_LAYOUTS = \[\['classic', 'Стандарт'\]\]") -and ($js.Content -match 'Прыжок \(×\)') -and ($js.Content -match 'Предыдущее оружие')
+        Assert-Qa -Name 'rc8_about_ui_and_doom_controls_static' -Condition ($hasRc8AboutUi -and $hasRc8DoomUi) -Detail ("about=" + $hasRc8AboutUi + " doom=" + $hasRc8DoomUi) -Severity 'severe' -Category 'ui'
         # STT 0.2.3 host integration: package discovery + corrupt config backup warning.
         $sttExtHost = @($boot.extensions | Where-Object { $_.id -eq 'stt' -and $_.valid -eq $true })
         Assert-Qa -Name 'extension_stt_discovered_host' -Condition ($sttExtHost.Count -eq 1 -and [string]$sttExtHost[0].version -eq $sttVersion) -Detail ("stt=" + $sttVersion) -Severity 'severe' -Category 'ui'
@@ -533,7 +549,7 @@ JSON.stringify((function(){
             $bannerHiddenOnView = -not ($domDeep -match 'data-banner="update-available"')
             Assert-Qa -Name 'edge_deeplink_opens_updates_section' -Condition ($sysActive -and $updTab -and $panelVisible -and $bannerHiddenOnView) -Detail ("system=" + $sysActive + " tab=" + $updTab + " panel=" + $panelVisible + " bannerHidden=" + $bannerHiddenOnView + " domLen=" + $domDeep.Length) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_battery_card_present' -Condition ([bool]($domDeep -match 'sys-battery-card') -and [bool]($domDeep -match 'data-battery-recommendation="replace"')) -Detail '' -Severity 'moderate' -Category 'ui'
-            Assert-Qa -Name 'edge_advanced_license_card_present' -Condition ([bool]($domDeep -match 'sys-license-card') -and [bool]($domDeep -match 'data-license-source="none"')) -Detail '' -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'rc8_system_about_fold_removed' -Condition (-not [bool]($domDeep -match 'sys-about-fold')) -Detail '' -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_rc3_effects_and_find_controls' -Condition ([bool]($domDeep -match 'data-app-effects="(auto|on|off)"') -and [bool]($domDeep -match 'data-find-gamepad="1"') -and [bool]($domDeep -match 'sys-effects-field')) -Detail '' -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_rc4_effects_steam_controls' -Condition ([bool]($domDeep -match 'data-app-select="ui_effect_theme"') -and [bool]($domDeep -match 'data-app-toggle="ui_steam_wallpaper"') -and [bool]($domDeep -match 'id="sys-effects-note"') -and [bool]($domDeep -match 'id="sys-steam-wallpaper-note"')) -Detail '' -Severity 'moderate' -Category 'ui'
             $hasRc6LookTab = ($domDeep -match 'id="sys-tab-look"') -and ($domDeep -match 'id="sys-panel-look"') -and ($domDeep -match 'id="sys-look-card"') -and ($domDeep -match 'id="sys-steam-preview"') -and (-not ($domDeep -match 'id="sys-look-fold"'))
@@ -573,6 +589,66 @@ new Promise(res => { const n=document.querySelector('.nav-item[data-nav="system"
                 $tabOk = ([int]$tab.innerWidth -eq 1024) -and ([int]$tab.scrollWidth -le 1024) -and ([int]$tab.topbarH -le 132) -and ($tab.topbarPos -eq 'static')
                 Assert-Qa -Name 'rc7_tablet_1024_no_overflow_themed_static_topbar' -Condition $tabOk -Detail ("inner=" + $tab.innerWidth + " scroll=" + $tab.scrollWidth + " topbar=" + $tab.topbarPos + "/" + $tab.topbarH + " sidebar=" + $tab.sidebarPos + "/" + $tab.sidebarH) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc7_tablet_1024_no_overflow_themed_static_topbar' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # RC8: Credit / About screen (CDP 1440x900): nav, SVG splash, bundled docs, copyright, license card.
+            $aboutPre = 'new Promise(res => { const n=document.querySelector(".nav-item[data-nav=\"about\"]"); if(n) n.click(); setTimeout(res, 1600); })'
+            $aboutExpr = @'
+JSON.stringify((function(){
+  const q = s => document.querySelector(s);
+  const img = q('#about-splash-img');
+  const active = q('.screen.is-active');
+  const docs = {};
+  document.querySelectorAll('[data-about-body]').forEach(b => { docs[b.dataset.aboutBody] = (b.textContent || '').trim().length; });
+  return { active: active ? active.id : null, navActive: q('.nav-item.is-active') ? q('.nav-item.is-active').dataset.nav : null,
+    version: q('#about-version') ? q('#about-version').textContent : '', edition: q('#about-edition') ? q('#about-edition').textContent : '',
+    imgOk: !!(img && img.complete && img.naturalWidth >= 1000 && img.naturalHeight >= 400 && img.getBoundingClientRect().width >= 300),
+    docs: docs, copyright: q('#about-copyright') ? q('#about-copyright').textContent : '',
+    licenseSource: q('#sys-license-body [data-license-source]') ? q('#sys-license-body [data-license-source]').dataset.licenseSource : null,
+    sections: document.querySelectorAll('[data-about-doc]').length, scrollW: document.documentElement.scrollWidth, innerW: innerWidth };
+})())
+'@
+            try {
+                $about = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3500 -PreExpression $aboutPre -Expression $aboutExpr).Value | ConvertFrom-Json
+                $aboutDocsOk = $true
+                foreach ($k in @('release_notes', 'third_party', 'eula', 'license_policy', 'license')) {
+                    if (-not ($about.docs.PSObject.Properties.Name -contains $k) -or [int]$about.docs.$k -lt 80) { $aboutDocsOk = $false }
+                }
+                $aboutOk = ($about.active -eq 'screen-about') -and ($about.navActive -eq 'about') -and ([string]$about.version -match [regex]::Escape($version)) -and ([string]$about.edition -match 'Direct') -and ($about.imgOk -eq $true) -and $aboutDocsOk -and ([string]$about.copyright -match '2026.*All rights reserved') -and ($about.licenseSource -eq 'none') -and ([int]$about.sections -ge 5) -and ([int]$about.scrollW -le [int]$about.innerW + 1)
+                Assert-Qa -Name 'rc8_credit_about_screen_rendered' -Condition $aboutOk -Detail ("active=" + $about.active + " img=" + $about.imgOk + " docs=" + ($about.docs | ConvertTo-Json -Compress) + " scroll=" + $about.scrollW + "/" + $about.innerW) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc8_credit_about_screen_rendered' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # RC8: Credit is reachable in Simple mode too (mobile 390x844 shows Главная + О программе).
+            $bSimple = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cfgSimple = $bSimple.config
+            $cfgSimple.app.ui_mode = 'simple'
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgSimple)
+            $aboutSimplePre = 'new Promise(res => { const n=document.querySelector(".nav-item[data-nav=\"about\"]"); if(n) n.click(); setTimeout(res, 1700); })'
+            $aboutSimpleExpr = 'JSON.stringify((function(){ const q=s=>document.querySelector(s); const visible=[...document.querySelectorAll("#nav [data-nav]")].filter(b=>getComputedStyle(b).display!=="none" && b.getBoundingClientRect().width>0).map(b=>b.dataset.nav); return {active:(q(".screen.is-active")||{}).id||null, nav:visible, mode: document.documentElement.dataset.uiMode, scrollW: document.documentElement.scrollWidth, innerW: innerWidth}; })())'
+            try {
+                $abSimple = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 4000 -PreExpression $aboutSimplePre -Expression $aboutSimpleExpr).Value | ConvertFrom-Json
+                $abSimpleOk = ($abSimple.active -eq 'screen-about') -and ($abSimple.mode -eq 'simple') -and (@($abSimple.nav) -contains 'simple') -and (@($abSimple.nav) -contains 'about') -and (@($abSimple.nav).Count -eq 2) -and ([int]$abSimple.scrollW -le [int]$abSimple.innerW + 1)
+                Assert-Qa -Name 'rc8_credit_accessible_in_simple_mode_mobile' -Condition $abSimpleOk -Detail ("active=" + $abSimple.active + " nav=" + (@($abSimple.nav) -join ',') + " scroll=" + $abSimple.scrollW + "/" + $abSimple.innerW) -Severity 'moderate' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc8_credit_accessible_in_simple_mode_mobile' -Condition $false -Detail ($_.Exception.Message) -Severity 'moderate' -Category 'ui' }
+            $bRestore = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cfgRestore = $bRestore.config
+            $cfgRestore.app.ui_mode = 'advanced'
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgRestore)
+            # RC8: legacy DOOM "modern" preset + old bindings migrate to the new standard layout via config API.
+            $bDoom = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cfgDoom = $bDoom.config
+            $cfgDoom.doom.discovered = $true
+            $cfgDoom.doom.layout = 'modern'
+            $cfgDoom.doom.bindings = @{ cross = 'accept_fire'; square = 'use'; l1 = 'none'; r1 = 'run'; ls_left = 'turn_left'; ls_right = 'turn_right'; rs_left = 'strafe_left'; rs_right = 'strafe_right' }
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgDoom)
+            $bDoom2 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $dCfg = $bDoom2.config.doom
+            $doomCfgOk = ($dCfg.layout -eq 'classic') -and ($dCfg.bindings.cross -eq 'jump') -and ($dCfg.bindings.square -eq 'fire') -and ($dCfg.bindings.l1 -eq 'prev_weapon') -and ($dCfg.bindings.r1 -eq 'next_weapon') -and ($dCfg.bindings.ls_left -eq 'strafe_left') -and ($dCfg.bindings.rs_left -eq 'turn_left') -and ($dCfg.bindings.r2 -eq 'fire') -and ($dCfg.bindings.l2 -eq 'use')
+            Assert-Qa -Name 'rc8_doom_legacy_preset_migrates_to_standard' -Condition $doomCfgOk -Detail ("layout=" + $dCfg.layout + " cross=" + $dCfg.bindings.cross + " l1=" + $dCfg.bindings.l1 + " ls_left=" + $dCfg.bindings.ls_left) -Severity 'severe' -Category 'ui'
+            $preDoom = 'new Promise(res => { const n=document.querySelector(".nav-item[data-nav=\"system\"]"); if(n) n.click(); setTimeout(res, 1300); })'
+            $exprDoom = 'JSON.stringify((function(){ const v=s=>{const e=document.querySelector("[data-doom-bind=\""+s+"\"]"); return e?e.value:null;}; const acts=[...document.querySelectorAll("[data-doom-bind=\"cross\"] option")].map(o=>o.value); return {present: !!document.querySelector("#sys-doom-card"), cross:v("cross"),square:v("square"),l1:v("l1"),r1:v("r1"),lsLeft:v("ls_left"),rsLeft:v("rs_left"),hasJump:acts.includes("jump"),hasPrev:acts.includes("prev_weapon"),hasNext:acts.includes("next_weapon")}; })())'
+            try {
+                $doomUi = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3500 -PreExpression $preDoom -Expression $exprDoom).Value | ConvertFrom-Json
+                $doomUiOk = ($doomUi.present -eq $true) -and ($doomUi.cross -eq 'jump') -and ($doomUi.square -eq 'fire') -and ($doomUi.l1 -eq 'prev_weapon') -and ($doomUi.r1 -eq 'next_weapon') -and ($doomUi.lsLeft -eq 'strafe_left') -and ($doomUi.rsLeft -eq 'turn_left') -and ($doomUi.hasJump -eq $true) -and ($doomUi.hasPrev -eq $true) -and ($doomUi.hasNext -eq $true)
+                Assert-Qa -Name 'rc8_doom_editor_renders_new_standard_bindings' -Condition $doomUiOk -Detail ("cross=" + $doomUi.cross + " square=" + $doomUi.square + " l1=" + $doomUi.l1 + " r1=" + $doomUi.r1 + " jumpAction=" + $doomUi.hasJump) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc8_doom_editor_renders_new_standard_bindings' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })

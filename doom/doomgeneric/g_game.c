@@ -195,7 +195,15 @@ static const struct
 #define NUMKEYS		256 
 #define MAX_JOY_BUTTONS 20
 
-static boolean  gamekeydown[NUMKEYS]; 
+static boolean  gamekeydown[NUMKEYS];
+
+// DualSense Mouse bridge: held DOOM key state for the jump check in
+// p_user.c. Fixed fallbacks for weapon cycling keep gamepad L1/R1
+// working with old default.cfg files that still store 0.
+boolean G_KeyDown(int key)
+{
+    return key >= 0 && key < NUMKEYS && gamekeydown[key];
+}
 static int      turnheld;		// for accelerative turning 
  
 static boolean  mousearray[MAX_MOUSE_BUTTONS + 1];
@@ -797,11 +805,13 @@ boolean G_Responder (event_t* ev)
     // If the next/previous weapon keys are pressed, set the next_weapon
     // variable to change weapons when the next ticcmd is generated.
 
-    if (ev->type == ev_keydown && ev->data1 == key_prevweapon)
+    if (ev->type == ev_keydown
+        && (ev->data1 == key_prevweapon || ev->data1 == '['))
     {
         next_weapon = -1;
     }
-    else if (ev->type == ev_keydown && ev->data1 == key_nextweapon)
+    else if (ev->type == ev_keydown
+        && (ev->data1 == key_nextweapon || ev->data1 == ']'))
     {
         next_weapon = 1;
     }
