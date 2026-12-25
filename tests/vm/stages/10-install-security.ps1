@@ -5,6 +5,57 @@ $appExe = Join-Path $installDir 'DualSenseMouse.exe'
 Assert 'vm_version_file_present' (-not [string]::IsNullOrWhiteSpace($version)) ("version=" + $version) 'severe'
 $msi = Join-Path $testDir ("DualSenseMouse-{0}-x64.msi" -f $version)
 
+# 0) RC9.2 upgrade test (only when an older MSI was bundled by build_app_media.py
+#    via DSM_OLD_MSI): install old MSI -> user data markers -> upgrade with the
+#    current MSI without properties -> verify version/files/autostart/ARP and
+#    user data preservation. Step 1 below then reinstalls the current MSI
+#    (same-version upgrade) with AUTOSTART=0 TRAYSTART=0 as before.
+$oldMsi = Join-Path $testDir 'old.msi'
+$hashesFile = Join-Path $testDir 'payload-sha256.json'
+if ((Test-Path -LiteralPath $oldMsi) -and (Test-Path -LiteralPath $hashesFile)) {
+    $expected = (Get-Content -LiteralPath $hashesFile -Raw | ConvertFrom-Json)
+    $dataRoot = Join-Path $env:LOCALAPPDATA 'DualSenseMouse'
+    New-Item -ItemType Directory -Force -Path (Join-Path $dataRoot 'saves') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $dataRoot 'config.json'), '{"marker":"rc92-user-config"}', (New-Object System.Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText((Join-Path $dataRoot 'saves\doom-save.marker'), 'doom-save-keep-me', (New-Object System.Text.UTF8Encoding($false)))
+    $markerHash = (Get-FileHash -LiteralPath (Join-Path $dataRoot 'config.json') -Algorithm SHA256).Hash
+    $oldLog = Join-Path $testDir 'msi-old-install.log'
+    $pOld = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList @('/i', ('"' + $oldMsi + '"'), '/qn', '/norestart', '/L*v', ('"' + $oldLog + '"'), 'AUTOSTART=1', 'TRAYSTART=0', ('INSTALLDIR="' + $installDir + '"')) -Wait -PassThru -WindowStyle Hidden
+    Assert 'upgrade_old_install_exit0' ($pOld.ExitCode -eq 0) ("exit=" + $pOld.ExitCode) 'severe'
+    $oldExeHash = if (Test-Path -LiteralPath $appExe) { (Get-FileHash -LiteralPath $appExe -Algorithm SHA256).Hash } else { '' }
+    $upgLog = Join-Path $testDir 'msi-upgrade.log'
+    $pUpg = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList @('/i', ('"' + $msi + '"'), '/qn', '/norestart', '/L*v', ('"' + $upgLog + '"')) -Wait -PassThru -WindowStyle Hidden
+    Assert 'upgrade_exit0' ($pUpg.ExitCode -eq 0) ("exit=" + $pUpg.ExitCode) 'severe'
+    $upgText = if (Test-Path -LiteralPath $upgLog) { Get-Content -LiteralPath $upgLog -Raw } else { '' }
+    Assert 'upgrade_log_shows_detected_old_version' (($upgText -match 'OLD_VER') -and ($upgText -match '0\.2\.10')) ("logLen=" + $upgText.Length) 'severe'
+    Assert 'upgrade_log_shows_new_version' ($upgText -match [regex]::Escape([string]$expected.version)) '' 'severe'
+    $regKey = 'HKCU:\Software\DualSenseMouse\Installer'
+    $regVer = (Get-ItemProperty -LiteralPath $regKey -ErrorAction SilentlyContinue).Version
+    $regPrev = (Get-ItemProperty -LiteralPath $regKey -ErrorAction SilentlyContinue).PreviousVersion
+    $regDir = (Get-ItemProperty -LiteralPath $regKey -ErrorAction SilentlyContinue).InstallDir
+    Assert 'upgrade_registry_full_version' ($regVer -eq [string]$expected.version) ("version=" + $regVer) 'severe'
+    Assert 'upgrade_registry_previous_version' (-not [string]::IsNullOrWhiteSpace([string]$regPrev)) ("prev=" + $regPrev) 'moderate'
+    $regDirNorm = if ($null -ne $regDir) { ([string]$regDir).TrimEnd('\') } else { '' }
+    Assert 'upgrade_keeps_install_dir' ($regDirNorm -eq $installDir) ("dir=" + $regDir) 'severe'
+    $runCmd = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'DualSenseMouse' -ErrorAction SilentlyContinue).DualSenseMouse
+    Assert 'upgrade_autostart_preserved' (($runCmd -ne $null) -and ([string]$runCmd -like "*$installDir*")) ("run=" + $runCmd) 'moderate'
+    $newExeHash = if (Test-Path -LiteralPath $appExe) { (Get-FileHash -LiteralPath $appExe -Algorithm SHA256).Hash } else { '' }
+    Assert 'upgrade_replaced_main_exe' (($newExeHash -ne '') -and ($newExeHash -ne $oldExeHash) -and ($newExeHash -eq ([string]$expected.files.'DualSenseMouse.exe').ToUpperInvariant())) ("new=" + $newExeHash.Substring(0, [Math]::Min(12, $newExeHash.Length))) 'severe'
+    $hashBad = @()
+    foreach ($prop in $expected.files.PSObject.Properties) {
+        $fp = Join-Path $installDir $prop.Name
+        $fh = if (Test-Path -LiteralPath $fp) { (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash } else { '' }
+        if ($fh -ne ([string]$prop.Value).ToUpperInvariant()) { $hashBad += $prop.Name }
+    }
+    Assert 'upgrade_replaced_all_payload_files' ($hashBad.Count -eq 0) ($hashBad -join ',') 'severe'
+    $arpRoots = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+    $arp = @($arpRoots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -ErrorAction SilentlyContinue } | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -eq 'DualSense Mouse' })
+    Assert 'upgrade_single_arp_entry' ($arp.Count -eq 1) ("count=" + $arp.Count) 'severe'
+    $mkHash = if (Test-Path -LiteralPath (Join-Path $dataRoot 'config.json')) { (Get-FileHash -LiteralPath (Join-Path $dataRoot 'config.json') -Algorithm SHA256).Hash } else { '' }
+    $saveText = if (Test-Path -LiteralPath (Join-Path $dataRoot 'saves\doom-save.marker')) { Get-Content -LiteralPath (Join-Path $dataRoot 'saves\doom-save.marker') -Raw } else { '' }
+    Assert 'upgrade_preserves_user_data' (($mkHash -eq $markerHash) -and ($saveText.Trim() -eq 'doom-save-keep-me')) '' 'severe'
+}
+
 # 1) Silent MSI install of the signed build.
 $msiLog = Join-Path $testDir 'msi-install.log'
 $p = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList @('/i', ('"' + $msi + '"'), '/qn', '/norestart', '/L*v', ('"' + $msiLog + '"'), 'AUTOSTART=0', 'TRAYSTART=0', ('INSTALLDIR="' + $installDir + '"')) -Wait -PassThru -WindowStyle Hidden
@@ -12,6 +63,13 @@ Assert 'msi_install_exit0' ($p.ExitCode -eq 0) ("exit=" + $p.ExitCode) 'severe'
 foreach ($f in @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')) {
     Assert ("installed_" + $f) (Test-Path -LiteralPath (Join-Path $installDir $f)) '' 'severe'
 }
+# The RC9.2 upgrade test temporarily creates HKCU\...\Run with AUTOSTART=1
+# while the logon shell is still processing startup entries, so Windows may
+# auto-start the app with the normal data dir and hold the single-instance
+# mutex. Step 1 above reinstalled with AUTOSTART=0 (Run removed); stop any
+# auto-started instance so stage 20 owns the single instance.
+Get-Process -Name 'DualSenseMouse' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 700
 
 # 1b) Update helper rejects a raw MSI path (only confined job files are accepted).
 $dummyMsi = Join-Path $testDir 'dummy-unsigned.msi'

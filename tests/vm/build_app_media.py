@@ -153,6 +153,28 @@ if os.path.isdir(stages_dir):
         if name.lower().endswith(".ps1"):
             files.append(copy(os.path.join(stages_dir, name), "stages/" + name))
 files.append(copy(os.path.join(DIST, f"DualSenseMouse-{VERSION}-x64.msi"), f"DualSenseMouse-{VERSION}-x64.msi"))
+# RC9.2 upgrade test: optional older MSI (e.g. RC9.1) + expected payload hashes.
+old_msi = os.environ.get("DSM_OLD_MSI") or ""
+if old_msi:
+    if not os.path.isfile(old_msi):
+        raise SystemExit("DSM_OLD_MSI not found: " + old_msi)
+    files.append(copy(old_msi, "old.msi"))
+payload_files = ["DualSenseMouse.exe", "DualSenseMouse.exe.sig", "dsm-security.exe", "dsm-security.sig", "doom.exe", "doom1.wad"]
+import hashlib, json
+payload_hashes = {}
+for name in payload_files:
+    src = os.path.join(DIST, name)
+    if not os.path.isfile(src):
+        raise SystemExit("missing payload file: " + src)
+    h = hashlib.sha256()
+    with open(src, "rb") as pf:
+        for chunk in iter(lambda: pf.read(1024 * 1024), b""):
+            h.update(chunk)
+    payload_hashes[name] = h.hexdigest()
+hashes_file = os.path.join(bundle, "Test", "payload-sha256.json")
+with open(hashes_file, "w", encoding="utf-8", newline="\n") as hf:
+    json.dump({"version": VERSION, "files": payload_hashes}, hf, indent=2)
+files.append("Test/payload-sha256.json")
 files.append(copy(os.path.join(REPO, "scripts", "signing-common.ps1"), "signing-common.ps1"))
 if not os.path.isfile(LICENSE_KEY):
     raise SystemExit("missing test license signing key: " + LICENSE_KEY)

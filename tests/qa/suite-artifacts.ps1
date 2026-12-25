@@ -107,4 +107,48 @@ if (Test-Path -LiteralPath $msi) {
     Add-QaResult -Name 'msi_sha256_recorded' -Ok $true -Severity 'low' -Detail $h -Category 'artifacts' | Out-Null
 }
 
+# RC9.2: the MSI must carry the upgrade dialog (old version, new version, full
+# replaced-files list, user-data preservation note), the upgrade properties,
+# the version registry rows and the same-version Major Upgrade rule.
+if (Test-Path -LiteralPath $msi) {
+    $details = @()
+    $ok = $false
+    try {
+        $wi = New-Object -ComObject WindowsInstaller.Installer
+        $db = $wi.OpenDatabase($msi, 0)
+        function Get-MsiRows([string]$Sql, [int]$Cols) {
+            $v = $db.OpenView($Sql)
+            [void]$v.Execute()
+            $rows = @()
+            while ($true) {
+                $r = $v.Fetch()
+                if ($null -eq $r) { break }
+                $c = @(); for ($i = 1; $i -le $Cols; $i++) { try { $c += [string]$r.StringData($i) } catch { $c += '' } }
+                $rows += ,$c
+            }
+            [void]$v.Close()
+            return $rows
+        }
+        $props = @{}; foreach ($row in @(Get-MsiRows 'SELECT Property, Value FROM Property' 2)) { $props[[string]$row[0]] = [string]$row[1] }
+        $upg = @(Get-MsiRows 'SELECT UpgradeCode, VersionMax, ActionProperty FROM Upgrade' 3)
+        $upgSame = @($upg | Where-Object { $_[0] -eq '{8E4B7C2A-5D3F-4A6E-9C1B-2F7A0D6E4B91}' -and $_[1] -eq '0.2.10' -and $_[2] -eq 'WIX_UPGRADE_DETECTED' }).Count -ge 1
+        $ctrl = @(Get-MsiRows "SELECT Control, Text FROM Control WHERE Dialog_='UpgradeDlg'" 2)
+        $dlgText = (@($ctrl | ForEach-Object { [string]$_[1] }) -join "`n")
+        $payload = @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')
+        $missingFiles = @($payload | Where-Object { $dlgText.IndexOf($_, [System.StringComparison]::OrdinalIgnoreCase) -lt 0 })
+        $ev = @(Get-MsiRows 'SELECT Dialog_, Control_, Event, Argument, Condition FROM ControlEvent' 5)
+        $hasNext = @($ev | Where-Object { $_[0] -eq 'OptionsDlg' -and $_[1] -eq 'Next' -and $_[2] -eq 'NewDialog' -and $_[3] -eq 'UpgradeDlg' -and $_[4] -match 'WIX_UPGRADE_DETECTED' }).Count -ge 1
+        $hasInstall = @($ev | Where-Object { $_[0] -eq 'UpgradeDlg' -and $_[1] -eq 'Install' -and $_[2] -eq 'EndDialog' -and $_[3] -eq 'Return' }).Count -ge 1
+        $hasBack = @($ev | Where-Object { $_[0] -eq 'VerifyReadyDlg' -and $_[1] -eq 'Back' -and $_[3] -eq 'UpgradeDlg' -and $_[4] -match 'WIX_UPGRADE_DETECTED' }).Count -ge 1
+        $reg = @{}; foreach ($row in @(Get-MsiRows 'SELECT Name, Value FROM Registry WHERE Name=''Version'' OR Name=''PreviousVersion'' OR Name=''ProductVersion''' 2)) { $reg[[string]$row[0]] = [string]$row[1] }
+        $regOk = ($reg['Version'] -eq '[NEW_VERSION_FULL]') -and ($reg['PreviousVersion'] -eq '[UPGRADE_FROM]') -and ($reg['ProductVersion'] -eq '[ProductVersion]')
+        $dlgOk = ($ctrl.Count -ge 11) -and ($missingFiles.Count -eq 0) -and ($dlgText -match '\[OLD_FULL_VERSION\]') -and ($dlgText -match '\[OLD_VER_NUM\]') -and ($dlgText -match '\[NEW_VERSION_FULL\]') -and ($dlgText -match '%LOCALAPPDATA%\\DualSenseMouse') -and ($dlgText -match 'Пользовательские данные не удаляются')
+        $ok = ($props['NEW_VERSION_FULL'] -eq $Version) -and ($props['TRAYSTART'] -eq '1') -and ($props['AUTOSTART'] -eq '1') -and $upgSame -and $dlgOk -and $hasNext -and $hasInstall -and $hasBack -and $regOk
+        $details += ("new=" + $props['NEW_VERSION_FULL'] + " sameUpgrade=" + $upgSame + " controls=" + $ctrl.Count + " missingFiles=" + ($missingFiles -join ',') + " events=" + $hasNext + "/" + $hasInstall + "/" + $hasBack + " reg=" + $regOk)
+    } catch {
+        $details += ("error=" + $_.Exception.Message)
+    }
+    Assert-Qa -Name 'rc92_msi_upgrade_dialog_and_metadata' -Condition $ok -Detail ($details -join '; ') -Severity 'severe' -Category 'artifacts'
+}
+
 [void](Save-QaReport -Path $OutFile)

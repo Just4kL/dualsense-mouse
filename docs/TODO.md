@@ -252,12 +252,20 @@
 - [ ] **Живой тест на старых играх:** NFS Underground 2 и др. на реальном железе
   (DirectInput8/`joyGetPosEx`; драйвер проверен в VM на уровне ОС/DirectInput8);
   возможна корректировка раскладки/дескриптора без смены архитектуры.
-- [x] **0.2.10-rc9.2 зарегистрирован (установщик):** `docs/ROUNDTABLE-0.2.10-rc9.2.md` —
-  при установке новой версии поверх старой показывать обнаруженную старую версию,
-  список заменяемых файлов (6 payload-файлов), обновление версии и сохранность
-  пользовательских данных; рекомендован Major Upgrade (удаление старых управляемых
-  файлов через MSI → установка свежих), без слепого удаления папки и без потери
-  `%LOCALAPPDATA%\DualSenseMouse`; реализация — следующий шаг после RC9.1.
+- [x] **0.2.10-rc9.2 — установщик (выполнено):** `docs/ROUNDTABLE-0.2.10-rc9.2.md`,
+  `docs/release-notes-0.2.10-beta-rc9.2.md`: `UpgradeDlg` при обнаружении старой
+  версии (старая полная версия из реестра после RC9.2 / числовая из ARP для более
+  ранних; новая полная версия; список 6 заменяемых payload-файлов; сохранность
+  `%LOCALAPPDATA%\DualSenseMouse`; кнопки Назад/Установить/Отмена; начальный фокус
+  на «Установить»); Major Upgrade (`afterInstallValidate` — старые управляемые файлы
+  удаляются по кэшированному MSI, затем свежие; без слепого удаления папки и без
+  `afterInstallFinalize`); `Version`/`ProductVersion`/`PreviousVersion`/`TrayStart`
+  в реестре; `AUTOSTART`/`InstallDir` сохраняются при ручном обновлении; в
+  тихом/пассивном режиме UI нет — событие в журнале MSI. Проверки: host QA
+  238/238 PASS (`qa-20261225-221209`, включая `rc92_msi_upgrade_dialog_and_metadata`), VM silent RC9.1→RC9.2
+  29/29, интерактивный UI-прогон в VM (скриншоты `UpgradeDlg`), VM QA приложения
+  с `DSM_OLD_MSI=RC9.1` — PASS 159/159 (`tests/vm/last-run-serial.txt`); релиз
+  `v0.2.10-beta-rc9.2` — коммит/тег/push/GitHub Release (8 ассетов).
 - [x] **QA/релиз RC9.1:** unit 277/4 ignored (+helper 16/1, STT 72, Swipe 65+2, reporter 11);
   host QA 237/237 PASS (`qa-20261225-203643`, финальные артефакты); VM драйвера PASS 17/17
   (ABI 2, DirectInput8, RESET, курсор); VM QA приложения PASS 147/147 (`tests/vm/last-run-serial.txt`);

@@ -223,5 +223,7 @@ RC9.1 / `0.2.10-rc9.1`; тег при выпуске — `v0.2.10-beta-rc9.1`).
   `6be39b25…9dc5`), `dsmvmouse-1.1.0.zip` (31 618), `update-manifest.json`
   (103 279 байт, `fea4025f…a1b8`) + `.sig`, `SHA256SUMS.txt`; `suite-artifacts`
   27/27 PASS, `release_artifacts_signatures_verify` PASS.
-- [ ] Релиз `v0.2.10-beta-rc9.1` (коммит, тег, push, GitHub Release с 8 ассетами) —
-  выполняется сразу после финализации этого документа.
+- [x] Релиз `v0.2.10-beta-rc9.1`: коммит `9a5679b`, аннотированный тег
+  `v0.2.10-beta-rc9.1`, push в `origin/main`, GitHub Release с 8 ассетами
+  (https://github.com/Just4kL/dualsense-mouse/releases/tag/v0.2.10-beta-rc9.1);
+  суммы/размеры ассетов совпадают с `dist`.

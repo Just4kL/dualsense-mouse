@@ -382,6 +382,12 @@ try {
             } finally { $udp.Close() }
             $lvGh = Invoke-QaApi -App $app -Path '/api/live'
             $ghNow = $lvGh.live.game_haptics
+            if ($ghNow.active -ne $true) {
+                # The UDP reader thread may need a few ms to consume the last
+                # packets; poll briefly instead of racing it (flaky under load).
+                $ghReady = Wait-QaUntil -TimeoutSec 3 -Condition { $g = (Invoke-QaApi -App $app -Path '/api/live').live.game_haptics; if ($g.packets -ge 15 -and $g.active -eq $true) { $g } else { $null } }
+                if ($null -ne $ghReady) { $ghNow = $ghReady }
+            }
             $ghDriveOk = ($ghNow.enabled -eq $true) -and ($ghNow.listening -eq $true) -and ([int]$ghNow.packets -ge 15) -and ($ghNow.active -eq $true) -and ([math]::Abs([double]$ghNow.speed_kmh - 147.6) -lt 1.0) -and ([int]$ghNow.gear -eq 4) -and ([int]$ghNow.rpm -ge 6000) -and ([int]$ghNow.rumble_left -gt 0 -or [int]$ghNow.rumble_right -gt 0)
             Assert-Qa -Name 'forza_udp_telemetry_drives_game_haptics' -Condition $ghDriveOk -Detail ("gh=" + ($ghNow | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
             $cfgOff = (Invoke-QaApi -App $app -Path '/api/bootstrap').config

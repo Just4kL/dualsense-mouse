@@ -11,7 +11,13 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   `C:\Test\qa-report.json`, `FINAL RESULT`.
 - `stages/10-install-security.ps1` — установка MSI текущей версии (из `version.txt`, которую
   `build_app_media.py` берёт из `Cargo.toml`), отклонение
-  сырого пути MSI помощником, `selftest`, device key, лицензии.
+  сырого пути MSI помощником, `selftest`, device key, лицензии. С RC9.2: если при сборке
+  медиа задан `DSM_OLD_MSI` (например, MSI RC9.1), сначала выполняется сценарий обновления —
+  установка старого MSI в `C:\DsmApp` (`AUTOSTART=1 TRAYSTART=0`), создание маркеров
+  пользовательских данных в `%LOCALAPPDATA%\DualSenseMouse`, установка текущего MSI `/qn`
+  без свойств и проверки `upgrade_*` (старая версия в журнале MSI, `Version`/`PreviousVersion`
+  в реестре, сохранение `InstallDir` и автозапуска, замена всех 6 payload-файлов по SHA-256
+  из `payload-sha256.json`, одна запись ARP, сохранность пользовательских данных).
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
   совпадает с `version.txt`/Cargo.toml, метка «Бета», версии Swipe-KeyPad/STT читаются
   из `C:\Test\extensions\*\extension.json` (0.3.1 / 0.2.3) — API 2, STT в
@@ -67,6 +73,8 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 Либо вручную:
 
 ```powershell
+# RC9.2: проверка обновления RC9.1 -> RC9.2 (необязательно, путь к старому MSI)
+$env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.1-x64.msi'
 python tests\vm\build_app_media.py
 python tests\vm\run_app_vm.py
 ```

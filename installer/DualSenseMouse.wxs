@@ -5,8 +5,17 @@
   Standard install flow:
     Welcome -> Install folder -> Launch options -> Ready -> Install -> Finish
 
+  Upgrade flow (an older product with the same UpgradeCode is installed):
+    Welcome -> Install folder -> Launch options -> UpgradeDlg -> Install -> Finish
+    UpgradeDlg (RC9.2) shows the detected old version, the new version, the
+    full list of payload files that will be replaced and that user data in
+    %LOCALAPPDATA%\DualSenseMouse is never removed. Major Upgrade (default
+    schedule, afterInstallValidate) removes the old managed files through its
+    cached MSI and then installs the fresh package.
+
   Launch options (OptionsDlg):
-    [x] Автозапуск при входе в Windows   (property AUTOSTART, default 1)
+    [x] Автозапуск при входе в Windows   (property AUTOSTART; default 1 on a
+        fresh install, or the existing HKCU\...\Run entry state on upgrade)
     [x] Запускать свёрнутым в трей       (property TRAYSTART, default 1)
 
   Silent install:
@@ -17,6 +26,9 @@
 -->
 <?ifndef ProductVersion ?>
   <?define ProductVersion="0.2.1" ?>
+<?endif?>
+<?ifndef FullVersion ?>
+  <?define FullVersion="$(var.ProductVersion)" ?>
 <?endif?>
 <?ifndef DistDir ?>
   <?define DistDir="..\dist" ?>
@@ -49,14 +61,50 @@
     <Property Id="ARPURLINFOABOUT" Value="DualSense Mouse" />
     <Property Id="ARPNOREPAIR" Value="1" />
 
-    <!-- Launch options shown on the OptionsDlg step (defaults: both checked). -->
+    <!-- Launch options shown on the OptionsDlg step. AUTOSTART defaults to 1
+         on a fresh install; on an upgrade where the existing HKCU\...\Run
+         entry is absent, a single SetProperty clears it to 0 so a manual
+         upgrade does not silently re-enable autostart. Explicit command-line
+         AUTOSTART/TRAYSTART values from the updater win in normal flows (the
+         updater passes AUTOSTART=0 exactly when the Run entry is absent). -->
     <Property Id="AUTOSTART" Value="1" />
     <Property Id="TRAYSTART" Value="1" />
     <!-- Arguments appended to the autostart command line: the tray flag when
          the tray option is selected, otherwise the autostart no-op flag
          (normal start with the browser). -->
     <Property Id="RUNARGS" Value="--autostart" />
-    <SetProperty Id="RUNARGS" Value="--tray" Before="CostFinalize" Sequence="execute">TRAYSTART = 1</SetProperty>
+    <SetProperty Id="RUNARGS" Value="--tray" Before="CostFinalize" Sequence="both">TRAYSTART = 1</SetProperty>
+
+    <!-- RC9.2 upgrade detection and full version display. ProductVersion is
+         numeric only (0.2.10); the full version string (e.g.
+         0.2.10-beta-rc9.2) is stored by this installer under
+         HKCU\Software\DualSenseMouse\Installer\Version. Older installations
+         (RC9.1 and earlier) have no Version value, so the dialog falls back to
+         ARP DisplayVersion (or a clear "not recorded" note). WiX 3 SetProperty:
+         Id is the property being set, so there is exactly one action per
+         property. -->
+    <Property Id="NEW_VERSION_FULL" Value="$(var.FullVersion)" />
+    <Property Id="OLD_FULL_VERSION">
+      <RegistrySearch Id="OldFullVersion" Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="Version" Type="raw" Win64="yes" />
+    </Property>
+    <!-- ARP DisplayVersion may be registered in HKCU (per-user install) or
+         HKLM (when Windows Installer registers the product per-machine, e.g.
+         elevated installs). Only one of the two searches normally yields a
+         value; concatenating them in OLD_VER_NUM picks whichever is present. -->
+    <Property Id="ARP_OLD_VERSION_HKCU">
+      <RegistrySearch Id="ArpOldVersionHkcu" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]" Name="DisplayVersion" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="ARP_OLD_VERSION_HKLM">
+      <RegistrySearch Id="ArpOldVersionHklm" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]" Name="DisplayVersion" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="OLD_AUTOSTART">
+      <RegistrySearch Id="OldAutostart" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="DualSenseMouse" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="OLD_VER_NUM" Value="0.2.10 или более ранняя (точная сборка не сохранена)" />
+    <Property Id="UPGRADE_FROM" Value="—" />
+    <SetProperty Id="OLD_VER_NUM" Value="[ARP_OLD_VERSION_HKCU][ARP_OLD_VERSION_HKLM]" Before="CostFinalize" Sequence="both">NOT OLD_FULL_VERSION AND (ARP_OLD_VERSION_HKCU OR ARP_OLD_VERSION_HKLM)</SetProperty>
+    <SetProperty Id="UPGRADE_FROM" Value="[OLD_FULL_VERSION]" Before="CostFinalize" Sequence="both">OLD_FULL_VERSION</SetProperty>
+    <SetProperty Id="AUTOSTART" Value="0" Before="CostFinalize" Sequence="both">WIX_UPGRADE_DETECTED AND NOT OLD_AUTOSTART</SetProperty>
 
     <!-- Remember the chosen install folder so a later uninstall/repair removes
          files from the real location even if the folder was changed at install. -->
@@ -77,6 +125,12 @@
               <File Id="DoomExe" Name="doom.exe" Source="$(var.DistDir)\doom.exe" KeyPath="no" />
               <File Id="DoomWad" Name="doom1.wad" Source="$(var.DistDir)\doom1.wad" KeyPath="no" />
               <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+              <!-- RC9.2: full and numeric versions + previous version for the
+                   next upgrade dialog; written on every install. -->
+              <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="Version" Type="string" Value="[NEW_VERSION_FULL]" KeyPath="no" />
+              <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="ProductVersion" Type="string" Value="[ProductVersion]" KeyPath="no" />
+              <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="PreviousVersion" Type="string" Value="[UPGRADE_FROM]" KeyPath="no" />
+              <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="TrayStart" Type="integer" Value="[TRAYSTART]" KeyPath="no" />
               <RemoveRegistryKey Root="HKCU" Key="Software\DualSenseMouse\Installer" Action="removeOnUninstall" />
               <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLDIR" On="uninstall" />
               <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
@@ -181,6 +235,43 @@
         </Control>
       </Dialog>
 
+      <!-- RC9.2 upgrade dialog: shown only when an older product with the same
+           UpgradeCode is detected (WIX_UPGRADE_DETECTED). Lists every payload
+           file that will be replaced and states that user data in
+           %LOCALAPPDATA%\DualSenseMouse is never removed. The Install button
+           ends the UI sequence (same as VerifyReadyDlg Install), so the old
+           managed files are removed through the cached MSI (Major Upgrade)
+           and the fresh package is installed right after. -->
+      <Dialog Id="UpgradeDlg" Width="370" Height="300" Title="[ProductName] — обновление версии">
+        <Control Id="Title" Type="Text" X="15" Y="8" Width="340" Height="16" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Обновление DualSense Mouse" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="26" Width="370" Height="0" />
+        <Control Id="OldVersionFull" Type="Text" X="20" Y="33" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Обнаружена установленная версия: [OLD_FULL_VERSION]">
+          <Condition Action="hide">NOT OLD_FULL_VERSION</Condition>
+        </Control>
+        <Control Id="OldVersionArp" Type="Text" X="20" Y="33" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Обнаружена установленная версия: [OLD_VER_NUM]">
+          <Condition Action="hide">OLD_FULL_VERSION</Condition>
+        </Control>
+        <Control Id="NewVersion" Type="Text" X="20" Y="47" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Будет установлена версия: [NEW_VERSION_FULL]" />
+        <Control Id="ActionNote" Type="Text" X="20" Y="64" Width="330" Height="40" Transparent="yes" NoPrefix="yes" Text="Сейчас произойдёт обновление: старые версии перечисленных ниже управляемых файлов будут удалены, затем установлены свежие. Версия приложения обновится, запись в «Программах и компонентах» будет заменена новым пакетом." />
+        <Control Id="FilesTitle" Type="Text" X="20" Y="108" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Будут заменены файлы:" />
+        <Control Id="File1" Type="Text" X="30" Y="124" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• DualSenseMouse.exe — программа DualSense Mouse" />
+        <Control Id="File2" Type="Text" X="30" Y="138" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• DualSenseMouse.exe.sig — подпись основной программы" />
+        <Control Id="File3" Type="Text" X="30" Y="152" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• dsm-security.exe — помощник безопасности (обновления, PIN)" />
+        <Control Id="File4" Type="Text" X="30" Y="166" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• dsm-security.sig — подпись помощника безопасности" />
+        <Control Id="File5" Type="Text" X="30" Y="180" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• doom.exe — встроенная игра DOOM" />
+        <Control Id="File6" Type="Text" X="30" Y="194" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• doom1.wad — данные игры DOOM (будут перезаписаны)" />
+        <Control Id="UserData" Type="Text" X="20" Y="212" Width="330" Height="32" Transparent="yes" NoPrefix="yes" Text="Пользовательские данные не удаляются: настройки, сохранения DOOM и расширения в %LOCALAPPDATA%\DualSenseMouse остаются на месте." />
+        <Control Id="DirNote" Type="Text" X="20" Y="247" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Папка установки: [INSTALLDIR]" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="264" Width="370" Height="0" />
+        <!-- Install is declared first so it gets initial focus / is the Enter
+             default; Back and Cancel follow in the tab order. -->
+        <Control Id="Install" Type="PushButton" X="236" Y="273" Width="64" Height="17" Default="yes" Text="Установить" />
+        <Control Id="Back" Type="PushButton" X="180" Y="273" Width="56" Height="17" Text="Назад" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="273" Width="56" Height="17" Cancel="yes" Text="Отмена">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+
       <Publish Dialog="BrowseDlg" Control="OK" Event="DoAction" Value="WixUIValidatePath" Order="3">1</Publish>
       <Publish Dialog="BrowseDlg" Control="OK" Event="SpawnDialog" Value="InvalidDirDlg" Order="4"><![CDATA[NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
 
@@ -200,11 +291,18 @@
       <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
 
       <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg">1</Publish>
-      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="UpgradeDlg" Order="1">WIX_UPGRADE_DETECTED</Publish>
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2">NOT WIX_UPGRADE_DETECTED</Publish>
 
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1">NOT Installed</Publish>
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed AND NOT PATCH</Publish>
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="3">Installed AND PATCH</Publish>
+      <Publish Dialog="UpgradeDlg" Control="Back" Event="NewDialog" Value="OptionsDlg">1</Publish>
+      <Publish Dialog="UpgradeDlg" Control="Install" Event="EndDialog" Value="Return" Order="1">OutOfDiskSpace &lt;&gt; 1</Publish>
+      <Publish Dialog="UpgradeDlg" Control="Install" Event="SpawnDialog" Value="OutOfRbDiskDlg" Order="2">OutOfDiskSpace = 1 AND OutOfNoRbDiskSpace = 0 AND (PROMPTROLLBACKCOST="P" OR NOT PROMPTROLLBACKCOST)</Publish>
+      <Publish Dialog="UpgradeDlg" Control="Install" Event="SpawnDialog" Value="OutOfDiskDlg" Order="3">(OutOfDiskSpace = 1 AND OutOfNoRbDiskSpace = 1) OR (OutOfDiskSpace = 1 AND PROMPTROLLBACKCOST="F")</Publish>
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="UpgradeDlg" Order="1">NOT Installed AND WIX_UPGRADE_DETECTED</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="2">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="3">Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="4">Installed AND PATCH</Publish>
 
       <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
       <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>

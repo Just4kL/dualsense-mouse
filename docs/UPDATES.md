@@ -40,6 +40,22 @@ Enter/Esc, видно в записи экрана; скрытие от захв
   программа (MSI-перезапуск) последней; при отмене PIN очередь очищается.
 Подробности и честная модель угроз — `docs/TRUST.md`, `docs/ROUNDTABLE-0.2.9.md`.
 
+В **0.2.10-beta-rc9.2** схема настроек ядра и модули не меняются (драйвер 1.1.0, STT 0.2.3,
+Swipe-KeyPad 0.3.1 без пересборки): обновлён установщик MSI. При установке поверх старой версии
+он определяет установленную версию (полную из `HKCU\Software\DualSenseMouse\Installer\Version`
+после RC9.2; для RC9.1 и раньше — числовую из ARP `DisplayVersion`) и показывает диалог
+**`UpgradeDlg`**: старая версия → новая (`0.2.10-beta-rc9.2`), полный список заменяемых файлов
+(6 payload-файлов), сохранность пользовательских данных в `%LOCALAPPDATA%\DualSenseMouse`,
+кнопки «Назад / Установить / Отмена». Используется штатный Major Upgrade (удаление старых
+управляемых файлов по кэшированному MSI → установка свежих; без слепого удаления папки и без
+`afterInstallFinalize`, несовместимого с `RemoveRegistryKey` старого пакета); `InstallDir` и
+состояние автозапуска сохраняются, в реестр пишутся `Version`, `ProductVersion`,
+`PreviousVersion`, `TrayStart`. В тихом (`/qn`) и пассивном (`/passive`, апдейтер) режимах UI не
+показывается — событие остаётся в журнале MSI и реестре. Артефакты релиза —
+`DualSenseMouse-0.2.10-beta-rc9.2-x64.msi` / `-win64.zip`, `stt-0.2.3.zip`,
+`swipe-keypad-0.3.1.zip`, `dsmvmouse-1.1.0.zip`, `update-manifest.json.sig`, `SHA256SUMS.txt`.
+Подробности — `docs/ROUNDTABLE-0.2.10-rc9.2.md`, `docs/release-notes-0.2.10-beta-rc9.2.md`.
+
 В **0.2.10-beta-rc9.1** схема настроек ядра остаётся **v11** (аддитивные поля
 `app.ui_lang`, `app.legacy_gamepad`, без миграции): драйвер HID **1.1.0 (ABI 2)** получил
 HID-коллекцию Game Pad (Report ID 2: 16 кнопок, POV hat, 6 осей 16 бит) и IOCTL

@@ -47,9 +47,21 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
 
 # Required payload files (never glob dist\*: it may contain unrelated files).
-foreach ($f in @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')) {
+# RC9.2: single payload list, also verified against the UpgradeDlg text in the
+# WXS so the replaced-files list shown on upgrade cannot drift from the
+# payload the MSI really installs.
+$payloadFiles = @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')
+foreach ($f in $payloadFiles) {
     $p = Join-Path $dist $f
     if (-not (Test-Path $p)) { throw "Missing payload file: $p (build the app/DOOM first)." }
+}
+$wxsText = Get-Content -LiteralPath $wxs -Raw -Encoding UTF8
+if ($wxsText -notmatch '(?s)<Dialog Id="UpgradeDlg".*?</Dialog>') { throw 'UpgradeDlg dialog is missing in DualSenseMouse.wxs.' }
+$upgradeDlgText = $Matches[0]
+foreach ($f in $payloadFiles) {
+    if ($upgradeDlgText.IndexOf($f, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        throw "UpgradeDlg does not list payload file '$f' - update the replaced-files list in DualSenseMouse.wxs."
+    }
 }
 $icon = Join-Path $assets 'dsm.ico'
 if (-not (Test-Path $icon)) { throw "Missing installer icon: $icon" }
@@ -82,7 +94,7 @@ $msi = Join-Path $OutputDir $msiName
 $wixobj = Join-Path $obj 'DualSenseMouse.wixobj'
 
 & $candle -nologo -arch x64 -ext WixUIExtension `
-    "-dDistDir=$dist" "-dProductVersion=$msiVersion" "-dIconFile=$icon" `
+    "-dDistDir=$dist" "-dProductVersion=$msiVersion" "-dFullVersion=$Version" "-dIconFile=$icon" `
     -out $wixobj $wxs
 if ($LASTEXITCODE -ne 0) { throw "candle failed with exit code $LASTEXITCODE" }
 
