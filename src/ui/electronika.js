@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var ENGINE_VERSION = '1.0.0';
+  var ENGINE_VERSION = '1.1.0';
   var LCD_W = 480;
   var LCD_H = 280;
   var CONTROLS = ['left', 'right', 'up', 'down', 'action'];
@@ -381,25 +381,36 @@
     ctx.restore();
   }
 
+  // The overlay bubble is drawn inside the already-translated LCD context
+  // (ctx.translate(LCD_X, LCD_Y) in drawDevice), so its coordinates must be
+  // LCD-local. Previously LCD_X/LCD_Y were added a second time, which pushed
+  // the result bubble ("THE END") to the bottom-right outside the LCD.
+  function overlayRect() {
+    return { x: 70, y: 78, w: LCD_W - 140, h: 124 };
+  }
   function drawOverlay(ctx, cart, title, sub, sub2) {
-    var x = LCD_X + 70, y = LCD_Y + 78, w = LCD_W - 140, h = 124;
+    var r = overlayRect(), x = r.x, y = r.y, w = r.w, h = r.h;
+    var cx = x + w / 2;
     ctx.save();
-    ctx.globalAlpha = 0.93;
+    ctx.globalAlpha = 0.94;
     ctx.fillStyle = cart.lcd.bg;
     rr(ctx, x, y, w, h, 10); ctx.fill();
     ctx.globalAlpha = 1;
     ctx.strokeStyle = cart.lcd.ink; ctx.lineWidth = 3;
     rr(ctx, x, y, w, h, 10); ctx.stroke();
+    ctx.strokeStyle = cart.lcd.ink; ctx.lineWidth = 1; ctx.globalAlpha = 0.45;
+    rr(ctx, x + 5, y + 5, w - 10, h - 10, 7); ctx.stroke();
+    ctx.globalAlpha = 1;
     ctx.fillStyle = cart.lcd.ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '800 19px "Segoe UI", Arial, sans-serif';
-    ctx.fillText(title, LCD_X + LCD_W / 2, y + 30);
+    ctx.font = '800 17px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(title, cx, y + 30);
     if (sub) {
       ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
-      ctx.fillText(sub, LCD_X + LCD_W / 2, y + 62);
+      ctx.fillText(sub, cx, y + 62);
     }
     if (sub2) {
-      ctx.font = '600 11px "Segoe UI", Arial, sans-serif';
-      ctx.fillText(sub2, LCD_X + LCD_W / 2, y + 94);
+      ctx.font = '600 10.5px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(sub2, cx, y + 96);
     }
     ctx.restore();
   }
@@ -442,14 +453,20 @@
     var ops = rendered.ops || [];
     if (rendered.ghostCount > 0) drawOps(ctx, ops, 0, rendered.ghostCount, cart.lcd.ghost);
     drawOps(ctx, ops, rendered.ghostCount, ops.length, cart.lcd.ink);
+    // Subtle LCD segment/pixel grid for a more authentic handheld look.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(10,22,16,0.055)'; ctx.lineWidth = 1;
+    for (var gx = 0; gx <= LCD_W; gx += 4) { ctx.beginPath(); ctx.moveTo(gx + 0.5, 0); ctx.lineTo(gx + 0.5, LCD_H); ctx.stroke(); }
+    for (var gy = 0; gy <= LCD_H; gy += 4) { ctx.beginPath(); ctx.moveTo(0, gy + 0.5); ctx.lineTo(LCD_W, gy + 0.5); ctx.stroke(); }
+    ctx.restore();
     if (rendered.error) {
       ctx.fillStyle = cart.lcd.ink; ctx.font = '700 12px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'left';
       ctx.fillText('Ошибка картриджа: ' + rendered.error, 12, 272);
     }
     if (game.mode === 'over') {
-      drawOverlay(ctx, cart, 'ИГРА ОКОНЧЕНА', 'СЧЁТ: ' + padScore(game.vars.score), 'ЗАНОВО — START / ENTER');
+      drawOverlay(ctx, cart, 'THE END · ИГРА ОКОНЧЕНА', 'СЧЁТ: ' + padScore(game.vars.score), '× / ENTER / SPACE — ЗАНОВО · L1/R1 — ДРУГАЯ ИГРА');
     } else if (game.paused) {
-      drawOverlay(ctx, cart, 'ПАУЗА', 'START / ENTER — ПРОДОЛЖИТЬ');
+      drawOverlay(ctx, cart, 'ПАУЗА', '× / ENTER / SPACE / OPTIONS — ПРОДОЛЖИТЬ', 'L1 / R1 — ДРУГАЯ ИГРА');
     }
     ctx.restore();
     ctx.strokeStyle = '#0e1217'; ctx.lineWidth = 3; rr(ctx, LCD_X - 1, LCD_Y - 1, LCD_W + 2, LCD_H + 2, 6); ctx.stroke();
@@ -522,6 +539,13 @@
       '<div class="el-wrap">' +
         '<div class="card el-stage-card">' +
           '<div class="el-canvas-holder"><canvas id="el-canvas" class="el-canvas" width="760" height="480" role="img" aria-label="Электроника СССР — LCD-экран"></canvas></div>' +
+          '<div class="el-pad-legend" aria-label="Управление с геймпада (общий ввод приложения)">' +
+            '<span class="el-pad-chip"><b>D-pad / левый стик ←/→</b> движение</span>' +
+            '<span class="el-pad-chip"><b>× (Cross / A)</b> старт · заново · действие</span>' +
+            '<span class="el-pad-chip"><b>Options (≡ / Start)</b> пауза</span>' +
+            '<span class="el-pad-chip"><b>L1 / R1</b> сменить игру</span>' +
+          '</div>' +
+          '<div class="el-pad-status" id="el-pad-status" role="status" aria-live="polite"></div>' +
           '<div class="el-pad" role="group" aria-label="Управление игрой">' +
             '<button type="button" class="btn btn-soft el-pad-btn" data-el-ctrl="left" aria-label="Влево">◀ Влево</button>' +
             '<button type="button" class="btn btn-soft el-pad-btn" data-el-ctrl="right" aria-label="Вправо">Вправо ▶</button>' +
@@ -534,7 +558,7 @@
           '<section class="card el-games-card">' +
             '<div class="eyebrow">Электроника СССР</div>' +
             '<h2 class="card-title">Карманные LCD-игры</h2>' +
-            '<p class="card-desc">Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети. Управление: ←/→ или кнопки под экраном.</p>' +
+            '<p class="card-desc">Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети. Управление: геймпад (D-pad / левый стик ←/→, × — старт/заново, Options — пауза, L1/R1 — выбор игры), клавиатура ←/→ и Enter/Space или кнопки под экраном. Геймпад приходит через общий live-поток приложения, а не отдельным опросом из JS.</p>' +
             '<div class="el-games" id="el-games" role="group" aria-label="Игровые картриджи"></div>' +
           '</section>' +
           '<section class="card el-info-card" id="el-info"></section>' +
@@ -633,6 +657,104 @@
     if (ui.game.cart.controls.indexOf(c) >= 0) { e.preventDefault(); ui.game.press(c, false); }
   }
 
+  /* ---- Gamepad input via the host's existing live-input stream (RC9.5) ----
+   * app.js calls Electronika.setPad(state.live, connected) from applyLiveData
+   * (the same /api/stream snapshot that drives the gamepad diagram). There is
+   * no browser Gamepad API and no separate controller polling in JS.
+   * Mapping: D-pad / left stick ←→↑↓, × (Cross / Xbox A) = action / start /
+   * restart / resume, Options (≡ / Start) = pause/resume, L1/R1 = previous/next
+   * cartridge. While this screen is active the host also mutes built-in
+   * profile/system bindings (POST /api/electronika/active), so those buttons
+   * do not trigger browser shortcuts. */
+  var PAD_AXIS_DZ = 34;
+  function padStateFromLive(live) {
+    live = (live && typeof live === 'object') ? live : {};
+    var pressed = Array.isArray(live.pressed) ? live.pressed : [];
+    function has(n) { return pressed.indexOf(n) >= 0; }
+    var lx = (typeof live.lx === 'number' && isFinite(live.lx)) ? live.lx : 128;
+    var ly = (typeof live.ly === 'number' && isFinite(live.ly)) ? live.ly : 128;
+    return {
+      left: has('dpad_left') || lx <= 128 - PAD_AXIS_DZ,
+      right: has('dpad_right') || lx >= 128 + PAD_AXIS_DZ,
+      up: has('dpad_up') || ly <= 128 - PAD_AXIS_DZ,
+      down: has('dpad_down') || ly >= 128 + PAD_AXIS_DZ,
+      action: has('cross'),
+      pause: has('options'),
+      prevGame: has('l1'),
+      nextGame: has('r1')
+    };
+  }
+  function emptyPadEdges() {
+    return { action: false, pause: false, prevGame: false, nextGame: false };
+  }
+  function releasePadControls() {
+    if (!ui) return;
+    if (ui.game) {
+      if (ui.padDown) {
+        ['left', 'right', 'up', 'down'].forEach(function (k) {
+          if (ui.padDown[k]) { try { ui.game.press(k, false); } catch (_) { /* ignore */ } }
+        });
+      }
+      if (ui.padPrev && ui.padPrev.action && ui.game.cart.controls.indexOf('action') >= 0) {
+        try { ui.game.press('action', false); } catch (_) { /* ignore */ }
+      }
+    }
+    ui.padDown = { left: false, right: false, up: false, down: false };
+    ui.padPrev = emptyPadEdges();
+  }
+  function cycleCartridge(dir) {
+    if (!ui || !ui.carts || ui.carts.length < 2) return;
+    var idx = -1;
+    for (var i = 0; i < ui.carts.length; i++) if (ui.carts[i].id === ui.currentId) { idx = i; break; }
+    if (idx < 0) idx = 0;
+    var next = (idx + dir + ui.carts.length) % ui.carts.length;
+    releasePadControls();
+    selectCartridge(ui.carts[next].id);
+  }
+  function applyPadInput(st) {
+    if (!ui || !ui.active || !ui.game) return;
+    var g = ui.game, cart = g.cart;
+    var dirs = ['left', 'right', 'up', 'down'];
+    for (var i = 0; i < dirs.length; i++) {
+      var d = dirs[i];
+      var want = !!(st[d] && cart.controls.indexOf(d) >= 0);
+      if (want !== !!ui.padDown[d]) {
+        ui.padDown[d] = want;
+        g.press(d, want);
+      }
+    }
+    var prev = ui.padPrev;
+    if (st.action && !prev.action) {
+      if (g.mode === 'over') restartGame();
+      else if (g.paused) togglePause();
+      else if (cart.controls.indexOf('action') >= 0) g.press('action', true);
+    } else if (!st.action && prev.action) {
+      if (g.cart.controls.indexOf('action') >= 0) g.press('action', false);
+    }
+    if (st.pause && !prev.pause) {
+      if (ui.game.mode === 'over') restartGame(); else togglePause();
+    }
+    if (st.prevGame && !prev.prevGame) cycleCartridge(-1);
+    if (st.nextGame && !prev.nextGame) cycleCartridge(1);
+    // The cartridge may have changed above (selectCartridge resets padPrev);
+    // always remember the current button edges so a held L1/R1 does not skip
+    // two cartridges on the next live frame.
+    if (ui) {
+      ui.padPrev = {
+        action: st.action, pause: st.pause, prevGame: st.prevGame, nextGame: st.nextGame
+      };
+    }
+  }
+  function setPad(live, connected) {
+    if (!ui) return;
+    var st = padStateFromLive(live);
+    var wasConnected = ui.padConnected;
+    ui.padConnected = (connected === undefined) ? ui.padConnected : !!connected;
+    ui.padState = st;
+    if (ui.active) applyPadInput(st);
+    if (wasConnected !== ui.padConnected) ui.lastDom = 0;
+  }
+
   function makeGame(cart) {
     var seed = ((Date.now() & 0xffffffff) ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
     var g = new Game(cart, {
@@ -654,9 +776,12 @@
   function selectCartridge(id) {
     if (!ui) return;
     var cart = getCartridge(id);
+    if (ui.game) releasePadControls();
     ui.currentId = id;
     ui.sound = [];
     ui.lastDom = 0;
+    ui.padDown = { left: false, right: false, up: false, down: false };
+    ui.padPrev = emptyPadEdges();
     try { window.localStorage.setItem('dsm-electronika-last', id); } catch (_) { /* ignore */ }
     ui.game = makeGame(cart);
     ui.game.start();
@@ -709,7 +834,15 @@
           '<div><span>Рекорд</span><b id="el-best">' + esc(padScore(getBest(cart.id))) + '</b></div>' +
           '<div><span>Статус</span><b id="el-mode">' + esc(modeLabel(g)) + '</b></div>' +
         '</div>' +
-        '<p class="hint el-keys">' + (cart.controls.indexOf('left') >= 0 || cart.controls.indexOf('right') >= 0 ? '← / → (A / D) — движение · ' : '') + 'Enter / Space — старт, заново или продолжить.</p>';
+        '<p class="hint el-keys">' + (cart.controls.indexOf('left') >= 0 || cart.controls.indexOf('right') >= 0 ? '← / → (A / D), D-pad или левый стик — движение · ' : '') + '× (Cross / A) / Enter / Space — старт, заново или продолжить · Options — пауза · L1 / R1 — сменить игру.</p>';
+    }
+    var padStatus = host.querySelector('#el-pad-status');
+    if (padStatus) {
+      var on = !!(ui.padConnected);
+      padStatus.classList.toggle('is-on', on);
+      padStatus.textContent = on
+        ? 'Геймпад подключён · управление идёт через общий live-поток приложения (D-pad / стик, ×, Options, L1/R1)'
+        : 'Геймпад не подключён · работают клавиатура ←/→, Enter/Space и кнопки под экраном';
     }
     var status = host.querySelector('#el-status');
     if (status) status.textContent = cart.title + ' · ' + modeLabel(g) + ' · счёт ' + padScore(g.vars.score) + ' · рекорд ' + padScore(getBest(cart.id)) + (g.lastError ? ' · ошибка: ' + g.lastError : '');
@@ -751,7 +884,10 @@
     var ctx = canvas ? canvas.getContext('2d') : null;
     ui = {
       host: host, canvas: canvas, ctx: ctx, active: false, raf: 0, lastTs: 0, lastDom: 0,
-      carts: carts, currentId: '', game: null, bests: loadBests(), sound: []
+      carts: carts, currentId: '', game: null, bests: loadBests(), sound: [],
+      padConnected: false, padState: padStateFromLive(null),
+      padDown: { left: false, right: false, up: false, down: false },
+      padPrev: emptyPadEdges()
     };
     var games = host.querySelector('#el-games');
     if (games) {
@@ -778,10 +914,14 @@
     ui.active = active;
     if (active) {
       ui.lastTs = 0; ui.lastDom = 0;
+      ui.padDown = { left: false, right: false, up: false, down: false };
+      ui.padPrev = emptyPadEdges();
       if (!ui.raf) ui.raf = window.requestAnimationFrame(frame);
       updateDom(); renderOnce();
+      if (ui.game) applyPadInput(ui.padState);
     } else {
       if (ui.raf) { window.cancelAnimationFrame(ui.raf); ui.raf = 0; }
+      releasePadControls();
       if (ui.game) ui.game.releaseAll();
     }
   }
@@ -789,6 +929,7 @@
   function unmount() {
     if (!ui) return;
     if (ui.raf) window.cancelAnimationFrame(ui.raf);
+    releasePadControls();
     ui.active = false; ui.raf = 0;
   }
 
@@ -801,6 +942,18 @@
     // Parser rejects malformed cartridges.
     try { parseCartridge({}); err('parser accepted an empty cartridge'); } catch (_) { /* expected */ }
     try { parseCartridge({ id: 'x', title: 'X', controls: ['nope'], render: function () {} }); err('parser accepted an unknown control'); } catch (_) { /* expected */ }
+    // RC9.5: the End/pause bubble must sit inside the LCD and be centred.
+    var or = overlayRect();
+    if (!(or.x >= 12 && or.y >= 12 && or.x + or.w <= LCD_W - 12 && or.y + or.h <= LCD_H - 12)) err('overlay bubble is outside the LCD');
+    if (Math.abs((or.x + or.w / 2) - LCD_W / 2) > 0.5) err('overlay bubble is not horizontally centred');
+    report.overlay = or;
+    // RC9.5: gamepad mapping from the host live stream (D-pad, stick, cross, options, L1/R1).
+    var p1 = padStateFromLive({ pressed: ['dpad_right', 'cross', 'options'], lx: 128, ly: 128 });
+    if (!p1.right || !p1.action || !p1.pause || p1.left) err('pad mapping dpad/cross/options failed');
+    var p2 = padStateFromLive({ pressed: [], lx: 240, ly: 20 });
+    if (!p2.right || !p2.up || p2.left || p2.down || p2.action) err('pad mapping left stick axes failed');
+    var p3 = padStateFromLive(null);
+    if (p3.left || p3.right || p3.up || p3.down || p3.action || p3.pause) err('empty pad state must be neutral');
     var carts = getCartridges();
     if (carts.length < 4) err('expected at least 4 cartridges, got ' + carts.length);
     carts.forEach(function (c) {
@@ -899,6 +1052,18 @@
     mount: mount,
     unmount: unmount,
     setActive: setActive,
-    __test: { run: runSelfTests }
+    setPad: setPad,
+    __test: {
+      run: runSelfTests,
+      overlayRect: overlayRect,
+      padStateFromLive: padStateFromLive,
+      state: function () {
+        if (!ui || !ui.game) return null;
+        return {
+          id: ui.game.cart.id, mode: ui.game.mode, paused: !!ui.game.paused,
+          vars: clone(ui.game.vars), padConnected: !!ui.padConnected
+        };
+      }
+    }
   };
 })();

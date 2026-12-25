@@ -40,6 +40,13 @@ RC9 добавил проверки ассетов и экрана «Элект�
 `Electronika.__test.run()`, 4 картриджа, Canvas-рендер, переключение картриджа
 и ввод с клавиатуры), а также точную строку копирайта Credit
 `© 2026 Just4Sense product of Just4KL brand. All rights reserved.`
+RC9.4 добавил `rc94_fx_overlay_visible_across_window` (частицы `.fx-over` поверх
+всего окна, `fxOverZ=40`). RC9.5 проверяет «Электронику» 1.1.0: геймпад идёт через
+общий live-поток (`Electronika.setPad`/`/api/electronika/active`, без
+`navigator.getGamepads`), `display.electronika_capture` и TTL 5 с, легенду/статус
+геймпада, `__test.overlayRect()` (70,78,340×124 — пузырь THE END по центру LCD) и
+живое управление через `/api/dev/link` (D-pad/левый стик, Options — пауза,
+× — продолжить, R1/L1 — смена картриджа).
 `run-qa.ps1` хранит последние 12 отчётов (`-KeepReports N`), старые папки
 `reports/qa-*` удаляются автоматически; текущий прогон не удаляется.
 Временные данные приложений создаются в `%TEMP%\dsm-qa-*` и удаляются в `finally`.

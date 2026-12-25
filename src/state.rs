@@ -222,6 +222,12 @@ impl SaveState {
     }
 }
 
+/// True while an Electronika capture deadline is armed (`until_ms` in
+/// GetTickCount64 ms; 0 = inactive). Pure for unit tests.
+pub fn electronika_capture_active(until_ms: u64, now_ms: u64) -> bool {
+    until_ms != 0 && now_ms < until_ms
+}
+
 pub struct Shared {
     pub cfg: RwLock<Arc<ConfigV2>>,
     pub runtime: Mutex<Runtime>,
@@ -307,6 +313,10 @@ pub struct Shared {
     /// True while an enabled extension owns input (built-in profile/system
     /// layers are muted, raw state still goes to the extension).
     pub extension_capture: AtomicBool,
+    /// RC9.5: deadline (GetTickCount64 ms) until which the Electronika browser
+    /// screen owns the gamepad (built-in profile/system bindings muted, raw
+    /// input still delivered through the existing live stream). 0 = inactive.
+    pub electronika_capture_until: AtomicU64,
     pub extension_overlay: AtomicBool,
     /// Set by the engine when the extension is allowed to capture input
     /// (enabled + Normal/Mismatch + no guard + no DOOM/tester move).
@@ -395,6 +405,7 @@ impl Shared {
             ext_observe_links: Mutex::new(Vec::new()),
             ext_crashes: Mutex::new(BTreeMap::new()),
             extension_capture: AtomicBool::new(false),
+            electronika_capture_until: AtomicU64::new(0),
             extension_overlay: AtomicBool::new(false),
             extension_capture_granted: AtomicBool::new(false),
             update: Mutex::new(crate::updater::UpdateState::default()),
@@ -651,5 +662,13 @@ mod tests {
         assert!(shared.try_http_begin(1));
         shared.http_end();
         assert!(!shared.ui_active());
+    }
+
+    #[test]
+    fn electronika_capture_window_is_bounded() {
+        assert!(!electronika_capture_active(0, 100));
+        assert!(electronika_capture_active(200, 100));
+        assert!(!electronika_capture_active(100, 100));
+        assert!(!electronika_capture_active(50, 100));
     }
 }

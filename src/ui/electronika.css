@@ -7,6 +7,17 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .el-canvas { display: block; width: 100%; height: auto; max-width: 760px; margin: 0 auto; border-radius: 22px; touch-action: manipulation; }
+.el-pad-legend { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.el-pad-chip {
+  display: inline-flex; align-items: baseline; gap: 5px; padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); font-size: 11.5px; line-height: 1.25;
+}
+.el-pad-chip b { color: var(--text); font-weight: 700; white-space: nowrap; }
+.el-pad-status {
+  text-align: center; font-size: 11.5px; line-height: 1.3; color: var(--muted);
+  padding: 4px 10px; border-radius: 9px; border: 1px dashed var(--border); background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+.el-pad-status.is-on { color: var(--green-ink, #4ade80); border-color: color-mix(in srgb, var(--green-ink, #4ade80) 45%, var(--border)); border-style: solid; }
 .el-pad { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .el-pad-btn { min-width: 116px; min-height: 40px; touch-action: none; user-select: none; -webkit-user-select: none; }
 .el-pad-btn:active { transform: translateY(1px); }

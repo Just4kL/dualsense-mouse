@@ -1,6 +1,6 @@
 # TODO / План развития Just4Sense Mouse (DualSense Mouse v2)
 
-Обновлено: 2026-12-25 (RC9.4 — исправления живого теста STT 0.2.4: STT 0.2.5 с минимальным окном ожидания 1.5 с / tap-latch для Mute, затиранием PCM `zeroize`; прозрачность оболочки Smooth для профиля и cooldown вибрации 1.8 с; эффекты погоды возвращены на z-index 40 по всему окну; зарегистрирована задача 0.2.11 — стек защиты RAM/DoS и разбиение `app.js`, старт только после оценки рисков). Статусы:
+Обновлено: 2026-12-26 (RC9.5 — «Электроника» 1.1.0: управление с геймпада через существующий live-поток `/api/stream` → `Electronika.setPad()` без `navigator.getGamepads()`, захват ввода `POST /api/electronika/active` с TTL 5 с и `display.electronika_capture`, легенда/статус геймпада; исправлен пузырь «THE END»/«ПАУЗА» по центру LCD (`overlayRect()` 70,78,340×124); детальные картриджи и сетка LCD; свежие скриншоты; 0.2.11 не начата). Статусы:
 `идея` → `стол` (обсуждено) → `план rc3/rc4` → `в работе` → `сделано`.
 Порядок — приоритет/ближайший релиз; крупные пункты ведутся через столы
 переговоров.
@@ -254,6 +254,26 @@
 - [ ] **Живой тест на старых играх:** NFS Underground 2 и др. на реальном железе
   (DirectInput8/`joyGetPosEx`; драйвер проверен в VM на уровне ОС/DirectInput8);
   возможна корректировка раскладки/дескриптора без смены архитектуры.
+- [x] **0.2.10-rc9.5 — «Электроника» с геймпада, THE END, картриджи (выполнено):**
+  `docs/ROUNDTABLE-0.2.10-rc9.5.md`, `docs/release-notes-0.2.10-beta-rc9.5.md`:
+  движок 1.1.0 — `app.js` (`pushElectronikaPad`/`syncElectronikaCapture`)
+  передаёт live-снимок `/api/stream` в `Electronika.setPad()`, `padStateFromLive`
+  (D-pad/левый стик ±34, ×/Options/L1/R1 по рёбрам), `POST /api/electronika/active`
+  (TTL 5 с, продление 2 с, `electronika_capture_until` в `Shared`,
+  `capture_input = extension_capture || electronika_capture`,
+  `electronika_capture_active` + unit-тест, `display.electronika_capture`);
+  `overlayRect()` в локальных координатах LCD (70,78,340×124) — пузырь THE END
+  по центру; `electronika-games.js` переписан с детальной векторной графикой
+  (4 картриджа, механика/бот сохранены), сетка LCD 4 px и корпус; легенда/статус
+  геймпада; звук — только события `g.sfx` (внешний аудиодвижок не подключён).
+  Проверки: ядро 280 passed (+`electronika_capture_window_is_bounded`),
+  Electronika `__test.run()` (4 картриджа, бот 520 тиков, overlayRect,
+  padStateFromLive), host QA 248/248 (`qa-20261226-003957`), VM QA PASS 168/168 (163 с) на
+  быстром overlay `appbase.qcow2` (`DSM_OLD_MSI=RC9.4`, обновление
+  RC9.4 → RC9.5, `vm-smooth-shell` 8/8; `tests/vm/last-run-serial.txt`);
+  скриншоты `docs/screenshots/` (main, electronika, electronika-ocean,
+  electronika-mobile). Релиз `v0.2.10-beta-rc9.5` — коммит/тег/push/GitHub
+  Release (8 ассетов). 0.2.11 не начата.
 - [x] **0.2.10-rc9.4 — исправления после живого теста (выполнено):**
   `docs/ROUNDTABLE-0.2.10-rc9.4.md`, `docs/release-notes-0.2.10-beta-rc9.4.md`:
   STT 0.2.5 (`min_record_ms` 500–5000, default 1500; tap-latch — короткое

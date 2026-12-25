@@ -59,6 +59,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 const ENGINE_TICK: Duration = Duration::from_millis(2);
 const REPORT_FRESHNESS: Duration = Duration::from_millis(300);
@@ -589,7 +590,15 @@ fn engine_worker(shared: Arc<Shared>) {
                 }
             }
         }
-        let capture_input = shared.extension_capture.load(Ordering::Relaxed);
+        // RC9.5: while the Electronika web screen is active it owns the
+        // gamepad: mute built-in profile/system bindings so D-pad/Cross/Options
+        // do not trigger browser shortcuts; the UI still receives raw input via
+        // the existing live stream (/api/stream).
+        let electronika_capture = crate::state::electronika_capture_active(
+            shared.electronika_capture_until.load(Ordering::Relaxed),
+            unsafe { GetTickCount64() },
+        );
+        let capture_input = shared.extension_capture.load(Ordering::Relaxed) || electronika_capture;
 
         engine.tick_ex(
             now,

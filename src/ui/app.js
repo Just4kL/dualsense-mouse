@@ -2000,6 +2000,7 @@
     state.liveError = true;
     state._liveSig = '';
     state.live = normalizeLive(null);
+    pushElectronikaPad();
     updateConnectionHeader();
     renderBanners();
     updateLiveDom();
@@ -2061,6 +2062,7 @@
     const compactOnly = !data.display && !data.recommendations && !data.save;
     if (compactOnly) {
       state.live = normalizeLive(data.live);
+      pushElectronikaPad();
       handleLiveTransitions();
       updateDoomCountdown();
       updateLiveDom();
@@ -2111,6 +2113,7 @@
       if (state.screen === 'recommendations') renderRecList();
     }
     maybeSyncExternalConfig();
+    pushElectronikaPad();
     handleLiveTransitions();
     updateDoomCountdown();
     updateLiveDom();
@@ -4105,11 +4108,58 @@
     if (state.about) fillAboutDom(); else { updateLicenseDom(); loadAbout(false); }
   }
 
+  // ---- 0.2.10-beta-rc9.5: Electronika gamepad via the existing live stream ----
+  // The gamepad already arrives through /api/stream (state.live, the same
+  // snapshot that drives the gamepad diagram). Electronika has no separate
+  // browser Gamepad API poll: pushElectronikaPad() forwards the live state
+  // to window.Electronika.setPad(). While the Electronika screen is active and
+  // focused the UI also asks the host to mute built-in profile/system bindings
+  // (POST /api/electronika/active, 5 s TTL refreshed every 2 s) so D-pad/×/Options/
+  // L1/R1 reach the game instead of triggering browser shortcuts.
+  let electronikaCaptureOn = false;
+  let electronikaCaptureTimer = null;
+  function electronikaShouldCapture() {
+    return state.screen === 'electronika' && !!state.booted && !state.sessionExpired
+      && document.visibilityState === 'visible'
+      && (typeof document.hasFocus !== 'function' || document.hasFocus());
+  }
+  function pushElectronikaPad() {
+    if (window.Electronika && typeof window.Electronika.setPad === 'function') {
+      window.Electronika.setPad(state.live || null, !!(state.display && state.display.connected));
+    }
+  }
+  function postElectronikaCapture(active, keepalive) {
+    if (!state.token) return Promise.resolve();
+    try {
+      return fetch('/api/electronika/active', {
+        method: 'POST', keepalive: !!keepalive, credentials: 'omit', cache: 'no-store',
+        headers: { 'X-DSM-Token': state.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: !!active }),
+      }).then(function (res) { if (res.status === 401) sessionExpired(); }).catch(function () {});
+    } catch (_) { return Promise.resolve(); }
+  }
+  function syncElectronikaCapture() {
+    const want = electronikaShouldCapture();
+    if (want) {
+      if (!electronikaCaptureOn) { electronikaCaptureOn = true; postElectronikaCapture(true, false); }
+      if (!electronikaCaptureTimer) {
+        electronikaCaptureTimer = setInterval(function () {
+          if (!electronikaShouldCapture()) { syncElectronikaCapture(); return; }
+          postElectronikaCapture(true, false);
+        }, 2000);
+      }
+    } else {
+      if (electronikaCaptureTimer) { clearInterval(electronikaCaptureTimer); electronikaCaptureTimer = null; }
+      if (electronikaCaptureOn) { electronikaCaptureOn = false; postElectronikaCapture(false, false); }
+    }
+  }
   function renderElectronikaScreen() {
     const host = $('#screen-electronika'); if (!host) return;
     if (window.Electronika && typeof window.Electronika.mount === 'function') {
       window.Electronika.mount(host);
       window.Electronika.setActive(true);
+      pushElectronikaPad();
+      syncElectronikaCapture();
     } else {
       host.innerHTML = '<div class="card about-doc"><div class="about-doc-body"><p class="hint">Движок «Электроники» не загружен.</p></div></div>';
     }
@@ -5491,6 +5541,8 @@
     if (window.Electronika && typeof window.Electronika.setActive === 'function') {
       window.Electronika.setActive(screen === 'electronika');
     }
+    syncElectronikaCapture();
+    if (screen === 'electronika') pushElectronikaPad();
     renderBanners();
     manageLogPolling();
     if (!opts.keepScroll) { try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) { window.scrollTo(0, 0); } }
@@ -8655,10 +8707,12 @@
     // Focus / visibility (heartbeat, live stream, logs, link animations)
     window.addEventListener('focus', function () {
       startFocusHeartbeat();
+      syncElectronikaCapture();
       if (ob.probeDone && !state.sessionExpired) state._skipHudOnce = true;
     });
     window.addEventListener('blur', function () {
       stopFocusHeartbeat(true);
+      syncElectronikaCapture();
       if (ob.probeDone) settleLinkVisuals();
     });
     document.addEventListener('visibilitychange', function () {
@@ -8667,13 +8721,18 @@
         stopLiveLoop();
         settleLinkVisuals();
         manageLogPolling();
+        syncElectronikaCapture();
       } else {
         startFocusHeartbeat();
         if (state.booted && !state.sessionExpired) {
           startLiveLoop();
           manageLogPolling();
+          syncElectronikaCapture();
         }
       }
+    });
+    window.addEventListener('pagehide', function () {
+      if (electronikaCaptureOn) { electronikaCaptureOn = false; postElectronikaCapture(false, true); }
     });
 
     if (darkMq.addEventListener) darkMq.addEventListener('change', onSystemThemeChange);

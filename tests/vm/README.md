@@ -103,8 +103,8 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```powershell
 # один раз: базовый образ для быстрых прогонов (~10-15 мин, затем не нужен)
 python tests\vm\build_app_base.py
-# Проверка обновления RC9.3 -> текущая сборка (необязательно, путь к старому MSI)
-$env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.3-x64.msi'
+# Проверка обновления RC9.4 -> текущая сборка (необязательно, путь к старому MSI)
+$env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.4-x64.msi'
 python tests\vm\build_app_media.py
 python tests\vm\run_app_vm.py   # быстрый overlay поверх appbase.qcow2 (2-4 мин)
 ```

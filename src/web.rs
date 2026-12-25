@@ -17,6 +17,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const STYLE_CSS: &str = include_str!("ui/style.css");
@@ -356,6 +357,10 @@ fn display_json(shared: &Shared) -> Value {
         .unwrap_or_default();
     let memory = shared.memory.lock().ok().map(|m| *m).unwrap_or_default();
     let secure_desktop = shared.secure_desktop.load(Ordering::Relaxed);
+    let electronika_capture = crate::state::electronika_capture_active(
+        shared.electronika_capture_until.load(Ordering::Relaxed),
+        unsafe { GetTickCount64() },
+    );
     let elevated_foreground = shared.elevated_foreground.load(Ordering::Relaxed);
     let send_failed = shared.inject_blocked.load(Ordering::Relaxed);
     let inject_error = shared.inject_error.load(Ordering::Relaxed);
@@ -379,7 +384,7 @@ fn display_json(shared: &Shared) -> Value {
             None
         }
     });
-    json!({
+    let mut out = json!({
         "mode": rt.mode.as_str(),
         "reason": rt.reason,
         "active_profile": rt.active_profile,
@@ -438,7 +443,13 @@ fn display_json(shared: &Shared) -> Value {
         "energy": energy_json(shared),
         "game_haptics": crate::game_feedback::status_json(shared),
         "cfg_seq": shared.cfg_seq(),
-    })
+    });
+    // Inserted after json! (the macro is already at serde_json's recursion
+    // limit for this large object); RC9.5 Electronika capture flag.
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("electronika_capture".into(), json!(electronika_capture));
+    }
+    out
 }
 
 fn gamepad_last_json(shared: &Shared) -> Value {
@@ -1417,6 +1428,25 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 log::info("Профиль: автоматический режим");
             }
             send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/electronika/active") => {
+            // RC9.5: the electronika screen reports focus/activity; while the
+            // deadline is armed the engine mutes built-in profile/system input
+            // (the live stream keeps delivering raw gamepad state). The UI
+            // refreshes active=true every ~2 s; 5 s TTL fails safe on a closed
+            // tab or crashed browser.
+            #[derive(serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                active: bool,
+            }
+            let b: B = parse_json(&req)?;
+            let now_ms = unsafe { GetTickCount64() };
+            let ttl_ms: u64 = 5000;
+            let until = if b.active { now_ms.saturating_add(ttl_ms) } else { 0 };
+            shared.electronika_capture_until.store(until, Ordering::Relaxed);
+            let active_now = crate::state::electronika_capture_active(until, unsafe { GetTickCount64() });
+            send_json(stream, 200, &json!({"ok": true, "active": active_now, "ttl_ms": ttl_ms}));
         }
         ("POST", "/api/ui/mode") => {
             #[derive(serde::Deserialize)]

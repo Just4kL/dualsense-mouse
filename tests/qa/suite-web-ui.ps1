@@ -219,6 +219,21 @@ try {
         Assert-Qa -Name 'rc9_electronika_assets_served' -Condition $hasRc9Assets -Detail ("js=" + $elJs.Content.Length + " games=" + $elGames.Content.Length + " css=" + $elCss.Content.Length) -Severity 'severe' -Category 'ui'
         $hasRc9Ui = ($page.Content -match 'data-nav="electronika"') -and ($page.Content -match 'id="screen-electronika"') -and ($page.Content -match 'src="electronika\.js"') -and ($page.Content -match 'src="electronika-games\.js"') -and ($page.Content -match 'href="electronika\.css"') -and ($js.Content -match 'renderElectronikaScreen') -and ($js.Content -match "screen === 'electronika'") -and ($css.Content -match ':not\(\[data-nav="electronika"\]\)') -and ([string]$aboutApi.about.copyright -match 'Just4KL brand') -and ($aboutSvg.Content -match 'Just4KL brand')
         Assert-Qa -Name 'rc9_electronika_screen_and_copyright_static' -Condition $hasRc9Ui -Detail ("nav=" + ($page.Content -match 'data-nav="electronika"') + " copyright=" + ([string]$aboutApi.about.copyright -match 'Just4KL brand')) -Severity 'severe' -Category 'ui'
+        # 0.2.10-beta-rc9.5: Электроника — геймпад через общий live-поток приложения
+        # (без navigator.getGamepads), захват ввода на время активного экрана,
+        # легенда/статус геймпада, центрированный пузырь THE END (__test.overlayRect).
+        $elPadStatic = ($elJs.Content -match "ENGINE_VERSION = '1\.1\.0'") -and ($elJs.Content -notmatch 'getGamepads') -and ($elJs.Content -match 'padStateFromLive') -and ($elJs.Content -match 'setPad:\s*setPad') -and ($elJs.Content -match 'el-pad-legend') -and ($elJs.Content -match 'el-pad-status') -and ($elJs.Content -match 'function overlayRect') -and ($elCss.Content -match '\.el-pad-legend') -and ($elCss.Content -match '\.el-pad-chip')
+        $appPadStatic = ($js.Content -notmatch 'getGamepads') -and ($js.Content -match 'pushElectronikaPad') -and ($js.Content -match 'Electronika\.setPad') -and ($js.Content -match '/api/electronika/active') -and ($js.Content -match 'syncElectronikaCapture') -and ($js.Content -match 'electronikaShouldCapture')
+        Assert-Qa -Name 'rc95_electronika_gamepad_via_live_stream_static' -Condition ($elPadStatic -and $appPadStatic) -Detail ("eng110=" + ($elJs.Content -match "ENGINE_VERSION = '1\.1\.0'") + " jsNoGetGamepads=" + ($elJs.Content -notmatch 'getGamepads') + " appNoGetGamepads=" + ($js.Content -notmatch 'getGamepads') + " setPad=" + ($js.Content -match 'Electronika\.setPad') + " activeApi=" + ($js.Content -match '/api/electronika/active') + " legend=" + ($elJs.Content -match 'el-pad-legend') + " overlayRect=" + ($elJs.Content -match 'function overlayRect')) -Severity 'severe' -Category 'ui'
+        $capLive0 = Invoke-QaApi -App $app -Path '/api/live'
+        $capDefault = ($capLive0.display.PSObject.Properties.Name -contains 'electronika_capture') -and ($capLive0.display.electronika_capture -eq $false)
+        $capOn = Invoke-QaApi -App $app -Method 'POST' -Path '/api/electronika/active' -Body @{ active = $true }
+        $capLiveOn = Invoke-QaApi -App $app -Path '/api/live'
+        $capBootOn = Invoke-QaApi -App $app -Path '/api/bootstrap'
+        $capOff = Invoke-QaApi -App $app -Method 'POST' -Path '/api/electronika/active' -Body @{ active = $false }
+        $capLiveOff = Invoke-QaApi -App $app -Path '/api/live'
+        $capApiOk = ($capOn.ok -eq $true) -and ($capOn.active -eq $true) -and ([int]$capOn.ttl_ms -eq 5000) -and ($capLiveOn.display.electronika_capture -eq $true) -and ($capBootOn.display.electronika_capture -eq $true) -and ($capOff.ok -eq $true) -and ($capOff.active -eq $false) -and ($capLiveOff.display.electronika_capture -eq $false)
+        Assert-Qa -Name 'rc95_electronika_capture_api_ttl_flag' -Condition ($capDefault -and $capApiOk) -Detail ("default=" + $capDefault + " on=" + $capOn.active + "/live=" + $capLiveOn.display.electronika_capture + "/boot=" + $capBootOn.display.electronika_capture + " ttl=" + $capOn.ttl_ms + " off=" + $capOff.active + "/live=" + $capLiveOff.display.electronika_capture) -Severity 'severe' -Category 'ui'
         # 0.2.10-beta-rc9.1: legacy gamepad driver ABI 2 + RU/EN localization assets.
         $i18nJs = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/i18n.js') -TimeoutSec 15
         $i18nEn = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/i18n-en.js') -TimeoutSec 15
@@ -699,6 +714,8 @@ JSON.stringify((function(){
   return { active: (q('.screen.is-active') || {}).id || null, engine: window.Electronika ? window.Electronika.version : null,
     cards: [...document.querySelectorAll('[data-el-game]')].map(b => b.dataset.elGame), activeCard: q('[data-el-game].is-active') ? q('[data-el-game].is-active').dataset.elGame : null,
     canvas: canvas ? [canvas.width, canvas.height, dark] : null, test: t, parsed: (q('#el-parsed') || {}).textContent || '', stateOk: stateOk,
+    legend: [...document.querySelectorAll('.el-pad-chip')].map(c => (c.textContent || '').trim()),
+    padStatus: (q('#el-pad-status') || {}).textContent || '', overlay: (t && t.overlay) || null,
     scrollW: document.documentElement.scrollWidth, innerW: innerWidth };
 })())
 '@
@@ -708,8 +725,11 @@ JSON.stringify((function(){
                 $elTestOk = ($null -ne $elTest) -and ($elTest.ok -eq $true) -and (@($elTest.games).Count -eq 4) -and (@($elTest.parsed).Count -eq 4) -and (@($elTest.errors).Count -eq 0)
                 $elCards = @($el.cards)
                 $elCardsOk = ($elCards.Count -eq 4) -and ($elCards -contains 'avtoslalom') -and ($elCards -contains 'nu-pogodi') -and ($elCards -contains 'vesely-povar') -and ($elCards -contains 'tainy-okeana')
-                $elOk = ($el.active -eq 'screen-electronika') -and ($el.engine -eq '1.0.0') -and $elCardsOk -and ($el.activeCard -eq 'avtoslalom') -and ($null -ne $el.canvas) -and ([int]$el.canvas[0] -eq 760) -and ([int]$el.canvas[1] -eq 480) -and ([int]$el.canvas[2] -gt 100) -and $elTestOk -and ([string]$el.parsed -match 'Парсер: OK') -and ($el.stateOk -eq $true) -and ([int]$el.scrollW -le [int]$el.innerW + 1)
-                Assert-Qa -Name 'rc9_electronika_engine_parse_render_selftest' -Condition $elOk -Detail ("active=" + $el.active + " eng=" + $el.engine + " cards=" + ($elCards -join ',') + " canvas=" + ($el.canvas -join 'x') + " testOk=" + $elTestOk) -Severity 'severe' -Category 'ui'
+                $elLegend = @($el.legend) -join ' | '
+                $elLegendOk = (@($el.legend).Count -eq 4) -and ($elLegend -match 'D-pad') -and ($elLegend -match 'Cross') -and ($elLegend -match 'Options') -and ($elLegend -match 'L1 / R1') -and ([string]$el.padStatus -match 'live-поток')
+                $elOverlayOk = ($null -ne $el.overlay) -and ([double]$el.overlay.x -eq 70) -and ([double]$el.overlay.y -eq 78) -and ([double]$el.overlay.w -eq 340) -and ([double]$el.overlay.h -eq 124)
+                $elOk = ($el.active -eq 'screen-electronika') -and ($el.engine -eq '1.1.0') -and $elCardsOk -and ($el.activeCard -eq 'avtoslalom') -and ($null -ne $el.canvas) -and ([int]$el.canvas[0] -eq 760) -and ([int]$el.canvas[1] -eq 480) -and ([int]$el.canvas[2] -gt 100) -and $elTestOk -and ([string]$el.parsed -match 'Парсер: OK') -and ($el.stateOk -eq $true) -and $elLegendOk -and $elOverlayOk -and ([int]$el.scrollW -le [int]$el.innerW + 1)
+                Assert-Qa -Name 'rc9_electronika_engine_parse_render_selftest' -Condition $elOk -Detail ("active=" + $el.active + " eng=" + $el.engine + " cards=" + ($elCards -join ',') + " canvas=" + ($el.canvas -join 'x') + " testOk=" + $elTestOk + " legend=" + $elLegendOk + " overlay=" + ($el.overlay | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc9_electronika_engine_parse_render_selftest' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # RC9: switch cartridge to Тайны океана and drive the diver right with ArrowRight.
             $elPre2 = 'new Promise(res => { const nav=document.querySelector(".nav-item[data-nav=\"electronika\"]"); if(nav) nav.click(); setTimeout(() => { const c=document.querySelector("[data-el-game=\"tainy-okeana\"]"); if(c) c.click(); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keydown",{code:"ArrowRight",bubbles:true})); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keyup",{code:"ArrowRight",bubbles:true})); setTimeout(res, 420); }, 360); }, 950); }, 850); })'
@@ -727,6 +747,67 @@ JSON.stringify((function(){
                 $el2Ok = ($el2.activeCard -eq 'tainy-okeana') -and ($el2.title -eq 'Тайны океана') -and ($el2.mode -eq 'playing') -and ($null -ne $el2.px) -and ([double]$el2.px -gt 1.5) -and ([int]$el2.dark -gt 100) -and ([string]$el2.parsed -match 'tainy-okeana')
                 Assert-Qa -Name 'rc9_electronika_cartridge_switch_keyboard_input' -Condition $el2Ok -Detail ("card=" + $el2.activeCard + " title=" + $el2.title + " px=" + $el2.px + " dark=" + $el2.dark) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc9_electronika_cartridge_switch_keyboard_input' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # RC9.5: геймпад приходит через существующий live-поток (/api/stream → Electronika.setPad):
+            # D-pad и левый стик ведут машину, Options ставит паузу, × продолжает, R1/L1 листают картриджи.
+            $elPadPre = @'
+new Promise(res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const token = () => { try { return sessionStorage.getItem('dsm_token') || ''; } catch (_) { return ''; } };
+  const post = body => fetch('/api/dev/link', { method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'X-DSM-Token': token(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const snap = () => { try { return JSON.parse((document.querySelector('#el-state') || {}).textContent || '{}'); } catch (_) { return {}; } };
+  const activeCard = () => { const c = document.querySelector('[data-el-game].is-active'); return c ? c.dataset.elGame : null; };
+  (async () => {
+    const out = {};
+    try {
+      await post({ clear: true });
+      const nav = document.querySelector('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
+      await sleep(900);
+      const card = document.querySelector('[data-el-game="avtoslalom"]'); if (card) card.click();
+      await sleep(350);
+      await post({ display: { connected: true }, live: { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: ['dpad_right'] } });
+      await sleep(560);
+      const s1 = snap(); out.carX = s1.vars ? s1.vars.carX : null; out.mode1 = s1.mode; out.paused1 = s1.paused;
+      const ps = document.querySelector('#el-pad-status');
+      out.status1 = ps ? (ps.textContent || '') : ''; out.statusOn = !!(ps && ps.classList.contains('is-on'));
+      await post({ display: { connected: true }, live: { pressed: [] } });
+      await sleep(260);
+      await post({ display: { connected: true }, live: { pressed: ['options'] } });
+      await sleep(340);
+      const s2 = snap(); out.paused2 = s2.paused; out.mode2 = s2.mode;
+      await post({ display: { connected: true }, live: { pressed: [] } });
+      await sleep(240);
+      await post({ display: { connected: true }, live: { pressed: ['cross'] } });
+      await sleep(340);
+      const s3 = snap(); out.paused3 = s3.paused; out.mode3 = s3.mode;
+      await post({ display: { connected: true }, live: { pressed: [] } });
+      await sleep(220);
+      out.cardBefore = activeCard();
+      await post({ display: { connected: true }, live: { pressed: ['r1'] } });
+      await sleep(420);
+      out.cardNext = activeCard(); out.idNext = snap().id;
+      await post({ display: { connected: true }, live: { pressed: [] } });
+      await sleep(220);
+      await post({ display: { connected: true }, live: { pressed: ['l1'] } });
+      await sleep(420);
+      out.cardPrev = activeCard(); out.idPrev = snap().id;
+      await post({ display: { connected: true }, live: { lx: 240, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [] } });
+      await sleep(520);
+      const s6 = snap(); out.carXStick = s6.vars ? s6.vars.carX : null;
+      out.legend = [...document.querySelectorAll('.el-pad-chip')].map(c => (c.textContent || '').trim()).join(' | ');
+    } catch (e) { out.error = String(e && e.message || e); }
+    try { await post({ clear: true }); } catch (_) {}
+    window.__elPadResult = JSON.stringify(out);
+    res(window.__elPadResult);
+  })();
+})
+'@
+            $elPadExpr = 'window.__elPadResult || "{}"'
+            try {
+                $elPad = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3600 -PreExpression $elPadPre -Expression $elPadExpr).Value | ConvertFrom-Json
+                $elPadOk = ($null -eq $elPad.error) -and ($null -ne $elPad.carX) -and ([double]$elPad.carX -gt 2.2) -and ($elPad.statusOn -eq $true) -and ([string]$elPad.status1 -match 'live-поток') -and ($elPad.paused2 -eq $true) -and ($elPad.mode2 -eq 'playing') -and ($elPad.paused3 -eq $false) -and ($elPad.mode3 -eq 'playing') -and ($elPad.cardBefore -eq 'avtoslalom') -and ($elPad.cardNext -eq 'nu-pogodi') -and ($elPad.idNext -eq 'nu-pogodi') -and ($elPad.cardPrev -eq 'avtoslalom') -and ($elPad.idPrev -eq 'avtoslalom') -and ($null -ne $elPad.carXStick) -and ([double]$elPad.carXStick -gt 2.2) -and ([string]$elPad.legend -match 'L1 / R1')
+                Assert-Qa -Name 'rc95_electronika_gamepad_live_stream_controls' -Condition $elPadOk -Detail ("carX=" + $elPad.carX + " stickCarX=" + $elPad.carXStick + " pausedByOptions=" + $elPad.paused2 + " resumedByCross=" + (-not [bool]$elPad.paused3) + " next=" + $elPad.cardNext + "/" + $elPad.idNext + " prev=" + $elPad.cardPrev + "/" + $elPad.idPrev + " statusOn=" + $elPad.statusOn + " err=" + $elPad.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc95_electronika_gamepad_live_stream_controls' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/electronika/active' -Body @{ active = $false }) } catch {}
             # RC9.1: RU/EN switch translates the live UI (runtime DOM + MutationObserver).
             $langPre = @'
 new Promise(res => {
