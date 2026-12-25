@@ -78,8 +78,65 @@ impl Effects {
     }
 }
 
-/// Encode effects into one ready-to-write HID output report for `transport`.
+/// How DualSense rumble is encoded for a given controller firmware.
+///
+/// SDL (`SDL_hidapi_ps5.c`, `HIDAPI_DriverPS5_UpdateEffects`) and Linux
+/// (`hid-playstation.c`) agree that the haptics-select bit (`valid_flag0` bit 1)
+/// must accompany rumble; with only bit 0 the motors do not reliably move on
+/// current firmware (observed live on firmware 0x0630: writes succeed, no
+/// vibration). Two generations exist:
+///
+/// * `Enhanced` — firmware `>= 0x0224` (and DualSense Edge): `valid_flag0` bit 1
+///   + `valid_flag2` bit 2 ("improved rumble emulation"), full-strength motors.
+/// * `Legacy` — older firmware: `valid_flag0` bits 0 + 1 ("compatible
+///   vibration" + haptics select), full-strength motors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RumbleMode {
+    Legacy,
+    Enhanced,
+}
+
+impl RumbleMode {
+    /// SDL rule: firmware 0/unknown (e.g. feature report unavailable over
+    /// Bluetooth before the enhanced report starts) or `>= 0x0224`, and any
+    /// DualSense Edge, use improved rumble emulation.
+    pub fn from_firmware(kind: ControllerKind, firmware: u16) -> Self {
+        if kind == ControllerKind::DualSenseEdge || firmware == 0 || firmware >= 0x0224 {
+            Self::Enhanced
+        } else {
+            Self::Legacy
+        }
+    }
+}
+
+/// Set the rumble enable bits and motor bytes on the 47-byte common struct.
+/// `force_valid` keeps the valid bits and explicit zeroes for stop packets.
+fn apply_rumble(c: &mut [u8], left: u8, right: u8, mode: RumbleMode, force_valid: bool) {
+    if !force_valid && left == 0 && right == 0 {
+        return;
+    }
+    match mode {
+        RumbleMode::Enhanced => {
+            c[0] |= 0x02; // haptics select (audio haptics off)
+            c[38] |= 0x04; // valid_flag2: improved rumble emulation
+        }
+        RumbleMode::Legacy => {
+            c[0] |= 0x02; // haptics select (audio haptics off)
+            c[0] |= 0x01; // compatible vibration (rumble emulation)
+        }
+    }
+    c[2] = right;
+    c[3] = left;
+}
+
+/// Encode effects into one ready-to-write HID output report for `transport`
+/// using the legacy DualSense rumble encoding (kept for older firmware/tests).
 pub fn encode(transport: Transport, fx: &Effects) -> Vec<u8> {
+    encode_with_mode(transport, fx, RumbleMode::Legacy)
+}
+
+/// Encode effects with an explicit DualSense rumble encoding mode.
+pub fn encode_with_mode(transport: Transport, fx: &Effects, mode: RumbleMode) -> Vec<u8> {
     let (len, offset) = match transport {
         Transport::Usb => (48usize, 1usize),
         Transport::Bluetooth => (78usize, 3usize),
@@ -94,11 +151,7 @@ pub fn encode(transport: Transport, fx: &Effects) -> Vec<u8> {
         }
     }
     let c = &mut raw[offset..offset + 47];
-    if fx.rumble_left != 0 || fx.rumble_right != 0 {
-        c[0] |= 0x01; // compatible vibration (rumble emulation)
-        c[2] = fx.rumble_right;
-        c[3] = fx.rumble_left;
-    }
+    apply_rumble(c, fx.rumble_left, fx.rumble_right, mode, false);
     if let Some(t) = &fx.trigger_right {
         c[0] |= 1 << 2; // right trigger motor enable
         c[10..21].copy_from_slice(t);
@@ -173,13 +226,67 @@ pub fn encode_ds4(transport: Transport, fx: &Effects) -> Vec<u8> {
     raw
 }
 
-/// Encode one output report for the given controller family.
+/// Encode one output report for the given controller family (legacy DualSense
+/// rumble encoding; DualShock 4 ignores the mode).
 pub fn encode_for(kind: ControllerKind, transport: Transport, fx: &Effects) -> Vec<u8> {
+    encode_for_mode(kind, transport, fx, RumbleMode::Legacy)
+}
+
+/// Encode one output report with an explicit DualSense rumble encoding mode.
+pub fn encode_for_mode(
+    kind: ControllerKind,
+    transport: Transport,
+    fx: &Effects,
+    mode: RumbleMode,
+) -> Vec<u8> {
     if kind.is_dualshock4() {
         encode_ds4(transport, fx)
     } else {
-        encode(transport, fx)
+        encode_with_mode(transport, fx, mode)
     }
+}
+
+/// Minimal rumble-only output report used by the "Find gamepad" SOS locator
+/// (0.2.10-beta-rc3). Unlike `encode`, it ALWAYS sets the vibration valid bits
+/// required by `mode`, including for explicit zeroes, so the motors start
+/// reliably and are actively stopped instead of lingering. Lightbar, triggers
+/// and LEDs are left untouched.
+pub fn encode_rumble_for(
+    kind: ControllerKind,
+    transport: Transport,
+    left: u8,
+    right: u8,
+    mode: RumbleMode,
+) -> Vec<u8> {
+    if kind.is_dualshock4() {
+        return encode_ds4(
+            transport,
+            &Effects {
+                rumble_left: left,
+                rumble_right: right,
+                ..Effects::default()
+            },
+        );
+    }
+    let (len, offset) = match transport {
+        Transport::Usb => (48usize, 1usize),
+        Transport::Bluetooth => (78usize, 3usize),
+    };
+    let mut raw = vec![0u8; len];
+    match transport {
+        Transport::Usb => raw[0] = USB_REPORT_ID,
+        Transport::Bluetooth => {
+            raw[0] = BT_REPORT_ID;
+            raw[1] = 0x00;
+            raw[2] = BT_EFFECTS_MAGIC;
+        }
+    }
+    let c = &mut raw[offset..offset + 47];
+    apply_rumble(c, left, right, mode, true);
+    if transport == Transport::Bluetooth {
+        sign_bt_output(&mut raw);
+    }
+    raw
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +455,7 @@ enum Applied {
 pub struct Runtime {
     kind: ControllerKind,
     transport: Transport,
+    rumble_mode: RumbleMode,
     first_full_at: Option<Instant>,
     last_poll: Option<Instant>,
     applied: Option<Applied>,
@@ -358,10 +466,11 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(kind: ControllerKind, transport: Transport) -> Self {
+    pub fn new(kind: ControllerKind, transport: Transport, rumble_mode: RumbleMode) -> Self {
         Self {
             kind,
             transport,
+            rumble_mode,
             first_full_at: None,
             last_poll: None,
             applied: None,
@@ -410,10 +519,11 @@ impl Runtime {
         let app_owned =
             input.app_enabled && matches!(input.mode, Mode::Normal | Mode::Mismatch);
         let restore_for_user = |out: &mut Vec<Vec<u8>>| {
-            out.push(encode_for(
+            out.push(encode_for_mode(
                 self.kind,
                 self.transport,
                 &restore_effects(self.transport),
+                self.rumble_mode,
             ));
         };
         // Eco/Deep/Sleep: when the app owns the pad, switch lights/player LEDs
@@ -425,10 +535,11 @@ impl Runtime {
             self.rumble_until = None;
             if app_owned {
                 if !matches!(self.applied, Some(Applied::PowerSave)) {
-                    out.push(encode_for(
+                    out.push(encode_for_mode(
                         self.kind,
                         self.transport,
                         &power_save_effects(),
+                        self.rumble_mode,
                     ));
                     self.applied = Some(Applied::PowerSave);
                 }
@@ -496,7 +607,12 @@ impl Runtime {
                 stable_fx.player_leds = None;
             }
             if self.game_demand != Some(input.game) || self.game_fx != Some(stable_fx) {
-                out.push(encode_for(self.kind, self.transport, &fx));
+                out.push(encode_for_mode(
+                    self.kind,
+                    self.transport,
+                    &fx,
+                    self.rumble_mode,
+                ));
                 self.game_demand = Some(input.game);
                 self.game_fx = Some(stable_fx);
                 self.applied = None;
@@ -520,7 +636,12 @@ impl Runtime {
                 }
                 if !matches!(self.applied, Some(Applied::PowerSave)) {
                     // One single report per connection/scene transition.
-                    out.push(encode_for(self.kind, self.transport, &power_save_effects()));
+                    out.push(encode_for_mode(
+                        self.kind,
+                        self.transport,
+                        &power_save_effects(),
+                        self.rumble_mode,
+                    ));
                     self.applied = Some(Applied::PowerSave);
                     self.rumble_until = None;
                 }
@@ -533,10 +654,11 @@ impl Runtime {
                 if let Some(until) = self.rumble_until {
                     if now >= until {
                         if prev == Some(want) {
-                            out.push(encode_for(
+                            out.push(encode_for_mode(
                                 self.kind,
                                 self.transport,
                                 &rich_effects(scene, triggers, None, false),
+                                self.rumble_mode,
                             ));
                         }
                         self.rumble_until = None;
@@ -551,10 +673,11 @@ impl Runtime {
                     } else {
                         None
                     };
-                    out.push(encode_for(
+                    out.push(encode_for_mode(
                         self.kind,
                         self.transport,
                         &rich_effects(scene, triggers, pulse, setup_on),
+                        self.rumble_mode,
                     ));
                     self.applied = Some(want);
                     if pulse.is_some() {
@@ -601,7 +724,8 @@ mod tests {
         assert_eq!(raw.len(), 48);
         assert_eq!(raw[0], 0x02);
         // common struct starts at raw[1]
-        assert_eq!(raw[1] & 0x01, 0x01, "rumble enable");
+        assert_eq!(raw[1] & 0x01, 0x01, "legacy compatible vibration enable");
+        assert_eq!(raw[1] & 0x02, 0x02, "haptics select (audio haptics off)");
         assert_eq!(raw[1] & (1 << 2), 1 << 2, "right trigger motor enable");
         assert_eq!(raw[1] & (1 << 3), 1 << 3, "left trigger motor enable");
         assert_eq!(raw[2] & 0x10, 0x10, "player LED control enable");
@@ -722,7 +846,7 @@ mod tests {
 
     #[test]
     fn bluetooth_auto_waits_then_switches_leds_off_once_and_restores() {
-        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Bluetooth);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Bluetooth, RumbleMode::Legacy);
         let input = base_input();
         let t0 = Instant::now();
         assert!(rt.poll(t0, &input).is_empty(), "waits for BT LED animation");
@@ -754,7 +878,7 @@ mod tests {
 
     #[test]
     fn usb_rich_sends_scene_once_then_pulses_rumble_on_change() {
-        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
         let input = base_input();
         let t0 = Instant::now();
         let first = rt.poll(t0, &input);
@@ -774,6 +898,8 @@ mod tests {
         let changed = rt.poll(t1, &mismatch);
         assert_eq!(changed.len(), 1);
         assert!(changed[0][3] > 0 && changed[0][4] > 0, "rumble pulse");
+        assert_eq!(changed[0][1] & 0x03, 0x03, "legacy rumble + haptics select");
+        assert_eq!(changed[0][39] & 0x04, 0, "no improved-rumble bit in legacy mode");
         assert_eq!(&changed[0][45..48], &[LED_PURPLE.0, LED_PURPLE.1, LED_PURPLE.2]);
         assert!(rt.poll(t1 + Duration::from_millis(50), &mismatch).is_empty());
         let off = rt.poll(t1 + RUMBLE_PULSE + Duration::from_millis(10), &mismatch);
@@ -791,8 +917,33 @@ mod tests {
     }
 
     #[test]
+    fn enhanced_runtime_rumble_cue_uses_improved_emulation_bits() {
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Enhanced);
+        let input = base_input();
+        let t0 = Instant::now();
+        let _ = rt.poll(t0, &input);
+        let mut mismatch = input;
+        mismatch.mode = Mode::Mismatch;
+        let t1 = t0 + Duration::from_millis(200);
+        let changed = rt.poll(t1, &mismatch);
+        assert_eq!(changed.len(), 1);
+        let p = &changed[0];
+        assert!(p[3] > 0 && p[4] > 0, "rumble pulse");
+        assert_eq!(p[1] & 0x02, 0x02, "haptics select");
+        assert_eq!(p[1] & 0x01, 0, "enhanced emulation does not use the legacy bit");
+        assert_eq!(p[39] & 0x04, 0x04, "improved rumble emulation valid bit");
+        // When the pulse ends both rumble enable bits are cleared.
+        let off = rt.poll(t1 + RUMBLE_PULSE + Duration::from_millis(10), &mismatch);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0][1] & 0x02, 0, "haptics select cleared");
+        assert_eq!(off[0][39] & 0x04, 0, "improved rumble bit cleared");
+        assert_eq!(off[0][3], 0);
+        assert_eq!(off[0][4], 0);
+    }
+
+    #[test]
     fn full_bluetooth_uses_event_effects_without_trigger_resistance() {
-        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Bluetooth);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Bluetooth, RumbleMode::Legacy);
         let mut input = base_input();
         input.feedback_mode = GamepadFeedbackMode::Full;
         let t0 = Instant::now();
@@ -809,7 +960,7 @@ mod tests {
 
     #[test]
     fn off_and_disabled_input_do_not_write() {
-        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
         let mut input = base_input();
         input.feedback_mode = GamepadFeedbackMode::Off;
         let t0 = Instant::now();
@@ -820,7 +971,7 @@ mod tests {
             .poll(t0 + Duration::from_millis(100), &input)
             .is_empty());
         // BT simple reports cannot drive effects.
-        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
         input = base_input();
         input.has_full_report = false;
         assert!(rt.poll(t0, &input).is_empty());
@@ -828,7 +979,7 @@ mod tests {
 
     #[test]
     fn energy_eco_turns_outputs_off_and_sleep_stops_writes() {
-        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
         let mut input = base_input();
         let t0 = Instant::now();
         let first = rt.poll(t0, &input);
@@ -865,7 +1016,7 @@ mod tests {
 
     #[test]
     fn game_haptics_work_in_handoff_and_restore_when_telemetry_stops() {
-        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb);
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
         let mut input = base_input();
         input.mode = Mode::Handoff;
         input.game = HapticDemand {
@@ -907,5 +1058,146 @@ mod tests {
         let normal = rt.poll(t0 + Duration::from_millis(400), &input);
         assert_eq!(normal.len(), 1);
         assert_eq!(&normal[0][45..48], &[LED_BLUE.0, LED_BLUE.1, LED_BLUE.2]);
+    }
+
+    #[test]
+    fn firmware_selects_enhanced_or_legacy_rumble() {
+        assert_eq!(
+            RumbleMode::from_firmware(ControllerKind::DualSense, 0x0223),
+            RumbleMode::Legacy
+        );
+        assert_eq!(
+            RumbleMode::from_firmware(ControllerKind::DualSense, 0x0224),
+            RumbleMode::Enhanced
+        );
+        assert_eq!(
+            RumbleMode::from_firmware(ControllerKind::DualSense, 0x0630),
+            RumbleMode::Enhanced
+        );
+        // Unknown/0 (feature report unavailable) counts as updated firmware, as in SDL.
+        assert_eq!(
+            RumbleMode::from_firmware(ControllerKind::DualSense, 0),
+            RumbleMode::Enhanced
+        );
+        assert_eq!(
+            RumbleMode::from_firmware(ControllerKind::DualSenseEdge, 0x0100),
+            RumbleMode::Enhanced
+        );
+    }
+
+    #[test]
+    fn enhanced_rumble_uses_haptics_select_and_flag2_improved_emulation() {
+        let fx = Effects {
+            rumble_left: 120,
+            rumble_right: 60,
+            ..Effects::default()
+        };
+        let usb = encode_with_mode(Transport::Usb, &fx, RumbleMode::Enhanced);
+        assert_eq!(usb.len(), 48);
+        assert_eq!(usb[1] & 0x02, 0x02, "haptics select / audio haptics off");
+        assert_eq!(usb[1] & 0x01, 0, "enhanced emulation must not set the legacy bit");
+        assert_eq!(usb[39] & 0x04, 0x04, "valid_flag2 improved rumble emulation");
+        assert_eq!(usb[3], 60);
+        assert_eq!(usb[4], 120);
+        // Legacy uses bits 0+1 on flag0 and no flag2 enable.
+        let legacy = encode_with_mode(Transport::Usb, &fx, RumbleMode::Legacy);
+        assert_eq!(legacy[1] & 0x03, 0x03);
+        assert_eq!(legacy[39] & 0x04, 0);
+        // Bluetooth enhanced: same fields at offset 3 + valid CRC.
+        let bt = encode_with_mode(Transport::Bluetooth, &fx, RumbleMode::Enhanced);
+        assert_eq!(bt.len(), 78);
+        assert_eq!(bt[0], BT_REPORT_ID);
+        assert_eq!(bt[3] & 0x02, 0x02);
+        assert_eq!(bt[41] & 0x04, 0x04);
+        assert_eq!(bt[5], 60);
+        assert_eq!(bt[6], 120);
+        let mut again = bt.clone();
+        sign_bt_output(&mut again);
+        assert_eq!(bt, again);
+    }
+
+    #[test]
+    fn rumble_only_packets_always_set_valid_bit_including_zero() {
+        // DualSense USB, enhanced mode (firmware >= 0x0224): report 0x02,
+        // flag0 bit 1 (haptics select) + flag2 bit 2 (improved rumble), motors [3]/[4].
+        let on = encode_rumble_for(
+            ControllerKind::DualSense,
+            Transport::Usb,
+            170,
+            170,
+            RumbleMode::Enhanced,
+        );
+        assert_eq!(on.len(), 48);
+        assert_eq!(on[0], USB_REPORT_ID);
+        assert_eq!(on[1] & 0x02, 0x02, "haptics select");
+        assert_eq!(on[1] & 0x01, 0, "enhanced emulation uses flag2, not the legacy bit");
+        assert_eq!(on[39] & 0x04, 0x04, "improved rumble emulation valid bit");
+        assert_eq!(on[3], 170);
+        assert_eq!(on[4], 170);
+        let off = encode_rumble_for(
+            ControllerKind::DualSense,
+            Transport::Usb,
+            0,
+            0,
+            RumbleMode::Enhanced,
+        );
+        assert_eq!(off[1] & 0x02, 0x02, "explicit zero keeps the haptics-select bit");
+        assert_eq!(off[39] & 0x04, 0x04, "explicit zero keeps improved-rumble valid bit");
+        assert_eq!(off[3], 0);
+        assert_eq!(off[4], 0);
+
+        // Legacy DualSense (firmware < 0x0224): flag0 bits 0+1, no flag2 enable.
+        let leg = encode_rumble_for(
+            ControllerKind::DualSense,
+            Transport::Usb,
+            170,
+            170,
+            RumbleMode::Legacy,
+        );
+        assert_eq!(leg[1] & 0x03, 0x03, "compatible vibration + haptics select");
+        assert_eq!(leg[39] & 0x04, 0);
+        assert_eq!(leg[3], 170);
+        let leg_off = encode_rumble_for(
+            ControllerKind::DualSense,
+            Transport::Usb,
+            0,
+            0,
+            RumbleMode::Legacy,
+        );
+        assert_eq!(leg_off[1] & 0x03, 0x03, "explicit zero keeps legacy valid bits");
+
+        // DualSense Bluetooth enhanced: report 0x31, payload offset 3, valid CRC.
+        let bt = encode_rumble_for(
+            ControllerKind::DualSense,
+            Transport::Bluetooth,
+            170,
+            0,
+            RumbleMode::Enhanced,
+        );
+        assert_eq!(bt.len(), 78);
+        assert_eq!(bt[0], BT_REPORT_ID);
+        assert_eq!(bt[3] & 0x02, 0x02);
+        assert_eq!(bt[41] & 0x04, 0x04);
+        assert_eq!(bt[5], 0);
+        assert_eq!(bt[6], 170);
+        let crc = u32::from_le_bytes([bt[74], bt[75], bt[76], bt[77]]);
+        assert_ne!(crc, 0);
+        let mut again = bt.clone();
+        crate::dualsense::sign_bt_output(&mut again);
+        assert_eq!(bt, again, "BT rumble packet CRC must match sign_bt_output");
+
+        // DualShock 4 USB: report 0x05, mask 0x01, right at [4], left at [5].
+        let ds4 = encode_rumble_for(
+            ControllerKind::DualShock4,
+            Transport::Usb,
+            170,
+            0,
+            RumbleMode::Enhanced,
+        );
+        assert_eq!(ds4.len(), 32);
+        assert_eq!(ds4[0], 0x05);
+        assert_eq!(ds4[1], 0x01);
+        assert_eq!(ds4[4], 0);
+        assert_eq!(ds4[5], 170);
     }
 }

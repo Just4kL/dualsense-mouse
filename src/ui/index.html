@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" data-theme="dark">
+<html lang="ru" data-theme="dark" data-daypart="day" data-slot="6">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,6 +10,8 @@
   <script defer src="app.js"></script>
 </head>
 <body>
+<div id="fx-under" class="fx-under" aria-hidden="true"></div>
+<canvas id="fx-over" class="fx-over" aria-hidden="true"></canvas>
 <div class="app" id="app">
   <aside class="sidebar" aria-label="Навигация и информация о сервисе">
     <div class="brand">
@@ -110,6 +112,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.2H18a2.5 2.5 0 0 1 2.5 2.5v7.8A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V7.5Z"/></svg>
           <span class="path-chip-text" id="hdr-path-text">…</span>
         </button>
+        <div class="daypart-chip" id="hdr-daypart" data-daypart="day" data-slot="6" title="Время суток">
+          <span class="daypart-icon" id="hdr-daypart-icon" aria-hidden="true"></span>
+          <span id="hdr-daypart-text">День</span>
+        </div>
         <span class="ver-chip" id="hdr-version"></span>
       </div>
     </header>
@@ -910,8 +916,8 @@
         </svg>
       </span>
       <span class="brand-copy">
-        <span class="brand-name">DualSense Mouse</span>
-        <span class="brand-sub">панель управления · v2</span>
+        <span class="brand-name">Just4Sense Mouse</span>
+        <span class="brand-sub">DualSense Mouse v2 · панель управления</span>
       </span>
     </div>
     <button type="button" class="btn btn-ghost ob-skip" id="ob-skip">Пропустить</button>
@@ -927,6 +933,15 @@
         <li>Прокрутка и тачпад</li>
         <li>Автопрофили под окно</li>
       </ul>
+      <div class="ob-theme" id="ob-theme">
+        <span class="ob-theme-label">Тема оформления</span>
+        <div class="seg" id="ob-theme-seg" role="group" aria-label="Тема оформления">
+          <button type="button" class="seg-btn" data-ob-theme="auto">Как в системе</button>
+          <button type="button" class="seg-btn" data-ob-theme="light">Светлая</button>
+          <button type="button" class="seg-btn" data-ob-theme="dark">Тёмная</button>
+        </div>
+        <small class="ob-theme-hint" id="ob-theme-hint"></small>
+      </div>
       <p class="ob-hint" id="ob-hint">Вставьте кабель в геймпад и компьютер. Автопоиск уже идёт.</p>
       <div class="ob-actions">
         <button type="button" class="btn btn-primary ob-primary" id="ob-primary">Проверить подключение</button>

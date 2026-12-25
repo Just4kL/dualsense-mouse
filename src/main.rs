@@ -26,6 +26,7 @@ mod game_feedback;
 mod hid;
 mod inject2;
 mod license;
+mod locator;
 mod log;
 mod memtrim;
 mod model;

@@ -321,6 +321,10 @@
     _battSig: '',
     // Entitlement provider status (rc2 skeleton; gating is disabled)
     license: null,
+    // 0.2.10-rc3: SOS find-gamepad locator, gamepad diagram signature
+    locator: { active: false, remaining_ms: 0 },
+    findBusy: false,
+    _padSig: '',
     // UI modes (simple / advanced) + mouse driver status
     advScreen: 'gamepad',
     uiSwitching: false,
@@ -866,6 +870,8 @@
       document.documentElement.dataset.theme = resolved;
       // force SVG gradients using CSS variables to re-resolve is automatic; nothing else needed
     }
+    renderDaypartChip();
+    applyEffectsSettings();
   }
   function initThemeEarly() {
     document.documentElement.dataset.theme = darkMq.matches ? 'dark' : 'light';
@@ -1898,6 +1904,10 @@
       return;
     }
     if (data.display) state.display = data.display;
+    if (data.locator && typeof data.locator === 'object') {
+      state.locator = data.locator;
+      refreshLocatorDom();
+    }
     if (data.display && Array.isArray(data.display.extensions)) {
       const ej = JSON.stringify(data.display.extensions);
       if (ej !== state._extSig) {
@@ -2081,6 +2091,7 @@
     refreshGyroCard();
     updateEnergyDom();
     updateGameHapticsDom();
+    refreshGamepadDiagram();
   }
 
   /* ====================================================================== *
@@ -2310,6 +2321,14 @@
     const echo = $('#ob-echo'), echoTitle = $('#ob-echo-title'), echoText = $('#ob-echo-text'), echoChips = $('#ob-echo-chips');
     if (!title || !primary || !secondary || !hint || !lead || !kicker) return;
     const paused = isPaused();
+    const themePref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
+    $$('#ob-theme-seg [data-ob-theme]').forEach(function (b) {
+      const on = b.dataset.obTheme === themePref;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const obThemeHint = $('#ob-theme-hint');
+    if (obThemeHint) obThemeHint.textContent = 'В системе сейчас ' + (darkMq.matches ? 'тёмная' : 'светлая') + ' тема — «Как в системе» следует за Windows';
     if (ob.step === 1) {
       if (echo) echo.hidden = true;
       if (values) values.hidden = false;
@@ -2874,6 +2893,9 @@
     if (data.license && typeof data.license === 'object') {
       state.license = data.license;
     }
+    if (data.locator && typeof data.locator === 'object') {
+      state.locator = data.locator;
+    }
     if (data.display) state.display = data.display;
     state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
     state._recSig = JSON.stringify(state.recommendations);
@@ -2883,6 +2905,9 @@
     }
     state.booted = true;
     state.bootError = null;
+    updateDaypart();
+    refreshLocatorDom();
+    applyEffectsSettings();
 
     if (initial) {
       if (!state.selectedProfileId) {
@@ -4061,6 +4086,284 @@
     }, 185);
   }
 
+  // ---- 0.2.10-rc3: theme/effects helpers, daypart widget, snow layer ----
+  function simpleEffectsSegHtml(cur) {
+    return [['auto', 'Авто'], ['on', 'Вкл'], ['off', 'Выкл']].map(function (t) {
+      const on = cur === t[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-simple-effects="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+    }).join('');
+  }
+  const DAYPART_LABELS = { morning: 'Утро', day: 'День', evening: 'Вечер', night: 'Ночь' };
+  function daypartInfo(d) {
+    d = d || new Date();
+    const h = d.getHours(), m = d.getMinutes();
+    const daypart = (h >= 6 && h < 11) ? 'morning' : (h >= 11 && h < 17) ? 'day' : (h >= 17 && h < 22) ? 'evening' : 'night';
+    const slot = Math.max(0, Math.min(11, Math.floor(h / 2)));
+    return {
+      daypart: daypart, slot: slot, label: DAYPART_LABELS[daypart],
+      time: (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m,
+      hour: h + m / 60,
+    };
+  }
+  function daypartIconSvg(info) {
+    const isNight = info.daypart === 'night';
+    let t;
+    if (isNight) {
+      const hh = info.hour >= 18 ? info.hour - 18 : info.hour + 6;
+      t = Math.max(0, Math.min(1, hh / 12));
+    } else {
+      t = Math.max(0, Math.min(1, (info.hour - 6) / 12));
+    }
+    const a = Math.PI * (1 - t);
+    const cx = (28 + 21 * Math.cos(a)).toFixed(1);
+    const cy = (23 - 17 * Math.sin(a)).toFixed(1);
+    let body = '';
+    if (isNight) {
+      let stars = '';
+      for (let i = 0; i < 5; i++) {
+        const sx = 6 + i * 11, sy = 5 + ((i * 5) % 9);
+        stars += '<circle cx="' + sx + '" cy="' + sy + '" r="0.9" fill="currentColor" opacity="0.7"/>';
+      }
+      body = stars + '<circle cx="' + cx + '" cy="' + cy + '" r="5" fill="currentColor"/>' +
+        '<circle cx="' + (Number(cx) + 2.2).toFixed(1) + '" cy="' + (Number(cy) - 1.6).toFixed(1) + '" r="4.2" fill="var(--surface-2)"/>';
+    } else {
+      let rays = '';
+      for (let i = 0; i < 8; i++) {
+        const ang = i * Math.PI / 4;
+        const x1 = (Number(cx) + Math.cos(ang) * 6.4).toFixed(1), y1 = (Number(cy) + Math.sin(ang) * 6.4).toFixed(1);
+        const x2 = (Number(cx) + Math.cos(ang) * 8.6).toFixed(1), y2 = (Number(cy) + Math.sin(ang) * 8.6).toFixed(1);
+        rays += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>';
+      }
+      body = '<circle cx="' + cx + '" cy="' + cy + '" r="4.6" fill="currentColor"/>' + rays +
+        '<line x1="4" y1="24" x2="52" y2="24" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.35"/>';
+    }
+    return '<svg viewBox="0 0 56 28" width="56" height="28" fill="none" aria-hidden="true">' + body + '</svg>';
+  }
+  function renderDaypartChip() {
+    const info = daypartInfo();
+    const root = document.documentElement;
+    root.dataset.daypart = info.daypart;
+    root.dataset.slot = String(info.slot);
+    const chip = $('#hdr-daypart');
+    if (chip) {
+      chip.dataset.daypart = info.daypart;
+      chip.dataset.slot = String(info.slot);
+      chip.title = 'За окном: ' + info.label.toLowerCase() + ' · ' + info.time;
+    }
+    const icon = $('#hdr-daypart-icon');
+    if (icon) icon.innerHTML = daypartIconSvg(info);
+    setText($('#hdr-daypart-text'), info.label);
+  }
+  function updateDaypart() {
+    renderDaypartChip();
+    if (!state._daypartTimer) state._daypartTimer = setInterval(renderDaypartChip, 60000);
+  }
+
+  // ---- 0.2.10-rc3: bottom sky layer (CSS) + top snow canvas ----
+  const FX = { active: false, raf: 0, flakes: [], w: 0, h: 0 };
+  // prefersReducedMotion() is defined once near the top helpers.
+  function effectsSetting() {
+    return (state.config && state.config.app && state.config.app.ui_effects) || 'auto';
+  }
+  function effectsKind() {
+    const p = effectsSetting();
+    if (p === 'off') return 'none';
+    if (p === 'on') return 'snow';
+    const m = new Date().getMonth();
+    return (m === 11 || m === 0 || m === 1) ? 'snow' : 'none';
+  }
+  function stopSnow() {
+    if (FX.raf) cancelAnimationFrame(FX.raf);
+    FX.raf = 0; FX.active = false; FX.flakes = [];
+    const c = $('#fx-over');
+    if (c) { const ctx = c.getContext('2d'); if (ctx) ctx.clearRect(0, 0, c.width, c.height); }
+  }
+  function sizeSnow(canvas) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    FX.w = window.innerWidth; FX.h = window.innerHeight;
+    canvas.width = Math.floor(FX.w * dpr); canvas.height = Math.floor(FX.h * dpr);
+    canvas.style.width = FX.w + 'px'; canvas.style.height = FX.h + 'px';
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function makeFlake(x, y) {
+    return {
+      x: x, y: y, r: 2.2 + Math.random() * 3.2,
+      vy: 10 + Math.random() * 16, drift: (Math.random() - 0.5) * 9,
+      phase: Math.random() * Math.PI * 2, alpha: 0.22 + Math.random() * 0.36,
+    };
+  }
+  function seedSnow() {
+    FX.flakes = [];
+    for (let i = 0; i < 22; i++) FX.flakes.push(makeFlake(Math.random() * FX.w, Math.random() * FX.h));
+  }
+  function drawFlake(ctx, f, light) {
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.phase * 0.25);
+    ctx.strokeStyle = light ? 'rgba(70,110,170,' + (f.alpha * 0.9).toFixed(3) + ')' : 'rgba(235,244,255,' + f.alpha.toFixed(3) + ')';
+    ctx.lineWidth = Math.max(0.8, f.r * 0.22);
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      const a = k * Math.PI / 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * f.r, Math.sin(a) * f.r);
+      ctx.lineTo(-Math.cos(a) * f.r, -Math.sin(a) * f.r);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function onFxVisibility() {
+    if (document.hidden) {
+      if (FX.raf) cancelAnimationFrame(FX.raf);
+      FX.raf = 0;
+    } else if (FX.active && !FX.raf) {
+      const c = $('#fx-over');
+      if (c) { FX.active = false; startSnow(c); }
+    }
+  }
+  function startSnow(canvas) {
+    if (FX.active) return;
+    FX.active = true;
+    sizeSnow(canvas);
+    seedSnow();
+    let last = performance.now();
+    function draw(now) {
+      if (!FX.active) return;
+      if (document.hidden) { FX.raf = 0; return; }
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, FX.w, FX.h);
+      const light = document.documentElement.dataset.theme === 'light';
+      for (let i = 0; i < FX.flakes.length; i++) {
+        const f = FX.flakes[i];
+        f.phase += dt * 0.6;
+        f.y += f.vy * dt;
+        f.x += Math.sin(f.phase) * 8 * dt + f.drift * dt;
+        if (f.y - f.r > FX.h) { f.y = -f.r - Math.random() * 40; f.x = Math.random() * FX.w; }
+        if (f.x < -14) f.x = FX.w + 10; else if (f.x > FX.w + 14) f.x = -10;
+        drawFlake(ctx, f, light);
+      }
+      FX.raf = requestAnimationFrame(draw);
+    }
+    FX.raf = requestAnimationFrame(draw);
+    document.removeEventListener('visibilitychange', onFxVisibility);
+    document.addEventListener('visibilitychange', onFxVisibility);
+  }
+  function applyEffectsSettings() {
+    const kind = prefersReducedMotion() ? 'none' : effectsKind();
+    document.documentElement.dataset.fx = kind;
+    const canvas = $('#fx-over');
+    if (kind !== 'snow' || !canvas) { stopSnow(); return; }
+    if (FX.active) { sizeSnow(canvas); return; }
+    startSnow(canvas);
+  }
+
+  // ---- 0.2.10-rc3: SOS "Find gamepad" ----
+  function refreshLocatorDom() {
+    const loc = state.locator || {};
+    const active = !!loc.active;
+    const secs = Math.max(0, Math.ceil((Number(loc.remaining_ms) || 0) / 1000));
+    $$('[data-find-gamepad]').forEach(function (b) {
+      b.textContent = active ? ('Остановить поиск (' + secs + ' с)') : 'Найти геймпад';
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      b.dataset.locatorActive = active ? '1' : '0';
+      b.disabled = !!state.findBusy;
+    });
+    const note = $('#simple-find-note');
+    if (note) note.textContent = active
+      ? 'SOS-вибрация идёт (6 повторов по 5 с). Остановить — любая кнопка геймпада или эта кнопка.'
+      : 'SOS-вибрация 6×5 с; остановить — любая кнопка геймпада.';
+  }
+  async function toggleFindGamepad() {
+    if (state.findBusy || state.sessionExpired) return;
+    state.findBusy = true;
+    refreshLocatorDom();
+    try {
+      const loc = state.locator || {};
+      const data = loc.active
+        ? await api('/api/gamepad/find', { method: 'DELETE' })
+        : await api('/api/gamepad/find', { method: 'POST', body: {} });
+      if (data && data.locator) state.locator = data.locator;
+    } catch (err) {
+      if (!err.unauthorized) makeToast(err.message || 'Не удалось запустить поиск геймпада', 'error', 4200);
+    }
+    state.findBusy = false;
+    refreshLocatorDom();
+  }
+  function handleFindGamepadClick(e) {
+    const b = e.target.closest('[data-find-gamepad]');
+    if (!b) return false;
+    if (!b.disabled) toggleFindGamepad();
+    return true;
+  }
+
+  // ---- 0.2.10-rc3: DualSense diagram in the simple screen ----
+  function gamepadSvgHtml() {
+    return '<svg class="ds-pad" viewBox="0 0 420 240" role="img" aria-label="Схема DualSense: кнопки, стики и триггеры">' +
+      '<path class="ds-shell" d="M112 38 C80 34 52 46 34 76 C13 112 14 166 36 196 C52 220 86 220 106 196 L138 150 H282 L314 196 C334 220 368 220 384 196 C406 166 407 112 386 76 C368 46 340 34 308 38 C262 44 158 44 112 38 Z"/>' +
+      '<g class="ds-btn ds-trigger" data-pad-trigger="l2"><rect class="ds-trigger-bg" x="42" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="l2" x="42" y="8" width="42" height="22" rx="9"/><text x="63" y="23">L2</text></g>' +
+      '<g class="ds-btn ds-trigger" data-pad-trigger="r2"><rect class="ds-trigger-bg" x="336" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="r2" x="336" y="8" width="42" height="22" rx="9"/><text x="357" y="23">R2</text></g>' +
+      '<g class="ds-btn" data-pad-btn="l1"><rect x="84" y="27" width="52" height="17" rx="8"/><text x="110" y="39">L1</text></g>' +
+      '<g class="ds-btn" data-pad-btn="r1"><rect x="284" y="27" width="52" height="17" rx="8"/><text x="310" y="39">R1</text></g>' +
+      '<g class="ds-btn ds-touch" data-pad-btn="touch_click"><rect x="148" y="42" width="124" height="54" rx="11"/><text x="210" y="73">тачпад</text></g>' +
+      '<g class="ds-btn ds-small" data-pad-btn="create"><rect x="118" y="50" width="18" height="9" rx="4"/><text x="127" y="72">⋯</text></g>' +
+      '<g class="ds-btn ds-small" data-pad-btn="options"><rect x="284" y="50" width="18" height="9" rx="4"/><text x="293" y="72">≡</text></g>' +
+      '<g class="ds-btn ds-small" data-pad-btn="mute"><rect x="198" y="101" width="24" height="8" rx="4"/><text x="210" y="121">mute</text></g>' +
+      '<g class="ds-btn ds-small" data-pad-btn="ps"><circle cx="210" cy="132" r="8"/><text x="210" y="154">PS</text></g>' +
+      '<g class="ds-dpad">' +
+        '<g class="ds-btn" data-pad-btn="dpad_up"><rect x="116" y="96" width="18" height="20" rx="4"/></g>' +
+        '<g class="ds-btn" data-pad-btn="dpad_down"><rect x="116" y="136" width="18" height="20" rx="4"/></g>' +
+        '<g class="ds-btn" data-pad-btn="dpad_left"><rect x="96" y="116" width="20" height="18" rx="4"/></g>' +
+        '<g class="ds-btn" data-pad-btn="dpad_right"><rect x="134" y="116" width="20" height="18" rx="4"/></g>' +
+      '</g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="triangle"><circle cx="306" cy="82" r="13"/><text x="306" y="88">△</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="circle"><circle cx="332" cy="106" r="13"/><text x="332" y="112">○</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="cross"><circle cx="306" cy="130" r="13"/><text x="306" y="137">×</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="square"><circle cx="280" cy="106" r="13"/><text x="280" y="112">□</text></g>' +
+      '<g class="ds-stick" data-pad-stick="l"><circle cx="164" cy="152" r="27"/><circle class="ds-stick-dot" data-stick-dot="l" cx="164" cy="152" r="13"/></g>' +
+      '<g class="ds-stick" data-pad-stick="r"><circle cx="256" cy="178" r="27"/><circle class="ds-stick-dot" data-stick-dot="r" cx="256" cy="178" r="13"/></g>' +
+      '</svg>';
+  }
+  function refreshGamepadDiagram() {
+    const wrap = $('#simple-gamepad-card');
+    if (!wrap) return;
+    const live = state.live || {};
+    const pressed = new Set(Array.isArray(live.pressed) ? live.pressed : []);
+    const touchOn = !!(live.touch && live.touch[0] && live.touch[0].active);
+    const sig = JSON.stringify([
+      Array.from(pressed).sort(), live.l2 | 0, live.r2 | 0, live.lx | 0, live.ly | 0,
+      live.rx | 0, live.ry | 0, touchOn,
+    ]);
+    if (state._padSig === sig) return;
+    state._padSig = sig;
+    $$('[data-pad-btn]', wrap).forEach(function (el) {
+      const on = pressed.has(el.dataset.padBtn) || (el.dataset.padBtn === 'touch_click' && touchOn);
+      el.classList.toggle('is-pressed', on);
+    });
+    function setStick(which, x, y) {
+      const base = wrap.querySelector('[data-pad-stick="' + which + '"] > circle');
+      const dot = wrap.querySelector('[data-stick-dot="' + which + '"]');
+      if (!base || !dot) return;
+      const cx = Number(base.getAttribute('cx')), cy = Number(base.getAttribute('cy'));
+      const dx = ((Number(x) || 128) - 128) / 128 * 15;
+      const dy = ((Number(y) || 128) - 128) / 128 * 15;
+      dot.setAttribute('cx', (cx + dx).toFixed(1));
+      dot.setAttribute('cy', (cy + dy).toFixed(1));
+    }
+    setStick('l', live.lx, live.ly);
+    setStick('r', live.rx, live.ry);
+    ['l2', 'r2'].forEach(function (k) {
+      const f = wrap.querySelector('[data-trigger-fill="' + k + '"]');
+      if (f) f.setAttribute('opacity', (0.12 + 0.88 * ((Number(live[k]) || 0) / 255)).toFixed(2));
+    });
+    const txt = $('#simple-pad-pressed');
+    if (txt) txt.textContent = pressed.size ? 'Сейчас: ' + Array.from(pressed).join(', ') : 'Нажмите кнопку или сдвиньте стик';
+  }
+
   // ---- Simple screen ----
   function simpleThemeSegHtml(cur) {
     return [['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(function (t) {
@@ -4083,7 +4386,15 @@
           '<label class="switch-row simple-enabled-row"><span class="switch switch-lg"><input type="checkbox" id="simple-enabled" checked><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b id="simple-enabled-title">Ввод включён</b><small id="simple-enabled-hint">Кнопки геймпада управляют мышью и клавиатурой в активном профиле.</small></span></label>' +
           '<div class="simple-theme"><span class="simple-label">Тема</span><div class="seg" id="simple-theme-seg" role="group" aria-label="Тема оформления">' + simpleThemeSegHtml(app.ui_theme || 'auto') + '</div></div>' +
+          '<div class="simple-theme"><span class="simple-label">Эффекты</span><div class="seg" id="simple-effects-seg" role="group" aria-label="Эффекты оформления">' + simpleEffectsSegHtml(app.ui_effects || 'auto') + '</div></div>' +
+          '<div class="simple-find"><button type="button" class="btn btn-soft btn-sm" data-find-gamepad="1" aria-pressed="false">Найти геймпад</button><small class="hint" id="simple-find-note">SOS-вибрация 6×5 с; остановить — любая кнопка геймпада.</small></div>' +
         '</div>' +
+      '</section>' +
+      '<section class="card simple-gamepad" id="simple-gamepad-card">' +
+        '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Что нажимаете сейчас</h2>' +
+          '<p class="card-desc">Схема DualSense подсвечивает нажатые кнопки и положение стиков — помогает понять раскладку и записать макросы в профиле.</p></div></div>' +
+        '<div class="gamepad-stage" id="simple-gamepad-body">' + gamepadSvgHtml() + '</div>' +
+        '<p class="hint" id="simple-pad-pressed">Нажмите кнопку или сдвиньте стик</p>' +
       '</section>' +
       '<section class="card simple-scenarios">' +
         '<div class="card-head"><div><div class="eyebrow">Сценарии</div><h2 class="card-title">Что настроить</h2>' +
@@ -4287,6 +4598,8 @@
     refreshUpdatesDom(false);
     refreshBatteryDom();
     updateLicenseDom();
+    refreshLocatorDom();
+    refreshGamepadDiagram();
   }
   function renderSimpleScreen() {
     if (!state.config) return;
@@ -4303,6 +4616,7 @@
     if (!state.config) return;
     if (handleUpdateControlClick(e)) return;
     if (handleBatteryControlClick(e)) return;
+    if (handleFindGamepadClick(e)) return;
     const sc = e.target.closest('[data-simple-scenario]');
     if (sc) {
       const id = sc.dataset.simpleScenario;
@@ -4325,6 +4639,16 @@
       const a = appCfgMut();
       const t = theme.dataset.simpleTheme;
       a.ui_theme = (t === 'dark' || t === 'light') ? t : 'auto';
+      applyTheme();
+      updateSimpleDom();
+      scheduleSave();
+      return;
+    }
+    const eff = e.target.closest('[data-simple-effects]');
+    if (eff) {
+      const a = appCfgMut();
+      const v = eff.dataset.simpleEffects;
+      a.ui_effects = (v === 'on' || v === 'off') ? v : 'auto';
       applyTheme();
       updateSimpleDom();
       scheduleSave();
@@ -6320,7 +6644,9 @@
       kvRow('Режим работы', esc(modeLabel(d.mode || 'normal'))) +
       kvRow('Активный профиль', esc((d.active_profile_name || d.active_profile || '—') + (d.manual ? ' · вручную' : ' · авто'))) +
       kvRow('Версия сервиса', esc(state.version ? 'v' + String(state.version).replace(/^v/i, '') + (state.versionLabel ? ' (' + state.versionLabel + ')' : '') : '—')) +
-      '</div>';
+      '</div>' +
+      '<div class="sys-find-row"><button type="button" class="btn btn-soft btn-sm" data-find-gamepad="1" aria-pressed="false">Найти геймпад</button>' +
+      '<span class="hint">SOS-вибрация 6 повторов × 5 с; остановить — любая кнопка геймпада или эта кнопка.</span></div>';
   }
   function securityStatusHtml() {
     const d = state.display || {};
@@ -6378,6 +6704,10 @@
     const themeSeg = [['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(function (t) {
       const on = (app.ui_theme || 'auto') === t[0];
       return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-app-theme="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+    }).join('');
+    const effectsSeg = [['auto', 'Авто'], ['on', 'Вкл'], ['off', 'Выкл']].map(function (t) {
+      const on = (app.ui_effects || 'auto') === t[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-app-effects="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
     }).join('');
     const logOpts = [['error', 'Ошибки'], ['warn', 'Предупреждения'], ['info', 'Информация'], ['debug', 'Отладка']].map(function (o) {
       return '<option value="' + o[0] + '"' + (app.log_level === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
@@ -6438,6 +6768,7 @@
           '</div>' +
           '<p class="hint">USB-кабель всегда в приоритете: он даёт полный отчёт (тачпад, заряд) и мгновенное переключение. Bluetooth используется, когда кабель не подключён.</p>' +
           '<div class="mini-field sys-theme-field"><span>Тема интерфейса</span><div class="seg" role="group" aria-label="Тема интерфейса">' + themeSeg + '</div></div>' +
+          '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Снежинки зимой (авто), всегда или выключены; слой не перехватывает клики и не влияет на раскладку.</span></div>' +
         '</div>' +
 
         '<div class="card sys-card" id="sys-autostart-card">' +
@@ -6536,6 +6867,7 @@
     updateGameHapticsDom();
     refreshBatteryDom();
     updateLicenseDom();
+    refreshLocatorDom();
     loadSttConfig(false);
     refreshSttDom(true);
   }
@@ -6790,6 +7122,7 @@
   function onSystemClick(e) {
     const tabBtn = e.target.closest('[data-sys-tab]');
     if (tabBtn) { setSysTab(tabBtn.dataset.sysTab, true); return; }
+    if (handleFindGamepadClick(e)) return;
     const sttModeBtn = e.target.closest('[data-stt-mode]');
     if (sttModeBtn) { if (!state.sttBusy) saveSttPatch({ voice_mode: sttModeBtn.dataset.sttMode }); return; }
     const sttLangBtn = e.target.closest('[data-stt-lang]');
@@ -6839,6 +7172,21 @@
       state.config.app.ui_theme = (t === 'dark' || t === 'light') ? t : 'auto';
       $$('#screen-system [data-app-theme]').forEach(function (b) {
         const on = b.dataset.appTheme === state.config.app.ui_theme;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      applyTheme();
+      scheduleSave();
+      return;
+    }
+    const effectsBtn = e.target.closest('[data-app-effects]');
+    if (effectsBtn) {
+      if (!state.config) return;
+      if (!state.config.app) state.config.app = {};
+      const v = effectsBtn.dataset.appEffects;
+      state.config.app.ui_effects = (v === 'on' || v === 'off') ? v : 'auto';
+      $$('#screen-system [data-app-effects]').forEach(function (b) {
+        const on = b.dataset.appEffects === state.config.app.ui_effects;
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
@@ -7287,6 +7635,17 @@
     if (obPrimary) obPrimary.addEventListener('click', onObPrimaryClick);
     const obSecondary = $('#ob-secondary');
     if (obSecondary) obSecondary.addEventListener('click', onObSecondaryClick);
+    const obThemeSeg = $('#ob-theme-seg');
+    if (obThemeSeg) obThemeSeg.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-ob-theme]');
+      if (!b || !state.config) return;
+      const a = appCfgMut();
+      const t = b.dataset.obTheme;
+      a.ui_theme = (t === 'dark' || t === 'light') ? t : 'auto';
+      applyTheme();
+      renderOnboarding();
+      scheduleSave();
+    });
     const obSkip = $('#ob-skip');
     if (obSkip) obSkip.addEventListener('click', bypassOnboarding);
     window.addEventListener('keydown', function (e) {
@@ -7418,6 +7777,14 @@
 
     if (darkMq.addEventListener) darkMq.addEventListener('change', onSystemThemeChange);
     else if (darkMq.addListener) darkMq.addListener(onSystemThemeChange);
+    window.addEventListener('resize', function () {
+      if (FX.active) {
+        const c = $('#fx-over');
+        if (c) sizeSnow(c);
+      }
+    });
+    updateDaypart();
+    if (state.config) applyEffectsSettings();
   }
 
   /* ---------------------------------------------------------------------- *

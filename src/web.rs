@@ -690,6 +690,7 @@ fn live_payload_json(shared: &Shared) -> Value {
         "save": save_json(shared),
         "recommendations": recommendations(shared),
         "battery_health": crate::battery::json(shared),
+        "locator": crate::locator::json(shared),
     });
     apply_dev_link_override(&mut payload);
     payload
@@ -808,6 +809,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "extensions": crate::extensions::list_json(shared),
         "updates": crate::updater::json(shared),
         "battery_health": crate::battery::json(shared),
+        "locator": crate::locator::json(shared),
         "license": crate::license::status_json(&crate::v2config::data_dir()),
         "reports": crate::reporter::status_json(shared),
         "logs": log::entries(200),
@@ -1727,6 +1729,25 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 200,
                 &json!({"ok": true, "license": crate::license::status_json(&crate::v2config::data_dir())}),
             );
+        }
+        ("GET", "/api/gamepad/find") => {
+            send_json(stream, 200, &json!({"ok": true, "locator": crate::locator::json(shared)}));
+        }
+        ("POST", "/api/gamepad/find") => {
+            // Start the SOS "Find gamepad" vibration (6 repeats × 5 s); any
+            // controller button or DELETE stops it early.
+            match crate::locator::start(shared) {
+                Ok(()) => send_json(stream, 200, &json!({"ok": true, "locator": crate::locator::json(shared)})),
+                Err(e) => send_json(
+                    stream,
+                    200,
+                    &json!({"ok": false, "error": e, "locator": crate::locator::json(shared)}),
+                ),
+            }
+        }
+        ("DELETE", "/api/gamepad/find") => {
+            crate::locator::cancel(shared, "отменено пользователем");
+            send_json(stream, 200, &json!({"ok": true, "locator": crate::locator::json(shared)}));
         }
         ("GET", "/api/battery/export.csv") => {
             // Local CSV export: summary + full external-measurement history

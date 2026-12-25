@@ -138,3 +138,157 @@ Steam Web API `IPlayerService/GetRecentlyPlayedGames` (нужен ключ/Steam
 - Прочие идеи (SOS-вибрация, геймпад в простом режиме, legacy-драйвер,
   horror-микрофон, Steam-сообщество) — **в TODO** (`docs/TODO.md`), не в rc3
   целиком; SOS-кнопка и картинка геймпада — первые кандидаты после rc3.
+
+---
+
+## 5. Реализация 0.2.10-beta-rc3 (2026-12-25)
+
+Владелец подтвердил: «Поехали, но SOS и "найти геймпад", и картинку геймпада в
+простом режиме» — то есть в rc3 вошли все пункты рекомендации плюс SOS-кнопка и
+SVG-схема геймпада. Версия: **0.2.10-beta-rc3**; схема ядра **v11**
+(`app.ui_effects` добавлено аддитивно, без миграции); STT 0.2.2 и драйвер
+1.0.0 без изменений; Swipe-KeyPad 0.3.0 — только тест-онли правка и
+пересборка zip (поведение то же).
+
+### 5.1. Тема и первый запуск — сделано
+
+- В `index.html` в онбординг добавлен блок `#ob-theme` с сегментами
+  `data-ob-theme="auto|light|dark"` («Как в системе», «Светлая», «Тёмная») и
+  подсказкой «В системе сейчас … тема — «Как в системе» следует за Windows».
+  `renderOnboarding()` синхронизирует активную кнопку и подсказку по
+  `darkMq.matches`; клик меняет `app.ui_theme`, вызывает `applyTheme()` и
+  сохраняет конфиг. `ui_theme` по-прежнему `auto` по умолчанию, `applyTheme`
+  разрешает `auto` по системной теме и слушает её изменения.
+- Светлая тема использует существующие токены `[data-theme="light"]`; новые
+  элементы (виджет, снег, схема) оформлены через `var(--surface*/--text*/--blue*)`,
+  проверены в headless Edge в обеих темах (снег на светлой — более тёмные
+  полупрозрачные хлопья).
+
+### 5.2. «Что за окно» и слои эффектов — сделано
+
+- `index.html`: после `<body>` добавлены `#fx-under` (нижний слой, z-index 0;
+  `.app` получил `position: relative; z-index: 1`) и `<canvas id="fx-over">`
+  (верхний слой, z-index 40, `pointer-events: none`; модальные окна/онбординг
+  60+ остаются выше). В шапке — `#hdr-daypart` с SVG-иконкой (`#hdr-daypart-icon`).
+- CSS: 12 слотов `html[data-slot="0..11"]` (и светлые переопределения) задают
+  `--sky-top`/`--sky-glow`; `.fx-under` рисует мягкий градиент; `.daypart-chip`
+  меняет цвет по `data-daypart`; стили `.ds-pad` для схемы геймпада.
+- JS: `daypartInfo()` (границы утро 06–11, день 11–17, вечер 17–22, ночь
+  22–06; `slot = floor(hour/2)`), `daypartIconSvg()` (солнце/луна на дуге,
+  лучи, звёзды), `renderDaypartChip()`/`updateDaypart()` (раз в 60 с,
+  `data-daypart`/`data-slot` на `<html>` и чипе, title «За окном: вечер · 19:42»).
+- Снег: `FX`-состояние, `effectsSetting()`/`effectsKind()` (`auto` → снег в
+  декабре–феврале, `on` → всегда, `off` → никогда), `applyEffectsSettings()`,
+  `startSnow()`/`stopSnow()`/`sizeSnow()`/`seedSnow()`/`drawFlake()`: 22
+  частицы, 3–6 лучей, скорость 10–26 px/s, случайный дрейф, пауза при
+  `document.hidden` (`onFxVisibility`), `prefers-reduced-motion` → `data-fx="none"`
+  и слой не запускается; DPR ≤ 2; `resize` пересчитывает canvas.
+- `app.ui_effects` (`UiEffectsMode` в `model.rs`): тумблеры «Эффекты оформления»
+  в простом (`data-simple-effects`) и продвинутом (`data-app-effects`) режимах;
+  `applyTheme()` обновляет виджет/эффекты после смены темы; в QA —
+  roundtrip `off → auto`.
+
+### 5.3. «Найти геймпад» (SOS) — сделано
+
+- `src/locator.rs`: `SOS_REPEATS=6`, `SOS_PERIOD_MS=5000`, `SOS_TOTAL_MS=30000`,
+  `SOS_STRENGTH=170`; окна Морзе в 5-секундном слоте: `S` (три точки 0–600 мс),
+  пауза, `O` (три тире 960–2280 мс), пауза, `S` (2640–3240 мс), тишина до 5000 мс;
+  `sos_pulse_at(ms)` — чистая функция; `start()` проверяет подключение и
+  отсутствие античита и будит энергосбережение (`energy::note_activity`), чтобы
+  поиск работал и после 30+ минут «Сна»; `cancel()`; `tick(shared, now,
+  any_input)` — при вводе или по истечении 30 с возвращает `Some(false)`
+  (финальный нулевой пакет), иначе `Some(pulse)`; `json()`.
+- `src/feedback.rs` (после живого теста, см. §5.6): `RumbleMode { Legacy,
+  Enhanced }` (`from_firmware`), `apply_rumble`,
+  `encode_with_mode`/`encode_for_mode`, `encode_rumble_for(kind, transport,
+  left, right, mode)`. Для DualSense haptics-select (`valid_flag0` bit 1)
+  обязателен вместе с valid-битами вибрации: только bit 0 писался, но моторы не
+  двигались. Enhanced (прошивка ≥ 0x0224 / Edge): `valid_flag0` bit 1 +
+  `valid_flag2` bit 2 (improved rumble emulation); Legacy: `valid_flag0` bits
+  0+1; явные нули сохраняют valid-биты. DualSense USB/BT (CRC подписывается) и
+  DualShock 4.
+- `src/hid.rs`: при открытии читается feature report 0x20 (прошивка, байты
+  44–45) и выбирается `RumbleMode` (журнал: «DualSense: прошивка 0x0630,
+  вибрация — улучшенная (improved rumble)»). При активном локаторе обычные
+  эффекты подавляются; rumble-пакет отправляется по фронтам и обновляется
+  каждые 40 мс, пока пульс активен (OFF — один явный нулевой пакет); ошибка
+  записи логируется warn один раз; `controller_active(&state)` (кнопки/стики/
+  триггеры/тачпад) немедленно отменяет поиск; `set_disconnected()` вызывает
+  `locator::cancel`; в «Сне» активный локатор не пропускается; после остановки
+  нормальные эффекты возвращаются.
+- `src/web.rs`: `GET/POST/DELETE /api/gamepad/find`, поле `locator` в
+  `/api/bootstrap` и полных кадрах `/api/live` (`active`, `remaining_ms`,
+  `period_ms`, `repeats`, `pattern`). UI: кнопка `data-find-gamepad` в простом
+  hero и «Система → Подключение», `refreshLocatorDom()` (текст «Остановить
+  поиск (N с)», `aria-pressed`, `data-locator-active`), `toggleFindGamepad()`,
+  ошибки показываются toast (геймпад не подключён / античит).
+- Проверки: unit-тесты таймингов (включая скважность 1800 мс из 5000 мс и 6
+  повторов), пакетов rumble; host QA: `gamepad_find_idle_contract`,
+  `gamepad_find_start_or_fail_closed`, `gamepad_find_cancel_idle`; живой
+  тест вибрации на контроллере — после автотестов (см. ниже).
+
+### 5.4. Схема геймпада в простом режиме — сделано
+
+- `simpleScreenHtml()`: карточка `#simple-gamepad-card` с
+  `gamepadSvgHtml()` (viewBox 420×240): корпус, тачпад (`touch_click`),
+  L1/R1, L2/R2 с заливкой (`data-trigger-fill`), D-pad (4 кнопки), лицевые
+  кнопки (`triangle/circle/cross/square`), стики (`data-pad-stick="l|r"` +
+  `data-stick-dot`), Create/Options/PS/Mute.
+- `refreshGamepadDiagram()` (вызывается из `updateLiveDom()` и
+  `updateSimpleDom()`, сигнатура против лишних обновлений): подсветка
+  `.is-pressed` по `state.live.pressed`, смещение точек стиков по `lx/ly/rx/ry`,
+  прозрачность заливки триггеров по `l2/r2`, активный тачпад по `touch[0].active`,
+  строка «Сейчас: …». CSS: `.ds-pad`, `.ds-shell`, `.ds-btn.is-pressed`,
+  `.ds-stick-dot`, `prefers-reduced-motion` отключает переходы.
+
+### 5.5. Проверки rc3
+
+- Unit: `dualsense-mouse` **235 passed, 4 ignored**; `dsm-security` **11
+  passed, 1 ignored**; STT **62**; `dsm-reporter` 11; Swipe-KeyPad 43.
+- Host QA (`tests\qa\run-qa.ps1`): **171 passed, 0 failed, 0 critical**
+  (unit 4, artifacts 27, web-ui 83, buttons-smoke 10, reporter-smoke 13,
+  stt-smoke 34); финальный отчёт `tests/qa/reports/qa-20261225-035153/qa-report.md`.
+  Headless Edge подтвердил виджет времени суток (`data-daypart`/`data-slot`),
+  активный снег (`data-fx="snow"` при `ui_effects=on`), карточку геймпада с
+  `data-pad-btn`/`data-pad-stick`, кнопку «Найти геймпад» и переключатели
+  эффектов; API-контракт `/api/gamepad/find` проверен (idle/start-or-fail/DELETE).
+- VM QA (Windows 11, `run-qa.ps1 -Vm`): **314 passed, 0 failed, 0 critical**
+  (включая `windows-vm`: **142 passed, 0 failed**, новая проверка
+  `ui_effects_default_auto_in_vm`); отчёт
+  `tests/qa/reports/qa-20261225-035258/qa-report.md`.
+- Живые проверки на контроллере: см. §5.6. Ручная проверка финального MSI rc3:
+  установлен на хост (`msiexec` exit=0), SHA-256 установленных
+  `DualSenseMouse.exe`/`dsm-security.exe` совпали с `dist` (`3693e33b…` /
+  `72f5fe76…`), `/api/bootstrap`: `version=0.2.10-beta-rc3`, `ui_effects=auto`,
+  DualSense USB подключён; журнал: «DualSense: прошивка 0x0630, вибрация —
+  улучшенная (improved rumble)».
+
+### 5.6. Живой тест SOS и исправление кодирования вибрации (2026-12-25)
+
+- Первый живой запуск rc3 (DualSense USB, прошивка 0x0630) показал: API
+  запускает локатор, журнал фиксирует старт и завершение через 30 с, но
+  владелец вибрации не почувствовал. Прямой HID-пробой подтвердил, что
+  `WriteFile`/`hidapi::write` возвращает успех для 48-байтного USB-отчёта
+  0x02, а вибрации нет; импульс с другими флагами сработал.
+- Причина: `valid_flag0 = 0x01` (только compatible vibration) без
+  haptics-select (bit 1) и без `valid_flag2` bit 2. По SDL
+  (`SDL_hidapi_ps5.c`, `HIDAPI_DriverPS5_UpdateEffects`) и Linux
+  (`hid-playstation.c`): прошивка ≥ 0x0224 (и DualSense Edge) требует
+  `valid_flag0` bit 1 + `valid_flag2` bit 2 (improved rumble emulation) и
+  полные значения моторов; старые прошивки — `valid_flag0` bits 0+1
+  (compatible vibration + haptics select). Только bit 0 на 0x0630 не двигает
+  моторы, хотя запись проходит без ошибки.
+- Исправлено: `RumbleMode::from_firmware(kind, firmware)` (0/неизвестно/≥0x0224/
+  Edge → Enhanced, иначе Legacy), чтение feature report 0x20 (байты 44–45) при
+  открытии, `apply_rumble` для обоих поколений, обновление активного пульса
+  каждые 40 мс, `note_activity`/обход «Сна» для локатора, warn при ошибке
+  записи. Обновлены rich-эффекты (короткий rumble-пульс смены сцены) — они
+  используют тот же `encode_for_mode`.
+- Повторный живой тест (DualSense USB, прошивка 0x0630, сборка
+  `dist\DualSenseMouse.exe`, `--dry-run --paused`): `POST /api/gamepad/find` →
+  «Вибрация была, кнопка остановила» (журнал: «Поиск геймпада: запущена
+  SOS-вибрация…», затем «Поиск геймпада остановлен: нажата кнопка/стик на
+  геймпаде» в ту же секунду; warn об ошибках записи отсутствует).
+- Промежуточные наблюдения (для истории): импульс с `valid_flag0 = 0x03`
+  (legacy) тоже давал сильную вибрацию на 0x0630; `send_output_report` на
+  Windows вернул os error 31 (используем `write`/`WriteFile`).

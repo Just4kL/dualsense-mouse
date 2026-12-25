@@ -2758,3 +2758,99 @@ body { font-size: 14px; }
 @media (max-width: 900px) {
   .stt-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ==========================================================================
+   0.2.10-beta-rc3: theme layers, daypart widget, snow layer, gamepad diagram
+   ========================================================================== */
+.app { position: relative; z-index: 1; }
+
+.fx-under {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(1000px 520px at 78% -12%, var(--sky-glow, transparent), transparent 70%),
+    linear-gradient(180deg, var(--sky-top, transparent), transparent 60%);
+  transition: background 700ms ease, opacity 400ms ease;
+}
+.fx-over {
+  position: fixed; inset: 0; width: 100vw; height: 100vh;
+  z-index: 40; pointer-events: none;
+}
+
+/* 12 two-hour slots: subtle sky tints (dark theme base, light theme overrides) */
+html[data-slot="0"]  { --sky-top: rgba(18, 28, 78, .34); --sky-glow: rgba(72, 102, 200, .18); }
+html[data-slot="1"]  { --sky-top: rgba(26, 34, 82, .28); --sky-glow: rgba(90, 104, 196, .16); }
+html[data-slot="2"]  { --sky-top: rgba(34, 44, 92, .24); --sky-glow: rgba(118, 112, 196, .15); }
+html[data-slot="3"]  { --sky-top: rgba(255, 178, 120, .14); --sky-glow: rgba(255, 196, 132, .16); }
+html[data-slot="4"]  { --sky-top: rgba(255, 204, 140, .11); --sky-glow: rgba(255, 214, 150, .13); }
+html[data-slot="5"]  { --sky-top: rgba(255, 226, 176, .09); --sky-glow: rgba(255, 232, 190, .11); }
+html[data-slot="6"]  { --sky-top: rgba(120, 176, 255, .12); --sky-glow: rgba(142, 190, 255, .14); }
+html[data-slot="7"]  { --sky-top: rgba(255, 222, 156, .10); --sky-glow: rgba(150, 190, 255, .11); }
+html[data-slot="8"]  { --sky-top: rgba(255, 170, 104, .14); --sky-glow: rgba(255, 164, 96, .16); }
+html[data-slot="9"]  { --sky-top: rgba(255, 124, 92, .16); --sky-glow: rgba(255, 126, 112, .16); }
+html[data-slot="10"] { --sky-top: rgba(88, 76, 156, .23); --sky-glow: rgba(124, 96, 196, .16); }
+html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 102, 200, .17); }
+[data-theme="light"][data-slot="0"]  { --sky-top: rgba(40, 66, 150, .16); --sky-glow: rgba(100, 140, 235, .16); }
+[data-theme="light"][data-slot="1"]  { --sky-top: rgba(52, 78, 166, .14); --sky-glow: rgba(116, 150, 236, .14); }
+[data-theme="light"][data-slot="2"]  { --sky-top: rgba(76, 96, 172, .12); --sky-glow: rgba(140, 148, 230, .14); }
+[data-theme="light"][data-slot="3"]  { --sky-top: rgba(255, 170, 96, .20); --sky-glow: rgba(255, 192, 128, .24); }
+[data-theme="light"][data-slot="4"]  { --sky-top: rgba(255, 204, 128, .15); --sky-glow: rgba(255, 216, 150, .18); }
+[data-theme="light"][data-slot="5"]  { --sky-top: rgba(255, 228, 176, .12); --sky-glow: rgba(255, 234, 190, .15); }
+[data-theme="light"][data-slot="6"]  { --sky-top: rgba(110, 176, 255, .15); --sky-glow: rgba(140, 195, 255, .18); }
+[data-theme="light"][data-slot="7"]  { --sky-top: rgba(255, 218, 150, .13); --sky-glow: rgba(150, 196, 255, .15); }
+[data-theme="light"][data-slot="8"]  { --sky-top: rgba(255, 166, 96, .19); --sky-glow: rgba(255, 170, 104, .22); }
+[data-theme="light"][data-slot="9"]  { --sky-top: rgba(255, 134, 100, .20); --sky-glow: rgba(255, 146, 122, .22); }
+[data-theme="light"][data-slot="10"] { --sky-top: rgba(120, 108, 190, .14); --sky-glow: rgba(144, 120, 214, .16); }
+[data-theme="light"][data-slot="11"] { --sky-top: rgba(44, 72, 158, .16); --sky-glow: rgba(100, 140, 235, .16); }
+
+.daypart-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px 3px 5px; border-radius: var(--r-pill);
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text-2); font-size: 12px; font-weight: 650; line-height: 1;
+  white-space: nowrap;
+}
+.daypart-chip .daypart-icon { display: inline-flex; width: 40px; height: 20px; }
+.daypart-chip .daypart-icon svg { width: 40px; height: 20px; display: block; }
+.daypart-chip[data-daypart="morning"] { color: var(--amber-ink); }
+.daypart-chip[data-daypart="day"] { color: var(--blue-ink); }
+.daypart-chip[data-daypart="evening"] { color: var(--amber-ink); }
+.daypart-chip[data-daypart="night"] { color: var(--violet-ink); }
+@media (max-width: 760px) { .daypart-chip #hdr-daypart-text { display: none; } .daypart-chip { padding-right: 5px; } }
+
+.ob-theme { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 2px; align-items: flex-start; }
+.ob-theme-label { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.ob-theme-hint { color: var(--faint); font-size: 12px; line-height: 1.35; }
+
+.simple-find { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.simple-find .hint { flex: 1 1 190px; margin: 0; }
+.simple-find .btn.is-active,
+.sys-find-row .btn.is-active { border-color: var(--amber-bd); background: var(--amber-bg); color: var(--amber-ink); }
+.sys-find-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.sys-find-row .hint { flex: 1 1 220px; margin: 0; }
+
+.simple-gamepad { padding: 18px 20px; }
+.gamepad-stage { display: flex; justify-content: center; margin: 2px 0 4px; }
+.ds-pad { width: 100%; max-width: 430px; height: auto; overflow: visible; display: block; }
+.ds-shell { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.5; }
+.ds-btn rect, .ds-btn circle, .ds-stick > circle:first-child {
+  fill: var(--surface-3); stroke: var(--border-strong); stroke-width: 1.3;
+  transition: fill 90ms ease, stroke 90ms ease, filter 90ms ease;
+}
+.ds-btn text { fill: var(--text-2); font: 700 11px var(--font-display); text-anchor: middle; pointer-events: none; }
+.ds-btn.ds-trigger text, .ds-btn.ds-small text { font-size: 9px; fill: var(--muted); }
+.ds-btn.ds-touch text { font-size: 10px; fill: var(--muted); letter-spacing: .02em; }
+.ds-trigger-bg { fill: var(--surface-3); stroke: var(--border-strong); stroke-width: 1.3; }
+.ds-trigger-fill { fill: var(--blue); stroke: none; opacity: .12; pointer-events: none; transition: opacity 80ms linear; }
+.ds-btn.is-pressed rect, .ds-btn.is-pressed circle {
+  fill: var(--blue-bg); stroke: var(--blue); filter: drop-shadow(0 0 6px var(--blue-bd));
+}
+.ds-btn.is-pressed text { fill: var(--blue-ink); }
+.ds-btn.ds-touch.is-pressed rect { fill: var(--violet-bg); stroke: var(--violet); filter: drop-shadow(0 0 6px var(--violet-bd)); }
+.ds-btn.ds-touch.is-pressed text { fill: var(--violet-ink); }
+.ds-stick-dot { fill: var(--surface); stroke: var(--blue); stroke-width: 2; transition: cx 60ms linear, cy 60ms linear; }
+.ds-pad .ds-btn, .ds-pad .ds-stick { cursor: default; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-under { transition: none; }
+  .ds-btn rect, .ds-btn circle, .ds-stick-dot, .ds-trigger-fill, .ds-stick > circle:first-child { transition: none !important; }
+}

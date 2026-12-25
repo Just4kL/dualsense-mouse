@@ -652,6 +652,22 @@ impl Default for ThemeMode {
     }
 }
 
+/// Decorative effects layer on top of the UI: `auto` = seasonal (snow in
+/// winter: Dec–Feb), `on` = always, `off` = never. Additive field (schema v11).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiEffectsMode {
+    Auto,
+    On,
+    Off,
+}
+
+impl Default for UiEffectsMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 /// Presentation mode of the web UI. Existing configs are migrated to
 /// `Advanced` (the full set of screens), brand-new configs start in `Simple`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -933,6 +949,8 @@ pub struct AppSettings {
     pub prefer_bt: bool,
     pub keepalive_bt: bool,
     pub ui_theme: ThemeMode,
+    /// Decorative effects layer: `auto` (seasonal snow Dec–Feb), `on`, `off`.
+    pub ui_effects: UiEffectsMode,
     pub pad_shape: PadShape,
     pub onboarding: OnboardingStage,
     /// Cursor stick: left (default) or right.
@@ -983,6 +1001,7 @@ impl Default for AppSettings {
             keepalive_bt: true,
             prefer_bt: false,
             ui_theme: ThemeMode::Auto,
+            ui_effects: UiEffectsMode::Auto,
             pad_shape: PadShape::Neutral,
             onboarding: OnboardingStage::NotStarted,
             mouse_stick: MouseStick::Left,

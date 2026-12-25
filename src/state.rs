@@ -329,6 +329,8 @@ pub struct Shared {
     /// Local battery journal + external residual-capacity measurement
     /// (0.2.10-rc1; `<data_dir>/battery/telemetry.json`).
     pub battery: Mutex<crate::battery::BatteryMonitor>,
+    /// "Find gamepad" SOS vibration locator state (0.2.10-rc3).
+    pub locator: Mutex<crate::locator::LocatorState>,
 }
 
 impl Shared {
@@ -391,6 +393,7 @@ impl Shared {
             game_haptic: Mutex::new(crate::game_feedback::HapticDemand::default()),
             game_status: Mutex::new(crate::game_feedback::GameFeedbackStatus::default()),
             battery: Mutex::new(crate::battery::BatteryMonitor::load(crate::battery::data_path())),
+            locator: Mutex::new(crate::locator::LocatorState::default()),
         }
     }
 

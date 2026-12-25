@@ -24,6 +24,7 @@ try {
         if ($boot) {
             Assert-Qa -Name 'bootstrap_version' -Condition ([string]$boot.version -eq $version) -Detail ("version=" + $boot.version) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'license_status_defaults' -Condition ($null -ne $boot.license -and $boot.license.gating_enabled -eq $false -and [string]$boot.license.source -eq 'none' -and $boot.license.active -eq $false) -Detail ("source=" + $boot.license.source) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'ui_effects_default_auto' -Condition ([string]$boot.config.app.ui_effects -eq 'auto') -Detail ("value=" + $boot.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'battery_residual_status_defaults' -Condition ([string]$boot.battery_health.residual_status -eq 'not_measured' -and [int]$boot.battery_health.measurements_count -eq 0 -and $boot.battery_health.PSObject.Properties.Name -contains 'collector_alive') -Detail ("status=" + $boot.battery_health.residual_status) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'extension_swipe_discovered' -Condition (@($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' -and $_.valid -eq $true -and [string]$_.version -eq $extVersion }).Count -eq 1) -Detail ("ext=" + $extVersion) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'updates_pin_optional_by_default' -Condition ($boot.updates.security.pin_required -eq $false) -Detail ("sec=" + $boot.updates.security.pin_required) -Severity 'severe' -Category 'ui'
@@ -86,6 +87,19 @@ try {
         Assert-Qa -Name 'battery_health_ui_present' -Condition $hasBattUi -Detail '' -Severity 'severe' -Category 'ui'
         $hasLicUi = ($js.Content -match 'data-license-source') -and ($js.Content -match 'sys-license-card') -and ($js.Content -match 'data-battery-export') -and ($js.Content -match '/api/battery/export.csv') -and ($js.Content -match 'data-battery-residual-status')
         Assert-Qa -Name 'license_and_battery_rc2_ui_present' -Condition $hasLicUi -Detail '' -Severity 'severe' -Category 'ui'
+        # 0.2.10-rc3: first-run theme, daypart widget, snow layer, SOS find-gamepad, gamepad diagram.
+        $hasRc3Ui = ($js.Content -match 'data-ob-theme') -and ($js.Content -match 'dataset\.daypart') -and ($js.Content -match 'fx-over') -and ($js.Content -match 'startSnow') -and ($js.Content -match 'data-find-gamepad') -and ($js.Content -match '/api/gamepad/find') -and ($js.Content -match 'gamepadSvgHtml') -and ($js.Content -match 'data-pad-btn') -and ($js.Content -match 'data-simple-effects') -and ($js.Content -match 'data-app-effects')
+        Assert-Qa -Name 'rc3_theme_daypart_fx_gamepad_js_present' -Condition $hasRc3Ui -Detail '' -Severity 'severe' -Category 'ui'
+        $hasRc3Css = ($css.Content -match 'fx-under') -and ($css.Content -match 'fx-over') -and ($css.Content -match '\.daypart-chip') -and ($css.Content -match '\.ds-pad') -and ($css.Content -match 'data-slot="0"') -and ($css.Content -match 'data-slot="11"')
+        Assert-Qa -Name 'rc3_theme_daypart_fx_gamepad_css_present' -Condition $hasRc3Css -Detail '' -Severity 'severe' -Category 'ui'
+        $findGet = Invoke-QaApi -App $app -Path '/api/gamepad/find'
+        $findIdle = ($findGet.ok -eq $true) -and ($findGet.locator.active -eq $false) -and ([int]$findGet.locator.period_ms -eq 5000) -and ([int]$findGet.locator.repeats -eq 6) -and ([string]$findGet.locator.pattern -eq 'SOS')
+        Assert-Qa -Name 'gamepad_find_idle_contract' -Condition $findIdle -Detail ("loc=" + ($findGet.locator | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
+        $findPost = Invoke-QaApi -App $app -Method 'POST' -Path '/api/gamepad/find' -Body @{}
+        $findPostOk = ($findPost.ok -eq $true -and $findPost.locator.active -eq $true) -or ($findPost.ok -eq $false -and -not [string]::IsNullOrWhiteSpace([string]$findPost.error) -and $findPost.locator.active -eq $false)
+        Assert-Qa -Name 'gamepad_find_start_or_fail_closed' -Condition $findPostOk -Detail ("ok=" + $findPost.ok + " active=" + $findPost.locator.active + " err=" + $findPost.error) -Severity 'severe' -Category 'ui'
+        $findDel = Invoke-QaApi -App $app -Method 'DELETE' -Path '/api/gamepad/find' -Body @{}
+        Assert-Qa -Name 'gamepad_find_cancel_idle' -Condition ($findDel.ok -eq $true -and $findDel.locator.active -eq $false) -Detail '' -Severity 'moderate' -Category 'ui' 
         $lic = Invoke-QaApi -App $app -Path '/api/license'
         $licOk = ($lic.ok -eq $true) -and ($lic.license.gating_enabled -eq $false) -and ([string]$lic.license.source -eq 'none') -and (@($lic.license.products).Count -ge 2) -and ($null -ne $lic.license.steam)
         Assert-Qa -Name 'license_api_default_none_gating_off' -Condition $licOk -Detail ("source=" + $lic.license.source + " gating=" + $lic.license.gating_enabled) -Severity 'severe' -Category 'ui'
@@ -116,6 +130,7 @@ try {
             $cfg.app.gamepad_feedback = 'off'
             $cfg.app.auto_update = $false
             $cfg.app.update_pin_required = $true
+            $cfg.app.ui_effects = 'off'
             $cfg.app.hide_pin_from_capture = $true
             $cfg.app.energy_saver = $false
             $cfg.app.game_haptics.enabled = $true
@@ -129,6 +144,7 @@ try {
             }
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg)
             $boot2 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            Assert-Qa -Name 'ui_effects_roundtrip_off' -Condition ([string]$boot2.config.app.ui_effects -eq 'off') -Detail ("value=" + $boot2.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'config_feedback_roundtrip_off' -Condition ([string]$boot2.config.app.gamepad_feedback -eq 'off') -Detail ("value=" + $boot2.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             $cfgBack2 = $boot2.config
             $ghRt = $cfgBack2.app.game_haptics
@@ -142,6 +158,7 @@ try {
             $cfg2 = $boot2.config
             $cfg2.app.gamepad_feedback = 'auto'
             $cfg2.app.update_pin_required = $false
+            $cfg2.app.ui_effects = 'auto'
             $cfg2.app.hide_pin_from_capture = $false
             $cfg2.app.energy_saver = $true
             $cfg2.app.game_haptics.enabled = $false
@@ -153,6 +170,7 @@ try {
             if ($desk3 -and ($desk3.PSObject.Properties.Name -contains 'gyro')) { $desk3.PSObject.Properties.Remove('gyro') }
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg2)
             $boot3 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            Assert-Qa -Name 'ui_effects_restored_auto' -Condition ([string]$boot3.config.app.ui_effects -eq 'auto') -Detail ("value=" + $boot3.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'config_feedback_roundtrip_auto' -Condition ([string]$boot3.config.app.gamepad_feedback -eq 'auto') -Detail ("value=" + $boot3.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             $cfgBack3 = $boot3.config
             $ghRestored = $cfgBack3.app.game_haptics
@@ -223,6 +241,7 @@ try {
             $cfg4 = $b4.config
             $cfg4.app.onboarding = 'done'
             $cfg4.app.ui_mode = 'simple'
+            $cfg4.app.ui_effects = 'on'
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' $cfg4)
         }
 
@@ -256,6 +275,8 @@ try {
             Assert-Qa -Name 'edge_battery_card_renders_external_measurement' -Condition $hasBattCard -Detail ("card=" + ($dom -match 'simple-battery-card') + " rec=" + ($dom -match 'data-battery-recommendation="replace"')) -Severity 'severe' -Category 'ui'
             $hasLicLine = ($dom -match 'simple-license-line') -and ($dom -match 'data-license-source="none"') -and ($dom -match 'data-license-gating="off"') -and ($dom -match 'data-battery-residual-status="external"') -and ($dom -match 'data-battery-export="1"')
             Assert-Qa -Name 'edge_license_and_battery_rc2_markers' -Condition $hasLicLine -Detail ("lic=" + ($dom -match 'simple-license-line') + " exp=" + ($dom -match 'data-battery-export="1"')) -Severity 'severe' -Category 'ui'
+            $hasRc3Simple = ($dom -match 'id="hdr-daypart"') -and ($dom -match 'data-daypart="(morning|day|evening|night)"') -and ($dom -match 'data-slot="([0-9]|1[01])"') -and ($dom -match 'fx-under') -and ($dom -match 'fx-over') -and ($dom -match 'data-fx="snow"') -and ($dom -match 'simple-gamepad-card') -and ($dom -match 'data-pad-btn="cross"') -and ($dom -match 'data-pad-btn="touch_click"') -and ($dom -match 'data-pad-stick="l"') -and ($dom -match 'data-find-gamepad="1"') -and ($dom -match 'data-simple-effects="on"')
+            Assert-Qa -Name 'edge_rc3_daypart_snow_gamepad_rendered' -Condition $hasRc3Simple -Detail ("daypart=" + ($dom -match 'data-daypart="') + " fx=" + ($dom -match 'data-fx="snow"') + " pad=" + ($dom -match 'simple-gamepad-card') + " find=" + ($dom -match 'data-find-gamepad="1"')) -Severity 'severe' -Category 'ui' 
             # Deep link (#t=...&go=updates) in Advanced mode opens System -> Updates.
             $bAdv = Invoke-QaApi -App $app -Path '/api/bootstrap'
             $cfgAdv = $bAdv.config
@@ -271,6 +292,7 @@ try {
             Assert-Qa -Name 'edge_deeplink_opens_updates_section' -Condition ($sysActive -and $updTab -and $panelVisible -and $bannerHiddenOnView) -Detail ("system=" + $sysActive + " tab=" + $updTab + " panel=" + $panelVisible + " bannerHidden=" + $bannerHiddenOnView + " domLen=" + $domDeep.Length) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_battery_card_present' -Condition ([bool]($domDeep -match 'sys-battery-card') -and [bool]($domDeep -match 'data-battery-recommendation="replace"')) -Detail '' -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_license_card_present' -Condition ([bool]($domDeep -match 'sys-license-card') -and [bool]($domDeep -match 'data-license-source="none"')) -Detail '' -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'edge_advanced_rc3_effects_and_find_controls' -Condition ([bool]($domDeep -match 'data-app-effects="(auto|on|off)"') -and [bool]($domDeep -match 'data-find-gamepad="1"') -and [bool]($domDeep -match 'sys-effects-field')) -Detail '' -Severity 'moderate' -Category 'ui'
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })

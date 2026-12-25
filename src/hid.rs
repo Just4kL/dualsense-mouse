@@ -10,6 +10,7 @@
 //! tickle the Bluetooth stack.
 
 use crate::dualsense::{self, ControllerKind, Ds4Timestamp, SONY_VENDOR_ID};
+use crate::feedback::RumbleMode;
 use crate::log;
 use crate::state::Shared;
 use hidapi::{DeviceInfo, HidApi, HidDevice};
@@ -120,6 +121,48 @@ fn request_enhanced_reports(dev: &HidDevice, kind: ControllerKind, bt: bool) -> 
     }
 }
 
+/// DualSense firmware version from feature report 0x20 (bytes 44-45,
+/// little-endian), as read by SDL. `None` for DualShock 4 or a short report.
+fn dualsense_firmware(dev: &HidDevice, kind: ControllerKind) -> Option<u16> {
+    if kind.is_dualshock4() {
+        return None;
+    }
+    let mut fw = [0u8; 64];
+    fw[0] = 0x20;
+    match dev.get_feature_report(&mut fw) {
+        Ok(n) if n >= 46 => Some(u16::from_le_bytes([fw[44], fw[45]])),
+        _ => None,
+    }
+}
+
+/// Pick the rumble encoding generation for this controller. Current DualSense
+/// firmware (>= 0x0224) and DualSense Edge need `valid_flag2` bit 2 (improved
+/// rumble emulation) + haptics-select; older firmware uses compatible
+/// vibration + haptics-select. Feature report 0x20 also kicks Bluetooth into
+/// enhanced reports, so this runs after `request_enhanced_reports` on BT.
+fn dualsense_rumble_mode(dev: &HidDevice, kind: ControllerKind) -> RumbleMode {
+    if kind.is_dualshock4() {
+        return RumbleMode::Legacy;
+    }
+    let firmware = dualsense_firmware(dev, kind);
+    let mode = RumbleMode::from_firmware(kind, firmware.unwrap_or(0));
+    let mode_label = match mode {
+        RumbleMode::Enhanced => "улучшенная (improved rumble)",
+        RumbleMode::Legacy => "совместимая (legacy)",
+    };
+    match firmware {
+        Some(v) => log::info(format!(
+            "{}: прошивка 0x{v:04X}, вибрация — {mode_label}",
+            kind.name()
+        )),
+        None => log::info(format!(
+            "{}: версия прошивки недоступна, вибрация — {mode_label}",
+            kind.name()
+        )),
+    }
+    mode
+}
+
 fn sleep_interruptible(shared: &Shared, duration: Duration) {
     let deadline = Instant::now() + duration;
     while shared.is_running() {
@@ -132,6 +175,7 @@ fn sleep_interruptible(shared: &Shared, duration: Duration) {
 }
 
 fn set_disconnected(shared: &Shared, error: Option<String>) {
+    crate::locator::cancel(shared, "геймпад отключён");
     if let Ok(mut live) = shared.live.lock() {
         live.connected = false;
         live.has_state = false;
@@ -219,7 +263,13 @@ impl Drop for UsbCableProbe {
     }
 }
 
-fn read_loop(shared: &Arc<Shared>, dev: &HidDevice, bt: bool, kind: ControllerKind) -> ReadEnd {
+fn read_loop(
+    shared: &Arc<Shared>,
+    dev: &HidDevice,
+    bt: bool,
+    kind: ControllerKind,
+    rumble_mode: RumbleMode,
+) -> ReadEnd {
     // 128 bytes: DualShock 4 v2 over Bluetooth can emit 0x01 reports padded to
     // 128 bytes; DualSense reports are 64/78 bytes.
     let mut buf = [0u8; 128];
@@ -236,8 +286,12 @@ fn read_loop(shared: &Arc<Shared>, dev: &HidDevice, bt: bool, kind: ControllerKi
     } else {
         dualsense::Transport::Usb
     };
-    let mut effects = crate::feedback::Runtime::new(kind, transport);
+    let mut effects = crate::feedback::Runtime::new(kind, transport, rumble_mode);
     let mut ds4_ts = Ds4Timestamp::default();
+    // SOS "Find gamepad" locator: last sent pulse and its write time.
+    let mut locator_last: Option<bool> = None;
+    let mut locator_last_write = Instant::now() - Duration::from_secs(1);
+    let mut locator_warned = false;
 
     loop {
         if !shared.is_running() {
@@ -311,7 +365,11 @@ fn read_loop(shared: &Arc<Shared>, dev: &HidDevice, bt: bool, kind: ControllerKi
                     let energy_level = crate::energy::cached_level(shared);
                     // Sleep: do not republish neutral/repeated state or poll
                     // outputs; the next intentional input wakes immediately.
-                    if energy_level == crate::energy::EnergyLevel::Sleep && !active {
+                    // An active "Find gamepad" locator must still be serviced.
+                    if energy_level == crate::energy::EnergyLevel::Sleep
+                        && !active
+                        && !shared.locator.lock().map(|l| l.active).unwrap_or(false)
+                    {
                         continue;
                     }
                     if let Ok(mut live) = shared.live.lock() {
@@ -324,12 +382,43 @@ fn read_loop(shared: &Arc<Shared>, dev: &HidDevice, bt: bool, kind: ControllerKi
                         live.battery = if state.full { state.battery } else { None };
                         live.error = None;
                     }
+                    // "Find gamepad" SOS locator (0.2.10-beta-rc3): while active
+                    // it owns the rumble motors; any meaningful controller input
+                    // cancels it immediately. Normal feedback is suppressed while
+                    // the locator runs and resumes after the final zero packet.
+                    let now = Instant::now();
+                    let any_input = crate::energy::controller_active(&state);
+                    if let Some(pulse) = crate::locator::tick(shared, now, any_input) {
+                        // Write on every pulse edge and refresh the ON state at
+                        // ~25 Hz so the haptic actuators keep vibrating through
+                        // each dot/dash; the OFF edge sends one explicit zero.
+                        let due_refresh = locator_last_write.elapsed() >= Duration::from_millis(40);
+                        if locator_last != Some(pulse) || (pulse && due_refresh) {
+                            let strength = if pulse { crate::locator::SOS_STRENGTH } else { 0 };
+                            let packet = crate::feedback::encode_rumble_for(
+                                kind,
+                                transport,
+                                strength,
+                                strength,
+                                rumble_mode,
+                            );
+                            if let Err(e) = dev.write(&packet) {
+                                if !locator_warned {
+                                    locator_warned = true;
+                                    log::warn(format!("SOS-вибрация не отправлена: {e}"));
+                                }
+                            }
+                            locator_last = Some(pulse);
+                            locator_last_write = now;
+                        }
+                        continue;
+                    }
+                    locator_last = None;
                     // Power-aware lightbar / player LED / rumble / trigger
                     // feedback. The runtime throttles itself (~25 Hz) and emits
                     // packets only on scene changes, so USB gets rich effects
                     // while Bluetooth stays silent except one battery-saving
                     // LED-off report and restores.
-                    let now = Instant::now();
                     if effects.due(now) {
                         let fb_input = crate::feedback::FeedbackInput::from_shared(shared, &state);
                         for packet in effects.poll(now, &fb_input) {
@@ -396,7 +485,8 @@ pub fn run(shared: Arc<Shared>) {
                     let expected = if kind.is_dualshock4() { "0x11..0x19" } else { "0x31" };
                     log::info(format!("Bluetooth: {features}; ожидаем полный отчёт {expected}"));
                 }
-                let end = read_loop(&shared, &dev, bt, kind);
+                let rumble_mode = dualsense_rumble_mode(&dev, kind);
+                let end = read_loop(&shared, &dev, bt, kind, rumble_mode);
                 drop(dev);
                 match end {
                     ReadEnd::SwitchToUsb => {

@@ -600,10 +600,14 @@ impl App {
         // Physical keyboard/mouse typing closes the overlay without swallowing
         // the key. Polling 87 virtual keys at ~30 Hz is enough and cuts the
         // per-tick Win32 overhead by an order of magnitude.
-        let key_poll_due = self
-            .last_key_poll
-            .map(|t| now_inst.saturating_duration_since(t) >= Duration::from_millis(30))
-            .unwrap_or(true);
+        // Unit tests drive tick_at() with a synthetic clock and set
+        // test_editable; real keyboard/mouse polling would make them depend on
+        // whatever the developer is typing/clicking during the test run.
+        let key_poll_due = self.test_editable.is_none()
+            && self
+                .last_key_poll
+                .map(|t| now_inst.saturating_duration_since(t) >= Duration::from_millis(30))
+                .unwrap_or(true);
         if key_poll_due {
             self.last_key_poll = Some(now_inst);
             if let Some(vk) = self.keys.poll(now as u32) {
