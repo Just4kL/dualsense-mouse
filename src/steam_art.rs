@@ -191,6 +191,16 @@ pub fn parse_acf_name(text: &str) -> Option<String> {
 /// Program Files locations and `C:\Steam`, existing directories only, deduped.
 pub fn steam_roots() -> Vec<PathBuf> {
     let mut raw: Vec<PathBuf> = Vec::new();
+    // QA/dev hook: DSM_TEST_HOOKS=1 + DSM_STEAM_ROOT lets automated tests point
+    // the local-Steam reader at a temporary fixture without touching the registry.
+    if std::env::var("DSM_TEST_HOOKS").map(|v| v == "1").unwrap_or(false) {
+        if let Ok(dir) = std::env::var("DSM_STEAM_ROOT") {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                raw.push(PathBuf::from(trimmed));
+            }
+        }
+    }
     if let Some(p) = crate::win::reg_query_hkcu_sz("Software\\Valve\\Steam", "SteamPath") {
         raw.push(PathBuf::from(p.replace('/', "\\")));
     }

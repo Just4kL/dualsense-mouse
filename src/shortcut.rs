@@ -53,10 +53,6 @@ struct IPersistFileVtbl {
     save: FnSave,
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 // ---------------------------------------------------------------------------
 // Application icon (32x32 32bpp ICO, generated in memory)
 // ---------------------------------------------------------------------------
@@ -219,7 +215,7 @@ pub fn load_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
         LoadIconW, LoadImageW, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
     };
     let path = ensure_icon();
-    let w = wide(&path.to_string_lossy());
+    let w = crate::win::to_wide(&path.to_string_lossy());
     let h = unsafe {
         LoadImageW(
             std::ptr::null_mut(),
@@ -270,10 +266,10 @@ fn create_link(
             return Err(format!("CoCreateInstance(ShellLink) hr=0x{hr:08X}"));
         }
         let vtbl = &**(link as *const *const IShellLinkWVtbl);
-        let wt = wide(&target.to_string_lossy());
-        let wa = wide(args);
-        let wd = wide(&workdir.to_string_lossy());
-        let wdesc = wide(description);
+        let wt = crate::win::to_wide(&target.to_string_lossy());
+        let wa = crate::win::to_wide(args);
+        let wd = crate::win::to_wide(&workdir.to_string_lossy());
+        let wdesc = crate::win::to_wide(description);
         let mut first_err = 0i32;
         let mut check = |hr: Hr, slot: &str| {
             if hr < 0 {
@@ -288,7 +284,7 @@ fn create_link(
         check((vtbl.set_working_directory)(link, wd.as_ptr()), "SetWorkingDirectory");
         check((vtbl.set_description)(link, wdesc.as_ptr()), "SetDescription");
         if let Some(ic) = icon {
-            let wi = wide(&ic.to_string_lossy());
+            let wi = crate::win::to_wide(&ic.to_string_lossy());
             check((vtbl.set_icon_location)(link, wi.as_ptr(), 0), "SetIconLocation");
         }
         // IPersistFile::Save
@@ -302,7 +298,7 @@ fn create_link(
         if let Some(parent) = link_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let wl = wide(&link_path.to_string_lossy());
+        let wl = crate::win::to_wide(&link_path.to_string_lossy());
         let save_hr = (pvtbl.save)(persist, wl.as_ptr(), 0);
         (pvtbl.release)(persist);
         (vtbl.release)(link);

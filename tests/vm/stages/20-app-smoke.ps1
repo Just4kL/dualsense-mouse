@@ -76,7 +76,7 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 Assert 'app_bootstrap' ($null -ne $boot) '' 'severe'
 if ($boot) {
-    Assert 'app_version_0_2_10_rc5' ([string]$boot.version -eq '0.2.10-beta-rc5') ("version=" + $boot.version) 'severe'
+    Assert 'app_version_matches_manifest' ([string]$boot.version -eq $version) ("version=" + $boot.version + " expected=" + $version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
     Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.3.0') '' 'severe'

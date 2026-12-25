@@ -2,7 +2,8 @@
 $installDir = 'C:\DsmApp'
 $helperExe = Join-Path $installDir 'dsm-security.exe'
 $appExe = Join-Path $installDir 'DualSenseMouse.exe'
-$msi = Join-Path $testDir 'DualSenseMouse-0.2.10-beta-rc5-x64.msi'
+Assert 'vm_version_file_present' (-not [string]::IsNullOrWhiteSpace($version)) ("version=" + $version) 'severe'
+$msi = Join-Path $testDir ("DualSenseMouse-{0}-x64.msi" -f $version)
 
 # 1) Silent MSI install of the signed build.
 $msiLog = Join-Path $testDir 'msi-install.log'

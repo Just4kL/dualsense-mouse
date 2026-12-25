@@ -58,9 +58,6 @@ use windows_sys::Win32::Security::Cryptography::{
     BCryptGetProperty, BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE,
     BCRYPT_HASH_HANDLE, BCRYPT_OBJECT_LENGTH, BCRYPT_SHA256_ALGORITHM,
 };
-use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_SZ,
-};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -755,10 +752,6 @@ fn changelog_since(m: &ModuleRelease, installed: Option<&str>, target: &Version)
 // WinHTTP (HTTPS GET, bounded size, timeouts, HTTPS-only redirects)
 // ---------------------------------------------------------------------------
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 struct WinHandle(*mut c_void);
 impl Drop for WinHandle {
     fn drop(&mut self) {
@@ -831,7 +824,7 @@ fn parse_https_url(url: &str) -> Result<(String, String), String> {
 
 fn http_open(url: &str, accept: &str) -> Result<HttpRequest, String> {
     let (host, path) = parse_https_url(url)?;
-    let agent = wide(&format!("DualSenseMouse/{}", env!("CARGO_PKG_VERSION")));
+    let agent = crate::win::to_wide(&format!("DualSenseMouse/{}", env!("CARGO_PKG_VERSION")));
     let mut session_raw = unsafe {
         WinHttpOpen(
             agent.as_ptr(),
@@ -859,15 +852,15 @@ fn http_open(url: &str, accept: &str) -> Result<HttpRequest, String> {
     unsafe {
         WinHttpSetTimeouts(session.0, 5000, 5000, 10000, 15000);
     }
-    let host_w = wide(&host);
+    let host_w = crate::win::to_wide(&host);
     let connect_raw =
         unsafe { WinHttpConnect(session.0, host_w.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) };
     if connect_raw.is_null() {
         return Err(http_error("не удалось подключиться к серверу", unsafe { GetLastError() }));
     }
     let connect = WinHandle(connect_raw);
-    let verb = wide("GET");
-    let path_w = wide(&path);
+    let verb = crate::win::to_wide("GET");
+    let path_w = crate::win::to_wide(&path);
     let request_raw = unsafe {
         WinHttpOpenRequest(
             connect.0,
@@ -913,7 +906,7 @@ fn http_open(url: &str, accept: &str) -> Result<HttpRequest, String> {
             unsafe { GetLastError() },
         ));
     }
-    let headers = wide(&format!(
+    let headers = crate::win::to_wide(&format!(
         "Accept: {accept}\r\nUser-Agent: DualSenseMouse/{}\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
         env!("CARGO_PKG_VERSION")
     ));
@@ -2651,52 +2644,9 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
     }
 }
 
-fn read_hkcu_string(subkey: &str, value: &str) -> Option<String> {
-    let subkey_w = wide(subkey);
-    let value_w = wide(value);
-    unsafe {
-        let mut key: HKEY = std::ptr::null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) != 0
-            || key.is_null()
-        {
-            return None;
-        }
-        let mut ty: u32 = 0;
-        let mut len: u32 = 0;
-        let rc = RegQueryValueExW(
-            key,
-            value_w.as_ptr(),
-            std::ptr::null(),
-            &mut ty,
-            std::ptr::null_mut(),
-            &mut len,
-        );
-        if rc != 0 || ty != REG_SZ || len < 2 || len > 32 * 1024 {
-            RegCloseKey(key);
-            return None;
-        }
-        let mut units = vec![0u16; (len as usize + 1) / 2];
-        let mut got = len;
-        let rc = RegQueryValueExW(
-            key,
-            value_w.as_ptr(),
-            std::ptr::null(),
-            &mut ty,
-            units.as_mut_ptr() as *mut u8,
-            &mut got,
-        );
-        RegCloseKey(key);
-        if rc != 0 {
-            return None;
-        }
-        let n = units.iter().position(|&c| c == 0).unwrap_or(units.len());
-        let s = String::from_utf16_lossy(&units[..n]).trim().to_string();
-        if s.is_empty() { None } else { Some(s) }
-    }
-}
 
 fn installed_app_exe() -> Option<PathBuf> {
-    if let Some(dir) = read_hkcu_string(r"Software\DualSenseMouse\Installer", "InstallDir") {
+    if let Some(dir) = crate::win::reg_query_hkcu_sz(r"Software\DualSenseMouse\Installer", "InstallDir") {
         let p = PathBuf::from(dir).join("DualSenseMouse.exe");
         if p.is_file() {
             return Some(p);
@@ -3872,9 +3822,9 @@ fn run_elevated_pnputil_args(shared: &Shared, params_str: &str) -> Result<(), St
     if !exe.is_file() {
         return Err("в системе не найден System32\\pnputil.exe".into());
     }
-    let verb = wide("runas");
-    let file = wide(&exe.to_string_lossy());
-    let params = wide(params_str);
+    let verb = crate::win::to_wide("runas");
+    let file = crate::win::to_wide(&exe.to_string_lossy());
+    let params = crate::win::to_wide(params_str);
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;

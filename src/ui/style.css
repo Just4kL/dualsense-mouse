@@ -15,7 +15,6 @@
   --surface: #121722;
   --surface-2: #182132;
   --surface-3: #1F2A3E;
-  --surface-hover: #1C2638;
   --border: rgba(160, 185, 225, 0.11);
   --border-strong: rgba(160, 185, 225, 0.21);
   --text: #E8EEF8;
@@ -52,7 +51,6 @@
   --focus-ring: #7BB8FF;
 
   --r-lg: 16px;
-  --r-md: 10px;
   --r-pill: 999px;
   --shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 12px 32px rgba(0, 0, 0, 0.26);
   --shadow-pop: 0 20px 52px rgba(0, 0, 0, 0.5);
@@ -73,7 +71,6 @@
   --pad-stroke: rgba(200, 218, 245, 0.16);
   --pad-stroke-strong: rgba(200, 218, 245, 0.26);
   --pad-ink: #E8EEF8;
-  --pad-muted: #8A97AD;
   --pad-well: #090D16;
   --pad-well-ring: rgba(255, 255, 255, 0.09);
   --pad-stick-1: #4A5A78;
@@ -119,7 +116,6 @@
   --surface: #FFFFFF;
   --surface-2: #F3F6FB;
   --surface-3: #E6ECF6;
-  --surface-hover: #EEF3FA;
   --border: rgba(15, 23, 42, 0.09);
   --border-strong: rgba(15, 23, 42, 0.17);
   --text: #101827;
@@ -165,7 +161,6 @@
   --pad-stroke: rgba(15, 23, 42, 0.14);
   --pad-stroke-strong: rgba(15, 23, 42, 0.24);
   --pad-ink: #0F172A;
-  --pad-muted: #5A667A;
   --pad-well: #D2DAE8;
   --pad-well-ring: rgba(15, 23, 42, 0.12);
   --pad-stick-1: #FFFFFF;
@@ -1765,7 +1760,6 @@ body.is-onboarding { overflow: hidden; }
   opacity: 0; visibility: hidden;
   --hud-cyan: #39E6FF;
   --hud-gold: #FFD166;
-  --hud-amber: #FFB020;
   --hud-glow: rgba(57, 230, 255, 0.45);
 }
 .hud-layer.is-booting, .hud-layer.is-idle, .hud-layer.is-reduced { visibility: visible; opacity: 1; }
@@ -1821,7 +1815,6 @@ body.is-onboarding { overflow: hidden; }
 :root[data-theme="light"] .hud-layer {
   --hud-cyan: #064E5E;
   --hud-gold: #7A3B06;
-  --hud-amber: #7A3B06;
   --hud-glow: rgba(6, 78, 94, 0.24);
 }
 :root[data-theme="light"] .hud-layer::before {
@@ -3075,6 +3068,28 @@ html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 10
 .simple-about { margin-top: 8px; }
 .simple-about > summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .simple-extra .card-desc { margin-bottom: 4px; }
+
+/* 0.2.10-beta-rc6: «Оформление» tab + selected wallpaper preview. */
+#sys-look-card .sys-steam-field { margin-top: 12px; }
+.steam-preview {
+  position: relative; margin-top: 10px; width: 100%; max-width: 440px;
+  min-height: 116px; border-radius: 12px; overflow: hidden;
+  border: 1px solid var(--border); background-color: var(--surface-2);
+  background-size: cover; background-position: center; background-repeat: no-repeat;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+}
+.steam-preview[hidden] { display: none; }
+.steam-preview::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 38%, rgba(0, 0, 0, .74) 100%);
+}
+.steam-preview-name {
+  position: absolute; left: 12px; right: 12px; bottom: 9px; z-index: 1;
+  color: #fff; font-size: 12.5px; font-weight: 650; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .8);
+}
+.simple-extra .steam-preview { max-width: 100%; }
 
 @media (forced-colors: active) {
   .theme-toggle .seg-btn.is-active { border: 1px solid Highlight; color: Highlight; background: Canvas; }

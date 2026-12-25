@@ -45,6 +45,7 @@ mod v2config;
 mod watcher;
 mod web;
 mod win;
+mod xbox;
 
 use crate::engine2::{Engine, TickFlags};
 use crate::inject2::WinSink;

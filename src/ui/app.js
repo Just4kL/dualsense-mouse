@@ -179,7 +179,7 @@
     profiles: { title: 'Профили', subtitle: 'Автопереключение по окну под курсором' },
     recommendations: { title: 'Рекомендации', subtitle: 'Готовые раскладки и системные слоты' },
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
-    system: { title: 'Система', subtitle: 'Файл настроек, автозапуск, память и о программе' },
+    system: { title: 'Система', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
   };
 
@@ -956,7 +956,7 @@
     if (!conn) {
       pill.dataset.state = 'off';
       setText(txt, cn + ' не найден');
-      pill.title = 'Геймпад не подключён. Подключите DualSense или DualShock 4 по USB или Bluetooth.';
+      pill.title = 'Геймпад не подключён. Подключите DualSense, DualShock 4 или Xbox Wireless Controller по USB или Bluetooth.';
     } else if (tr === 'Bluetooth') {
       pill.dataset.state = 'bt';
       setText(txt, cn + ' · Bluetooth');
@@ -2371,10 +2371,10 @@
       secondary.hidden = false;
       if (box) { box.classList.remove('is-usb', 'is-bt'); box.classList.toggle('is-checking', !!ob.checking); }
       setText(kicker, 'ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ');
-      setText(title, 'Подключите DualSense или DualShock 4');
-      setText(lead, 'USB-кабель или Bluetooth. Курсор, прокрутка, тачпад и шорткаты — без программ-посредников.');
+      setText(title, 'Подключите геймпад');
+      setText(lead, 'DualSense, DualShock 4 или Xbox Wireless Controller — по USB-кабелю или Bluetooth. Курсор, прокрутка и шорткаты — без программ-посредников.');
       let h;
-      if (ob.checking) h = 'Ищем DualSense или DualShock 4…';
+      if (ob.checking) h = 'Ищем DualSense, DualShock 4 или Xbox…';
       else if (ob.hintWarn) h = 'Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.';
       else h = 'Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.';
       setText(hint, h);
@@ -4572,7 +4572,7 @@
     const sw = state.steamWallpaper;
     let text = 'Только локальные файлы Steam, без сети; обои затемняются и размываются, чтобы не мешать интерфейсу.';
     if (enabled && sw) {
-      if (sw.wallpaper) text = 'Обложка: ' + sw.wallpaper.name + '. ' + (sw.note || '');
+      if (sw.wallpaper) text = 'Фон: ' + sw.wallpaper.name + '. ' + (sw.note || '');
       else if (sw.note) text = sw.note;
     } else if (!enabled) {
       text = 'Выключено. При включении читает только локальные файлы Steam (игры за 2 недели), без сети.';
@@ -4601,6 +4601,21 @@
     }
     const el = $('#fx-wallpaper');
     if (el) el.classList.toggle('is-on', !!wp);
+    $$('.steam-preview').forEach(function (pv) {
+      if (wp) {
+        pv.hidden = false;
+        if (pv.dataset.appid !== String(wp.appid)) {
+          pv.dataset.appid = String(wp.appid);
+          pv.style.backgroundImage = 'url("' + wp.data_url + '")';
+        }
+        setText(pv.querySelector('.steam-preview-name'), wp.name);
+      } else {
+        pv.hidden = true;
+        pv.dataset.appid = '';
+        pv.style.backgroundImage = '';
+        setText(pv.querySelector('.steam-preview-name'), '');
+      }
+    });
     document.documentElement.dataset.steamWallpaper = enabled ? (wp ? 'on' : 'empty') : 'off';
     if (wp) document.documentElement.dataset.steamAppid = String(wp.appid);
     else delete document.documentElement.dataset.steamAppid;
@@ -4778,6 +4793,7 @@
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-steam-wallpaper="1"><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети.</small></span></label>' +
         '<p class="hint" id="simple-steam-wallpaper-note"></p>' +
+        '<div class="steam-preview" id="simple-steam-preview" hidden><span class="steam-preview-name"></span></div>' +
         '<details class="simple-help"><summary>Что умеют кнопки</summary><ul>' +
           '<li><b>×</b> — левая кнопка мыши, <b>○</b> — правая (в профиле «Рабочий стол»), <b>△</b> — Esc.</li>' +
           '<li><b>Левая ручка</b> двигает курсор, вторая ручка — прокрутка.</li>' +
@@ -7114,13 +7130,18 @@
               '<span class="switch-copy"><b>Жесты в браузере: □ + левый стик</b><small>В браузерных профилях: ← назад, → вперёд, →← вернуть вкладку, ↓→ закрыть, ↓↑ обновить, ↑ новая вкладка (как в Яндекс Браузере). Пока □ удерживается, курсор и прокрутка заморожены; жест срабатывает при отпускании □.</small></span></label>' +
           '</div>' +
           '<p class="hint">USB-кабель всегда в приоритете: он даёт полный отчёт (тачпад, заряд) и мгновенное переключение. Bluetooth используется, когда кабель не подключён.</p>' +
-          '<details class="sys-subfold" id="sys-look-fold"><summary><span class="sys-fold-title">Оформление</span><span class="sys-fold-hint">Сезонные эффекты, набор и локальные обои Steam</span></summary><div class="sys-subfold-body">' +
-          '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
-          '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
+        '</div>' +
+
+        '<div class="card sys-card sys-span2" id="sys-look-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Эффекты и обои</h2>' +
+            '<p class="card-desc">Тема переключается в шапке (Авто / Солнце / Луна). Здесь — сезонные эффекты и локальные обои Steam.</p></div></div>' +
+          '<div class="form-grid">' +
+            '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
+            '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
+          '</div>' +
           '<div class="mini-field sys-steam-field"><label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="ui_steam_wallpaper"' + (app.ui_steam_wallpaper ? ' checked' : '') + '><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.</small></span></label>' +
-            '<span class="hint" id="sys-steam-wallpaper-note"></span></div>' +
-          '</div></details>' +
+            '<span class="hint" id="sys-steam-wallpaper-note"></span><div class="steam-preview" id="sys-steam-preview" hidden><span class="steam-preview-name"></span></div></div>' +
         '</div>' +
 
         '<div class="card sys-card" id="sys-autostart-card">' +
@@ -7158,7 +7179,7 @@
         '</div>' +
 
         '<div class="card sys-card sys-span2" id="sys-conn-card">' +
-          '<div class="card-head"><div><h2 class="card-title">Подключение</h2><p class="card-desc">Живое состояние DualSense, режим HID и версия сервиса.</p></div></div>' +
+          '<div class="card-head"><div><h2 class="card-title">Подключение</h2><p class="card-desc">Живое состояние геймпада, режим HID и версия сервиса.</p></div></div>' +
           '<div id="sys-conn-body">' + systemConnectionHtml() + '</div>' +
         '</div>' +
 
@@ -7215,6 +7236,7 @@
       '</div>';
     syncRanges(host);
     layoutSystemTabs(host);
+    applySteamWallpaperDom();
     updateEnergyDom();
     updateGameHapticsDom();
     refreshBatteryDom();
@@ -7228,6 +7250,7 @@
     { id: 'input', label: 'Ввод' },
     { id: 'gamepad', label: 'Устройство' },
     { id: 'gyro', label: 'Гироскоп' },
+    { id: 'look', label: 'Оформление' },
     { id: 'extensions', label: 'Расширения' },
     { id: 'updates', label: 'Обновления' },
     { id: 'system', label: 'Задачи' },
@@ -7289,6 +7312,7 @@
     panels.gamepad.appendChild(energy);
     move('gamepad', 'sys-battery-card');
     move('gyro', 'sys-gyro-card');
+    move('look', 'sys-look-card');
     move('extensions', 'sys-ext-card');
     move('extensions', 'sys-stt-card');
     move('updates', 'sys-updates-card');
@@ -7880,7 +7904,7 @@
           // UI does not flash before the first-run onboarding decides.
           showBootOverlay('loading');
           setText($('#boot-title'), 'Проверяем геймпад…');
-          setText($('#boot-text'), 'Смотрим, подключён ли геймпад Sony (DualSense или DualShock 4) по USB или Bluetooth.');
+          setText($('#boot-text'), 'Смотрим, подключён ли геймпад (DualSense, DualShock 4 или Xbox Wireless Controller) по USB или Bluetooth.');
         } else {
           hideBootOverlay();
         }

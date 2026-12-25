@@ -588,7 +588,7 @@ pub fn effects_for(
     transport: Transport,
     app_owned: bool,
 ) -> Option<Effects> {
-    if !demand.active {
+    if !demand.active || kind.is_xbox() {
         return None;
     }
     let triggers_ok = !kind.is_dualshock4() && transport == Transport::Usb;

@@ -5,7 +5,8 @@ import sys
 import threading
 import time
 
-VM = r"C:\Users\FedorK\AppData\Local\Temp\opencode\vm"
+LOCAL = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or "."
+VM = os.environ.get("DSM_VM_DIR") or os.path.join(LOCAL, "Temp", "opencode", "vm")
 QDIR = os.path.join(VM, "qemu", "files")
 QEMU = os.path.join(QDIR, "qemu-system-x86_64.exe")
 QIMG = os.path.join(QDIR, "qemu-img.exe")
@@ -16,8 +17,8 @@ WORK = os.path.join(VM, "work")
 DISK = os.path.join(WORK, "apptest.qcow2")
 SERIAL_LOG = os.path.join(WORK, "apptest_serial.log")
 SERIAL_FINAL = os.path.join(WORK, "apptest_serial_final.txt")
-MON_PORT = 4461
-SER_PORT = 4471
+MON_PORT = int(os.environ.get("VM_MON_PORT", "4461"))
+SER_PORT = int(os.environ.get("VM_SER_PORT", "4471"))
 TIMEOUT = int(os.environ.get("VM_TIMEOUT", "1800"))
 
 for path in (ISO, AUTO_ISO, TEST_ISO, QEMU, QIMG):

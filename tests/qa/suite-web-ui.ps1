@@ -4,6 +4,7 @@
     [string]$Exe = ''
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
+. (Join-Path $PSScriptRoot 'cdp-eval.ps1')
 Set-QaSuite 'web-ui'
 $repo = (Resolve-Path $RepoRoot).Path
 if (-not $Exe) { $Exe = Join-Path $repo 'dist\DualSenseMouse.exe' }
@@ -15,6 +16,16 @@ $extJson = Get-Content (Join-Path $repo 'extensions\swipe-keypad\extension.json'
 $extVersion = [string]$extJson.version
 
 $app = Start-QaApp -Exe $Exe -Tag 'webui'
+$steamFixtureRoot = Join-Path $app.DataDir 'steam-fixture'
+$steamFixtureArt = $null
+try {
+    # Synthetic local Steam fixture: deterministic wallpaper source with no
+    # dependency on Steam being installed on the build host.
+    $steamFixtureArt = New-QaSteamFixture -Root $steamFixtureRoot
+    Assert-Qa -Name 'steam_qa_fixture_art_size' -Condition ((Test-Path -LiteralPath $steamFixtureArt) -and ((Get-Item -LiteralPath $steamFixtureArt).Length -gt 8192)) -Detail ("bytes=" + $(if (Test-Path -LiteralPath $steamFixtureArt) { (Get-Item -LiteralPath $steamFixtureArt).Length } else { 0 })) -Severity 'moderate' -Category 'ui'
+} catch {
+    Assert-Qa -Name 'steam_qa_fixture_art_size' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+}
 try {
     Assert-Qa -Name 'app_started_http_url' -Condition ($app.Port -gt 0 -and $app.Token.Length -eq 64) -Detail ("port=" + $app.Port) -Severity 'severe' -Category 'ui'
     if ($app.Port -gt 0) {
@@ -138,7 +149,15 @@ try {
         Assert-Qa -Name 'rc4_theme_contrast_tokens_aa' -Condition $contrastOk -Detail ("min=" + [Math]::Round($tokenMin, 2) + " (" + $tokenWorst + ")") -Severity 'severe' -Category 'ui'
         # 0.2.10-rc5: global Auto/Sun/Moon switch, renamed inner tabs, reorganized System.
         $hasThemeSeg = ($page.Content -match 'id="hdr-theme-seg"') -and ($page.Content -match 'data-hdr-theme="auto"') -and ($page.Content -match 'data-hdr-theme="light"') -and ($page.Content -match 'data-hdr-theme="dark"') -and ($page.Content -match 'id="theme-live"') -and ($page.Content -match 'id="logs-log-level"')
-        $hasRc5Ui = ($js.Content -match 'syncThemeControlsUi') -and ($js.Content -match 'is-resolved') -and ($js.Content -match "id: 'gamepad', label: 'Устройство'") -and ($js.Content -match "id: 'system', label: 'Задачи'") -and ($js.Content -match 'sys-about-fold') -and ($js.Content -match 'sys-look-fold') -and ($js.Content -match 'sys-relocate-fold') -and ($js.Content -match 'sizeFx\(c\)') -and ($js.Content -notmatch 'data-simple-theme') -and ($js.Content -notmatch 'data-app-theme')
+        $hasRc5Ui = ($js.Content -match 'syncThemeControlsUi') -and ($js.Content -match 'is-resolved') -and ($js.Content -match "id: 'gamepad', label: 'Устройство'") -and ($js.Content -match "id: 'system', label: 'Задачи'") -and ($js.Content -match 'sys-about-fold') -and ($js.Content -match 'sys-relocate-fold') -and ($js.Content -match 'sizeFx\(c\)') -and ($js.Content -notmatch 'data-simple-theme') -and ($js.Content -notmatch 'data-app-theme')
+        # 0.2.10-beta-rc6: "Оформление" is its own System tab (effects + Steam
+        # wallpaper + selected-cover preview), no longer folded into "Ввод".
+        $hasRc6Ui = ($js.Content -match "id: 'look', label: 'Оформление'") -and ($js.Content -match 'sys-look-card') -and ($js.Content -match 'steam-preview') -and ($js.Content -notmatch 'sys-look-fold')
+        Assert-Qa -Name 'rc6_look_tab_and_steam_preview_js_present' -Condition $hasRc6Ui -Detail '' -Severity 'severe' -Category 'ui'
+        $hasRc6Css = ($css.Content -match '\.steam-preview') -and ($css.Content -match '#sys-look-card') -and ($css.Content -match '\.steam-preview-name')
+        Assert-Qa -Name 'rc6_look_tab_and_steam_preview_css_present' -Condition $hasRc6Css -Detail '' -Severity 'moderate' -Category 'ui'
+        $hasXboxUi = ($js.Content -match 'Xbox Wireless Controller') -and ($page.Content -match 'Xbox Wireless Controller') -and ($js.Content -notmatch 'DualSense или DualShock 4')
+        Assert-Qa -Name 'rc6_xbox_wireless_controller_copy_present' -Condition $hasXboxUi -Detail '' -Severity 'moderate' -Category 'ui'
         Assert-Qa -Name 'rc5_theme_toggle_tabs_and_reorg_present' -Condition ($hasThemeSeg -and $hasRc5Ui) -Detail ("seg=" + $hasThemeSeg + " js=" + $hasRc5Ui) -Severity 'severe' -Category 'ui'
         $hasRc5Css = ($css.Content -match '\.theme-toggle') -and ($css.Content -match 'is-resolved') -and ($css.Content -match '\.sys-subfold') -and ($css.Content -match 'forced-colors') -and ($css.Content -match 'max-width: 900px')
         Assert-Qa -Name 'rc5_theme_toggle_mobile_and_subfold_css' -Condition $hasRc5Css -Detail '' -Severity 'moderate' -Category 'ui'
@@ -204,8 +223,8 @@ try {
             Assert-Qa -Name 'ui_steam_wallpaper_roundtrip_on' -Condition ($boot2.config.app.ui_steam_wallpaper -eq $true) -Detail ("value=" + $boot2.config.app.ui_steam_wallpaper) -Severity 'moderate' -Category 'ui'
             $steamOn = Invoke-QaApi -App $app -Path '/api/steam/recent'
             $sw = $steamOn.steam
-            $steamOnOk = ($steamOn.ok -eq $true) -and ($sw.enabled -eq $true) -and ($sw.PSObject.Properties.Name -contains 'games') -and ($sw.PSObject.Properties.Name -contains 'note') -and (($null -eq $sw.wallpaper) -or ([string]$sw.wallpaper.data_url -match '^data:image/'))
-            Assert-Qa -Name 'steam_recent_enabled_local_contract' -Condition $steamOnOk -Detail ("steam_found=" + $sw.steam_found + " games=" + @($sw.games).Count + " wp=" + ($null -ne $sw.wallpaper)) -Severity 'severe' -Category 'ui'
+            $steamOnOk = ($steamOn.ok -eq $true) -and ($sw.enabled -eq $true) -and ($sw.steam_found -eq $true) -and (@($sw.games).Count -eq 1) -and ([int]$sw.games[0].appid -eq 4162040) -and ($null -ne $sw.wallpaper) -and ([int]$sw.wallpaper.appid -eq 4162040) -and ([string]$sw.wallpaper.name -eq 'QA Wallpaper') -and ([string]$sw.wallpaper.art_kind -eq 'library_hero.png') -and ([string]$sw.wallpaper.mime -eq 'image/png') -and ([string]$sw.wallpaper.data_url -match '^data:image/png;base64,') -and ([string]$sw.note -match 'локальные файлы Steam')
+            Assert-Qa -Name 'steam_recent_enabled_local_contract' -Condition $steamOnOk -Detail ("steam_found=" + $sw.steam_found + " games=" + @($sw.games).Count + " wp=" + ($null -ne $sw.wallpaper) + " kind=" + $(if ($sw.wallpaper) { $sw.wallpaper.art_kind } else { 'none' })) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'config_feedback_roundtrip_off' -Condition ([string]$boot2.config.app.gamepad_feedback -eq 'off') -Detail ("value=" + $boot2.config.app.gamepad_feedback) -Severity 'moderate' -Category 'ui'
             $cfgBack2 = $boot2.config
             $ghRt = $cfgBack2.app.game_haptics
@@ -351,6 +370,65 @@ try {
             Assert-Qa -Name 'edge_rc4_scenes_steam_battery_rendered' -Condition $hasRc4Simple -Detail ("scene=" + ($dom -match 'daypart-scene') + " steam=" + ($dom -match 'data-steam-wallpaper=') + " hist=" + ($dom -match 'data-battery-history=')) -Severity 'severe' -Category 'ui'
             $hasRc5Simple = ($dom -match 'id="hdr-theme-seg"') -and ($dom -match 'data-theme-pref="light"') -and ($dom -match 'data-hdr-theme="light"[^>]*aria-pressed="true"') -and ($dom -match 'data-theme="light"') -and ($dom -match 'simple-effects-seg') -and ($dom -match 'simple-extra') -and ($dom -match 'data-simple-steam-wallpaper')
             Assert-Qa -Name 'edge_rc5_theme_toggle_and_simple_reorg_rendered' -Condition $hasRc5Simple -Detail ("pref=" + ($dom -match 'data-theme-pref="') + " lightActive=" + ($dom -match 'data-hdr-theme="light"[^>]*aria-pressed="true"')) -Severity 'severe' -Category 'ui'
+            $hasRc6Simple = ($dom -match 'data-steam-wallpaper="on"') -and ($dom -match 'data-steam-appid="4162040"') -and ($dom -match 'class="fx-wallpaper is-on"') -and ($dom -match 'id="simple-steam-preview"(?![^>]*\bhidden\b)') -and ($dom -match 'data-appid="4162040"') -and ($dom -match 'steam-preview-name')
+            Assert-Qa -Name 'edge_rc6_steam_wallpaper_and_preview_rendered' -Condition $hasRc6Simple -Detail ("state=" + ($dom -match 'data-steam-wallpaper="[a-z]+"') + " wpOn=" + ($dom -match 'fx-wallpaper is-on') + " preview=" + ($dom -match 'steam-preview')) -Severity 'severe' -Category 'ui'
+            # 0.2.10-beta-rc6: exact 390x844 viewport via CDP (no horizontal
+            # overflow, theme switch inside viewport, wallpaper/effects layers
+            # never intercept clicks on card text, live preview visible).
+            try {
+                $cdpExpr = @'
+JSON.stringify((function(){
+  const de = document.documentElement, b = document.body;
+  const vw = window.innerWidth;
+  const seg = document.getElementById('hdr-theme-seg');
+  const sr = seg ? seg.getBoundingClientRect() : null;
+  const cs = el => el ? getComputedStyle(el) : null;
+  const app = document.querySelector('.app');
+  const over = document.getElementById('fx-over');
+  const under = document.getElementById('fx-under');
+  const wall = document.getElementById('fx-wallpaper');
+  const segBtn = document.querySelector('#hdr-theme-seg .seg-btn');
+  const sbr = segBtn ? segBtn.getBoundingClientRect() : null;
+  const hitSeg = (sbr && sbr.width > 0) ? document.elementFromPoint(sbr.left + sbr.width / 2, sbr.top + sbr.height / 2) : null;
+  let hitCard = null;
+  for (const card of document.querySelectorAll('.screen.is-active .card')) {
+    const r = card.getBoundingClientRect();
+    if (r.width > 20 && r.height > 20 && r.top >= 0 && r.top < innerHeight - 12) {
+      hitCard = document.elementFromPoint(Math.min(vw - 2, r.left + 14), Math.min(innerHeight - 2, r.top + 14));
+      break;
+    }
+  }
+  const preview = document.querySelector('.steam-preview:not([hidden])');
+  return {
+    innerWidth: vw, innerHeight: window.innerHeight,
+    scrollWidth: Math.max(de.scrollWidth, b.scrollWidth),
+    bodyScrollWidth: b.scrollWidth,
+    themeSegLeft: sr ? Math.round(sr.left) : null,
+    themeSegRight: sr ? Math.round(sr.right) : null,
+    appZ: cs(app) ? cs(app).zIndex : null,
+    fxOverZ: cs(over) ? cs(over).zIndex : null,
+    fxOverPointer: cs(over) ? cs(over).pointerEvents : null,
+    fxUnderPointer: cs(under) ? cs(under).pointerEvents : null,
+    wallpaperOn: !!(wall && wall.classList.contains('is-on')),
+    wallpaperPointer: cs(wall) ? cs(wall).pointerEvents : null,
+    hitSegInApp: !!(hitSeg && hitSeg.closest('.app')),
+    hitSegTag: hitSeg ? (hitSeg.tagName + (hitSeg.id ? '#' + hitSeg.id : '')) : null,
+    hitCardInApp: !!(hitCard && hitCard.closest('.app')),
+    hitCardTag: hitCard ? (hitCard.tagName + '.' + String(hitCard.className || '').split(' ')[0]) : null,
+    steamPreviewVisible: !!preview,
+    steamState: de.dataset.steamWallpaper || ''
+  };
+})())
+'@
+                $mobile = Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 3500 -Expression $cdpExpr
+                $m = $mobile.Value | ConvertFrom-Json
+                $mobileOk = ([int]$m.innerWidth -eq 390) -and ([int]$m.scrollWidth -le 390) -and ($null -ne $m.themeSegLeft) -and ([int]$m.themeSegLeft -ge 0) -and ([int]$m.themeSegRight -le 390)
+                Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $mobileOk -Detail ("inner=" + $m.innerWidth + " scroll=" + $m.scrollWidth + " seg=" + $m.themeSegLeft + ".." + $m.themeSegRight) -Severity 'severe' -Category 'ui'
+                $layersOk = ($m.hitSegInApp -eq $true) -and ($m.hitCardInApp -eq $true) -and ($m.fxOverPointer -eq 'none') -and ($m.wallpaperPointer -eq 'none') -and ($m.appZ -eq '1') -and ($m.fxOverZ -eq '0') -and ($m.wallpaperOn -eq $true) -and ($m.steamPreviewVisible -eq $true) -and ($m.steamState -eq 'on')
+                Assert-Qa -Name 'edge_cdp_layers_and_wallpaper_hit_test' -Condition $layersOk -Detail ("hitSeg=" + $m.hitSegInApp + "/" + $m.hitSegTag + " hitCard=" + $m.hitCardInApp + "/" + $m.hitCardTag + " appZ=" + $m.appZ + " fxOverZ=" + $m.fxOverZ + " wpOn=" + $m.wallpaperOn + " preview=" + $m.steamPreviewVisible + " state=" + $m.steamState) -Severity 'severe' -Category 'ui'
+            } catch {
+                Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+            }
             # Deep link (#t=...&go=updates) in Advanced mode opens System -> Updates.
             $bAdv = Invoke-QaApi -App $app -Path '/api/bootstrap'
             $cfgAdv = $bAdv.config
@@ -368,6 +446,8 @@ try {
             Assert-Qa -Name 'edge_advanced_license_card_present' -Condition ([bool]($domDeep -match 'sys-license-card') -and [bool]($domDeep -match 'data-license-source="none"')) -Detail '' -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_rc3_effects_and_find_controls' -Condition ([bool]($domDeep -match 'data-app-effects="(auto|on|off)"') -and [bool]($domDeep -match 'data-find-gamepad="1"') -and [bool]($domDeep -match 'sys-effects-field')) -Detail '' -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'edge_advanced_rc4_effects_steam_controls' -Condition ([bool]($domDeep -match 'data-app-select="ui_effect_theme"') -and [bool]($domDeep -match 'data-app-toggle="ui_steam_wallpaper"') -and [bool]($domDeep -match 'id="sys-effects-note"') -and [bool]($domDeep -match 'id="sys-steam-wallpaper-note"')) -Detail '' -Severity 'moderate' -Category 'ui'
+            $hasRc6LookTab = ($domDeep -match 'id="sys-tab-look"') -and ($domDeep -match 'id="sys-panel-look"') -and ($domDeep -match 'id="sys-look-card"') -and ($domDeep -match 'id="sys-steam-preview"') -and (-not ($domDeep -match 'id="sys-look-fold"'))
+            Assert-Qa -Name 'edge_rc6_look_tab_panel_rendered' -Condition $hasRc6LookTab -Detail ("tab=" + ($domDeep -match 'id="sys-tab-look"') + " panel=" + ($domDeep -match 'id="sys-panel-look"') + " card=" + ($domDeep -match 'id="sys-look-card"')) -Severity 'severe' -Category 'ui'
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })

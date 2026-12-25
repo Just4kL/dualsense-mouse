@@ -6,7 +6,6 @@
 use crate::log;
 use crate::state::{MemoryInfo, Shared};
 use std::mem::size_of;
-use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
 };
@@ -94,5 +93,15 @@ pub fn raw_working_set() -> u64 {
     memory_info().working_set
 }
 
-#[allow(dead_code)]
-fn _assert_handle(_: HANDLE) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_info_reports_current_process() {
+        let info = memory_info();
+        assert!(info.working_set > 0, "current process working set must be non-zero");
+        assert!(info.private > 0, "current process private bytes must be non-zero");
+    }
+}

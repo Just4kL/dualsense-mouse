@@ -379,10 +379,6 @@ struct OverlayCtx {
 
 static CTX: AtomicPtr<OverlayCtx> = AtomicPtr::new(std::ptr::null_mut());
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = CTX.load(Ordering::Relaxed);
     if ptr.is_null() {
@@ -500,7 +496,7 @@ fn update_layered(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, pixels: &[u32]) {
 }
 
 pub fn run(shared: Arc<Shared>) {
-    let class = wide("DualSenseMouseOverlay");
+    let class = crate::win::to_wide("DualSenseMouseOverlay");
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -530,7 +526,7 @@ pub fn run(shared: Arc<Shared>) {
         CreateWindowExW(
             BASE_EX,
             class.as_ptr(),
-            wide("DualSense Mouse Overlay").as_ptr(),
+            crate::win::to_wide("DualSense Mouse Overlay").as_ptr(),
             WS_POPUP,
             0,
             0,
@@ -655,8 +651,6 @@ fn ui_theme_key(t: ThemeMode) -> &'static str {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_: HGDIOBJ, _: &[u8]) {}
 
 #[cfg(test)]
 mod tests {

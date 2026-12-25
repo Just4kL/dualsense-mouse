@@ -3,6 +3,10 @@
 # The script is split into stage files (Test/stages/*.ps1) sharing these helpers
 # and writes structured QA_RESULT lines + C:\Test\qa-report.json for the host aggregator.
 $testDir = 'C:\Test'
+# App version is written next to the stage files by build_app_media.py from
+# Cargo.toml, so stages never hardcode an RC suffix.
+$version = ''
+try { $version = (Get-Content -LiteralPath (Join-Path $testDir 'version.txt') -Raw -Encoding UTF8).Trim() } catch {}
 $logFile = Join-Path $testDir 'result.txt'
 $script:serial = $null
 $script:fail = 0

@@ -38,15 +38,17 @@ pub const TOUCHPAD_HEIGHT: u16 = 1080;
 /// cursor speed and relative swipes match DualSense).
 pub const DUALSHOCK4_TOUCHPAD_HEIGHT: u32 = 920;
 
-/// Which Sony controller produced a report. Determines the input parser and
-/// a few scale factors (DualShock 4 gyro units, touchpad Y range, output
-/// effects report format).
+/// Which controller produced a report. Determines the input parser and a few
+/// scale factors (DualShock 4 gyro units, touchpad Y range, output effects
+/// report format). `XboxWireless` covers Xbox One / Series X|S / Elite pads:
+/// they reuse the shared state but are parsed/emitted by `crate::xbox`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ControllerKind {
     #[default]
     DualSense,
     DualSenseEdge,
     DualShock4,
+    XboxWireless,
 }
 
 impl ControllerKind {
@@ -66,6 +68,7 @@ impl ControllerKind {
             Self::DualSense => "DualSense",
             Self::DualSenseEdge => "DualSense Edge",
             Self::DualShock4 => "DualShock 4",
+            Self::XboxWireless => "Xbox Wireless Controller",
         }
     }
 
@@ -74,11 +77,16 @@ impl ControllerKind {
             Self::DualSense => "dualsense",
             Self::DualSenseEdge => "dualsense_edge",
             Self::DualShock4 => "dualshock4",
+            Self::XboxWireless => "xbox_wireless",
         }
     }
 
     pub fn is_dualshock4(self) -> bool {
         matches!(self, Self::DualShock4)
+    }
+
+    pub fn is_xbox(self) -> bool {
+        matches!(self, Self::XboxWireless)
     }
 
     /// Degrees/second per raw gyro LSB. DualSense: ±2000 °/s over i16
@@ -227,6 +235,8 @@ pub fn parse_report_for(
     match kind {
         ControllerKind::DualShock4 => parse_ds4_report(bt_hint, buf),
         ControllerKind::DualSense | ControllerKind::DualSenseEdge => parse_ds5_report(kind, buf),
+        // Xbox pads use the XInput or Bluetooth HID backend in `crate::xbox`.
+        ControllerKind::XboxWireless => None,
     }
 }
 

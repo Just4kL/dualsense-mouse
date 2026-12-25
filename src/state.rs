@@ -608,3 +608,33 @@ impl Shared {
             .unwrap_or(false)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_shared() -> Shared {
+        Shared::new(
+            crate::model::ConfigV2::default(),
+            std::path::PathBuf::from("unused_state_test.json"),
+            false,
+            None,
+        )
+    }
+
+    #[test]
+    fn http_client_slots_reserve_release_and_cap() {
+        let shared = test_shared();
+        assert!(!shared.ui_active());
+        assert!(shared.try_http_begin(2));
+        assert!(shared.try_http_begin(2));
+        assert!(!shared.try_http_begin(2), "cap must reject the third client");
+        assert!(shared.ui_active());
+        shared.http_end();
+        shared.http_end();
+        assert!(!shared.ui_active());
+        assert!(shared.try_http_begin(1));
+        shared.http_end();
+        assert!(!shared.ui_active());
+    }
+}

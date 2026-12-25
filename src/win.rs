@@ -228,15 +228,6 @@ pub fn foreground_pid() -> Option<u32> {
     }
 }
 
-/// True when `hwnd` (raw HWND as isize, 0 = unknown) is the foreground window.
-#[allow(dead_code)]
-pub fn is_foreground_window(hwnd: isize) -> bool {
-    if hwnd == 0 {
-        return false;
-    }
-    unsafe { GetForegroundWindow() == hwnd as HWND }
-}
-
 /// Pure UIPI decision: a non-elevated process cannot inject into an elevated
 /// foreground window. An elevated service can reach same-level windows, and a
 /// protected/unknown target is left to the SendInput error fallback.

@@ -244,6 +244,10 @@ pub fn encode_for_mode(
 ) -> Vec<u8> {
     if kind.is_dualshock4() {
         encode_ds4(transport, fx)
+    } else if kind.is_xbox() {
+        // Xbox output is XInput rumble / Bluetooth HID report 0x03 and is
+        // driven by `crate::xbox`; there is no DualSense-style effects packet.
+        Vec::new()
     } else {
         encode_with_mode(transport, fx, mode)
     }
@@ -261,6 +265,9 @@ pub fn encode_rumble_for(
     right: u8,
     mode: RumbleMode,
 ) -> Vec<u8> {
+    if kind.is_xbox() {
+        return Vec::new();
+    }
     if kind.is_dualshock4() {
         return encode_ds4(
             transport,

@@ -140,6 +140,9 @@ function Start-QaApp {
     $psi.EnvironmentVariables['DUALSENSE_MOUSE_CONFIG'] = (Join-Path $dataDir 'config.json')
     $psi.EnvironmentVariables['DSM_TEST_HOOKS'] = '1'
     $psi.EnvironmentVariables['DSM_TEST_URL_FILE'] = $urlFile
+    # Synthetic local-Steam root (created by the suite when needed): keeps the
+    # wallpaper QA deterministic and independent of Steam on the build host.
+    $psi.EnvironmentVariables['DSM_STEAM_ROOT'] = (Join-Path $dataDir 'steam-fixture')
     if ($ReporterEndpoint) { $psi.EnvironmentVariables['DSM_REPORTER_ENDPOINT'] = $ReporterEndpoint }
     if ($ReporterToken) { $psi.EnvironmentVariables['DSM_REPORTER_TOKEN'] = $ReporterToken }
     $proc = [System.Diagnostics.Process]::Start($psi)
@@ -190,4 +193,69 @@ function Wait-QaUntil {
         Start-Sleep -Milliseconds $StepMs
     }
     return $null
+}
+
+# Build a tiny synthetic local Steam root: recent play timestamp, appmanifest
+# name and a >8 KB library_hero.png cover generated in memory (no external art).
+function New-QaSteamFixture {
+    param(
+        [Parameter(Mandatory = $true)][string]$Root,
+        [string]$AppId = '4162040',
+        [string]$Name = 'QA Wallpaper'
+    )
+    $ud = Join-Path $Root 'userdata\1\config'
+    $cache = Join-Path $Root ("appcache\librarycache\{0}\qa" -f $AppId)
+    $sapp = Join-Path $Root 'steamapps'
+    New-Item -ItemType Directory -Force -Path $ud, $cache, $sapp | Out-Null
+    $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 3600
+    $vdf = @"
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"$AppId"
+					{
+						"LastPlayed"		"$ts"
+					}
+				}
+			}
+		}
+	}
+}
+"@
+    [IO.File]::WriteAllText((Join-Path $ud 'localconfig.vdf'), $vdf, [Text.UTF8Encoding]::new($false))
+    $acf = @"
+"AppState"
+{
+	"appid"		"$AppId"
+	"name"		"$Name"
+}
+"@
+    [IO.File]::WriteAllText((Join-Path $sapp ("appmanifest_{0}.acf" -f $AppId)), $acf, [Text.UTF8Encoding]::new($false))
+    Add-Type -AssemblyName System.Drawing
+    $bmp = New-Object System.Drawing.Bitmap 480, 270
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $rect = New-Object System.Drawing.Rectangle 0, 0, 480, 270
+        $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::FromArgb(255, 38, 84, 168)), ([System.Drawing.Color]::FromArgb(255, 232, 152, 66)), 35.0
+        $g.FillRectangle($brush, $rect)
+        $brush.Dispose()
+        $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(180, 255, 255, 255)), 3
+        for ($i = 0; $i -lt 36; $i++) {
+            $x = ($i * 53) % 480; $y = ($i * 37) % 270
+            $g.DrawEllipse($pen, $x, $y, 24 + ($i % 5) * 9, 24 + ($i % 5) * 9)
+        }
+        $pen.Dispose()
+        $art = Join-Path $cache 'library_hero.png'
+        $bmp.Save($art, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $g.Dispose(); $bmp.Dispose()
+    }
+    return $art
 }

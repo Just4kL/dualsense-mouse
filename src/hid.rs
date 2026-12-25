@@ -1,6 +1,11 @@
-//! HID worker thread: enumerates Sony controllers (DualSense, DualSense Edge,
-//! DualShock 4 over USB or Bluetooth), reads reports, keeps the shared live
-//! state updated and reconnects automatically.
+//! Controller worker thread: enumerates Sony controllers (DualSense,
+//! DualSense Edge, DualShock 4 over USB or Bluetooth) and Xbox Wireless
+//! controllers (Xbox One / Series X|S / Elite via XInput, or Bluetooth HID as
+//! a fallback), reads reports, keeps the shared live state updated and
+//! reconnects automatically.
+//!
+//! Priority when several pads are attached: Sony HID (full feature set) →
+//! XInput (wired Xbox and XInput-visible wireless pads) → Xbox Bluetooth HID.
 //!
 //! Bluetooth notes: DualSense feature reports 0x05/0x09/0x20 coerce the
 //! controller into the full 78-byte 0x31 report (touchpad + battery);
@@ -13,6 +18,7 @@ use crate::dualsense::{self, ControllerKind, Ds4Timestamp, SONY_VENDOR_ID};
 use crate::feedback::RumbleMode;
 use crate::log;
 use crate::state::Shared;
+use crate::xbox::{self, XInputApi};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +34,7 @@ const RETRY_DELAY: Duration = Duration::from_millis(260);
 const REOPEN_DELAY: Duration = Duration::from_millis(300);
 const TICKLE_SILENCE: Duration = Duration::from_millis(500);
 
-fn controller_kind(info: &DeviceInfo) -> Option<ControllerKind> {
+fn sony_controller_kind(info: &DeviceInfo) -> Option<ControllerKind> {
     if info.vendor_id() != SONY_VENDOR_ID || info.usage_page() != 0x01 || info.usage() != 0x05 {
         return None;
     }
@@ -47,30 +53,72 @@ fn device_label(info: &DeviceInfo, kind: ControllerKind) -> String {
     format!("{}, {bus}, интерфейс {}", kind.name(), info.interface_number())
 }
 
-fn find_and_open(
-    api: &mut HidApi,
-) -> Result<(HidDevice, String, bool, ControllerKind), Option<String>> {
+struct OpenedHid {
+    dev: HidDevice,
+    label: String,
+    bt: bool,
+    kind: ControllerKind,
+    /// Microsoft product ID when this is the Xbox Bluetooth HID fallback.
+    xbox_pid: Option<u16>,
+}
+
+fn find_and_open(api: &mut HidApi) -> Result<OpenedHid, Option<String>> {
     api.refresh_devices()
         .map_err(|e| Some(format!("Не удалось перечислить HID-устройства: {e}")))?;
-    let mut candidates: Vec<(CString, String, bool, ControllerKind)> = Vec::new();
+    let mut sony: Vec<(CString, String, bool, ControllerKind)> = Vec::new();
+    let mut xbox: Vec<(CString, String, u16)> = Vec::new();
     for info in api.device_list() {
-        if let Some(kind) = controller_kind(info) {
+        if let Some(kind) = sony_controller_kind(info) {
             let bt = is_bluetooth(info);
-            candidates.push((info.path().to_owned(), device_label(info, kind), bt, kind));
+            sony.push((info.path().to_owned(), device_label(info, kind), bt, kind));
+        } else if is_bluetooth(info)
+            && xbox::is_xbox_hid_product(
+                info.vendor_id(),
+                info.product_id(),
+                info.usage_page(),
+                info.usage(),
+                true,
+            )
+        {
+            let label = format!(
+                "Xbox Wireless Controller, Bluetooth, интерфейс {}",
+                info.interface_number()
+            );
+            xbox.push((info.path().to_owned(), label, info.product_id()));
         }
-    }
-    if candidates.is_empty() {
-        return Err(None);
     }
     // USB (cable) always wins when both transports are visible: it is the only
     // transport with the full report (touchpad + battery) and the wired
     // onboarding/HUD relies on noticing the cable immediately. Bluetooth is the
-    // fallback when no USB interface is present.
-    candidates.sort_by_key(|(_, _, bt, _)| *bt);
+    // fallback when no USB interface is present. Sony pads come before the
+    // Xbox Bluetooth HID fallback because they expose the full feature set.
+    sony.sort_by_key(|(_, _, bt, _)| *bt);
     let mut last_err = None;
-    for (path, label, bt, kind) in &candidates {
+    for (path, label, bt, kind) in &sony {
         match api.open_path(path) {
-            Ok(dev) => return Ok((dev, label.clone(), *bt, *kind)),
+            Ok(dev) => {
+                return Ok(OpenedHid {
+                    dev,
+                    label: label.clone(),
+                    bt: *bt,
+                    kind: *kind,
+                    xbox_pid: None,
+                })
+            }
+            Err(e) => last_err = Some(format!("Не удалось открыть {label}: {e}")),
+        }
+    }
+    for (path, label, pid) in &xbox {
+        match api.open_path(path) {
+            Ok(dev) => {
+                return Ok(OpenedHid {
+                    dev,
+                    label: label.clone(),
+                    bt: true,
+                    kind: ControllerKind::XboxWireless,
+                    xbox_pid: Some(*pid),
+                })
+            }
             Err(e) => last_err = Some(format!("Не удалось открыть {label}: {e}")),
         }
     }
@@ -83,7 +131,7 @@ fn usb_candidate_present(api: &mut HidApi) -> bool {
         return false;
     }
     api.device_list()
-        .any(|info| controller_kind(info).is_some() && !is_bluetooth(info))
+        .any(|info| sony_controller_kind(info).is_some() && !is_bluetooth(info))
 }
 
 fn request_enhanced_reports(dev: &HidDevice, kind: ControllerKind, bt: bool) -> String {
@@ -269,6 +317,7 @@ fn read_loop(
     bt: bool,
     kind: ControllerKind,
     rumble_mode: RumbleMode,
+    xbox_pid: Option<u16>,
 ) -> ReadEnd {
     // 128 bytes: DualShock 4 v2 over Bluetooth can emit 0x01 reports padded to
     // 128 bytes; DualSense reports are 64/78 bytes.
@@ -286,7 +335,12 @@ fn read_loop(
     } else {
         dualsense::Transport::Usb
     };
-    let mut effects = crate::feedback::Runtime::new(kind, transport, rumble_mode);
+    let is_xbox = kind.is_xbox();
+    let mut effects = if is_xbox {
+        None
+    } else {
+        Some(crate::feedback::Runtime::new(kind, transport, rumble_mode))
+    };
     let mut ds4_ts = Ds4Timestamp::default();
     // SOS "Find gamepad" locator: last sent pulse and its write time.
     let mut locator_last: Option<bool> = None;
@@ -318,6 +372,7 @@ fn read_loop(
                 let mode = shared.runtime.lock().map(|r| r.mode).unwrap_or(crate::state::Mode::Normal);
                 let energy_level = crate::energy::cached_level(shared);
                 if bt
+                    && !is_xbox
                     && keepalive
                     && mode != crate::state::Mode::Handoff
                     && crate::energy::bt_tickle_allowed(energy_level)
@@ -340,7 +395,10 @@ fn read_loop(
                     last_tickle = Instant::now();
                 }
             }
-            Ok(n) => match dualsense::parse_report_for(kind, bt, &buf[..n]) {
+            Ok(n) => match match xbox_pid {
+                Some(pid) => xbox::parse_bt_report(pid, &buf[..n]),
+                None => dualsense::parse_report_for(kind, bt, &buf[..n]),
+            } {
                 Some(mut state) => {
                     if kind.is_dualshock4() {
                         // DS4 full reports carry a wrapping 16-bit sensor tick;
@@ -395,13 +453,17 @@ fn read_loop(
                         let due_refresh = locator_last_write.elapsed() >= Duration::from_millis(40);
                         if locator_last != Some(pulse) || (pulse && due_refresh) {
                             let strength = if pulse { crate::locator::SOS_STRENGTH } else { 0 };
-                            let packet = crate::feedback::encode_rumble_for(
-                                kind,
-                                transport,
-                                strength,
-                                strength,
-                                rumble_mode,
-                            );
+                            let packet = if is_xbox {
+                                xbox::encode_bt_rumble(strength, strength).to_vec()
+                            } else {
+                                crate::feedback::encode_rumble_for(
+                                    kind,
+                                    transport,
+                                    strength,
+                                    strength,
+                                    rumble_mode,
+                                )
+                            };
                             if let Err(e) = dev.write(&packet) {
                                 if !locator_warned {
                                     locator_warned = true;
@@ -413,19 +475,27 @@ fn read_loop(
                         }
                         continue;
                     }
+                    if is_xbox && locator_last.is_some() {
+                        // No Sony-style feedback runtime follows for Xbox, so
+                        // explicitly stop the motors when the locator is cancelled.
+                        let _ = dev.write(&xbox::encode_bt_rumble(0, 0));
+                    }
                     locator_last = None;
                     // Power-aware lightbar / player LED / rumble / trigger
                     // feedback. The runtime throttles itself (~25 Hz) and emits
                     // packets only on scene changes, so USB gets rich effects
                     // while Bluetooth stays silent except one battery-saving
                     // LED-off report and restores.
-                    if effects.due(now) {
-                        let fb_input = crate::feedback::FeedbackInput::from_shared(shared, &state);
-                        for packet in effects.poll(now, &fb_input) {
-                            if let Err(e) = dev.write(&packet) {
-                                if !feedback_warned {
-                                    feedback_warned = true;
-                                    log::debug(format!("Эффекты геймпада не отправлены: {e}"));
+                    if let Some(effects) = effects.as_mut() {
+                        if effects.due(now) {
+                            let fb_input =
+                                crate::feedback::FeedbackInput::from_shared(shared, &state);
+                            for packet in effects.poll(now, &fb_input) {
+                                if let Err(e) = dev.write(&packet) {
+                                    if !feedback_warned {
+                                        feedback_warned = true;
+                                        log::debug(format!("Эффекты геймпада не отправлены: {e}"));
+                                    }
                                 }
                             }
                         }
@@ -446,14 +516,104 @@ fn read_loop(
     }
 }
 
+/// XInput read loop for wired Xbox pads and XInput-visible wireless pads.
+/// Polls at ~250 Hz, republishes battery/transport every 2 s and services the
+/// SOS locator through XInputSetState.
+fn read_loop_xinput(
+    shared: &Arc<Shared>,
+    api: &XInputApi,
+    slot: u32,
+    mut transport: dualsense::Transport,
+    mut battery: Option<dualsense::Battery>,
+) -> ReadEnd {
+    let mut last_battery_check = Instant::now();
+    let mut last_energy_eval = Instant::now() - Duration::from_secs(1);
+    let mut locator_last: Option<bool> = None;
+    let mut locator_last_write = Instant::now() - Duration::from_secs(1);
+    crate::energy::note_activity(shared);
+    loop {
+        if !shared.is_running() {
+            let _ = api.set_rumble(slot, 0, 0);
+            return ReadEnd::Stopped;
+        }
+        crate::reporter::beat_hid();
+        let Some(raw) = api.state(slot) else {
+            let _ = api.set_rumble(slot, 0, 0);
+            return ReadEnd::Lost("Xbox-контроллер отключён".into());
+        };
+        let now = Instant::now();
+        if last_battery_check.elapsed() >= Duration::from_secs(2) {
+            let (tr, bat) = xbox::xinput_transport_and_battery(
+                api.battery_info(slot),
+                api.is_wireless(slot),
+            );
+            transport = tr;
+            battery = bat;
+            last_battery_check = now;
+        }
+        let state = xbox::state_from_xinput(raw.packet_number, &raw.gamepad, transport, battery);
+        let active = crate::energy::controller_active(&state);
+        if active {
+            crate::energy::note_activity(shared);
+            last_energy_eval = now;
+        } else if now.duration_since(last_energy_eval) >= Duration::from_millis(250) {
+            let _ = crate::energy::current_level(shared);
+            last_energy_eval = now;
+        }
+        let level = crate::energy::cached_level(shared);
+        let locator_active = shared.locator.lock().map(|l| l.active).unwrap_or(false);
+        if level == crate::energy::EnergyLevel::Sleep && !active && !locator_active {
+            std::thread::sleep(Duration::from_millis(8));
+            continue;
+        }
+        if let Ok(mut live) = shared.live.lock() {
+            live.connected = true;
+            live.has_state = true;
+            live.state = state;
+            live.last_report = Some(now);
+            live.transport = transport;
+            live.full_mode = true;
+            live.battery = battery;
+            live.error = None;
+        }
+        if let Some(pulse) = crate::locator::tick(shared, now, active) {
+            let due_refresh = locator_last_write.elapsed() >= Duration::from_millis(40);
+            if locator_last != Some(pulse) || (pulse && due_refresh) {
+                let strength = if pulse { crate::locator::SOS_STRENGTH } else { 0 };
+                let _ = api.set_rumble(slot, strength, strength);
+                locator_last = Some(pulse);
+                locator_last_write = now;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+            continue;
+        }
+        if locator_last.is_some() {
+            // The locator can also be cancelled directly (DELETE endpoint);
+            // stop the motors on the next tick instead of leaving them on.
+            let _ = api.set_rumble(slot, 0, 0);
+        }
+        locator_last = None;
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
 /// Entry point of the HID worker thread.
 pub fn run(shared: Arc<Shared>) {
     let mut api: Option<HidApi> = None;
+    let mut xinput: Option<XInputApi> = None;
+    let mut xinput_tried = false;
     let mut last_status: Option<String> = None;
     let mut ever_opened = false;
 
     while shared.is_running() {
         crate::reporter::beat_hid();
+        if !xinput_tried {
+            xinput_tried = true;
+            match XInputApi::load() {
+                Ok(a) => xinput = Some(a),
+                Err(e) => log::warn(format!("Xbox XInput недоступен: {e} (используем HID)")),
+            }
+        }
         if api.is_none() {
             match HidApi::new() {
                 Ok(a) => api = Some(a),
@@ -476,22 +636,31 @@ pub fn run(shared: Arc<Shared>) {
         };
         let opened = find_and_open(api_ref);
         match opened {
-            Ok((dev, label, bt, kind)) => {
+            Ok(opened) => {
                 ever_opened = true;
                 last_status = None;
+                let OpenedHid { dev, label, bt, kind, xbox_pid } = opened;
                 let transport = if bt {
                     dualsense::Transport::Bluetooth
                 } else {
                     dualsense::Transport::Usb
                 };
                 set_connected_initial(&shared, transport, &label, kind);
-                if bt {
-                    let features = request_enhanced_reports(&dev, kind, bt);
-                    let expected = if kind.is_dualshock4() { "0x11..0x19" } else { "0x31" };
-                    log::info(format!("Bluetooth: {features}; ожидаем полный отчёт {expected}"));
-                }
-                let rumble_mode = dualsense_rumble_mode(&dev, kind);
-                let end = read_loop(&shared, &dev, bt, kind, rumble_mode);
+                let rumble_mode = if kind.is_xbox() {
+                    // Xbox has no DualSense feature reports/firmware probe;
+                    // rumble is XInputSetState or HID report 0x03.
+                    RumbleMode::Legacy
+                } else {
+                    if bt {
+                        let features = request_enhanced_reports(&dev, kind, bt);
+                        let expected = if kind.is_dualshock4() { "0x11..0x19" } else { "0x31" };
+                        log::info(format!(
+                            "Bluetooth: {features}; ожидаем полный отчёт {expected}"
+                        ));
+                    }
+                    dualsense_rumble_mode(&dev, kind)
+                };
+                let end = read_loop(&shared, &dev, bt, kind, rumble_mode, xbox_pid);
                 drop(dev);
                 match end {
                     ReadEnd::SwitchToUsb => {
@@ -518,6 +687,50 @@ pub fn run(shared: Arc<Shared>) {
                 }
             }
             Err(err) => {
+                // No Sony or Xbox HID device to open: XInput covers wired Xbox
+                // controllers and wireless pads that Windows exposes via XInput.
+                if let Some(xapi) = xinput.as_ref() {
+                    if let Some(slot) = xapi.connected_slot() {
+                        ever_opened = true;
+                        last_status = None;
+                        let info = xapi.battery_info(slot);
+                        let (transport, battery) = xbox::xinput_transport_and_battery(
+                            info,
+                            xapi.is_wireless(slot),
+                        );
+                        let label = format!(
+                            "{}, {}, XInput слот {}",
+                            ControllerKind::XboxWireless.name(),
+                            transport.label(),
+                            slot
+                        );
+                        set_connected_initial(
+                            &shared,
+                            transport,
+                            &label,
+                            ControllerKind::XboxWireless,
+                        );
+                        let end = read_loop_xinput(&shared, xapi, slot, transport, battery);
+                        match end {
+                            ReadEnd::SwitchToUsb => continue,
+                            ReadEnd::Stopped => {
+                                set_disconnected(&shared, None);
+                                log::info("Контроллер отпущен: завершение работы");
+                                break;
+                            }
+                            ReadEnd::Lost(reason) => {
+                                set_disconnected(&shared, None);
+                                if !shared.is_running() {
+                                    log::info(format!("Контроллер отпущен: {reason}"));
+                                    break;
+                                }
+                                log::warn(format!("Соединение с контроллером потеряно: {reason}"));
+                                sleep_interruptible(&shared, REOPEN_DELAY);
+                            }
+                        }
+                        continue;
+                    }
+                }
                 set_disconnected(&shared, err.clone());
                 if let Some(msg) = &err {
                     if last_status.as_deref() != Some(msg.as_str()) {
@@ -528,7 +741,7 @@ pub fn run(shared: Arc<Shared>) {
                     if ever_opened {
                         log::info("Контроллер отключён — ожидание подключения");
                     } else {
-                        log::info("DualSense/DualShock 4 не найден — ожидание подключения (USB или Bluetooth)");
+                        log::info("DualSense/DualShock 4/Xbox Wireless Controller не найден — ожидание подключения (USB или Bluetooth)");
                     }
                     last_status = Some("not-found".into());
                 }

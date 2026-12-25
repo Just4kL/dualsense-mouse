@@ -52,7 +52,6 @@ const SWIPE_DOMINANCE: f64 = 1.6;
 const ZIGZAG_SEGMENT: f64 = 320.0;
 const ZIGZAG_MAX_MS: u64 = 800;
 const ZIGZAG_FIRST_MAX_MS: u64 = 450;
-const ARROW_DEADZONE_UNITS: f64 = 12.0; // kept for documentation; no separate zoned pad
 
 // Gyro aiming. DualSense raw gyro is ±2000 °/s over i16 (nominal 16.384 LSB
 // per °/s); the sensor timestamp ticks at 3 MHz (3 ticks per µs, 4 ms report =
@@ -327,7 +326,6 @@ impl SwipeDetector {
         if ay >= SWIPE_MIN_DIST && ay >= SWIPE_DOMINANCE * ax {
             return Some(if dy < 0.0 { Gesture::Up } else { Gesture::Down });
         }
-        let _ = ARROW_DEADZONE_UNITS;
         None
     }
 }

@@ -1,18 +1,28 @@
 import base64
 import os
+import re
 import shutil
 import sys
 
-sys.path.insert(0, r"C:\Users\FedorK\AppData\Local\Temp\opencode\vm\pylibs")
+APP = os.path.dirname(os.path.abspath(__file__))
+REPO = os.environ.get("DSM_REPO_ROOT") or os.path.dirname(os.path.dirname(APP))
+LOCAL = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or "."
+VM = os.environ.get("DSM_VM_DIR") or os.path.join(LOCAL, "Temp", "opencode", "vm")
+for cand in (os.environ.get("DSM_PYLIBS"), os.path.join(VM, "pylibs")):
+    if cand and os.path.isdir(cand) and cand not in sys.path:
+        sys.path.insert(0, cand)
 import pycdlib
 
-REPO = r"C:\Open Code projects\dualsense-mouse"
-APP = os.path.dirname(os.path.abspath(__file__))
-VM = r"C:\Users\FedorK\AppData\Local\Temp\opencode\vm"
 ISO_DIR = os.path.join(VM, "iso")
 DIST = os.path.join(REPO, "dist")
-VERSION = "0.2.10-beta-rc5"
-LICENSE_KEY = os.path.join(os.environ["LOCALAPPDATA"], "DualSenseMouse", "release-signing", "license-signing-key.xml")
+with open(os.path.join(REPO, "Cargo.toml"), encoding="utf-8") as _f:
+    _m = re.search(r'(?m)^\s*version\s*=\s*"([^"]+)"', _f.read())
+VERSION = os.environ.get("DSM_VERSION") or (_m.group(1) if _m else "")
+if not VERSION:
+    raise SystemExit("cannot determine app version from Cargo.toml or DSM_VERSION")
+LICENSE_KEY = os.environ.get("DSM_LICENSE_KEY") or os.path.join(
+    LOCAL, "DualSenseMouse", "release-signing", "license-signing-key.xml"
+)
 
 # 1) autounattend.xml (fresh Windows 11 install, auto-logon as Test, first logon runs stage1.ps1)
 first_logon_ps = r"""
@@ -131,6 +141,12 @@ def copy(src, rel):
 files = []
 files.append(copy(os.path.join(APP, "stage1.ps1"), "stage1.ps1"))
 files.append(copy(os.path.join(APP, "stage2.ps1"), "stage2.ps1"))
+# Version is derived from Cargo.toml by the caller and handed to the guest so
+# stage scripts never hardcode an RC suffix.
+version_file = os.path.join(bundle, "Test", "version.txt")
+with open(version_file, "w", encoding="utf-8", newline="\n") as vf:
+    vf.write(VERSION + "\n")
+files.append("Test/version.txt")
 stages_dir = os.path.join(APP, "stages")
 if os.path.isdir(stages_dir):
     for name in sorted(os.listdir(stages_dir)):

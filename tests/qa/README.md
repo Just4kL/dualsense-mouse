@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `unit` | `suite-unit.ps1` | `cargo test` ядра/helper, STT, `dsm-reporter`, Swipe-KeyPad (release) |
 | `artifacts` | `suite-artifacts.ps1` | наличие файлов `dist`, версии/размеры/SHA-256 манифеста, `SHA256SUMS.txt`, подписи релизных exe |
-| `web-ui` | `suite-web-ui.ps1` | запуск dist-exe в dry-run, `/api/bootstrap`, статика, конфиг, headless Edge DOM |
+| `web-ui` | `suite-web-ui.ps1` | запуск dist-exe в dry-run, `/api/bootstrap`, статика, конфиг, headless Edge DOM, CDP 390×844 (`cdp-eval.ps1`: overflow, hit-test слоёв, скриншоты), синтетический локальный Steam-фикстур (обои + превью) |
 | `buttons-smoke` | `suite-buttons-smoke.ps1` | пауза/возобновление ввода, профиль, античит-предохранитель, watchdog потоков |
 | `reporter-smoke` | `suite-reporter-smoke.ps1` | отправка отчёта в mock GitHub endpoint, заголовок/тело/редакция, дедупликация, очередь без токена |
 | `stt-smoke` | `suite-stt-smoke.ps1` | STT 0.2.2: `--check-config`, smoke-запуск и базовые проверки расширения |
@@ -15,7 +15,7 @@
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1            # host-слои
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit  # быстро, без cargo
-powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm       # + офлайн VM (~12 мин)
+powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm       # + офлайн VM (~15 мин)
 ```
 
 Шкала багов: `low` (1), `average` (2), `moderate` (3), `severe` (4),
@@ -24,5 +24,10 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm       # + оф�
 хотя бы один fail; критические перечисляются отдельно.
 
 Скрипты используют только PowerShell + `cargo` + Edge (headless) на хосте;
-Python нужен только для VM-стенда (`tests/vm/*.py`). Временные данные
-приложений создаются в `%TEMP%\dsm-qa-*` и удаляются в `finally`.
+Python нужен только для VM-стенда (`tests/vm/*.py`), путь ищется через
+`DSM_PYTHON`, стандартные per-user установки Python или `PATH`.
+`cdp-eval.ps1` — общий хелпер headless Edge (точный viewport 390×844/1440×900,
+вычисление JS-метрик и PNG-скриншоты через DevTools Protocol).
+`run-qa.ps1` хранит последние 12 отчётов (`-KeepReports N`), старые папки
+`reports/qa-*` удаляются автоматически; текущий прогон не удаляется.
+Временные данные приложений создаются в `%TEMP%\dsm-qa-*` и удаляются в `finally`.

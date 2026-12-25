@@ -37,10 +37,6 @@ const MF_CHECKED: u32 = 0x8;
 const TPM_RETURNCMD: u32 = 0x100;
 const TPM_RIGHTBUTTON: u32 = 0x2;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn copy_wide(dst: &mut [u16], s: &str) {
     for v in dst.iter_mut() {
         *v = 0;
@@ -86,7 +82,7 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
         let overlay_visible = cfg_now.overlay.visible;
         let tester_visible = cfg_now.input_tester.visible;
         let append = |flags: u32, id: usize, text: &str| {
-            let w = wide(text);
+            let w = crate::win::to_wide(text);
             AppendMenuW(menu, flags, id, w.as_ptr());
         };
         append(MF_STRING, MENU_OPEN, "Открыть настройки в браузере");
@@ -265,7 +261,7 @@ fn tip_text(shared: &Shared) -> String {
 }
 
 pub fn run(shared: Arc<Shared>) {
-    let class_name = wide("DualSenseMouseTray");
+    let class_name = crate::win::to_wide("DualSenseMouseTray");
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -288,7 +284,7 @@ pub fn run(shared: Arc<Shared>) {
         CreateWindowExW(
             0,
             class_name.as_ptr(),
-            wide("DualSense Mouse Tray").as_ptr(),
+            crate::win::to_wide("DualSense Mouse Tray").as_ptr(),
             WS_OVERLAPPED,
             0,
             0,

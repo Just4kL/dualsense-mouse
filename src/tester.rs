@@ -153,10 +153,6 @@ fn scale_for_dpi(dpi: u32) -> f32 {
 // GDI painting
 // ---------------------------------------------------------------------------
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn rgb(c: Rgb) -> COLORREF {
     (c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16)
 }
@@ -179,7 +175,7 @@ struct Fonts {
 impl Fonts {
     fn new(scale: f32) -> Self {
         let make = |px: f32, weight: i32| -> HFONT {
-            let face = wide("Segoe UI");
+            let face = crate::win::to_wide("Segoe UI");
             unsafe {
                 CreateFontW(
                     -(px * scale).round().max(8.0) as i32,
@@ -289,7 +285,7 @@ fn paint(
         // Header: title + status on the right.
         SelectObject(mem, fonts.title as HGDIOBJ);
         SetTextColor(mem, rgb(TEXT));
-        let title = wide("ТЕСТЕР ВВОДА");
+        let title = crate::win::to_wide("ТЕСТЕР ВВОДА");
         let mut tr = RECT {
             left: pad + (4.0 * s).round() as i32,
             top: 2,
@@ -305,7 +301,7 @@ fn paint(
         );
         SelectObject(mem, fonts.small as HGDIOBJ);
         SetTextColor(mem, rgb(accent));
-        let status = wide(if dragging { "ПЕРЕМЕЩЕНИЕ" } else { "2.5 С" });
+        let status = crate::win::to_wide(if dragging { "ПЕРЕМЕЩЕНИЕ" } else { "2.5 С" });
         let mut sr = RECT {
             left: pad,
             top: 2,
@@ -326,7 +322,7 @@ fn paint(
         if rows.is_empty() {
             SelectObject(mem, fonts.row as HGDIOBJ);
             SetTextColor(mem, rgb(mix(MUTED, BG, 0.85)));
-            let hint = wide("Нажмите кнопку на геймпаде…");
+            let hint = crate::win::to_wide("Нажмите кнопку на геймпаде…");
             let mut hr = RECT {
                 left: pad + (4.0 * s).round() as i32,
                 top: list_top,
@@ -356,7 +352,7 @@ fn paint(
                     mix(CYAN, BG, a),
                 );
                 SetTextColor(mem, rgb(mix(TEXT, BG, a)));
-                let label = wide(row.label);
+                let label = crate::win::to_wide(row.label);
                 let mut rr = RECT {
                     left: pad + (13.0 * s).round() as i32,
                     top: y,
@@ -408,7 +404,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 // ---------------------------------------------------------------------------
 
 pub fn run(shared: Arc<Shared>) {
-    let class = wide("DualSenseMouseInputTester");
+    let class = crate::win::to_wide("DualSenseMouseInputTester");
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -444,7 +440,7 @@ pub fn run(shared: Arc<Shared>) {
         CreateWindowExW(
             ex,
             class.as_ptr(),
-            wide("DualSense Mouse — тестер ввода").as_ptr(),
+            crate::win::to_wide("DualSense Mouse — тестер ввода").as_ptr(),
             WS_POPUP,
             pos.0,
             pos.1,

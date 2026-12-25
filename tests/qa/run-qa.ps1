@@ -3,7 +3,8 @@
     [switch]$Vm,
     [switch]$SkipUnit,
     [switch]$SkipArtifacts,
-    [switch]$SkipHostSmoke
+    [switch]$SkipHostSmoke,
+    [int]$KeepReports = 12
 )
 $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -36,8 +37,25 @@ if (-not $SkipHostSmoke) {
 $vmResults = @()
 if ($Vm) {
     Write-Host '=== QA suite: windows-vm (install + security + updates + PIN + reporter smoke) ==='
-    $py = 'C:\Users\FedorK\AppData\Local\Programs\Python\Python312\python.exe'
-    if (-not (Test-Path -LiteralPath $py)) { $py = 'python' }
+    # Python is only needed for the VM image/QEMU scripts; pick it up from
+    # DSM_PYTHON, the standard per-user install or PATH instead of a hardcoded user.
+    $py = $env:DSM_PYTHON
+    if (-not $py -or -not (Test-Path -LiteralPath $py)) {
+        $py = $null
+        foreach ($cand in @(
+            (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe')
+        )) {
+            if (Test-Path -LiteralPath $cand) { $py = $cand; break }
+        }
+        if (-not $py) {
+            $cmd = Get-Command python -ErrorAction SilentlyContinue
+            if ($cmd) { $py = $cmd.Source }
+        }
+        if (-not $py) { $py = 'python' }
+    }
+    $vmBase = if ($env:DSM_VM_DIR) { $env:DSM_VM_DIR } else { Join-Path $env:LOCALAPPDATA 'Temp\opencode\vm' }
     $vmLog = Join-Path $runDir 'vm.log'
     & $py (Join-Path $repo 'tests\vm\build_app_media.py') 2>&1 | Tee-Object -FilePath (Join-Path $runDir 'vm-media.log') | Out-Host
     $vmMediaExit = $LASTEXITCODE
@@ -46,7 +64,7 @@ if ($Vm) {
         & $py (Join-Path $repo 'tests\vm\run_app_vm.py') 2>&1 | Tee-Object -FilePath $vmLog | Out-Host
         $vmExit = $LASTEXITCODE
     }
-    $serial = Join-Path $env:LOCALAPPDATA 'Temp\opencode\vm\work\apptest_serial_final.txt'
+    $serial = Join-Path $vmBase 'work\apptest_serial_final.txt'
     if (Test-Path -LiteralPath $serial) {
         Copy-Item -LiteralPath $serial -Destination (Join-Path $repo 'tests\vm\last-run-serial.txt') -Force
         foreach ($line in (Get-Content -LiteralPath $serial -Encoding UTF8)) {
@@ -181,6 +199,21 @@ $mdPath = Join-Path $runDir 'qa-report.md'
 [IO.File]::WriteAllText($mdPath, $md.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 $latest = Join-Path $PSScriptRoot 'reports\latest.txt'
 [IO.File]::WriteAllText($latest, $runDir, (New-Object System.Text.UTF8Encoding($false)))
+
+# Auto-prune old QA report folders: keep the newest $KeepReports runs so the
+# reports directory does not grow without bound; the current run is never removed.
+try {
+    if ($KeepReports -gt 0) {
+        $reportsRoot = Join-Path $PSScriptRoot 'reports'
+        $stale = @(Get-ChildItem -LiteralPath $reportsRoot -Directory -Filter 'qa-*' |
+            Sort-Object Name -Descending | Select-Object -Skip $KeepReports)
+        foreach ($d in $stale) {
+            if ($d.FullName -ne (Resolve-Path -LiteralPath $runDir).Path) {
+                Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+} catch {}
 
 Write-Host ''
 Write-Host ("QA RESULT: {0} — {1} passed, {2} failed, {3} critical (need patch immediately)" -f $overall, $passCount, $failed.Count, $critical.Count)

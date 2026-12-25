@@ -9,10 +9,11 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
 - `stage2.ps1` — оркестратор: общие функции (`Assert`, `Invoke-Api`, окно PIN),
   запуск stage-файлов, структурированные строки `QA_RESULT|...`, итоговый
   `C:\Test\qa-report.json`, `FINAL RESULT`.
-- `stages/10-install-security.ps1` — установка MSI `0.2.10-beta-rc5`, отклонение
+- `stages/10-install-security.ps1` — установка MSI текущей версии (из `version.txt`, которую
+  `build_app_media.py` берёт из `Cargo.toml`), отклонение
   сырого пути MSI помощником, `selftest`, device key, лицензии.
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
-  `0.2.10-beta-rc5` с меткой «Бета», Swipe-KeyPad `0.3.0` API 2, STT `0.2.2` в
+  совпадает с `version.txt`/Cargo.toml, метка «Бета», Swipe-KeyPad `0.3.0` API 2, STT `0.2.2` в
   расширениях и в модулях обновлений, capability `input.observe` без
   `input.capture`, `gamepad_feedback`, энергосбережение `energy_saver=true` по
   умолчанию, игровая отдача Forza `game_haptics.enabled=false` по умолчанию,
@@ -33,7 +34,7 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   с gyro-данными через `/api/dev/pad`, `stt.exe --mic-test` в
   VM без микрофона, запуск/остановка STT в хосте, mock GitHub endpoint, кнопки
   паузы/возобновления ввода, античит-предохранитель, watchdog потоков.
-- `stages/30-updates-pin.ps1` — синтетические обновления; 0.2.10-beta-rc5: по умолчанию
+- `stages/30-updates-pin.ps1` — синтетические обновления; начиная с 0.2.10-beta-rc5: по умолчанию
   PIN выключен (установка идёт без окна helper), включение/выключение
   `update_pin_required` через API; окно PIN в стиле Telegram (4 окошка в ряду
   101–104 и подтверждение 111–114, автоподтверждение при заполнении,
@@ -48,7 +49,11 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   восстановление с проверкой SHA-256, перезапуск прежнего приложения,
   `last-update-result.json` (`rolled_back = true`), очистка `update-state.json`
   и резервной копии, запись причины в `helper.log`.
-- `build_app_media.py`, `run_app_vm.py` — сборка ISO и запуск QEMU.
+- `build_app_media.py`, `run_app_vm.py` — сборка ISO и запуск QEMU. Пути не зашиты:
+  репозиторий берётся из `DSM_REPO_ROOT` или расположения скрипта, VM-каталог — из
+  `DSM_VM_DIR` или `%LOCALAPPDATA%\Temp\opencode\vm`, ключ лицензии — из
+  `DSM_LICENSE_KEY` или `%LOCALAPPDATA%\DualSenseMouse\release-signing`, версия — из
+  `Cargo.toml` (или `DSM_VERSION`).
 - `last-run-serial.txt` — последний структурированный serial-лог.
 
 ## Запуск

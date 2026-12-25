@@ -3,6 +3,16 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.10-beta-rc6",
+        "date": "2026-12-25",
+        "notes": [
+          "Xbox Wireless Controller (Xbox One / One S / Series X|S / Elite): поддержка по проводу (XInput 1.4: XInputGetState, XInputSetState, XInputGetBatteryInformation) и Bluetooth (XInput или HID-фолбэк, отчёт 0x01); A/B/X/Y → ×/○/□/△, View → Create, Menu → Options, Guide → PS, Share → Mute, стики/триггеры/D-pad, транспорт и примерный заряд, SOS-вибрация; без тачпада и гироскопа, приоритет у Sony при одновременном подключении.",
+          "«Система → Оформление»: эффекты, набор и обои Steam вынесены из «Ввода» в отдельную вкладку; превью выбранной обложки в простом режиме и в «Оформлении»; синхронизация превью после отрисовки экрана.",
+          "Закрытие legacy-долгов: удалены 6 мёртвых файлов Rust (app.rs, config.rs, engine.rs, inject.rs, shared.rs, hid_worker.rs), wide() сведён к win::to_wide, чтение HKCU — к win::reg_query_hkcu_sz, удалены мёртвые заглушки, добавлены unit-тесты state/memtrim, убраны 7 мёртвых CSS-переменных, декоративные SVG получили aria-hidden.",
+          "QA-долги: CDP-хелпер для точного viewport 390×844 и скриншотов, проверка scrollWidth<=390 и hit-test слоёв, синтетический локальный Steam-фикстур для обоев и превью, де-хардкод путей/версий VM-скриптов (версия из Cargo.toml), Python через DSM_PYTHON, автоочистка старых QA-отчётов (-KeepReports)."
+        ]
+      },
+      {
         "version": "0.2.10-beta-rc5",
         "date": "2026-12-25",
         "notes": [
