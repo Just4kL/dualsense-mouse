@@ -502,6 +502,10 @@ pub fn close_for_tray(shared: &Shared) {
 /// when minimized (trimming its working set), resumes on restore, closes on
 /// app exit and publishes state for the web UI.
 pub fn run(shared: Arc<Shared>) {
+    if !crate::edition::current_policy().include_doom {
+        log::info("DOOM отключён в этой редакции");
+        return;
+    }
     refresh_saves(&shared);
     // Gamepad → DOOM direct channel. Created before any doom.exe can start;
     // cleared (and deactivated on Drop) when the manager thread ends.

@@ -7,6 +7,22 @@ Swipe-KeyPad — опциональное встроенное расширен�
 умолчанию** и включается в «Система → Расширения» (или
 `POST /api/extensions/toggle`). В MSI и portable-zip расширение не входит.
 
+## Что нового в 0.3.1 (DualSense Mouse 0.2.10-beta-rc7)
+
+- **Атрибуция в пакете (P0):** в `dist/extensions/swipe-keypad` и zip входят
+  `SOURCES.md` и `THIRD_PARTY_NOTICES.md` (FrequencyWords MIT, Leipzig/synth-inc
+  CC BY 4.0 с полным текстом и описанием изменений, FlorisBoard-мотивы, Rust-крейты).
+  `extension.json.package` обновлён и проверяется `build.ps1` и хостом.
+- **Настройки:** `--data-dir` теперь используется; `<data_dir>\swipe\config.json`
+  (`opacity` 10–100, `language` auto/ru/en, `auto_cap`, `quick_replies` до 32 фраз,
+  `reset_adaptation`), адаптация сохраняется в `swipe/adaptation.json`; карточка
+  «Swipe-KeyPad: настройки» в UI и `/api/swipe/config`; EN/RU подписи overlay.
+- **Надёжность:** preflight `model.json`/`lexicon.bin` с кодами `E_*`, пустой или
+  одноязычный словарь отклоняется, reporter инициализируется до загрузки ресурсов;
+  LMB-reopen только по реальному редактируемому элементу через UIA ElementFromPoint;
+  исправлены fallback предсказаний при пустом префиксе и pending-кандидат.
+- **Проверки:** 65 тестов приложения + 2 теста бинаря `gen_lexicon` (общие lexicon-тесты).
+
 ## Что нового в 0.3.0 (DualSense Mouse 0.2.5)
 
 - **Словарь:** `data/lexicon.bin` v2 — **60 000 RU + 50 000 EN** слов
@@ -37,7 +53,7 @@ Swipe-KeyPad — опциональное встроенное расширен�
 - **Память декодера:** подготовленные идеальные пути хранятся в квантованном
   виде `i16` (масштаб 2048) вместо пар `f32`, что вдвое сокращает память под
   110 000 слов при сохранении точности (~0.0005 клавиши).
-- **Проверки:** 43 теста приложения + 1 тест генератора; покрыты `ё`,
+- **Проверки 0.3.0:** 43 теста приложения (в 0.3.1 — 65 + 2); покрыты `ё`,
   префиксные дополнения, словесные биграммы, контекстный свайп, пробелы и
   пунктуация после ручного ввода, быстрые ответы, round-trip формата v2 и
   отклонение v1.
@@ -48,7 +64,11 @@ Swipe-KeyPad — опциональное встроенное расширен�
 extensions/swipe-keypad/
   Cargo.toml            отдельный крейт (свой [workspace], serde, serde_json, windows-sys)
   Cargo.lock
-  extension.json        манифест (schema 1, api 2, min_app 0.2.1, premium true)
+  extension.json        манифест (schema 1, api 2, min_app 0.2.1, premium true, package: 6 файлов)
+  THIRD_PARTY_NOTICES.md  полные тексты MIT/CC BY 4.0 и атрибуция
+  src/config.rs          swipe/config.json + adaptation.json (толерантный разбор)
+  src/resources.rs       preflight model.json/lexicon.bin, коды E_*
+  src/ui.rs              RU/EN строки overlay
   build.ps1             тесты + сборка + копирование в dist\extensions\swipe-keypad
   README.md             краткое описание, управление, сборка
   data/
@@ -67,12 +87,14 @@ extensions/swipe-keypad/
     uia.rs              фокус-проба: UI Automation в отдельном потоке + GetGUIThreadInfo fallback, предохранитель UIA (3 таймаута → пауза 30 с или смена foreground)
     bin/gen_lexicon.rs  генератор lexicon.bin v2 из FrequencyWords ru_full/en_full и bigram-50k (Rust, без Python)
 dist/extensions/swipe-keypad/
-  swipe-keypad.exe  extension.json  model.json  lexicon.bin   (готовая сборка)
+  swipe-keypad.exe  extension.json  model.json  lexicon.bin  SOURCES.md  THIRD_PARTY_NOTICES.md   (готовая сборка)
 ```
 
-Готовая сборка 0.3.0 в `dist/extensions/swipe-keypad/`: `swipe-keypad.exe`,
-`lexicon.bin` (1 967 438 байт), `model.json` (~4,1 КБ), `extension.json`;
-актуальные размеры печатает `build.ps1` (exe около 0,67 МБ, пакет — около 2,2 МБ). При запуске из `dist\` хост находит
+Готовая сборка 0.3.1 в `dist/extensions/swipe-keypad/`: `swipe-keypad.exe` (~0,72 МБ),
+`lexicon.bin` (1 967 438 байт), `model.json` (~4,1 КБ), `extension.json`,
+`SOURCES.md`, `THIRD_PARTY_NOTICES.md`; пакет ~2,6 МиБ, zip ~1,26 МБ.
+Актуальные размеры печатает `build.ps1`; оценка RSS ~50–60 МБ (точный замер — в QA).
+При запуске из `dist\` хост находит
 расширение рядом с `DualSenseMouse.exe`; обновление (по кнопке или
 автоматически при `app.auto_update = true` после подтверждения PIN-кодом в
 защищённом окне `dsm-security.exe`; zip проверяется по подписанному манифесту,

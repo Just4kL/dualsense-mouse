@@ -3,6 +3,17 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.10-beta-rc7",
+        "date": "2026-12-25",
+        "notes": [
+          "Архитектура и корректность: единый числовой компаратор версий (beta-rc6 < rc7 < rc10) для апдейтера и совместимости расширений; compile-time edition-шов (Direct/Free/Shareware/Steam) и UpdatePolicy; mock-энтайтлменты отключены в релизных сборках; feature steam реально гейтит провайдер; в манифест добавлено поле edition.",
+          "Безопасность обновления драйвера: fail-closed снапшот Driver Store, валидация INF (ROOT\\DSMVMOUSE, dsmvmouse.cat, DriverVer) перед удалением, закрытие handle драйвера на время pnputil, проверка отката (удаление пакета + PING), безопасный разбор INF с BOM/не-ASCII, DriverError::Abi и подсказки Win32, честный probe_driver_version.",
+          "UX/UI-полировка: компактная карточка «Обновления» в простом режиме (сводка + «Все компоненты» в details, без changelog и dev-заметок, корректное «доступно» только для более новой версии, время без секунд); баланс обоев (заметнее в тёмной и светлой теме при непрозрачных карточках); единая высота контролов 38 px; Xbox-схема и скрытие гироскопа в простом режиме; контрастный шеврон select в светлой теме; чистый копирайт без rc2/гейтинг/install.ps1; компактная мобильная шапка, планшет ≤1080 px, scroll-padding, стрелки в ARIA-вкладках, aria-live сохранения, баннеры без дублей и грамматики, theme-early.js против вспышки темы, прокрутка логов, skip ретро-заставки DOOM.",
+          "Интеграция расширений: STT 0.2.3 (сырой --check-config, группировка/стоп будильников, DST, чистка кода, EN-ошибки) и Swipe-KeyPad 0.3.1 (SOURCES.md и THIRD_PARTY_NOTICES.md в пакете, конфиг и EN-подписи, preflight/backoff, UIA LMB-reopen, исправления предсказаний); карточка настроек Swipe-KeyPad (/api/swipe/config), предупреждение о битом stt/config.json с резервной копией, подтверждение включения shell-команд, package-preflight и ограничение респавнов расширений.",
+          "QA: CDP-проверки высот контролов, видимости обоев по пикселям, планшета 1024 и стрелок вкладок; проверки API настроек Swipe-KeyPad и битого конфига STT; де-хардкод версий STT/Swipe в host/VM QA; обновлены README/TRUST/UPDATES/TODO/STT/SWIPE-KEYPAD/HID-DRIVER/EXTENSIONS, release notes и ROUNDTABLE-0.2.10-rc7."
+        ]
+      },
+      {
         "version": "0.2.10-beta-rc6",
         "date": "2026-12-25",
         "notes": [
@@ -230,6 +241,15 @@
     ],
     "swipe-keypad": [
       {
+        "version": "0.3.1",
+        "date": "2026-12-25",
+        "notes": [
+          "Атрибуция и лицензии: в пакет и zip входят SOURCES.md и THIRD_PARTY_NOTICES.md (FrequencyWords MIT, Leipzig/synth-inc CC BY 4.0 с полным текстом, FlorisBoard-мотивы, Rust-крейты, шрифты); extension.json package обновлён и проверяется build.ps1.",
+          "Настройки: --data-dir теперь используется; swipe/config.json (opacity 10–100, language auto/ru/en, auto_cap, quick_replies до 32 фраз, reset_adaptation), сохранение адаптации в swipe/adaptation.json; RU/EN подписи и статусы overlay.",
+          "Надёжность: preflight model.json/lexicon.bin с кодами E_*, пустой/одноязычный словарь отклоняется, reporter инициализируется до загрузки ресурсов; LMB-reopen только по реальному редактируемому элементу через UIA; исправлены fallback предсказаний при пустом префиксе и pending-кандидат; 65+2 тестов."
+        ]
+      },
+      {
         "version": "0.3.0",
         "date": "2026-12-24",
         "notes": [
@@ -290,6 +310,15 @@
       }
     ],
     "stt": [
+      {
+        "version": "0.2.3",
+        "date": "2026-12-25",
+        "notes": [
+          "--check-config валидирует сырой JSON (неизвестный type, пустой target, битый JSON, дубли фраз, shell без разрешения → exit 2/ok:false); 72 unit-теста.",
+          "Будильники: группировка всех просроченных в один сигнал, состояние «звонит», команда «Jarvis, стоп/отмена» останавливает сигнал и overlay; DST-безопасный расчёт следующего срабатывания (Windows timezone API + stub-тесты).",
+          "Чистка: удалён #![allow(dead_code)] и мёртвый код, убраны прод-expect/unreachable, двуязычные EN/RU ошибки и заголовок overlay Just4Sense Voice, EN-манифест, README 0.2.3; схема config/alarms/API 2 без изменений."
+        ]
+      },
       {
         "version": "0.2.2",
         "date": "2026-12-25",

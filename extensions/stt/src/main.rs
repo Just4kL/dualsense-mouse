@@ -9,8 +9,6 @@
 //! microphone or wake-word listener exists. The model files sit next to the
 //! executable (`stt.tzf`, `silero_vad.onnx`, optional `tinypar.tpar`).
 
-#![allow(dead_code)]
-
 mod asr;
 mod audio;
 mod command;
@@ -28,7 +26,7 @@ use crate::inject::Injector;
 use crate::overlay::{Kind, Overlay};
 use crate::uia::FocusProbe;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,7 +39,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TICK_MS: u64 = 8;
-const MIN_RECORD_SAMPLES: usize = 2400; // 0.15 s at 16 kHz
+/// Overlay lifetime of one ringing signal; the 4 beeps finish well before it.
+const RING_MS: u64 = 9000;
 
 struct Args {
     shm: Option<String>,
@@ -229,6 +228,12 @@ enum State {
         title: String,
         subtitle: String,
     },
+    /// One active alarm signal + overlay. Overdue alarms are grouped by the
+    /// router and ring once; nothing else rings while this state is active.
+    Ringing {
+        signal: command::alarm::SignalHandle,
+        until: Instant,
+    },
 }
 
 struct HostedExt {
@@ -275,24 +280,6 @@ fn outcome_json(o: &command::Outcome) -> serde_json::Value {
     })
 }
 
-fn spawn_alarm_sound() {
-    std::thread::spawn(|| {
-        let alias: Vec<u16> = "SystemExclamation".encode_utf16().chain(std::iter::once(0)).collect();
-        for i in 0..4 {
-            unsafe {
-                windows_sys::Win32::Media::Audio::PlaySoundW(
-                    alias.as_ptr(),
-                    std::ptr::null_mut(),
-                    windows_sys::Win32::Media::Audio::SND_ALIAS | windows_sys::Win32::Media::Audio::SND_ASYNC,
-                );
-            }
-            if i < 3 {
-                std::thread::sleep(Duration::from_millis(1100));
-            }
-        }
-    });
-}
-
 fn main() {
     let args = parse_args();
     if args.version {
@@ -309,8 +296,9 @@ fn main() {
     // ---- Standalone diagnostics (no microphone, no host) ----
     if args.check_config {
         let data_dir = args.data_dir.clone().unwrap_or_else(exe_dir);
-        let cfg = config::Config::load(&data_dir);
-        let errors = config::validate(&cfg);
+        let check = config::check_config_file(&data_dir);
+        let cfg = check.effective;
+        let errors = check.errors;
         let report = serde_json::json!({
             "ok": errors.is_empty(),
             "version": VERSION,
@@ -456,11 +444,15 @@ fn main() {
     }
 
     if args.api != shm::EXT_API {
-        eprintln!("stt: несовместимый API хоста {} (нужен {})", args.api, shm::EXT_API);
+        eprintln!(
+            "stt: incompatible host API {} (need {}) / несовместимый API хоста",
+            args.api,
+            shm::EXT_API
+        );
         std::process::exit(2);
     }
     let Some(shm_name) = args.shm.clone() else {
-        eprintln!("stt: не задан --shm <имя> (запускается хостом DualSense Mouse)");
+        eprintln!("stt: --shm <name> is required (started by the DualSense Mouse host) / не задан --shm");
         std::process::exit(2);
     };
     let mut shm = None;
@@ -474,7 +466,7 @@ fn main() {
         }
     }
     let Some(shm) = shm else {
-        eprintln!("stt: не удалось открыть канал {shm_name}");
+        eprintln!("stt: failed to open shared channel {shm_name} / не удалось открыть канал");
         std::process::exit(3);
     };
 
@@ -513,6 +505,9 @@ fn main() {
     let mut last_ctx_update = Instant::now();
     let mut last_alarm_tick = Instant::now();
     let mut next = Instant::now();
+    // True when an alarm ring was interrupted by PTT and the following
+    // utterance must be told (so «Jarvis, стоп/отмена» reports honestly).
+    let mut alarm_interrupted = false;
 
     // 1 ms timer resolution so the 8 ms trigger/capture loop is accurate.
     unsafe {
@@ -525,7 +520,7 @@ fn main() {
             if last_parent_check.elapsed() >= Duration::from_millis(500) {
                 last_parent_check = Instant::now();
                 if !parent_alive(pid) {
-                    eprintln!("stt: родительский процесс {pid} завершён — выход");
+                    eprintln!("stt: parent process {pid} exited — stopping / родительский процесс завершён");
                     break;
                 }
             }
@@ -534,34 +529,6 @@ fn main() {
         let now_ms = unsafe { GetTickCount() };
         ext.pump();
         probe.pump(now);
-
-        // Fire due timers/alarms (~4 times per second). While recording, keep
-        // the alarm pending until the microphone is closed.
-        if last_alarm_tick.elapsed() >= Duration::from_millis(250) {
-            last_alarm_tick = Instant::now();
-            if !matches!(state, State::Recording { .. }) {
-                if let Some(alarm) = router.tick(command::alarm::unix_now(), cfg.dry_run) {
-                    spawn_alarm_sound();
-                    let title = command::tr(ui_lang, "Будильник", "Alarm");
-                    let subtitle = match alarm.kind {
-                        command::alarm::AlarmKind::Timer => match ui_lang {
-                            Lang::Ru => format!("Таймер: {}", alarm.label),
-                            Lang::En => format!("Timer: {}", alarm.label),
-                        },
-                        command::alarm::AlarmKind::Alarm => alarm.label.clone(),
-                    };
-                    ext.show(Kind::Alarm, title, &subtitle, 0.0);
-                    state = State::Notice {
-                        until: now + Duration::from_millis(9000),
-                        kind: Kind::Alarm,
-                        title: title.into(),
-                        subtitle,
-                    };
-                    block_until_release = false;
-                    toggle_active = false;
-                }
-            }
-        }
 
         let hotkey_raw = config::hotkey_held(&cfg, key_down);
         // Gamepad Mute trigger through the host's read-only observer frame
@@ -593,8 +560,42 @@ fn main() {
             block_until_release = false;
         }
 
+        // Fire due timers/alarms (~4 times per second). The router removes
+        // ALL overdue alarms at once as one group and only one signal/overlay
+        // may be active: while recording, already ringing or while the user
+        // is holding/toggling the trigger to speak, nothing new fires
+        // (previously one alarm per 250 ms tick spawned overlapping 4-beep
+        // threads after boot).
+        if last_alarm_tick.elapsed() >= Duration::from_millis(250) {
+            last_alarm_tick = Instant::now();
+            let busy = matches!(state, State::Recording { .. } | State::Ringing { .. })
+                || (want && !block_until_release);
+            if !busy && !cfg.dry_run {
+                let now_unix = command::alarm::unix_now();
+                let due_now = router.next_alarm_unix().map(|t| t <= now_unix).unwrap_or(false);
+                if due_now {
+                    let due = router.tick_group(now_unix, false);
+                    if let Some(group) = command::alarm::RingGroup::new(due) {
+                        let title = group.title(ui_lang);
+                        let subtitle = group.subtitle(ui_lang);
+                        ext.show(Kind::Alarm, &title, &subtitle, 0.0);
+                        let signal = command::alarm::SignalHandle::start(4, Duration::from_millis(1100));
+                        state = State::Ringing {
+                            signal,
+                            until: now + Duration::from_millis(RING_MS),
+                        };
+                        alarm_interrupted = false;
+                        block_until_release = false;
+                        toggle_active = false;
+                    }
+                }
+            }
+        }
+
         match &mut state {
             State::Idle => {
+                let alarm_ctx = alarm_interrupted;
+                alarm_interrupted = false;
                 if want && !block_until_release {
                     if let Some(err) = asr_err.clone() {
                         let title = command::tr(ui_lang, "Модель распознавания не найдена", "Recognition model not found");
@@ -633,6 +634,10 @@ fn main() {
                             match MicCapture::start(max_samples) {
                                 Ok(mic) => {
                                     let fg = unsafe { GetForegroundWindow() } as isize;
+                                    // Recording started right after PTT interrupted
+                                    // an alarm ring: keep the context for the
+                                    // recognized utterance (honest cancel report).
+                                    alarm_interrupted = alarm_ctx;
                                     state = State::Recording {
                                         mic: Some(mic),
                                         start_fg: fg,
@@ -688,6 +693,7 @@ fn main() {
                 let capped = started.elapsed() >= max_dur + Duration::from_millis(40);
                 let focus_lost = fg_now != *start_fg;
                 if focus_lost {
+                    alarm_interrupted = false;
                     if let Some(m) = mic.take() {
                         let _ = m.stop(); // discard: microphone released first
                     }
@@ -708,10 +714,12 @@ fn main() {
                         Some(m) => m.stop(),
                         None => audio::CaptureOutcome {
                             samples: Vec::new(),
-                            error: Some("Микрофон уже остановлен".into()),
+                            error: Some("Microphone already stopped / Микрофон уже остановлен".into()),
                             capped: false,
                         },
                     };
+                    let alarm_ctx = alarm_interrupted;
+                    alarm_interrupted = false;
                     // Microphone is closed here: no COM/WASAPI handle remains.
                     let mut dur_s = started.elapsed().as_secs_f32();
                     if dur_s < 0.15 {
@@ -747,7 +755,7 @@ fn main() {
                         );
                         let text_res = match asr.as_ref() {
                             Some(a) => a.transcribe(&pcm),
-                            None => Err(command::tr(ui_lang, "модель не загружена", "model not loaded").to_string()),
+                            None => Err("model not loaded / модель не загружена".to_string()),
                         };
                         // Wipe captured PCM promptly; nothing was written to disk.
                         for s in &mut pcm {
@@ -783,7 +791,7 @@ fn main() {
                                 let still_fg = (unsafe { GetForegroundWindow() } as isize) == *start_fg
                                     && probe.foreground() as isize == *start_fg;
                                 let now_unix = command::alarm::unix_now();
-                                let out = router.on_text(&text, &cfg, ui_lang, now_unix);
+                                let out = router.on_text_with_alarm(&text, &cfg, ui_lang, now_unix, alarm_ctx);
                                 if out.kind == OutcomeKind::Dictation {
                                     if !still_fg || !probe.editable() {
                                         let title = command::tr(ui_lang, "Текст не вставлен", "Text not inserted");
@@ -893,12 +901,29 @@ fn main() {
                     let _ = (k, t, s);
                 }
             }
+            State::Ringing { signal, until } => {
+                let expired = now >= *until;
+                let interrupted = want && !block_until_release;
+                if expired || interrupted {
+                    // Stop beeps immediately (flag + condvar + PlaySound stop),
+                    // hide the alarm overlay and return to Idle. If the user
+                    // pressed PTT to talk, the next tick starts recording and
+                    // the utterance is told an alarm had been ringing.
+                    signal.stop();
+                    ext.hide();
+                    if interrupted {
+                        alarm_interrupted = true;
+                    }
+                    state = State::Idle;
+                }
+            }
         }
 
         let state_name = match &state {
             State::Idle => "idle",
             State::Recording { .. } => "recording",
             State::Notice { .. } => "notice",
+            State::Ringing { .. } => "ringing",
         };
         let mic_open = matches!(&state, State::Recording { mic: Some(_), .. });
         let overlay_visible = ext.visible();
@@ -925,9 +950,11 @@ fn main() {
             let _ = m.stop();
         }
     }
+    if let State::Ringing { signal, .. } = &mut state {
+        signal.stop();
+    }
     ext.hide();
     unsafe {
         timeEndPeriod(1);
     }
-    let _ = Path::new("");
 }

@@ -115,6 +115,43 @@
   347/347 (`windows-vm` 147/147 + агрегированная строка, `qa-20261225-084809`); MSI
   установлен и проверен; релиз `0.2.10-beta-rc6` опубликован.
 
+## A5. RC7 — тонкая настройка, закрывающие QA #1 и подготовка к Steam / User Market (сделано)
+
+Стол переговоров и дорожная карта RC7–RC10: `docs/ROUNDTABLE-0.2.10-rc7.md`.
+
+- [x] **Архитектура:** `src/version.rs` (числовой prerelease-компаратор
+  `beta-rc6 < rc7 < rc10`, общий для updater/extension min_app);
+  `src/edition.rs` (compile-time Direct/Free/Shareware/Steam, `UpdatePolicy`);
+  mock-энтайтлменты только test/debug; `feature="steam"` гейтит провайдер;
+  `/api/license` отдаёт `edition`; манифест — необязательное поле `edition`.
+- [x] **Драйвер:** fail-closed снимок Driver Store, валидация INF перед
+  удалением, пауза handle движка, проверка отката (пакет + PING),
+  `DriverError::Abi`/подсказки Win32, безопасный парсер INF; драйвер 1.0.0 не
+  пересобирался; docs/TRUST/ROLLBACK/HID-DRIVER/README-COMMERCIAL-CERT
+  согласованы.
+- [x] **UX/UI:** компактные «Обновления» в simple, баланс обоев, единые высоты
+  контролов 38 px, Xbox-схема в simple, контраст шеврона select, чистый
+  копирайт, планшет ≤1080, компактная мобильная шапка, scroll-padding, стрелки
+  ARIA-вкладок, aria-live, баннеры, theme-early.js, логи со скроллом, skip
+  ретро-заставки DOOM.
+- [x] **STT 0.2.3:** сырой `--check-config`, группировка/стоп будильников, DST,
+  чистка кода/expect, EN/RU ошибки и overlay, 72 теста; host preflight
+  `package`, резервная копия битого конфига + предупреждение, подтверждение
+  shell-команд, версия из manifest; `stt-0.2.3.zip`.
+- [x] **Swipe-KeyPad 0.3.1:** атрибуция `SOURCES.md` + `THIRD_PARTY_NOTICES.md` в
+  пакете/zip и root notices; `swipe/config.json` + `/api/swipe/config` + карточка
+  настроек; EN/RU подписи; preflight/backoff; UIA LMB-reopen; исправления
+  предсказаний; 65+2 теста; `swipe-keypad-0.3.1.zip`.
+- [x] **QA/релиз:** host QA 220/220 (`qa-20261225-142849`); VM QA 368/368, включая `windows-vm` 148/148 (`qa-20261225-144849`); unit 269/4
+  ignored + helper 16/1 ignored, STT 72, Swipe 65+2, reporter 11;
+  `cargo check --bins` (+ `--features steam`, `edition-shareware`,
+  `edition-steam`) — 0 предупреждений; MSI установлен и проверен; релиз
+  `v0.2.10-beta-rc7` опубликован.
+- [ ] **RC8 (следующий):** i18n-каркас RU/EN (app + серверные note/error),
+  консолидация `prefers-reduced-motion`, эталонные скриншоты/diff-порог,
+  отдельный экран DOOM, `crates/dsm-uia`/`dsm-ext-proto`, декомпозиция
+  `updater.rs`/`web.rs`, оптимизация декодера Swipe, UX-второй проход.
+
 ## B. UX/UI-фишки (после rc3, кандидаты в rc4/0.2.11)
 
 - [x] **«Найти геймпад» (SOS-вибрация)** *(сделано в rc3)*: кнопка в простом/продвинутом

@@ -250,8 +250,10 @@ pub struct FocusProbe {
     editable: bool,
     blocked: bool,
     legacy: bool,
+    #[allow(dead_code)] // diagnostic accessors (tests): last UIA verdict source
     source: &'static str,
     own_pid: u32,
+    #[allow(dead_code)] // diagnostic accessors (tests): UIA timeout counter
     timeouts: u32,
     consecutive_timeouts: u32,
     circuit_until: Option<Instant>,
@@ -471,14 +473,12 @@ impl FocusProbe {
         self.fg
     }
 
+    #[cfg(test)]
     pub fn source(&self) -> &'static str {
         self.source
     }
 
-    pub fn legacy(&self) -> bool {
-        self.legacy
-    }
-
+    #[cfg(test)]
     pub fn timeouts(&self) -> u32 {
         self.timeouts
     }

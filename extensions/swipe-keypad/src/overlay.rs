@@ -6,7 +6,8 @@
 //! Opacity is `100 - transparency_percent`% (35 % transparency → alpha 166 of
 //! 255). Painted with plain GDI double-buffering into a rounded region.
 
-use crate::model::{key_caption, Geometry, K_BACK, K_ENTER, K_SHIFT};
+use crate::model::{Geometry, K_BACK, K_ENTER, K_SHIFT};
+use crate::ui::UiStrings;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -57,6 +58,8 @@ pub struct View<'a> {
     pub error: bool,
     pub shift: bool,
     pub page_kind: &'a str,
+    /// Localized captions, hint line and status labels.
+    pub ui: &'a UiStrings,
 }
 
 struct Metrics {
@@ -302,7 +305,7 @@ impl Overlay {
                 std::ptr::null(),
             );
             if hwnd.is_null() {
-                return Err("не удалось создать окно оверлея".into());
+                return Err("CreateWindowExW failed for DSM_SwipeKeypadOverlay".into());
             }
             SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             // Rounded corners via window region (radius in pixels).
@@ -530,7 +533,7 @@ impl Overlay {
                 (C_SPECIAL, C_SPECIAL_BORDER)
             };
             fill_round_rect(mem, r.0, r.1, r.2, r.3, 10, fill, border, s);
-            let mut cap = key_caption(&key.label).to_string();
+            let mut cap = view.ui.key_caption(&key.label).into_owned();
             let font = if key.label == K_SHIFT || key.label == K_BACK {
                 // ⇧ / ⌫ come from Segoe UI Symbol (Segoe UI lacks clean glyphs).
                 self.fonts.symbol
@@ -587,7 +590,7 @@ impl Overlay {
         }
         // ---- hint line ----
         let hy = m.hint_y();
-        let hint = "□ + свайп — слово  ·  D-pad — выбор  ·  × — нажать  ·  ○ — стереть  ·  L1/R1 — подсказки  ·  △ — закрыть";
+        let hint = view.ui.hint();
         let mut hr = RECT { left: m.pad, top: hy, right: m.w - (215.0 * s) as i32, bottom: hy + m.hint_h };
         draw_text_rect(mem, hint, &mut hr, self.fonts.hint, C_HINT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         let page_txt = if view.pages > 1 {

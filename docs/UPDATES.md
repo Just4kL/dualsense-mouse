@@ -40,6 +40,21 @@ Enter/Esc, видно в записи экрана; скрытие от захв
   программа (MSI-перезапуск) последней; при отмене PIN очередь очищается.
 Подробности и честная модель угроз — `docs/TRUST.md`, `docs/ROUNDTABLE-0.2.9.md`.
 
+В **0.2.10-beta-rc7** схема настроек ядра остаётся **v11** (без изменений): единый числовой
+компаратор версий (`beta-rc6 < rc7 < rc10`) для апдейтера и расширений; compile-time
+редакции (`Direct`/`Free`/`Shareware`/`Steam`) и `UpdatePolicy` в `src/edition.rs`;
+mock-энтайтлменты отключены в релизных сборках, `feature="steam"` гейтит провайдер;
+в манифест добавлено необязательное поле `edition` (`direct` по умолчанию). Драйвер:
+fail-closed снимок Driver Store, валидация INF перед удалением, пауза handle движка и
+проверка отката (PING). UX/UI: компактные «Обновления» в simple, баланс обоев, единые
+высоты контролов, Xbox-схема в simple, чистый копирайт, планшет ≤1080 px, стрелки
+вкладок, theme-early.js, skip ретро-заставки. Модули: **STT 0.2.3** (сырой
+`--check-config`, группировка/стоп будильников, DST) и **Swipe-KeyPad 0.3.1**
+(`SOURCES.md`/`THIRD_PARTY_NOTICES.md` в пакете, настройки `swipe/config.json`, EN-подписи,
+preflight/backoff, UIA LMB-reopen). Артефакты релиза —
+`DualSenseMouse-0.2.10-beta-rc7-x64.msi` / `-win64.zip`, `stt-0.2.3.zip`,
+`swipe-keypad-0.3.1.zip`, `dsmvmouse-1.0.0.zip`.
+
 В **0.2.10-beta-rc6** схема настроек ядра остаётся **v11** (без изменений): поддержка
 Xbox Wireless Controller (Xbox One / One S / Series X|S / Elite) по проводу (XInput 1.4)
 и Bluetooth (XInput или HID-фолбэк, отчёт 0x01), вкладка «Оформление» в «Системе» с

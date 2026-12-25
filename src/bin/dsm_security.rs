@@ -10,6 +10,8 @@
 mod secure_pin;
 #[path = "../device_key.rs"]
 mod device_key;
+#[path = "../edition.rs"]
+mod edition;
 #[path = "../license.rs"]
 mod license;
 

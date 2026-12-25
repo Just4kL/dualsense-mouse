@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark light">
   <meta name="referrer" content="no-referrer">
   <title>Just4Sense Mouse — панель управления</title>
+  <script src="/theme-early.js"></script>
   <link rel="stylesheet" href="style.css">
   <script defer src="app.js"></script>
 </head>
@@ -90,7 +91,7 @@
           <span class="sr-only" id="theme-live" role="status" aria-live="polite"></span>
           <button type="button" class="save-pill" id="save-pill" data-state="saving" title="Статус сохранения настроек">
             <span class="save-dot" aria-hidden="true"></span>
-            <span id="save-text">Загрузка…</span>
+            <span id="save-text" aria-live="polite" aria-atomic="true">Загрузка…</span>
           </button>
           <button type="button" class="btn btn-pause" id="btn-pause" aria-pressed="false" title="Приостановить или возобновить эмуляцию ввода">
             <svg class="ic-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6v12M15 6v12"/></svg>
@@ -1140,6 +1141,7 @@
   </div>
   <div class="rs-rail" aria-hidden="true"><span></span></div>
   <div class="rs-caption" aria-hidden="true">ЗАПУСК DOOM<span class="rs-dots">…</span></div>
+  <button type="button" class="rs-skip" id="retro-skip" aria-label="Пропустить заставку">Пропустить · Esc</button>
 </div>
 </body>
 </html>

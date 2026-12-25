@@ -79,11 +79,12 @@ if ($boot) {
     Assert 'app_version_matches_manifest' ([string]$boot.version -eq $version) ("version=" + $boot.version + " expected=" + $version) 'severe'
     Assert 'app_version_label_beta' ([string]$boot.version_label -eq 'Бета') ("label=" + $boot.version_label) 'moderate'
     $ext = @($boot.extensions | Where-Object { $_.id -eq 'swipe-keypad' })
-    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq '0.3.0') '' 'severe'
+    Assert 'extension_swipe_discovered' ($ext.Count -eq 1 -and $ext[0].valid -eq $true -and $ext[0].enabled -eq $false -and $ext[0].version -eq $swipeExtVersion) '' 'severe'
     $sttExt = @($boot.extensions | Where-Object { $_.id -eq 'stt' })
-    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq '0.2.2' -and (@($sttExt[0].capabilities) -contains 'input.observe')) '' 'severe'
+    Assert 'extension_stt_discovered' ($sttExt.Count -eq 1 -and $sttExt[0].valid -eq $true -and $sttExt[0].enabled -eq $false -and $sttExt[0].version -eq $sttExtVersion -and (@($sttExt[0].capabilities) -contains 'input.observe')) '' 'severe'
     $sttMod = @($boot.updates.modules | Where-Object { $_.id -eq 'stt' })
-    Assert 'updates_include_stt_module' ($sttMod.Count -eq 1 -and $sttMod[0].title -eq 'Голосовой ввод') '' 'severe'
+    $sttTitleOk = if ($sttExtName) { $sttMod.Count -eq 1 -and [string]$sttMod[0].title -eq $sttExtName } else { $sttMod.Count -eq 1 -and [string]$sttMod[0].title }
+    Assert 'updates_include_stt_module' $sttTitleOk ("title=" + $(if ($sttMod.Count -gt 0) { [string]$sttMod[0].title } else { 'missing' })) 'severe'
     Assert 'updates_pin_optional_by_default' ($boot.updates.security.pin_required -eq $false) ("sec=" + $boot.updates.security.pin_required) 'severe'
     Assert 'auto_update_default_off' ($boot.config.app.auto_update -eq $false -and $boot.updates.auto_update -eq $false) ("config=" + $boot.config.app.auto_update + " updates=" + $boot.updates.auto_update) 'severe'
     Assert 'update_pin_required_default_off' ($boot.config.app.update_pin_required -eq $false) ("value=" + $boot.config.app.update_pin_required) 'severe'
@@ -209,9 +210,9 @@ if ($boot) {
     try {
         $sttExe = Join-Path $testDir 'extensions\stt\stt.exe'
         $sttSelf = & $sttExe --selftest 2>&1 | Out-String
-        Assert 'stt_selftest_in_vm' ($LASTEXITCODE -eq 0 -and $sttSelf -match 'STT SELFTEST PASS' -and $sttSelf -match 'version=0\.2\.2' -and $sttSelf -match 'tinyasr') $sttSelf.Trim() 'severe'
+        Assert 'stt_selftest_in_vm' ($LASTEXITCODE -eq 0 -and $sttSelf -match 'STT SELFTEST PASS' -and $sttSelf -match ('version=' + [regex]::Escape($sttExtVersion)) -and $sttSelf -match 'tinyasr') $sttSelf.Trim() 'severe'
         $sttVer = & $sttExe --version 2>&1 | Out-String
-        Assert 'stt_version_0_2_2_in_vm' ($LASTEXITCODE -eq 0 -and $sttVer -match 'Voice Input \(STT\) 0\.2\.2 ') $sttVer.Trim() 'severe'
+        Assert 'stt_version_matches_manifest_in_vm' ($LASTEXITCODE -eq 0 -and $sttVer -match ('Voice Input \(STT\) ' + [regex]::Escape($sttExtVersion) + ' ')) $sttVer.Trim() 'severe'
         $vmRouteDir = Join-Path $testDir 'stt-route-data'
         New-Item -ItemType Directory -Force -Path (Join-Path $vmRouteDir 'stt') | Out-Null
         $vmRouteCfg = @{

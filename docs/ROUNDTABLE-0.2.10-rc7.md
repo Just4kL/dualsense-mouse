@@ -262,3 +262,53 @@ UX/UI-полировки + STT 0.2.3 и Swipe-KeyPad 0.3.1»**. Схема на�
   новые крупные фичи (Xbox-реворк, гироскоп, legacy-эмуляция, Task Scheduler).
 - Включение платного гейтинга и публикация Shareware/Steam-вариантов — RC9.
 - Сетевые/телеметрические изменения; DOOM остаётся в default free-сборке.
+
+## 5. Реализация RC7 (итоги)
+
+Статус: **завершён** (host QA 220/220, VM QA 368/368, релиз `v0.2.10-beta-rc7`).
+
+- **WP1 Архитектура:** `src/version.rs` (числовой prerelease-компаратор,
+  `beta-rc6 < rc7 < rc10`, `core_at_least`), `src/edition.rs` (Direct/Free/
+  Shareware/Steam, `UpdatePolicy`, cargo features `edition-*`), mock-энтайтлменты
+  только в test/debug, `feature="steam"` гейтит Steam-провайдер,
+  `/api/license` отдаёт `edition`, манифест — необязательное поле `edition`
+  (`-Edition`), default-сборка остаётся Direct с выключенным гейтингом.
+- **WP2 Драйвер:** fail-closed `snapshot_oem_infs`, валидация INF
+  (`ROOT\DSMVMOUSE`, `CatalogFile=dsmvmouse.cat`, `DriverVer`) перед удалением,
+  пауза handle движка на время UAC/pnputil/health/rollback, проверка исчезновения
+  пакета и PING после отката, `DriverError::Abi` + подсказки Win32, честный
+  `probe_driver_version`, байтово-безопасный парсер INF; драйвер 1.0.0 не
+  пересобирался; docs/TRUST/ROLLBACK/HID-DRIVER/README-COMMERCIAL-CERT/
+  install.ps1 согласованы (OV/IV для обычной Windows, attestation/WHQL — для
+  S mode/Server/WU/WDAC).
+- **WP3 UX/UI:** компактные «Обновления» в simple (details «Все компоненты»,
+  без changelog/dev-заметок, корректное «доступно» через `versionCmp`, время без
+  секунд); баланс обоев (light 1440: sidebar mean Δ6.5/255, std 2.1 vs 0.7;
+  карточки непрозрачны, hit-test/контраст зелёные); `--ctl-h: 38px` (CDP: все
+  6 контролов = 38 px); Xbox-схема A/B/X/Y + скрытие гироскопа в simple;
+  контраст шеврона select 6.4:1; копирайт без rc2/гейтинг/install.ps1/репозитория/
+  .vdf; планшет ≤1080 px (1024: topbar static 108 px, scroll 1014≤1024);
+  мобильная шапка компактнее (первый баннер/карточка top=293≤340, scroll 390);
+  scroll-padding 132 px; стрелки ARIA-вкладок; `aria-live` сохранения; баннеры
+  без грамматических ошибок/дубля noconn; `theme-early.js`; прокрутка логов;
+  skip ретро-заставки DOOM; микротипографика 12 px.
+- **WP4 STT 0.2.3:** сырой `--check-config` (exit 2 на неизвестный type/пустой
+  target/битый JSON), группировка просроченных будильников и стоп-сигнал
+  («Jarvis, стоп/отмена»), DST-безопасное расписание, удалён `allow(dead_code)`/
+  прод-expect, EN/RU ошибки и overlay; 72 unit-теста; host: `package` preflight,
+  резервная копия битого `stt/config.json` + предупреждение, подтверждение
+  включения shell-команд, карточка без «0.2.1»; `stt-0.2.3.zip`.
+- **WP5 Swipe-KeyPad 0.3.1:** `SOURCES.md` + `THIRD_PARTY_NOTICES.md` в
+  `dist`/zip и root notices; `swipe/config.json` + `/api/swipe/config` + карточка
+  настроек; RU/EN подписи; preflight `model.json`/`lexicon.bin`, reject пустого
+  словаря, reporter до загрузки, backoff/лимит респавнов; UIA LMB-reopen;
+  исправления предсказаний/pending; 65+2 теста; `swipe-keypad-0.3.1.zip`.
+- **WP6 QA/релиз:** host QA **220/220** (`qa-20261225-142849`); VM QA
+  **368/368** (включая `windows-vm` 148/148; `qa-20261225-144849`); unit: ядро 269/4 ignored, helper 16/1 ignored, STT 72,
+  Swipe 65+2, reporter 11; `cargo check --bins` (и `--features steam`,
+  `edition-shareware`, `edition-steam`) — 0 предупреждений; MSI установлен и
+  проверен; релиз `v0.2.10-beta-rc7` опубликован.
+- **Отклонения/перенос:** MSI-варианты `-NoDoom`/`-Edition` не собирались
+  (остались cargo features + поле `edition` в манифесте); English EULA,
+  генерация notices по `Cargo.lock`, Shareware-гейтинг и реальные варианты
+  сборок перенесены в RC8–RC9; живая проверка Xbox/микрофона — за владельцем.

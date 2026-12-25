@@ -108,7 +108,9 @@ impl Overlay {
                 hIconSm: std::ptr::null_mut(),
             };
             RegisterClassExW(&wc);
-            let title: Vec<u16> = "Голосовой ввод".encode_utf16().chain(std::iter::once(0)).collect();
+            // Language-neutral window title (the visible overlay text is
+            // localized by the caller); 0.2.3 EN-friendliness.
+            let title: Vec<u16> = "Just4Sense Voice".encode_utf16().chain(std::iter::once(0)).collect();
             let x = ((GetSystemMetrics(SM_CXSCREEN) - W) / 2).max(0);
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,

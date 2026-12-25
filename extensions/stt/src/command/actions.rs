@@ -4,7 +4,7 @@
 //! `custom_commands` entries and run only when `shell_enabled` is true and the
 //! confirmation gate was passed.
 
-use super::alarm::{self, AlarmKind, AlarmStore};
+use super::alarm::{AlarmKind, AlarmStore};
 use super::apps::{self, AppCandidate};
 use super::windows::{CloseResult, WindowTarget};
 use super::{tr, Lang};
@@ -240,7 +240,7 @@ pub fn execute(action: &Action, cfg: &Config, lang: Lang, alarms: &mut AlarmStor
                 Action::VolumeSet(n) => Ok((*n).min(100)),
                 Action::VolumeUp => super::volume::get_percent().map(|cur| (cur as i32 + step).clamp(0, 100) as u8),
                 Action::VolumeDown => super::volume::get_percent().map(|cur| (cur as i32 - step).clamp(0, 100) as u8),
-                _ => unreachable!(),
+                _ => Err(tr(lang, "Недопустимое действие громкости", "Invalid volume action").to_string()),
             };
             let res = target.and_then(|p| super::volume::set_percent(p));
             match res {
@@ -350,7 +350,7 @@ pub fn execute(action: &Action, cfg: &Config, lang: Lang, alarms: &mut AlarmStor
         }
         Action::AlarmAt { hour, minute } => {
             let label = format!("{hour:02}:{minute:02}");
-            alarms.add_clock(*hour, *minute, now_unix, alarm::local_now_secs_of_day(), label.clone());
+            alarms.add_clock(*hour, *minute, now_unix, label.clone());
             done(lang, "Будильник установлен", "Alarm set", label.clone(), label)
         }
         Action::CancelTimers | Action::CancelAlarms => {

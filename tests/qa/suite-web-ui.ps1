@@ -14,6 +14,9 @@ if ($cargo -match '(?m)^\s*version\s*=\s*"([^"]+)"') { $version = $Matches[1] }
 $extVersion = ''
 $extJson = Get-Content (Join-Path $repo 'extensions\swipe-keypad\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $extVersion = [string]$extJson.version
+$sttVersion = ''
+$sttJson = Get-Content (Join-Path $repo 'extensions\stt\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$sttVersion = [string]$sttJson.version
 
 $app = Start-QaApp -Exe $Exe -Tag 'webui'
 $steamFixtureRoot = Join-Path $app.DataDir 'steam-fixture'
@@ -158,6 +161,48 @@ try {
         Assert-Qa -Name 'rc6_look_tab_and_steam_preview_css_present' -Condition $hasRc6Css -Detail '' -Severity 'moderate' -Category 'ui'
         $hasXboxUi = ($js.Content -match 'Xbox Wireless Controller') -and ($page.Content -match 'Xbox Wireless Controller') -and ($js.Content -notmatch 'DualSense или DualShock 4')
         Assert-Qa -Name 'rc6_xbox_wireless_controller_copy_present' -Condition $hasXboxUi -Detail '' -Severity 'moderate' -Category 'ui'
+        # 0.2.10-beta-rc7: simple updates balance, version compare, Xbox simple mode, stale copy removed.
+        $hasRc7Updates = ($js.Content -match 'function versionCmp') -and ($js.Content -match 'upd-simple-more') -and ($js.Content -match 'updateModuleRowHtml\(m, i, true\)') -and ($js.Content -match "shortTime\(u\.checked_at\)") -and ($css.Content -match '\.upd-simple-more')
+        Assert-Qa -Name 'rc7_simple_updates_and_version_compare_present' -Condition $hasRc7Updates -Detail '' -Severity 'severe' -Category 'ui'
+        $hasRc7XboxSimple = ($js.Content -match "controller_kind \|\| 'dualsense'") -and ($js.Content -match 'xbox_wireless') -and ($js.Content -match 'simple-conn-title') -and ($js.Content -match 'xbox_wireless.*L3|Схема Xbox-геймпада')
+        Assert-Qa -Name 'rc7_xbox_simple_diagram_and_gyro_hidden_js' -Condition $hasRc7XboxSimple -Detail '' -Severity 'moderate' -Category 'ui'
+        $devJargon = ($js.Content -match 'выключен \(rc2\)') -or ($js.Content -match 'не включён \(rc2\)') -or ($js.Content -match 'В rc2') -or ($js.Content -match 'rc2 skeleton') -or ($js.Content -match 'гейтинг') -or ($js.Content -match 'install\.ps1') -or ($js.Content -match 'driver/ репозитор') -or ($js.Content -match 'localconfig\.vdf') -or ($js.Content -match 'librarycache')
+        Assert-Qa -Name 'rc7_no_dev_jargon_in_user_copy' -Condition (-not $devJargon) -Detail ("jargon=" + $devJargon) -Severity 'severe' -Category 'ui'
+        $hasRc7Css = ($css.Content -match '--ctl-h:\s*38px') -and ($css.Content -match '\.seg \.seg-btn \{ min-height: 32px; \}') -and ($css.Content -match 'scroll-padding-top:\s*132px') -and ($css.Content -match 'max-width:\s*1080px') -and ($css.Content -match "stroke='%234B5B70'") -and ($css.Content -match '\.log-scroll \{ max-height') -and ($css.Content -match '\.rs-skip')
+        Assert-Qa -Name 'rc7_control_heights_scroll_tablet_chevron_css' -Condition $hasRc7Css -Detail '' -Severity 'severe' -Category 'ui'
+        $chevL1 = Get-Rc4Luminance '#4B5B70'; $chevL2 = Get-Rc4Luminance ([string]$themes['light']['surface-2'])
+        $chevRatio = ([Math]::Max($chevL1, $chevL2) + 0.05) / ([Math]::Min($chevL1, $chevL2) + 0.05)
+        Assert-Qa -Name 'rc7_select_chevron_light_contrast_aa' -Condition ($chevRatio -ge 3.0) -Detail ("ratio=" + [Math]::Round($chevRatio, 2) + " bg=" + $themes['light']['surface-2']) -Severity 'moderate' -Category 'ui'
+        $earlyResp = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/theme-early.js') -TimeoutSec 15
+        $earlyOk = ($page.Content -match 'src="/theme-early\.js"') -and ($earlyResp.StatusCode -eq 200) -and ($earlyResp.Content -match 'dsm-theme-resolved') -and ($js.Content -match "localStorage\.setItem\('dsm-theme-resolved'")
+        Assert-Qa -Name 'rc7_theme_early_asset_prevents_flash' -Condition $earlyOk -Detail ("status=" + $earlyResp.StatusCode + " len=" + $earlyResp.Content.Length) -Severity 'moderate' -Category 'ui'
+        $hasRc7A11y = ($js.Content -match 'ArrowRight') -and ($js.Content -match 'setSysTab\(btns\[idx\]\.dataset\.sysTab, true\)') -and ($page.Content -match 'id="save-text" aria-live="polite"') -and ($js.Content -match 'data-stt-shell-confirm') -and ($js.Content -match 'sttShellConfirm')
+        Assert-Qa -Name 'rc7_tabs_arrow_keys_save_live_and_shell_confirm' -Condition $hasRc7A11y -Detail '' -Severity 'moderate' -Category 'ui'
+        # Swipe-KeyPad 0.3.1 settings API (host card).
+        $swCfg0 = Invoke-QaApi -App $app -Path '/api/swipe/config'
+        $swCfg0Ok = ($swCfg0.ok -eq $true) -and ([int]$swCfg0.config.opacity -eq 65) -and ([string]$swCfg0.config.language -eq 'auto') -and ($swCfg0.config.auto_cap -eq $true) -and (@($swCfg0.config.quick_replies).Count -eq 0)
+        Assert-Qa -Name 'rc7_swipe_config_defaults' -Condition $swCfg0Ok -Detail ("cfg=" + ($swCfg0.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
+        $swPut = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/swipe/config' -Body @{ opacity = 0.5; language = 'en-US'; auto_cap = $false; quick_replies = @(' Ок ', 'Ок', 'Да') }
+        $swPutOk = ($swPut.ok -eq $true) -and ([int]$swPut.config.opacity -eq 50) -and ([string]$swPut.config.language -eq 'en') -and ($swPut.config.auto_cap -eq $false) -and (@($swPut.config.quick_replies).Count -eq 2) -and ($swPut.config.quick_replies[0] -eq 'Ок')
+        Assert-Qa -Name 'rc7_swipe_config_roundtrip' -Condition $swPutOk -Detail ("cfg=" + ($swPut.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
+        $swReset = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/swipe/config' -Body @{ reset_adaptation = $true }
+        $swCfg2 = Invoke-QaApi -App $app -Path '/api/swipe/config'
+        $swResetOk = ($swReset.ok -eq $true) -and ($swReset.reset_adaptation -eq $true) -and ($swCfg2.ok -eq $true) -and ([int]$swCfg2.config.opacity -eq 50)
+        Assert-Qa -Name 'rc7_swipe_config_reset_adaptation_one_shot' -Condition $swResetOk -Detail ("reset=" + $swReset.reset_adaptation) -Severity 'moderate' -Category 'ui'
+        $hasSwipeUi = ($js.Content -match 'swipeCardHtml') -and ($js.Content -match 'sys-swipe-card') -and ($js.Content -match 'data-swipe-range') -and ($css.Content -match '\.swipe-replies-row')
+        Assert-Qa -Name 'rc7_swipe_settings_card_present' -Condition $hasSwipeUi -Detail '' -Severity 'severe' -Category 'ui'
+        # STT 0.2.3 host integration: package discovery + corrupt config backup warning.
+        $sttExtHost = @($boot.extensions | Where-Object { $_.id -eq 'stt' -and $_.valid -eq $true })
+        Assert-Qa -Name 'extension_stt_discovered_host' -Condition ($sttExtHost.Count -eq 1 -and [string]$sttExtHost[0].version -eq $sttVersion) -Detail ("stt=" + $sttVersion) -Severity 'severe' -Category 'ui'
+        try {
+            $sttCfgDir = Join-Path $app.DataDir 'stt'; New-Item -ItemType Directory -Force -Path $sttCfgDir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $sttCfgDir 'config.json'), '{ broken json with custom commands', (New-Object System.Text.UTF8Encoding($false)))
+            $sttWarn = Invoke-QaApi -App $app -Path '/api/stt/config'
+            $sttBak = @(Get-ChildItem -LiteralPath $sttCfgDir -Filter 'config.json.corrupt-*' -ErrorAction SilentlyContinue)
+            $warnOk = ($sttWarn.ok -eq $true) -and ([string]$sttWarn.config.config_warning -match 'config\.json\.corrupt-') -and ($sttBak.Count -eq 1)
+            Assert-Qa -Name 'stt_corrupt_config_backup_warning' -Condition $warnOk -Detail ("warn=" + $sttWarn.config.config_warning + " backups=" + $sttBak.Count) -Severity 'severe' -Category 'stt'
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ language = 'auto' })
+        } catch { Assert-Qa -Name 'stt_corrupt_config_backup_warning' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'stt' }
         Assert-Qa -Name 'rc5_theme_toggle_tabs_and_reorg_present' -Condition ($hasThemeSeg -and $hasRc5Ui) -Detail ("seg=" + $hasThemeSeg + " js=" + $hasRc5Ui) -Severity 'severe' -Category 'ui'
         $hasRc5Css = ($css.Content -match '\.theme-toggle') -and ($css.Content -match 'is-resolved') -and ($css.Content -match '\.sys-subfold') -and ($css.Content -match 'forced-colors') -and ($css.Content -match 'max-width: 900px')
         Assert-Qa -Name 'rc5_theme_toggle_mobile_and_subfold_css' -Condition $hasRc5Css -Detail '' -Severity 'moderate' -Category 'ui'
@@ -172,6 +217,8 @@ try {
         $lic = Invoke-QaApi -App $app -Path '/api/license'
         $licOk = ($lic.ok -eq $true) -and ($lic.license.gating_enabled -eq $false) -and ([string]$lic.license.source -eq 'none') -and (@($lic.license.products).Count -ge 2) -and ($null -ne $lic.license.steam)
         Assert-Qa -Name 'license_api_default_none_gating_off' -Condition $licOk -Detail ("source=" + $lic.license.source + " gating=" + $lic.license.gating_enabled) -Severity 'severe' -Category 'ui'
+        $licEditionOk = ([string]$lic.license.edition -eq 'direct') -and ([string]$lic.license.note -notmatch 'rc2|rc3') -and ($lic.license.gating_enabled -eq $false)
+        Assert-Qa -Name 'license_edition_direct_note_clean' -Condition $licEditionOk -Detail ("edition=" + $lic.license.edition + " note=" + $lic.license.note) -Severity 'moderate' -Category 'ui'
         $bat0 = Invoke-QaApi -App $app -Path '/api/battery'
         $bat0Ok = ($bat0.ok -eq $true) -and ($bat0.battery.supported -eq $true) -and ($null -ne $bat0.battery.stats) -and ([string]$bat0.battery.recommendation.level -eq 'insufficient') -and ([double]$bat0.battery.stats.cycles_estimate -eq 0) -and ([string]$bat0.battery.method_note -match 'Chalmers') -and ([string]$bat0.battery.level_note -match '10%') -and ([string]$bat0.battery.residual_status -eq 'not_measured') -and ([int]$bat0.battery.measurements_count -eq 0) -and ($bat0.battery.PSObject.Properties.Name -contains 'collector_alive')
         Assert-Qa -Name 'battery_health_defaults_honest' -Condition $bat0Ok -Detail ("rec=" + $bat0.battery.recommendation.level + " cycles=" + $bat0.battery.stats.cycles_estimate) -Severity 'severe' -Category 'ui'
@@ -310,7 +357,7 @@ try {
         # 0.2.9 synthetic release: available updates drive the in-app banner,
         # "Обновить всё", deep link and install-all queue (PIN is off by default).
         try {
-            $inj = Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/updates' -Body @{ app_version = '99.0.0'; ext_version = '0.3.1'; stt_version = '0.2.2'; driver_installed = $false }
+            $inj = Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/updates' -Body @{ app_version = '99.0.0'; ext_version = '0.3.99'; stt_version = '0.2.99'; driver_installed = $false }
             $us = Invoke-QaApi -App $app -Path '/api/updates'
             $avail = @($us.updates.modules | Where-Object { $_.available -eq $true -and $_.installable -eq $true } | ForEach-Object { [string]$_.id })
             $availOk = ($inj.ok -eq $true) -and ($us.updates.any_available -eq $true) -and ($us.updates.auto_update -eq $false) -and ($us.updates.security.pin_required -eq $false) -and ($avail -contains 'app') -and ($avail -contains 'swipe-keypad')
@@ -352,8 +399,8 @@ try {
             Assert-Qa -Name 'edge_gyro_safe_activation_selected' -Condition $gyroSafeSel -Detail '' -Severity 'moderate' -Category 'ui'
             $hasSimpleCols = ($dom -match 'simple-col-main') -and ($dom -match 'simple-col-side')
             $hasDriverFold = ($dom -match '<details class="driver-explain"') -and ($dom -match 'data-simple-action="driver-details"')
-            $hasUpdFolds = ($dom -match 'upd-toolbar') -and ($dom -match 'upd-foot')
-            Assert-Qa -Name 'edge_simple_dashboard_two_columns' -Condition ($hasSimpleCols -and $hasDriverFold -and $hasUpdFolds) -Detail ("cols=" + $hasSimpleCols + " driverFold=" + $hasDriverFold + " updFoot=" + ($dom -match 'upd-foot') + " updToolbar=" + ($dom -match 'upd-toolbar')) -Severity 'severe' -Category 'ui'
+            $hasUpdFolds = ($dom -match 'upd-toolbar') -and ($dom -match 'upd-simple-more')
+            Assert-Qa -Name 'edge_simple_dashboard_two_columns' -Condition ($hasSimpleCols -and $hasDriverFold -and $hasUpdFolds) -Detail ("cols=" + $hasSimpleCols + " driverFold=" + $hasDriverFold + " updSimpleMore=" + ($dom -match 'upd-simple-more') + " updToolbar=" + ($dom -match 'upd-toolbar')) -Severity 'severe' -Category 'ui'
             # 0.2.9: available-update banner + enabled "Обновить всё" button are
             # rendered (structural markers; headless Edge output encoding is not
             # reliable for Cyrillic text comparisons in PowerShell 5.1).
@@ -399,10 +446,14 @@ JSON.stringify((function(){
     }
   }
   const preview = document.querySelector('.steam-preview:not([hidden])');
+  const firstCard = document.querySelector('.screen.is-active .card');
+  const firstBanner = document.querySelector('#banners .banner');
+  const tops = [firstCard, firstBanner].filter(Boolean).map(el => Math.round(el.getBoundingClientRect().top)).filter(t => t > 0);
   return {
     innerWidth: vw, innerHeight: window.innerHeight,
     scrollWidth: Math.max(de.scrollWidth, b.scrollWidth),
     bodyScrollWidth: b.scrollWidth,
+    firstCardTop: tops.length ? Math.min.apply(null, tops) : null,
     themeSegLeft: sr ? Math.round(sr.left) : null,
     themeSegRight: sr ? Math.round(sr.right) : null,
     appZ: cs(app) ? cs(app).zIndex : null,
@@ -422,12 +473,51 @@ JSON.stringify((function(){
 '@
                 $mobile = Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 3500 -Expression $cdpExpr
                 $m = $mobile.Value | ConvertFrom-Json
-                $mobileOk = ([int]$m.innerWidth -eq 390) -and ([int]$m.scrollWidth -le 390) -and ($null -ne $m.themeSegLeft) -and ([int]$m.themeSegLeft -ge 0) -and ([int]$m.themeSegRight -le 390)
-                Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $mobileOk -Detail ("inner=" + $m.innerWidth + " scroll=" + $m.scrollWidth + " seg=" + $m.themeSegLeft + ".." + $m.themeSegRight) -Severity 'severe' -Category 'ui'
+                $mobileOk = ([int]$m.innerWidth -eq 390) -and ([int]$m.scrollWidth -le 390) -and ($null -ne $m.themeSegLeft) -and ([int]$m.themeSegLeft -ge 0) -and ([int]$m.themeSegRight -le 390) -and ($null -ne $m.firstCardTop) -and ([int]$m.firstCardTop -le 340)
+                Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $mobileOk -Detail ("inner=" + $m.innerWidth + " scroll=" + $m.scrollWidth + " seg=" + $m.themeSegLeft + ".." + $m.themeSegRight + " firstCardTop=" + $m.firstCardTop) -Severity 'severe' -Category 'ui'
                 $layersOk = ($m.hitSegInApp -eq $true) -and ($m.hitCardInApp -eq $true) -and ($m.fxOverPointer -eq 'none') -and ($m.wallpaperPointer -eq 'none') -and ($m.appZ -eq '1') -and ($m.fxOverZ -eq '0') -and ($m.wallpaperOn -eq $true) -and ($m.steamPreviewVisible -eq $true) -and ($m.steamState -eq 'on')
                 Assert-Qa -Name 'edge_cdp_layers_and_wallpaper_hit_test' -Condition $layersOk -Detail ("hitSeg=" + $m.hitSegInApp + "/" + $m.hitSegTag + " hitCard=" + $m.hitCardInApp + "/" + $m.hitCardTag + " appZ=" + $m.appZ + " fxOverZ=" + $m.fxOverZ + " wpOn=" + $m.wallpaperOn + " preview=" + $m.steamPreviewVisible + " state=" + $m.steamState) -Severity 'severe' -Category 'ui'
             } catch {
                 Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+            }
+            # RC7: wallpaper visibility balance. Capture the same 1440x900 light
+            # simple screen with the fixture wallpaper on and off and compare the
+            # translucent sidebar pixels (on must visibly differ and be non-flat).
+            try {
+                $shotOn = Join-Path $app.DataDir 'wp-on.png'
+                $shotOff = Join-Path $app.DataDir 'wp-off.png'
+                $wpExpr = 'JSON.stringify((function(){const w=document.getElementById("fx-wallpaper"); return {state:document.documentElement.dataset.steamWallpaper,theme:document.documentElement.dataset.theme,op:w?getComputedStyle(w).opacity:null,flt:w?getComputedStyle(w).filter:null,hasWall:!!w};})())'
+                $wpOn = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4000 -ScreenshotPath $shotOn -Expression $wpExpr).Value | ConvertFrom-Json
+                $cfgWpOff = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+                $cfgWpOff.app.ui_steam_wallpaper = $false
+                [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgWpOff)
+                $wpOff = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3500 -ScreenshotPath $shotOff -Expression $wpExpr).Value | ConvertFrom-Json
+                $cfgWpOn = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+                $cfgWpOn.app.ui_steam_wallpaper = $true
+                [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgWpOn)
+                Add-Type -AssemblyName System.Drawing
+                function Get-WpSidebarStats([string]$Path) {
+                    $bmp = New-Object System.Drawing.Bitmap $Path
+                    try {
+                        $sum = 0.0; $sum2 = 0.0; $n = 0
+                        for ($yy = 300; $yy -lt 740; $yy += 6) {
+                            for ($xx = 10; $xx -lt 232; $xx += 6) {
+                                $c = $bmp.GetPixel($xx, $yy)
+                                $l = 0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B
+                                $sum += $l; $sum2 += $l * $l; $n++
+                            }
+                        }
+                        $mean = $sum / $n
+                        return @{ mean = $mean; std = [Math]::Sqrt([Math]::Max(0.0, $sum2 / $n - $mean * $mean)); n = $n }
+                    } finally { $bmp.Dispose() }
+                }
+                $stOn = Get-WpSidebarStats $shotOn
+                $stOff = Get-WpSidebarStats $shotOff
+                $wpDelta = [Math]::Abs($stOn.mean - $stOff.mean)
+                $wpVisOk = ($wpOn.state -eq 'on') -and ($wpOn.hasWall -eq $true) -and ($wpOff.state -eq 'off') -and ($null -ne $wpOn.op) -and ([double]$wpOn.op -ge 0.65) -and ($wpDelta -ge 4.0) -and ($stOn.std -gt $stOff.std)
+                Assert-Qa -Name 'rc7_wallpaper_visibility_balance_light_1440' -Condition $wpVisOk -Detail ("opacity=" + $wpOn.op + " filter=" + $wpOn.flt + " sidebarMeanOn=" + [Math]::Round($stOn.mean, 1) + " off=" + [Math]::Round($stOff.mean, 1) + " delta=" + [Math]::Round($wpDelta, 1) + " stdOn=" + [Math]::Round($stOn.std, 1) + " off=" + [Math]::Round($stOff.std, 1)) -Severity 'severe' -Category 'ui'
+            } catch {
+                Assert-Qa -Name 'rc7_wallpaper_visibility_balance_light_1440' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
             }
             # Deep link (#t=...&go=updates) in Advanced mode opens System -> Updates.
             $bAdv = Invoke-QaApi -App $app -Path '/api/bootstrap'
@@ -448,6 +538,41 @@ JSON.stringify((function(){
             Assert-Qa -Name 'edge_advanced_rc4_effects_steam_controls' -Condition ([bool]($domDeep -match 'data-app-select="ui_effect_theme"') -and [bool]($domDeep -match 'data-app-toggle="ui_steam_wallpaper"') -and [bool]($domDeep -match 'id="sys-effects-note"') -and [bool]($domDeep -match 'id="sys-steam-wallpaper-note"')) -Detail '' -Severity 'moderate' -Category 'ui'
             $hasRc6LookTab = ($domDeep -match 'id="sys-tab-look"') -and ($domDeep -match 'id="sys-panel-look"') -and ($domDeep -match 'id="sys-look-card"') -and ($domDeep -match 'id="sys-steam-preview"') -and (-not ($domDeep -match 'id="sys-look-fold"'))
             Assert-Qa -Name 'edge_rc6_look_tab_panel_rendered' -Condition $hasRc6LookTab -Detail ("tab=" + ($domDeep -match 'id="sys-tab-look"') + " panel=" + ($domDeep -match 'id="sys-panel-look"') + " card=" + ($domDeep -match 'id="sys-look-card"')) -Severity 'severe' -Category 'ui'
+            # RC7: unified control heights (CDP 1440x900, System -> Оформление).
+            $preLook = @'
+new Promise(res => { const n=document.querySelector('.nav-item[data-nav="system"]'); if(n) n.click(); setTimeout(() => { const b=document.querySelector('#sys-tab-look'); if(b) b.click(); setTimeout(res, 350); }, 400); })
+'@
+            $ctrlExpr = @'
+JSON.stringify((function(){
+  const h = el => el ? Math.round(el.getBoundingClientRect().height * 10) / 10 : null;
+  const q = s => document.querySelector(s);
+  const heights = { seg: h(q('#sys-panel-look .seg')), select: h(q('#sys-panel-look .select')), mode: h(q('#ui-mode-switch')), theme: h(q('#hdr-theme-seg')), save: h(q('#save-pill')), pause: h(q('#btn-pause')) };
+  const vals = Object.values(heights).filter(v => typeof v === 'number');
+  return { heights: heights, min: Math.min.apply(null, vals), max: Math.max.apply(null, vals), scrollPad: getComputedStyle(document.documentElement).scrollPaddingTop, lookTab: (q('.sys-tab.is-active') || { dataset: {} }).dataset.sysTab || null };
+})())
+'@
+            try {
+                $ctrl = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3500 -PreExpression $preLook -Expression $ctrlExpr).Value | ConvertFrom-Json
+                $ctrlOk = ($ctrl.lookTab -eq 'look') -and (([double]$ctrl.max - [double]$ctrl.min) -le 1.0) -and ([double]$ctrl.min -ge 37.0) -and ($ctrl.scrollPad -eq '132px')
+                Assert-Qa -Name 'rc7_control_heights_unified' -Condition $ctrlOk -Detail ("heights=" + ($ctrl.heights | ConvertTo-Json -Compress) + " scrollPad=" + $ctrl.scrollPad) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc7_control_heights_unified' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # RC7: ARIA tabs support ArrowRight/Left/Home/End.
+            $preArrow = @'
+new Promise(res => { const n=document.querySelector('.nav-item[data-nav="system"]'); if(n) n.click(); setTimeout(() => { const b=document.querySelector('.sys-tab.is-active'); if(b) { b.focus(); b.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); } setTimeout(res, 300); }, 450); })
+'@
+            $arrowExpr = 'JSON.stringify({activeTab: (document.querySelector(".sys-tab.is-active") || {dataset:{}}).dataset.sysTab || null, selected: (document.querySelector("#sys-tab-gamepad") || {}).getAttribute ? document.querySelector("#sys-tab-gamepad").getAttribute("aria-selected") : null, panelHidden: (document.querySelector("#sys-panel-gamepad") || {}).hidden})'
+            try {
+                $arrow = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3500 -PreExpression $preArrow -Expression $arrowExpr).Value | ConvertFrom-Json
+                $arrowOk = ($arrow.activeTab -eq 'gamepad') -and ($arrow.selected -eq 'true') -and ($arrow.panelHidden -eq $false)
+                Assert-Qa -Name 'rc7_system_tabs_arrow_keys' -Condition $arrowOk -Detail ("tab=" + $arrow.activeTab + " selected=" + $arrow.selected + " hidden=" + $arrow.panelHidden) -Severity 'moderate' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc7_system_tabs_arrow_keys' -Condition $false -Detail ($_.Exception.Message) -Severity 'moderate' -Category 'ui' }
+            # RC7: tablet 1024x768 uses the compact/static topbar without overflow.
+            $tabExpr = 'JSON.stringify((function(){ const cs=el=>el?getComputedStyle(el):null; const tb=document.querySelector(".topbar"); const sb=document.querySelector(".sidebar"); return {innerWidth: innerWidth, scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth), topbarPos: cs(tb)?cs(tb).position:null, topbarH: tb?Math.round(tb.getBoundingClientRect().height):null, sidebarPos: cs(sb)?cs(sb).position:null, sidebarH: sb?Math.round(sb.getBoundingClientRect().height):null}; })())'
+            try {
+                $tab = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1024 -Height 768 -WaitMs 3500 -Expression $tabExpr).Value | ConvertFrom-Json
+                $tabOk = ([int]$tab.innerWidth -eq 1024) -and ([int]$tab.scrollWidth -le 1024) -and ([int]$tab.topbarH -le 132) -and ($tab.topbarPos -eq 'static')
+                Assert-Qa -Name 'rc7_tablet_1024_no_overflow_themed_static_topbar' -Condition $tabOk -Detail ("inner=" + $tab.innerWidth + " scroll=" + $tab.scrollWidth + " topbar=" + $tab.topbarPos + "/" + $tab.topbarH + " sidebar=" + $tab.sidebarPos + "/" + $tab.sidebarH) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc7_tablet_1024_no_overflow_themed_static_topbar' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })

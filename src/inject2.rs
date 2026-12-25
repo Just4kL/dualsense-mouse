@@ -14,6 +14,7 @@ use crate::model::{CursorModeV2, DoomSettings, MouseButtonName};
 use crate::state::Mode;
 use crate::win;
 use std::ffi::c_void;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::GetLastError;
@@ -281,7 +282,20 @@ impl WinSink {
     ) {
         let now = Instant::now();
         let dev = self.shared.dev_driver.lock().ok().and_then(|g| g.clone());
-        if !pref_driver {
+        let updating = self.shared.driver_update.load(Ordering::Relaxed);
+        if updating {
+            // The updater is replacing the driver package: release our device
+            // handle (so pnputil can rebind and health checks open a fresh
+            // handle) and fall back to SendInput until the flag clears.
+            if self.driver.is_some() {
+                self.driver = None;
+                log::info("Обновление драйвера: handle отпущен, временно используется SendInput");
+            }
+            self.driver_state = "unknown";
+            self.driver_error = None;
+            self.driver_version = None;
+            self.driver_next_probe = now;
+        } else if !pref_driver {
             self.driver = None;
             self.driver_mock = false;
             self.driver_state = "disabled";
@@ -384,6 +398,9 @@ impl WinSink {
                 }
             }
         }
+        self.shared
+            .driver_handle_open
+            .store(self.driver.is_some(), Ordering::Relaxed);
         let driver_ready = self.driver.is_some() || (self.driver_mock && self.driver_state == "ready");
         let err = self.driver_error.clone();
         let mode_allows = matches!(mode, Mode::Normal | Mode::Mismatch);

@@ -324,7 +324,7 @@
     // 0.2.10-rc4: local Steam wallpaper (opt-in)
     steamWallpaper: null,
     _steamBusy: false,
-    // Entitlement provider status (rc2 skeleton; gating is disabled)
+    // Entitlement provider status (edition-aware; default build is unlocked)
     license: null,
     // 0.2.10-rc3: SOS find-gamepad locator, gamepad diagram signature
     locator: { active: false, remaining_ms: 0 },
@@ -343,6 +343,11 @@
     sttBusy: false,
     sttLoading: false,
     sttError: null,
+    sttShellConfirm: false,
+    swipeCfg: null,
+    swipeBusy: false,
+    swipeLoading: false,
+    swipeError: null,
     // Inspector: state of the collapsible "Другие действия" section
     inspMoreOpen: false,
     _inspSrc: '',
@@ -759,6 +764,7 @@
     pill.dataset.state = s.kind;
     setText($('#save-text'), s.text);
     pill.title = s.title;
+    pill.setAttribute('aria-label', 'Сохранение настроек: ' + s.text + (s.kind === 'error' ? '. Нажмите, чтобы повторить.' : ''));
   }
 
   function kickSave(delay) {
@@ -893,6 +899,10 @@
     if (seg) {
       seg.dataset.themePref = p;
       seg.dataset.themeResolved = r;
+      try {
+        localStorage.setItem('dsm-theme-pref', p);
+        localStorage.setItem('dsm-theme-resolved', r);
+      } catch (_) { /* storage unavailable */ }
       seg.title = p === 'auto'
         ? ('Авто — как в системе: сейчас ' + (r === 'light' ? 'день' : 'ночь'))
         : (r === 'light' ? 'Дневной режим включён' : 'Ночной режим включён');
@@ -905,6 +915,10 @@
       document.documentElement.dataset.theme = resolved;
       // force SVG gradients using CSS variables to re-resolve is automatic; nothing else needed
     }
+    try {
+      localStorage.setItem('dsm-theme-pref', pref);
+      localStorage.setItem('dsm-theme-resolved', resolved);
+    } catch (_) { /* storage unavailable: theme-early.js falls back to OS */ }
     syncThemeControlsUi(pref, resolved);
     renderDaypartChip();
     applyEffectsSettings();
@@ -1076,16 +1090,17 @@
     if (upd.any_available && !onUpdatesView) {
       const mods = (upd.modules || []).filter(function (m) { return m && m.available && m.installable; });
       const labels = mods.map(function (m) { return updateModuleTitle(m) + (m.latest_version ? ' v' + m.latest_version : ''); }).join(', ');
-      const where = uiMode() === 'simple' ? 'карточка обновлений на этом экране' : 'раздел «Обновления»';
+      const where = uiMode() === 'simple' ? 'карточку обновлений на этом экране' : 'раздел «Обновления»';
       list.push({ id: 'update-available', kind: 'info', title: 'Доступно обновление', text: labels ? (labels + ' — откройте ' + where + '.') : 'Откройте ' + where + '.', action: 'open-updates' });
     }
     const d = state.display;
     if (!d) return list;
     const mode = d.mode || 'normal';
     if (d.dry_run) {
-      list.push({ id: 'dryrun', kind: 'info', title: 'Проверка (dry-run)', text: 'Ввод не отправляется в Windows. Профили, индикация и оверлей доступны.' });
+      list.push({ id: 'dryrun', kind: 'info', compact: true, title: 'Проверка (dry-run)', text: 'Ввод не отправляется в Windows. Профили, индикация и оверлей доступны.' });
     }
-    if (d.connected === false) {
+    // Simple mode already shows "Геймпад не найден" in the hero — no duplicate banner.
+    if (d.connected === false && uiMode() !== 'simple') {
       list.push({ id: 'noconn', kind: 'warn', title: controllerName() + ' не найден', text: 'Подключите геймпад по USB или Bluetooth. Настройки доступны, ввод ждёт контроллер.' });
     }
     // Paused is shown once by the amber "Продолжить" button and the hero toggle/badge;
@@ -1148,8 +1163,8 @@
         : (b.action === 'open-updates'
           ? '<div class="banner-actions"><button type="button" class="btn btn-soft btn-sm" data-banner-action="open-updates">Открыть обновления</button></div>'
           : '');
-      return '<div class="banner banner-' + b.kind + '" data-banner="' + escAttr(b.id) + '" role="status">' + icon +
-        '<div class="banner-body"><b>' + esc(b.title) + '</b><span>' + esc(b.text) + '</span></div>' + action + '</div>';
+      return '<div class="banner banner-' + b.kind + (b.compact ? ' is-compact' : '') + '" data-banner="' + escAttr(b.id) + '" role="status">' + icon +
+        '<div class="banner-body"><b>' + esc(b.title) + '</b><span class="banner-text">' + esc(b.text) + '</span></div>' + action + '</div>';
     }).join('');
   }
 
@@ -1281,6 +1296,7 @@
     if (phase === 'ready') {
       if (state._splashLastPhase !== 'ready') {
         state._splashLastPhase = 'ready';
+        if (state._splashSkipped) return;
         state._splashActive = true;
         clearTimeout(state._splashTimer);
         el.hidden = false;
@@ -1300,6 +1316,7 @@
         }, rem + 250);
       }
     } else {
+      state._splashSkipped = false;
       if (state._splashLastPhase === 'ready' || state._splashActive) hideRetroSplash();
       state._splashLastPhase = phase || 'idle';
     }
@@ -1571,6 +1588,7 @@
     host.dataset.sig = sig;
     host.innerHTML = systemExtensionsHtml();
     refreshSttDom();
+    refreshSwipeDom();
   }
   async function toggleExtension(id, enabled) {
     if (state.extBusyId || state.sessionExpired) return;
@@ -1588,7 +1606,7 @@
     refreshExtensionsDom(true);
   }
 
-  /* ---- Voice operator (STT 0.2.1) settings card ---- */
+  /* ---- Voice operator (STT 0.2.3) settings card ---- */
   function sttCfgData() {
     return Object.assign({
       language: 'auto', voice_mode: 'auto', wake_word: 'jarvis', dry_run: false,
@@ -1614,13 +1632,20 @@
     };
     let status = '';
     if (!ext) {
-      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение STT не установлено: настройки сохранятся в <code class="inline-code">stt/config.json</code> и применятся после установки STT 0.2.1.</div></div>';
+      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение STT не установлено: настройки сохранятся в <code class="inline-code">stt/config.json</code> и применятся после его установки.</div></div>';
     } else if (!ext.enabled) {
       status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение «Голосовой ввод» выключено. Включите его выше, чтобы Jarvis слушал микрофон; настройки уже можно подготовить.</div></div>';
     } else if (ext.error) {
       status = '<div class="field-error" role="alert">' + esc(ext.error) + '</div>';
     }
+    if (cfg.config_warning) status += '<div class="callout callout-warn" role="status">' + ICON.warn + '<div>' + esc(String(cfg.config_warning)) + '</div></div>';
     if (state.sttError) status += '<div class="field-error" role="alert">' + esc(state.sttError) + '</div>';
+    if (state.sttShellConfirm) {
+      status += '<div class="callout callout-warn" role="alertdialog" aria-label="Подтверждение shell-команд">' + ICON.warn +
+        '<div><b>Разрешить PowerShell/cmd команды?</b> Будут выполняться только явно описанные вами фразы из <code class="inline-code">custom_commands</code> и только после голосового подтверждения «Jarvis, подтверди». ' +
+        '<div class="banner-actions" style="margin-top:8px"><button type="button" class="btn btn-danger-soft btn-sm" data-stt-shell-confirm="1"' + dis + '>Разрешить</button>' +
+        '<button type="button" class="btn btn-soft btn-sm" data-stt-shell-cancel="1"' + dis + '>Отмена</button></div></div></div>';
+    }
     return status +
       '<div class="stt-grid">' +
         '<div class="stt-block"><span class="stt-block-title">Режим</span>' +
@@ -1646,7 +1671,7 @@
   function refreshSttDom(force) {
     const host = $('#sys-stt-body'); if (!host) return;
     const ext = (Array.isArray(state.extensions) ? state.extensions : []).find(function (e) { return e && e.id === 'stt'; });
-    const sig = JSON.stringify([state.sttCfg, state.sttBusy, state.sttLoading, state.sttError, ext ? [ext.enabled, ext.running, ext.error, ext.version] : null]);
+    const sig = JSON.stringify([state.sttCfg, state.sttBusy, state.sttLoading, state.sttError, state.sttShellConfirm, ext ? [ext.enabled, ext.running, ext.error, ext.version] : null]);
     if (!force && host.dataset.sig === sig) return;
     host.dataset.sig = sig;
     host.innerHTML = sttCardHtml();
@@ -1670,6 +1695,7 @@
     if (state.sttBusy || state.sessionExpired) return;
     state.sttBusy = true;
     state.sttError = null;
+    state.sttShellConfirm = false;
     refreshSttDom(true);
     try {
       const resp = await api('/api/stt/config', { method: 'PUT', body: patch });
@@ -1689,6 +1715,99 @@
     }
     state.sttBusy = false;
     refreshSttDom(true);
+  }
+
+  /* ---- Swipe-KeyPad 0.3.1 settings card ---- */
+  function swipeCfgData() {
+    return Object.assign({ opacity: 65, language: 'auto', auto_cap: true, quick_replies: [] }, state.swipeCfg || {});
+  }
+  function swipeCardHtml() {
+    const cfg = swipeCfgData();
+    const busy = !!state.swipeBusy;
+    const dis = busy ? ' disabled' : '';
+    if (state.swipeLoading && !state.swipeCfg) return '<div class="ext-empty">Загрузка настроек Swipe-KeyPad…</div>';
+    const ext = (Array.isArray(state.extensions) ? state.extensions : []).find(function (e) { return e && e.id === 'swipe-keypad'; });
+    let status = '';
+    if (!ext) {
+      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение Swipe-KeyPad не установлено: настройки сохранятся в <code class="inline-code">swipe/config.json</code> и применятся после его установки.</div></div>';
+    } else if (!ext.enabled) {
+      status = '<div class="callout callout-muted">' + ICON.info + '<div>Расширение Swipe-KeyPad выключено. Включите его выше, чтобы клавиатура геймпада заработала; настройки уже можно подготовить.</div></div>';
+    } else if (ext.error) {
+      status = '<div class="field-error" role="alert">' + esc(ext.error) + '</div>';
+    }
+    if (state.swipeError) status += '<div class="field-error" role="alert">' + esc(state.swipeError) + '</div>';
+    const seg = function (attr, cur, items) {
+      return '<div class="seg seg-sm stt-seg" role="group">' + items.map(function (it) {
+        const on = cur === it[0];
+        return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-' + attr + '="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '"' + dis + '>' + esc(it[1]) + '</button>';
+      }).join('') + '</div>';
+    };
+    const qr = Array.isArray(cfg.quick_replies) ? cfg.quick_replies.join(', ') : '';
+    return status +
+      '<div class="stt-grid swipe-grid">' +
+        '<div class="stt-block"><span class="stt-block-title">Прозрачность оверлея: <b id="swipe-opacity-out">' + esc(String(cfg.opacity)) + '%</b></span>' +
+          '<input type="range" min="10" max="100" step="1" value="' + escAttr(String(cfg.opacity)) + '" data-swipe-range="opacity" aria-label="Прозрачность оверлея"' + dis + '>' +
+          '<p class="hint">10% — почти незаметный фон, 100% — полностью непрозрачный.</p></div>' +
+        '<div class="stt-block"><span class="stt-block-title">Язык подсказок</span>' + seg('swipe-lang', cfg.language, [['auto', 'Авто'], ['ru', 'РУС'], ['en', 'ENG']]) +
+          '<p class="hint"><b>Авто</b> следует языку интерфейса Windows; свайп-словарь работает для RU и EN в любом режиме.</p></div>' +
+      '</div>' +
+      '<div class="toggle-list stt-toggles">' +
+        '<label class="switch-row"><span class="switch"><input type="checkbox" data-swipe-toggle="auto_cap"' + (cfg.auto_cap !== false ? ' checked' : '') + dis + '><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Автозаглавные буквы</b><small>Автоматически делает первую букву предложения заглавной; ручной Shift работает всегда.</small></span></label>' +
+      '</div>' +
+      '<div class="mini-field swipe-replies-field"><span>Быстрые ответы (через запятую)</span>' +
+        '<div class="swipe-replies-row"><input type="text" class="input" id="swipe-quick-replies" maxlength="600" placeholder="По умолчанию: Ок, Хорошо, Спасибо, Да" value="' + escAttr(qr) + '"' + dis + '>' +
+        '<button type="button" class="btn btn-soft btn-sm" data-swipe-save-replies="1"' + dis + '>Сохранить</button></div>' +
+        '<p class="hint">До 32 фраз, каждая до 120 символов. Пустое поле возвращает стандартные ответы.</p></div>' +
+      '<div class="swipe-actions"><button type="button" class="btn btn-ghost btn-sm" data-swipe-reset="1"' + dis + '>Сбросить адаптацию свайпов</button>' +
+        '<span class="hint">Очищает персональную подстройку геометрии свайпов для RU/EN.</span></div>';
+  }
+  function refreshSwipeDom(force) {
+    const host = $('#sys-swipe-body'); if (!host) return;
+    const ext = (Array.isArray(state.extensions) ? state.extensions : []).find(function (e) { return e && e.id === 'swipe-keypad'; });
+    const sig = JSON.stringify([state.swipeCfg, state.swipeBusy, state.swipeLoading, state.swipeError, ext ? [ext.enabled, ext.running, ext.error, ext.version, ext.valid] : null]);
+    if (!force && host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+    host.innerHTML = swipeCardHtml();
+  }
+  async function loadSwipeConfig(force) {
+    if (state.swipeLoading || state.sessionExpired) return;
+    if (state.swipeCfg && !force) return;
+    if (!state.booted) return;
+    state.swipeLoading = true;
+    refreshSwipeDom();
+    try {
+      const resp = await api('/api/swipe/config');
+      if (resp && resp.config) { state.swipeCfg = resp.config; state.swipeError = null; }
+    } catch (err) {
+      if (!err.unauthorized) state.swipeError = 'Не удалось загрузить настройки Swipe-KeyPad: ' + (err.message || 'ошибка');
+    }
+    state.swipeLoading = false;
+    refreshSwipeDom(true);
+  }
+  async function saveSwipePatch(patch, okText) {
+    if (state.swipeBusy || state.sessionExpired) return;
+    state.swipeBusy = true;
+    state.swipeError = null;
+    refreshSwipeDom(true);
+    try {
+      const resp = await api('/api/swipe/config', { method: 'PUT', body: patch });
+      if (resp && resp.ok) {
+        if (resp.config) state.swipeCfg = resp.config;
+        if (Array.isArray(resp.extensions)) { state.extensions = resp.extensions; refreshExtensionsDom(true); }
+        makeToast(okText || (resp.restarted ? 'Настройки Swipe-KeyPad сохранены · расширение перезапущено' : 'Настройки Swipe-KeyPad сохранены'), 'success', 2800);
+      } else {
+        state.swipeError = (resp && resp.error) ? resp.error : 'не удалось сохранить настройки';
+        makeToast('Не удалось сохранить настройки Swipe-KeyPad: ' + state.swipeError, 'error', 6500);
+      }
+    } catch (err) {
+      if (!err.unauthorized) {
+        state.swipeError = err.message || 'нет связи с сервисом';
+        makeToast('Не удалось сохранить настройки Swipe-KeyPad: ' + state.swipeError, 'error', 6500);
+      }
+    }
+    state.swipeBusy = false;
+    refreshSwipeDom(true);
   }
 
   function updateRecContext() {
@@ -3074,7 +3193,7 @@
     if (md.state === 'error') return { cls: 'danger', title: 'Ошибка драйвера мыши — используется SendInput', text: (md.error || 'Драйвер не ответил.') + ' Ввод продолжает работать через SendInput; драйвер будет перепроверен автоматически.' };
     if (md.state === 'ready') return { cls: 'neutral', title: 'Драйвер готов, но сейчас не используется', text: 'Причина: ' + backendReasonLabel(reason) + '. Ввод идёт через SendInput.' };
     if (md.state === 'not_installed' || reason === 'driver_not_installed') {
-      return { cls: 'neutral', title: 'Драйвер мыши не установлен — используется SendInput', text: 'Это нормально: всё работает через стандартный SendInput. Драйвер необязателен; его можно установить позже из папки driver/ репозитория.' };
+      return { cls: 'neutral', title: 'Драйвер мыши не установлен — используется SendInput', text: 'Это нормально: всё работает через стандартный SendInput. Драйвер необязателен и устанавливается отдельно; без него программа полностью работоспособна.' };
     }
     if (reason === 'guard') return { cls: 'neutral', title: 'Используется SendInput (активен guard Windows)', text: 'Повышенное окно или защищённый рабочий стол: драйвер мыши временно не используется.' };
     if (reason === 'mode') return { cls: 'neutral', title: 'Используется SendInput', text: 'Текущий режим (' + modeLabel(d.mode || 'normal') + ') не использует мышь.' };
@@ -3098,9 +3217,9 @@
     return '<div class="driver-card-body" data-state="' + escAttr(info.cls) + '">' +
       '<div class="driver-status"><span class="status-dot" aria-hidden="true"></span><div><b>' + esc(info.title) + '</b><p>' + esc(info.text) + '</p></div></div>' +
       '<details class="driver-explain driver-explain-fold"><summary>Что это и зачем</summary><div class="driver-explain-grid">' +
-        '<div><b>Что это</b><span>Отдельное виртуальное HID-устройство мыши. Драйвер UMDF 2 + VHF работает в пользовательском режиме (WUDFHost), без драйвера ядра и без хуков.</span></div>' +
+        '<div><b>Что это</b><span>Отдельное виртуальное HID-устройство мыши. Драйвер UMDF 2 + VHF работает в пользовательском режиме (WUDFHost), без сторонних kernel-драйверов и без хуков.</span></div>' +
         '<div><b>Зачем</b><span>Игры и приложения с Raw Input видят относительные перемещения, кнопки и колесо как от физической мыши. Клавиатура и колесо с модификатором всегда идут через SendInput.</span></div>' +
-        '<div><b>Безопасность</b><span>Не обходит античиты и не используется при обнаружении античита. Доступ к устройству ограничен системой и интерактивными пользователями. При сбое драйвера программа сама переключается на SendInput и продолжает работать.</span></div>' +
+        '<div><b>Безопасность</b><span>Не обходит античиты и не используется при обнаружении античита. Доступ к устройству ограничен системой и интерактивными пользователями (как и SendInput, драйвер доступен приложениям вашей учётной записи). При сбое драйвера программа сама переключается на SendInput и продолжает работать.</span></div>' +
       '</div></details>' +
       '<div class="stat-grid driver-stats">' +
         '<div class="stat"><span class="stat-label">Драйвер</span><span class="stat-val">' + esc(stateText) + (md.version ? ' · ABI ' + esc(String(md.version)) : '') + esc(pkgText) + (md.mock ? ' · QA-симуляция' : '') + '</span></div>' +
@@ -3113,7 +3232,7 @@
         '<button type="button" class="seg-btn' + (action === 'sendinput' ? ' is-active' : '') + '" data-ac-action="sendinput" aria-pressed="' + (action === 'sendinput' ? 'true' : 'false') + '" title="Драйвер отключается, обычная работа продолжается через SendInput">Работать через SendInput</button>' +
       '</div></div>' +
       (md.error ? '<div class="field-error" role="alert">' + esc(String(md.error)) + '</div>' : '') +
-      '<p class="hint">Драйвер необязателен и не входит в основную поставку: подписанный пакет UMDF 2 + VHF, исходники, INF и скрипты — в папке <code class="inline-code">driver/</code> репозитория; обновления — в карточке «Обновления» ниже. Без установленного драйвера всё работает через SendInput, как раньше. При обнаружении античита драйвер не используется никогда.</p>' +
+      '<p class="hint">Драйвер необязателен и не входит в основную поставку. Без него всё работает через SendInput, как раньше. При обнаружении античита драйвер не используется никогда; обновления — в карточке «Обновления».</p>' +
     '</div>';
   }
   function feedbackModeLabel(mode) {
@@ -3777,7 +3896,7 @@
     refreshBatteryDom();
   }
   /* ---------------------------------------------------------------------- *
-   *  License / entitlement status (rc2 skeleton, gating disabled)
+   *  License / entitlement status (edition-aware)
    * ---------------------------------------------------------------------- */
   function licenseSourceLabel(src) {
     if (src === 'offline_license') return 'офлайн-лицензия (токен устройства)';
@@ -3789,7 +3908,7 @@
     const l = state.license;
     if (!l || typeof l !== 'object') return 'Лицензия: нет данных';
     const ents = Array.isArray(l.entitlements) && l.entitlements.length ? l.entitlements.join(', ') : 'нет';
-    return 'Лицензия: ' + licenseSourceLabel(l.source) + ' · гейтинг ' + (l.gating_enabled ? 'включён' : 'выключен (rc2)') + ' · доступно: ' + ents;
+    return 'Лицензия: ' + licenseSourceLabel(l.source) + ' · ' + (l.gating_enabled ? 'платные модули ограничены' : 'все функции доступны') + ' · доступно: ' + ents;
   }
   function licenseBodyHtml() {
     const l = state.license;
@@ -3799,7 +3918,7 @@
       return '<li>' + esc(p.name || p.id) + ' — ' + (p.owned ? 'есть' : 'нет') + '</li>';
     }).join('');
     return '<div data-license-summary="1" data-license-source="' + escAttr(String(l.source || 'none')) + '" data-license-gating="' + (l.gating_enabled ? 'on' : 'off') + '">' +
-      '<p class="hint"><b>Статус:</b> ' + esc(licenseSourceLabel(l.source)) + ' · гейтинг функций ' + (l.gating_enabled ? 'включён' : 'не включён (rc2)') + '</p>' +
+      '<p class="hint"><b>Статус:</b> ' + esc(licenseSourceLabel(l.source)) + ' · ' + (l.gating_enabled ? 'платные модули ограничены' : 'все функции доступны') + '</p>' +
       '<ul class="hint">' + rows + '</ul>' +
       '<p class="hint">' + esc(l.note || '') + '</p></div>';
   }
@@ -3867,11 +3986,51 @@
     if (!parts.length) return '';
     return '<details class="upd-changelog"><summary class="upd-changelog-title">Список изменений</summary><div class="upd-changelog-body">' + parts.join('') + '</div></details>';
   }
+  // Natural version comparison (0.2.10-beta-rc6 < rc7 < rc10, stable > pre).
+  function versionCmp(a, b) {
+    function parse(v) {
+      const s = String(v || '').trim().replace(/^v/i, '').split('+')[0];
+      const i = s.indexOf('-');
+      const core = i >= 0 ? s.slice(0, i) : s;
+      const pre = i >= 0 ? s.slice(i + 1) : '';
+      const nums = core.split('.').map(function (x) { return parseInt(x, 10) || 0; });
+      while (nums.length < 3) nums.push(0);
+      return { nums: nums, pre: pre ? pre.split('.') : [] };
+    }
+    function cmpId(x, y) {
+      const ax = x.match(/\d+|\D+/g) || [], bx = y.match(/\d+|\D+/g) || [];
+      const n = Math.max(ax.length, bx.length);
+      for (let i = 0; i < n; i++) {
+        if (i >= ax.length) return -1;
+        if (i >= bx.length) return 1;
+        const na = /^\d+$/.test(ax[i]), nb = /^\d+$/.test(bx[i]);
+        if (na && nb) { const d = Number(ax[i]) - Number(bx[i]); if (d) return d < 0 ? -1 : 1; }
+        else if (na !== nb) return na ? -1 : 1;
+        else if (ax[i] !== bx[i]) return ax[i] < bx[i] ? -1 : 1;
+      }
+      return 0;
+    }
+    const A = parse(a), B = parse(b);
+    for (let i = 0; i < 3; i++) { if (A.nums[i] !== B.nums[i]) return A.nums[i] < B.nums[i] ? -1 : 1; }
+    if (!A.pre.length && !B.pre.length) return 0;
+    if (!A.pre.length) return 1;
+    if (!B.pre.length) return -1;
+    const m = Math.max(A.pre.length, B.pre.length);
+    for (let i = 0; i < m; i++) {
+      if (i >= A.pre.length) return -1;
+      if (i >= B.pre.length) return 1;
+      const c = cmpId(A.pre[i], B.pre[i]);
+      if (c) return c;
+    }
+    return 0;
+  }
+  function versionGt(a, b) { return versionCmp(a, b) > 0; }
   function updateVersionsHtml(m) {
     const inst = m.installed_version ? String(m.installed_version) : '';
     const latest = m.latest_version ? String(m.latest_version) : '';
     const status = String(m.status || 'idle');
-    const showTarget = !!latest && !!inst && latest !== inst &&
+    const newer = !!latest && (!inst || versionGt(latest, inst));
+    const showTarget = !!latest && !!inst && newer &&
       (status === 'available' || status === 'installing' || status === 'error');
     const missing = !!latest && !inst;
     if (showTarget) {
@@ -3886,18 +4045,20 @@
     }
     if (inst) {
       return '<span class="upd-ver-now">v' + esc(inst) + '</span>' +
-        (latest && latest !== inst ? '<span class="upd-ver-next">доступно: v' + esc(latest) + '</span>' : '');
+        (newer ? '<span class="upd-ver-next">доступно: v' + esc(latest) + '</span>' : '');
     }
     return '<span class="upd-ver-old is-missing">версия неизвестна</span>';
   }
-  function updateModuleRowHtml(m, idx) {
+  function updateModuleRowHtml(m, idx, simple) {
     if (!m || !m.id) return '';
     const id = String(m.id);
     const status = String(m.status || 'idle');
     const busy = status === 'installing';
-    const note = m.note ? String(m.note) : '';
     const err = m.error ? String(m.error) : '';
-    const cl = updateChangelogHtml(m);
+    // Simple mode: no changelog spam and no developer notes for components
+    // the user does not install from here.
+    const note = (simple && !busy && !err) ? '' : (m.note ? String(m.note) : '');
+    const cl = simple ? '' : updateChangelogHtml(m);
     const size = fmtModuleSize(m.size);
     const localBusy = !!state.updBusyId;
     let btn = '';
@@ -3934,7 +4095,7 @@
     let html = '<div class="upd-toolbar">' +
       '<div class="upd-toolbar-copy">' +
         '<span class="upd-source">Источник: <a href="' + escAttr(String(u.source_url || '#')) + '" target="_blank" rel="noopener noreferrer">' + esc(String(u.source_title || 'GitHub Releases')) + ' ↗</a></span>' +
-        '<span class="upd-checked">' + (checking ? 'Проверяем обновления…' : (u.checked_at ? 'Проверено в ' + esc(String(u.checked_at)) : 'Проверка ещё не выполнялась')) + '</span>' +
+        '<span class="upd-checked">' + (checking ? 'Проверяем обновления…' : (u.checked_at ? 'Проверено в ' + esc(shortTime(u.checked_at) || String(u.checked_at)) : 'Проверка ещё не выполнялась')) + '</span>' +
       '</div>' +
       '<div class="upd-toolbar-actions">' +
         (variant === 'advanced'
@@ -3984,11 +4145,19 @@
               : (u.release_tag ? 'Установленные компоненты актуальны.'
                 : (u.error ? 'Нет данных о релизе — проверка не удалась, подробности выше.' : 'Данные о версиях появятся после проверки.')))));
       html += '<div class="upd-summary' + (u.any_available && !checking ? ' is-available' : '') + '" role="status">' + esc(summary) + '</div>';
-      html += '<div class="upd-list">' + list.map(updateModuleRowHtml).join('') + '</div>';
+      if (variant === 'simple') {
+        const openAttr = (u.busy || queued > 0) ? ' open' : '';
+        html += '<details class="upd-simple-more"' + openAttr + '><summary>Все компоненты (' + list.length + ')</summary>' +
+          '<div class="upd-list">' + list.map(function (m, i) { return updateModuleRowHtml(m, i, true); }).join('') + '</div></details>';
+      } else {
+        html += '<div class="upd-list">' + list.map(function (m, i) { return updateModuleRowHtml(m, i, false); }).join('') + '</div>';
+      }
     } else {
       html += '<div class="ext-empty">Проверяем версии… Если список не появился, нажмите «Проверить обновления».</div>';
     }
-    html += '<details class="upd-foot"><summary>Как проверяются обновления и что при ошибке</summary><p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Проверка новых версий идёт при запуске и раз в 6 часов (при наличии обновлений появляется уведомление); скачивание и установка — только по кнопке или при включённом тумблере автоустановки. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; при включённом PIN без подтверждения ничего не скачивается. Кнопка «Обновить всё» ставит обновления по очереди: расширения и драйвер, основная программа — последней (MSI перезапускает приложение). Расширение ставится в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.</p></details>';
+    if (variant !== 'simple') {
+      html += '<details class="upd-foot"><summary>Как проверяются обновления и что при ошибке</summary><p class="hint">Обновления принимаются только с GitHub Releases по HTTPS. Проверка новых версий идёт при запуске и раз в 6 часов (при наличии обновлений появляется уведомление); скачивание и установка — только по кнопке или при включённом тумблере автоустановки. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; при включённом PIN без подтверждения ничего не скачивается. Кнопка «Обновить всё» ставит обновления по очереди: расширения и драйвер, основная программа — последней (MSI перезапускает приложение). Расширение ставится в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.</p></details>';
+    }
     return html;
   }
   function updatesUiSig(variant) {
@@ -4571,13 +4740,20 @@
     const enabled = !!(state.config && state.config.app && state.config.app.ui_steam_wallpaper);
     const sw = state.steamWallpaper;
     let text = 'Только локальные файлы Steam, без сети; обои затемняются и размываются, чтобы не мешать интерфейсу.';
+    let simpleText = text;
     if (enabled && sw) {
-      if (sw.wallpaper) text = 'Фон: ' + sw.wallpaper.name + '. ' + (sw.note || '');
-      else if (sw.note) text = sw.note;
+      if (sw.wallpaper) {
+        text = 'Фон: ' + sw.wallpaper.name + '. ' + (sw.note || '');
+        simpleText = 'Фон: ' + sw.wallpaper.name + '. Обложка из локальных файлов Steam, без сети.';
+      } else if (sw.note) {
+        text = sw.note;
+        simpleText = 'Обои включены, но подходящая обложка не найдена. Откройте библиотеку Steam, чтобы Steam загрузил обложки.';
+      }
     } else if (!enabled) {
       text = 'Выключено. При включении читает только локальные файлы Steam (игры за 2 недели), без сети.';
+      simpleText = text;
     }
-    setText($('#simple-steam-wallpaper-note'), text);
+    setText($('#simple-steam-wallpaper-note'), simpleText);
     setText($('#sys-steam-wallpaper-note'), text);
   }
   function applySteamWallpaperDom() {
@@ -4663,14 +4839,18 @@
   }
 
   // ---- 0.2.10-rc3: DualSense diagram in the simple screen ----
-  function gamepadSvgHtml() {
-    return '<svg class="ds-pad" viewBox="0 0 420 240" role="img" aria-label="Схема DualSense: кнопки, стики и триггеры">' +
+  function gamepadSvgHtml(kind) {
+    const xbox = kind === 'xbox_wireless';
+    const t = xbox
+      ? { aria: 'Схема Xbox-геймпада: кнопки A/B/X/Y, стики и триггеры', l2: 'LT', r2: 'RT', l1: 'LB', r1: 'RB', touch: '', triangle: 'Y', circle: 'B', cross: 'A', square: 'X' }
+      : { aria: 'Схема DualSense: кнопки, стики и триггеры', l2: 'L2', r2: 'R2', l1: 'L1', r1: 'R1', touch: 'тачпад', triangle: '△', circle: '○', cross: '×', square: '□' };
+    return '<svg class="ds-pad" viewBox="0 0 420 240" role="img" aria-label="' + t.aria + '">' +
       '<path class="ds-shell" d="M112 38 C80 34 52 46 34 76 C13 112 14 166 36 196 C52 220 86 220 106 196 L138 150 H282 L314 196 C334 220 368 220 384 196 C406 166 407 112 386 76 C368 46 340 34 308 38 C262 44 158 44 112 38 Z"/>' +
-      '<g class="ds-btn ds-trigger" data-pad-trigger="l2"><rect class="ds-trigger-bg" x="42" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="l2" x="42" y="8" width="42" height="22" rx="9"/><text x="63" y="23">L2</text></g>' +
-      '<g class="ds-btn ds-trigger" data-pad-trigger="r2"><rect class="ds-trigger-bg" x="336" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="r2" x="336" y="8" width="42" height="22" rx="9"/><text x="357" y="23">R2</text></g>' +
-      '<g class="ds-btn" data-pad-btn="l1"><rect x="84" y="27" width="52" height="17" rx="8"/><text x="110" y="39">L1</text></g>' +
-      '<g class="ds-btn" data-pad-btn="r1"><rect x="284" y="27" width="52" height="17" rx="8"/><text x="310" y="39">R1</text></g>' +
-      '<g class="ds-btn ds-touch" data-pad-btn="touch_click"><rect x="148" y="42" width="124" height="54" rx="11"/><text x="210" y="73">тачпад</text></g>' +
+      '<g class="ds-btn ds-trigger" data-pad-trigger="l2"><rect class="ds-trigger-bg" x="42" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="l2" x="42" y="8" width="42" height="22" rx="9"/><text x="63" y="23">' + t.l2 + '</text></g>' +
+      '<g class="ds-btn ds-trigger" data-pad-trigger="r2"><rect class="ds-trigger-bg" x="336" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="r2" x="336" y="8" width="42" height="22" rx="9"/><text x="357" y="23">' + t.r2 + '</text></g>' +
+      '<g class="ds-btn" data-pad-btn="l1"><rect x="84" y="27" width="52" height="17" rx="8"/><text x="110" y="39">' + t.l1 + '</text></g>' +
+      '<g class="ds-btn" data-pad-btn="r1"><rect x="284" y="27" width="52" height="17" rx="8"/><text x="310" y="39">' + t.r1 + '</text></g>' +
+      '<g class="ds-btn ds-touch" data-pad-btn="touch_click"><rect x="148" y="42" width="124" height="54" rx="11"/><text x="210" y="73">' + t.touch + '</text></g>' +
       '<g class="ds-btn ds-small" data-pad-btn="create"><rect x="118" y="50" width="18" height="9" rx="4"/><text x="127" y="72">⋯</text></g>' +
       '<g class="ds-btn ds-small" data-pad-btn="options"><rect x="284" y="50" width="18" height="9" rx="4"/><text x="293" y="72">≡</text></g>' +
       '<g class="ds-btn ds-small" data-pad-btn="mute"><rect x="198" y="101" width="24" height="8" rx="4"/><text x="210" y="121">mute</text></g>' +
@@ -4681,10 +4861,10 @@
         '<g class="ds-btn" data-pad-btn="dpad_left"><rect x="96" y="116" width="20" height="18" rx="4"/></g>' +
         '<g class="ds-btn" data-pad-btn="dpad_right"><rect x="134" y="116" width="20" height="18" rx="4"/></g>' +
       '</g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="triangle"><circle cx="306" cy="82" r="13"/><text x="306" y="88">△</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="circle"><circle cx="332" cy="106" r="13"/><text x="332" y="112">○</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="cross"><circle cx="306" cy="130" r="13"/><text x="306" y="137">×</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="square"><circle cx="280" cy="106" r="13"/><text x="280" y="112">□</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="triangle"><circle cx="306" cy="82" r="13"/><text x="306" y="88">' + t.triangle + '</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="circle"><circle cx="332" cy="106" r="13"/><text x="332" y="112">' + t.circle + '</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="cross"><circle cx="306" cy="130" r="13"/><text x="306" y="137">' + t.cross + '</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="square"><circle cx="280" cy="106" r="13"/><text x="280" y="112">' + t.square + '</text></g>' +
       '<g class="ds-stick" data-pad-stick="l"><circle cx="164" cy="152" r="27"/><circle class="ds-stick-dot" data-stick-dot="l" cx="164" cy="152" r="13"/></g>' +
       '<g class="ds-stick" data-pad-stick="r"><circle cx="256" cy="178" r="27"/><circle class="ds-stick-dot" data-stick-dot="r" cx="256" cy="178" r="13"/></g>' +
       '</svg>';
@@ -4733,7 +4913,7 @@
       '<section class="card simple-hero">' +
         '<div class="simple-hero-top">' +
           '<div class="simple-conn"><span class="status-dot" id="simple-conn-dot" data-state="idle" aria-hidden="true"></span>' +
-            '<div><b id="simple-conn-title">Проверка подключения…</b><small id="simple-conn-sub"></small></div></div>' +
+            '<div><h2 id="simple-conn-title" class="simple-conn-title">Проверка подключения…</h2><small id="simple-conn-sub"></small></div></div>' +
           '<div class="simple-hero-badges"><span class="mode-chip" id="simple-mode-badge" data-mode="normal"></span>' +
             '<span class="simple-profile-name" id="simple-profile-name"></span></div>' +
         '</div>' +
@@ -4746,7 +4926,7 @@
       '<section class="card simple-gamepad" id="simple-gamepad-card">' +
         '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Что нажимаете сейчас</h2>' +
           '<p class="card-desc">Схема DualSense подсвечивает нажатые кнопки и положение стиков — помогает понять раскладку и записать макросы в профиле.</p></div></div>' +
-        '<div class="gamepad-stage" id="simple-gamepad-body">' + gamepadSvgHtml() + '</div>' +
+        '<div class="gamepad-stage" id="simple-gamepad-body">' + gamepadSvgHtml((state.display && state.display.controller_kind) || 'dualsense') + '</div>' +
         '<p class="hint" id="simple-pad-pressed">Нажмите кнопку или сдвиньте стик</p>' +
       '</section>' +
       '<section class="card simple-scenarios">' +
@@ -4919,6 +5099,20 @@
     const app = cfg.app || {};
     const ov = cfg.overlay || {};
     const connected = d.connected === true;
+    const kind = String(d.controller_kind || 'dualsense');
+    const gcard = $('#simple-gamepad-card');
+    if (gcard && gcard.dataset.controllerKind !== kind) {
+      gcard.dataset.controllerKind = kind;
+      const gbody = $('#simple-gamepad-body');
+      if (gbody) gbody.innerHTML = gamepadSvgHtml(kind);
+      const gdesc = gcard.querySelector('.card-desc');
+      if (gdesc) gdesc.textContent = kind === 'xbox_wireless'
+        ? 'Схема Xbox-геймпада подсвечивает нажатые кнопки (A/B/X/Y) и положение стиков — помогает понять раскладку и записать макросы в профиле.'
+        : 'Схема DualSense подсвечивает нажатые кнопки и положение стиков — помогает понять раскладку и записать макросы в профиле.';
+      state._padSig = '';
+    }
+    const gyroCard = $('#simple-gyro-card');
+    if (gyroCard) gyroCard.hidden = kind === 'xbox_wireless';
     const dot = $('#simple-conn-dot');
     if (dot) dot.dataset.state = connected ? 'on' : (d.dry_run ? 'idle' : 'idle');
     setText($('#simple-conn-title'), connected ? (controllerName() + ' подключён') : 'Геймпад не найден');
@@ -7164,7 +7358,7 @@
         '</div>' +
 
         '<div class="card sys-card" id="sys-license-card">' +
-          '<div class="card-head"><div><h2 class="card-title">Лицензия</h2><p class="card-desc">Статус офлайн-токена и будущего Steam-провайдера. В rc2 гейтинг функций не включён.</p></div></div>' +
+          '<div class="card-head"><div><h2 class="card-title">Лицензия</h2><p class="card-desc">Статус лицензии и доступных модулей. В бесплатной редакции все функции доступны.</p></div></div>' +
           '<div id="sys-license-body"></div>' +
         '</div>' +
 
@@ -7224,8 +7418,14 @@
 
         '<div class="card sys-card sys-span2 stt-card" id="sys-stt-card">' +
           '<div class="card-head"><div><div class="eyebrow">Голосовой оператор</div><h2 class="card-title">Jarvis: диктовка и команды</h2>' +
-            '<p class="card-desc">Режим, язык и разрешения для STT 0.2.1. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.</p></div></div>' +
+            '<p class="card-desc">Режим, язык и разрешения для STT 0.2.3. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.</p></div></div>' +
           '<div id="sys-stt-body">' + sttCardHtml() + '</div>' +
+        '</div>' +
+
+        '<div class="card sys-card sys-span2 swipe-card" id="sys-swipe-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Клавиатура геймпада</div><h2 class="card-title">Swipe-KeyPad: настройки</h2>' +
+            '<p class="card-desc">Прозрачность оверлея, язык подсказок, автозаглавные буквы и быстрые ответы. Изменения применяются сразу и перезапускают включённое расширение.</p></div></div>' +
+          '<div id="sys-swipe-body">' + swipeCardHtml() + '</div>' +
         '</div>' +
 
         '<div class="card sys-card sys-span2 upd-card" id="sys-updates-card">' +
@@ -7244,6 +7444,8 @@
     refreshLocatorDom();
     loadSttConfig(false);
     refreshSttDom(true);
+    loadSwipeConfig(false);
+    refreshSwipeDom(true);
   }
 
   const SYSTEM_TABS = [
@@ -7266,6 +7468,20 @@
     nav.innerHTML = SYSTEM_TABS.map(function (t) {
       return '<button type="button" class="sys-tab" id="sys-tab-' + t.id + '" data-sys-tab="' + t.id + '" role="tab" aria-controls="sys-panel-' + t.id + '" aria-selected="false">' + t.label + '</button>';
     }).join('');
+    nav.addEventListener('keydown', function (ev) {
+      const key = ev.key;
+      if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') return;
+      const btns = $$('.sys-tab', nav);
+      if (!btns.length) return;
+      let idx = btns.findIndex(function (b) { return b.classList.contains('is-active'); });
+      if (idx < 0) idx = 0;
+      if (key === 'Home') idx = 0;
+      else if (key === 'End') idx = btns.length - 1;
+      else if (key === 'ArrowRight') idx = (idx + 1) % btns.length;
+      else idx = (idx - 1 + btns.length) % btns.length;
+      ev.preventDefault();
+      setSysTab(btns[idx].dataset.sysTab, true);
+    });
     const panels = {};
     SYSTEM_TABS.forEach(function (t) {
       const p = document.createElement('div');
@@ -7315,6 +7531,7 @@
     move('look', 'sys-look-card');
     move('extensions', 'sys-ext-card');
     move('extensions', 'sys-stt-card');
+    move('extensions', 'sys-swipe-card');
     move('updates', 'sys-updates-card');
     // Задачи: файл настроек + автозапуск + память, «О программе и лицензия» в details, DOOM внизу.
     move('system', 'sys-file-card');
@@ -7324,7 +7541,7 @@
     about.className = 'card sys-card sys-span2 sys-fold';
     about.id = 'sys-about-fold';
     about.innerHTML = '<summary><span class="sys-fold-title">О программе и лицензия</span>' +
-      '<span class="sys-fold-hint">Статус офлайн-токена и будущего Steam-провайдера; гейтинг функций не включён.</span></summary>' +
+      '<span class="sys-fold-hint">Статус лицензии и будущего Steam-провайдера; в бесплатной редакции все функции доступны.</span></summary>' +
       '<div class="sys-fold-body" id="sys-about-body"></div>';
     const lic = take('sys-license-card');
     if (lic) {
@@ -7360,6 +7577,7 @@
     const sec = $('#sys-sec-status'); if (sec) sec.innerHTML = securityStatusHtml();
     refreshExtensionsDom(false);
     refreshSttDom();
+    refreshSwipeDom();
     refreshDriverCard();
     refreshFeedbackCard();
     refreshGyroCard();
@@ -7511,10 +7729,33 @@
     const tabBtn = e.target.closest('[data-sys-tab]');
     if (tabBtn) { setSysTab(tabBtn.dataset.sysTab, true); return; }
     if (handleFindGamepadClick(e)) return;
+    if (e.target.closest('[data-stt-shell-confirm]')) {
+      state.sttShellConfirm = false;
+      saveSttPatch({ shell_enabled: true });
+      return;
+    }
+    if (e.target.closest('[data-stt-shell-cancel]')) {
+      state.sttShellConfirm = false;
+      refreshSttDom(true);
+      return;
+    }
     const sttModeBtn = e.target.closest('[data-stt-mode]');
     if (sttModeBtn) { if (!state.sttBusy) saveSttPatch({ voice_mode: sttModeBtn.dataset.sttMode }); return; }
     const sttLangBtn = e.target.closest('[data-stt-lang]');
     if (sttLangBtn) { if (!state.sttBusy) saveSttPatch({ language: sttLangBtn.dataset.sttLang }); return; }
+    const swipeLangBtn = e.target.closest('[data-swipe-lang]');
+    if (swipeLangBtn) { if (!state.swipeBusy) saveSwipePatch({ language: swipeLangBtn.dataset.swipeLang }); return; }
+    if (e.target.closest('[data-swipe-save-replies]')) {
+      if (state.swipeBusy) return;
+      const inp = $('#swipe-quick-replies');
+      const list = String(inp ? inp.value : '').split(/[,\n;]+/).map(function (x) { return x.trim(); }).filter(Boolean);
+      saveSwipePatch({ quick_replies: list }, 'Быстрые ответы сохранены');
+      return;
+    }
+    if (e.target.closest('[data-swipe-reset]')) {
+      if (!state.swipeBusy) saveSwipePatch({ reset_adaptation: true }, 'Адаптация свайпов сброшена');
+      return;
+    }
     if (handleUpdateControlClick(e)) return;
     if (handleBatteryControlClick(e)) return;
     const acBtn = e.target.closest('[data-ac-action]');
@@ -7596,6 +7837,11 @@
 
   function onSystemInput(e) {
     const el = e.target;
+    if (el && el.matches && el.matches('[data-swipe-range="opacity"]')) {
+      const v = clampInt(parseInt(el.value, 10) || 65, 10, 100);
+      const out = $('#swipe-opacity-out'); if (out) out.textContent = v + '%';
+      return;
+    }
     if (el && el.matches && el.matches('[data-gyro-range]')) {
       handleGyroInput(el);
       return;
@@ -7670,6 +7916,18 @@
       scheduleSave();
       return;
     }
+    if (el.matches && el.matches('[data-swipe-range="opacity"]')) {
+      const v = clampInt(parseInt(el.value, 10) || 65, 10, 100);
+      if (state.swipeCfg) state.swipeCfg.opacity = v;
+      if (!state.swipeBusy) saveSwipePatch({ opacity: v }, 'Прозрачность оверлея сохранена');
+      return;
+    }
+    if (el.matches && el.matches('[data-swipe-toggle]')) {
+      const patch = {};
+      patch[el.dataset.swipeToggle] = !!el.checked;
+      saveSwipePatch(patch);
+      return;
+    }
     if (el.matches('[data-doom-range="mouse_sensitivity"]')) {
       const d = doomMut();
       d.mouse_sensitivity = Math.round(clamp(parseFloat(el.value), 0.25, 3) * 100) / 100;
@@ -7680,6 +7938,13 @@
       return;
     }
     if (el.matches('[data-stt-toggle]')) {
+      // Enabling arbitrary PowerShell/cmd phrases requires an explicit
+      // confirmation step; the toggle is only saved after the user agrees.
+      if (el.dataset.sttToggle === 'shell_enabled' && el.checked && !(state.sttCfg && state.sttCfg.shell_enabled)) {
+        state.sttShellConfirm = true;
+        refreshSttDom(true);
+        return;
+      }
       const patch = {};
       patch[el.dataset.sttToggle] = !!el.checked;
       saveSttPatch(patch);
@@ -8012,6 +8277,21 @@
     // DOOM actions (global banner + «Система» card)
     const contentHost = $('#content');
     if (contentHost) contentHost.addEventListener('click', onDoomClick);
+    // Retro splash can be dismissed early (click / Escape) without affecting
+    // the server-side DOOM launch countdown.
+    const splash = $('#retro-splash');
+    if (splash) splash.addEventListener('click', function () {
+      if (state._splashActive || !splash.hidden) {
+        state._splashSkipped = true;
+        hideRetroSplash();
+      }
+    });
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && splash && !splash.hidden) {
+        state._splashSkipped = true;
+        hideRetroSplash();
+      }
+    });
 
     // Gamepad header
     const gpSel = $('#gp-profile-select');

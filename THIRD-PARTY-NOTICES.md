@@ -26,9 +26,21 @@
 
 ## 2. Swipe-KeyPad — проприетарное расширение
 
-- Словарь частот: FrequencyWords (hermitdave/FrequencyWords) — **MIT**.
-- Языковая модель/раскладки (`data/model.json`) — оригинальная, по мотивам
-  FlorisBoard (**Apache-2.0**); исходные компоненты FlorisBoard не включены.
+- Словарь частот: FrequencyWords (hermitdave/FrequencyWords, Copyright (c) 2016
+  Hermit Dave) — **MIT** (полный текст — `extensions/swipe-keypad/THIRD_PARTY_NOTICES.md`).
+- Словесные биграммы (`lexicon.bin` v2): производные от `synth-inc/predictive-bigrams`
+  (`data/ru_bigrams_50k.txt`, `data/en_bigrams_50k.txt`), первоисточник — Leipzig
+  Corpora Collection (D. Goldhahn, T. Eckart, U. Quasthoff, Universität Leipzig,
+  https://corpora.uni-leipzig.de/), лицензия **CC BY 4.0**
+  (https://creativecommons.org/licenses/by/4.0/legalcode). Атрибуция, описание
+  изменений и полный текст лицензии — в `extensions/swipe-keypad/data/SOURCES.md`
+  и `extensions/swipe-keypad/THIRD_PARTY_NOTICES.md` (раздел 2, приложение A).
+- Языковая модель/раскладки (`data/model.json`), параметры и алгоритм декодера —
+  оригинальные, по мотивам FlorisBoard (**Apache-2.0**); исходные компоненты
+  FlorisBoard не включены.
+- В пакет расширения (`dist/extensions/swipe-keypad`, zip `swipe-keypad-0.3.1.zip`)
+  входят `SOURCES.md` и `THIRD_PARTY_NOTICES.md` (список — `package` в
+  `extensions/swipe-keypad/extension.json`).
 
 ## 3. DOOM (пасхалка; не входит в платную Steam-сборку)
 

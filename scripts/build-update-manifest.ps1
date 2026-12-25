@@ -45,6 +45,8 @@ param(
     [string]$DistDir = '',
     [string]$ChangelogPath = '',
     [string]$SigningKeyPath = '',
+    [ValidateSet('direct', 'free', 'shareware', 'steam')]
+    [string]$Edition = 'direct',
     [switch]$SkipModuleZips
 )
 
@@ -217,6 +219,7 @@ foreach ($e in $exts) {
 $modules['hid-driver'] = (New-ModuleEntry 'hid-driver' $driverVersion $drvZip $null $null)
 $manifest = [ordered]@{
     schema  = 1
+    edition = $Edition
     modules = $modules
 }
 $json = ($manifest | ConvertTo-Json -Depth 12)

@@ -2,7 +2,9 @@
 <#
   Устанавливает пакет драйвера виртуальной мыши DSM (UMDF 2 + VHF).
   Требуется собранный и подписанный пакет: dsmvmouse.inf, dsmvmouse.dll,
-  dsmvmouse.cat (см. driver/README.md). Бинарники в репозиторий не входят.
+  dsmvmouse.cat (см. driver/README.md). Готовый пакет лежит в
+  driver/vmouse/x64/Release и dist/dsmvmouse-1.0.0.zip (подписан тестовым
+  сертификатом разработчика).
 #>
 param(
     [string]$PackageDir = '',

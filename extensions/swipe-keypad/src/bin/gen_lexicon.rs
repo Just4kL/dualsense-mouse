@@ -157,6 +157,14 @@ fn main() {
     let mut en = build_lang("en", &en_text, EN_ALPHABET, en_n);
     let ru_bg = load_bigrams(args.get(6), &mut ru);
     let en_bg = load_bigrams(args.get(7), &mut en);
+    if ru.words.is_empty() || en.words.is_empty() {
+        eprintln!(
+            "gen_lexicon: пустой словарь (ru={}, en={}) — файл не записан; проверьте входные списки",
+            ru.words.len(),
+            en.words.len()
+        );
+        std::process::exit(2);
+    }
     let lex = Lexicon { ru, en };
     let bytes = lex.to_bytes();
     std::fs::write(&args[3], &bytes).expect("write lexicon.bin");

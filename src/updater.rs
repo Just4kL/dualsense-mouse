@@ -27,11 +27,12 @@
 //! is abstracted behind `RemoteRelease`; a second source (GitVerse) can be
 //! plugged in by resolving its releases to the same signed manifest/asset map.
 
-use crate::driver::{DriverError, DriverMouse};
+use crate::driver::DriverMouse;
 use crate::log;
 use crate::model::UpdateChannel;
 use crate::state::Shared;
 use crate::v2config;
+use crate::version::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -348,113 +349,6 @@ fn channel_str(ch: UpdateChannel) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Version parsing / comparison
-// ---------------------------------------------------------------------------
-
-/// Small semver implementation: 1-3 numeric components, optional `-pre`
-/// identifiers and `+build` metadata (ignored for ordering). A leading `v` is
-/// accepted for release tags.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Version {
-    pub major: u64,
-    pub minor: u64,
-    pub patch: u64,
-    pub pre: Vec<String>,
-}
-
-impl Version {
-    pub fn parse(input: &str) -> Option<Self> {
-        let s = input.trim();
-        let s = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
-        if s.is_empty() {
-            return None;
-        }
-        let without_build = s.split('+').next().unwrap_or(s);
-        let (core, pre_part) = match without_build.find('-') {
-            Some(i) => (&without_build[..i], Some(&without_build[i + 1..])),
-            None => (without_build, None),
-        };
-        let mut nums = [0u64; 3];
-        let parts: Vec<&str> = core.split('.').collect();
-        if parts.is_empty() || parts.len() > 3 {
-            return None;
-        }
-        for (i, part) in parts.iter().enumerate() {
-            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) || part.len() > 9 {
-                return None;
-            }
-            nums[i] = part.parse().ok()?;
-        }
-        let mut pre = Vec::new();
-        if let Some(p) = pre_part {
-            if p.is_empty() {
-                return None;
-            }
-            for id in p.split('.') {
-                if id.is_empty()
-                    || id.len() > 64
-                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                {
-                    return None;
-                }
-                pre.push(id.to_string());
-            }
-        }
-        Some(Self {
-            major: nums[0],
-            minor: nums[1],
-            patch: nums[2],
-            pre,
-        })
-    }
-
-    pub fn is_prerelease(&self) -> bool {
-        !self.pre.is_empty()
-    }
-}
-
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        self.major
-            .cmp(&other.major)
-            .then(self.minor.cmp(&other.minor))
-            .then(self.patch.cmp(&other.patch))
-            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => {
-                    for (a, b) in self.pre.iter().zip(other.pre.iter()) {
-                        let an = a.bytes().all(|c| c.is_ascii_digit());
-                        let bn = b.bytes().all(|c| c.is_ascii_digit());
-                        let ord = match (an, bn) {
-                            (true, true) => {
-                                let av: u128 = a.parse().unwrap_or(u128::MAX);
-                                let bv: u128 = b.parse().unwrap_or(u128::MAX);
-                                av.cmp(&bv)
-                            }
-                            (true, false) => Ordering::Less,
-                            (false, true) => Ordering::Greater,
-                            (false, false) => a.cmp(b),
-                        };
-                        if ord != Ordering::Equal {
-                            return ord;
-                        }
-                    }
-                    self.pre.len().cmp(&other.pre.len())
-                }
-            })
-    }
-}
-
 #[cfg(test)]
 fn version_greater(a: &str, b: &str) -> bool {
     match (Version::parse(a), Version::parse(b)) {
@@ -466,10 +360,7 @@ fn version_greater(a: &str, b: &str) -> bool {
 /// Extension `min_app` compatibility mirrors `extensions::version_at_least`:
 /// the numeric core is compared, so `0.2.0-alpha.1` satisfies `min_app 0.2.0`.
 fn min_app_satisfied(app_version: &str, min_app: &str) -> bool {
-    match (Version::parse(app_version), Version::parse(min_app)) {
-        (Some(a), Some(m)) => (a.major, a.minor, a.patch) >= (m.major, m.minor, m.patch),
-        _ => false,
-    }
+    crate::version::core_at_least(app_version, min_app)
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,10 +1260,12 @@ fn probe_driver_version(meta: &InstalledModules) -> Option<String> {
         .filter(|v| Version::parse(v).is_some())
         .cloned()
         .unwrap_or_else(|| BUNDLED_DRIVER_VERSION.to_string());
+    // Only a driver that actually answers PING is reported as installed; a
+    // present-but-broken device (ABI mismatch, WUDFHost down, ACL error) must
+    // not be advertised as a healthy tracked version.
     match DriverMouse::open() {
         Ok(_) => Some(tracked),
-        Err(DriverError::NotInstalled) => None,
-        Err(_) => Some(tracked),
+        Err(_) => None,
     }
 }
 
@@ -1568,7 +1461,7 @@ pub fn json(shared: &Shared) -> Value {
             }
             if kind == ModuleKind::Driver && installed.is_none() {
                 can_install = false;
-                note = "Драйвер не установлен. Установите его вручную (driver\\install.ps1) — автоматические обновления работают для уже установленного драйвера.".into();
+                note = "Драйвер не установлен. Первая установка выполняется отдельно; автоматические обновления работают для уже установленного драйвера.".into();
             }
             if kind == ModuleKind::App && !m.asset.to_ascii_lowercase().ends_with(".msi") {
                 can_install = false;
@@ -1972,6 +1865,10 @@ fn auto_update_candidate(shared: &Shared) -> Option<String> {
 /// modules. Handles manual check/install requests, keeps the installed driver
 /// version fresh and exits promptly when `shared.running` is cleared.
 pub fn run(shared: Arc<Shared>) {
+    if !crate::edition::current_policy().self_update {
+        log::info("Самообновление отключено для этой редакции (Steam/Storefront)");
+        return;
+    }
     let mut meta = load_modules_meta();
     let mut driver_installed = probe_driver_version(&meta);
     if let Ok(mut st) = shared.update.lock() {
@@ -2343,7 +2240,7 @@ fn install_from_release(
     }
     if id == DRIVER_MODULE_ID && installed.is_none() {
         return Err(
-            "Драйвер не установлен. Автоматическое обновление работает только для уже установленного драйвера; первая установка — вручную (driver\\install.ps1)."
+            "Драйвер не установлен. Автоматическое обновление работает только для уже установленного драйвера; первая установка выполняется отдельно."
                 .into(),
         );
     }
@@ -3790,21 +3687,68 @@ fn install_extension_update(
 
 fn parse_inf_driver_version(inf: &str) -> Option<String> {
     for line in inf.lines() {
-        let l = line.trim();
-        if l.len() >= 9 && l[..9].eq_ignore_ascii_case("driverver") {
+        // Strip a UTF-8 BOM (some INF editors add one) and compare bytes so
+        // non-ASCII comments/lines can never panic on a char boundary.
+        let l = line.trim_start_matches('\u{feff}').trim();
+        let bytes = l.as_bytes();
+        if bytes.len() >= 9 && bytes[..9].eq_ignore_ascii_case(b"driverver") {
             let (_, rhs) = l.split_once('=')?;
             let ver = rhs.split(',').nth(1)?.trim();
             if ver.is_empty() {
                 return None;
             }
             let parts: Vec<&str> = ver.split('.').collect();
-            if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && parts[3] == "0" {
+            if parts.len() == 4
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                && parts[3] == "0"
+            {
                 return Some(parts[..3].join("."));
             }
             return Some(ver.to_string());
         }
     }
     None
+}
+
+/// Validate that an INF really is the DSM virtual mouse package before it is
+/// allowed into the elevated `pnputil /delete-driver` rollback path. Returns
+/// the `DriverVer` version on success.
+fn validate_dsm_inf_text(inf: &str) -> Result<String, String> {
+    let lower = inf.to_ascii_lowercase();
+    if !lower.contains("root\\dsmvmouse") {
+        return Err("INF не содержит ROOT\\DSMVMOUSE".into());
+    }
+    let catalog_ok = inf.lines().any(|line| {
+        let l = line.trim_start_matches('\u{feff}').trim();
+        match l.split_once('=') {
+            Some((k, v)) => {
+                k.trim().eq_ignore_ascii_case("catalogfile")
+                    && v.trim().eq_ignore_ascii_case("dsmvmouse.cat")
+            }
+            None => false,
+        }
+    });
+    if !catalog_ok {
+        return Err("INF не содержит CatalogFile = dsmvmouse.cat".into());
+    }
+    let version = parse_inf_driver_version(inf)
+        .ok_or_else(|| "в INF не найдена строка DriverVer".to_string())?;
+    if Version::parse(&version).is_none() {
+        return Err(format!("некорректная версия DriverVer: {version}"));
+    }
+    Ok(version)
+}
+
+/// True when `oem_inf` (already validated as `oemNN.inf`) in the Driver Store
+/// is the DSM virtual mouse package. Any read/validation error is false
+/// (fail-closed: never delete an unidentified package).
+fn is_dsm_driver_store_inf(dir: &Path, oem_inf: &str) -> bool {
+    match fs::read_to_string(dir.join(oem_inf)) {
+        Ok(text) => validate_dsm_inf_text(&text).is_ok(),
+        Err(_) => false,
+    }
 }
 
 fn pnputil_failure_message(code: i32) -> String {
@@ -3899,18 +3843,21 @@ fn driver_store_inf_dir() -> std::path::PathBuf {
 
 /// Snapshot of published Driver Store INF names (`oemNN.inf`, lower-case).
 /// Locale-independent: we diff file names instead of parsing localized
-/// `pnputil /enum-drivers` output.
-fn snapshot_oem_infs(dir: &Path) -> std::collections::BTreeSet<String> {
+/// `pnputil /enum-drivers` output. Errors are returned (fail-closed): an empty
+/// snapshot caused by an unreadable directory must never be used for rollback.
+fn snapshot_oem_infs(dir: &Path) -> Result<std::collections::BTreeSet<String>, String> {
     let mut out = std::collections::BTreeSet::new();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.starts_with("oem") && name.ends_with(".inf") {
-                out.insert(name);
-            }
+    let rd = fs::read_dir(dir)
+        .map_err(|e| format!("не удалось прочитать {}: {e}", dir.display()))?;
+    for entry in rd {
+        let entry =
+            entry.map_err(|e| format!("ошибка чтения {}: {e}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("oem") && name.ends_with(".inf") {
+            out.insert(name);
         }
     }
-    out
+    Ok(out)
 }
 
 /// The newly appeared `oemNN.inf` (deterministic: lexicographically first).
@@ -3953,20 +3900,63 @@ fn wait_driver_health(timeout: Duration) -> Result<(), String> {
     }
 }
 
+/// Clears `driver_update` when the update/rollback attempt leaves scope, so the
+/// engine reopens the driver and returns to SendInput fallback → driver.
+struct DriverUpdatePause<'a>(&'a Shared);
+impl Drop for DriverUpdatePause<'_> {
+    fn drop(&mut self) {
+        self.0
+            .driver_update
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Rollback attempt after a failed add-driver/health check: delete the newly
 /// appeared Driver Store package so Windows falls back to the previous one.
+/// Fail-closed: refuses to delete a package that is not unambiguously the DSM
+/// driver (`ROOT\DSMVMOUSE` + `CatalogFile = dsmvmouse.cat` + valid DriverVer).
 /// Returns a human-readable note for the error/log.
 fn try_rollback_new_driver_package(shared: &Shared, before: &std::collections::BTreeSet<String>) -> String {
-    let after = snapshot_oem_infs(&driver_store_inf_dir());
+    let dir = driver_store_inf_dir();
+    let after = match snapshot_oem_infs(&dir) {
+        Ok(a) => a,
+        Err(e) => {
+            return format!(
+                " Не удалось перечитать Driver Store после ошибки установки ({e}); автоматический откат не выполнялся."
+            )
+        }
+    };
     let Some(new_inf) = new_oem_inf(before, &after) else {
         return " Новый пакет драйвера в Driver Store не обнаружен — откат не требовался.".into();
     };
     let Some(params) = pnputil_delete_params(&new_inf) else {
         return format!(" Имя нового пакета ({new_inf}) недопустимо — автоматический откат не выполнялся.");
     };
+    if !is_dsm_driver_store_inf(&dir, &new_inf) {
+        return format!(
+            " Новый пакет {new_inf} не опознан как драйвер DSM (ROOT\\DSMVMOUSE / dsmvmouse.cat) — автоматический откат не выполнялся; проверьте пакет вручную."
+        );
+    }
     set_stage(shared, "Откат драйвера (подтвердите запрос UAC)…");
     match run_elevated_pnputil_args(shared, &params) {
-        Ok(()) => format!(" Новый пакет {new_inf} удалён из Driver Store (откат); прежний пакет сохранён."),
+        Ok(()) => {
+            let removed = snapshot_oem_infs(&dir)
+                .map(|s| !s.contains(&new_inf))
+                .unwrap_or(false);
+            if !removed {
+                return format!(
+                    " Команда удаления {new_inf} завершилась, но пакет всё ещё в Driver Store — проверьте драйвер вручную."
+                );
+            }
+            match wait_driver_health(Duration::from_secs(10)) {
+                Ok(()) => format!(
+                    " Новый пакет {new_inf} удалён из Driver Store (откат); прежний драйвер отвечает на PING."
+                ),
+                Err(e) => format!(
+                    " Новый пакет {new_inf} удалён из Driver Store, но прежний драйвер не подтвердил работу ({e})."
+                ),
+            }
+        }
         Err(e) => format!(" Не удалось удалить новый пакет {new_inf}: {e}"),
     }
 }
@@ -3989,9 +3979,15 @@ fn install_driver_update(
     }
     let inf_text = fs::read_to_string(stage.join("dsmvmouse.inf"))
         .map_err(|e| format!("не удалось прочитать INF драйвера: {e}"))?;
-    let inf_ver = parse_inf_driver_version(&inf_text);
+    let inf_ver = match validate_dsm_inf_text(&inf_text) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = remove_dir_all_retry(&stage, 3);
+            return Err(format!("INF не прошёл проверку пакета DSM: {e}"));
+        }
+    };
     let target_v = Version::parse(&module.version);
-    match (inf_ver.as_deref().and_then(Version::parse), target_v) {
+    match (Version::parse(&inf_ver), target_v) {
         (Some(iv), Some(tv)) if iv == tv => {}
         (Some(iv), Some(tv)) => {
             let _ = remove_dir_all_retry(&stage, 3);
@@ -4008,25 +4004,48 @@ fn install_driver_update(
     let _ = remove_dir_all_retry(&package, 5);
     fs::rename(&stage, &package).map_err(|e| format!("не удалось подготовить пакет драйвера: {e}"))?;
     let inf = package.join("dsmvmouse.inf");
-    let before = snapshot_oem_infs(&driver_store_inf_dir());
+    let before = snapshot_oem_infs(&driver_store_inf_dir()).map_err(|e| {
+        format!("Не удалось сохранить снимок Driver Store перед обновлением драйвера: {e}")
+    })?;
+    // Pause the engine's driver handle for the whole UAC/pnputil/health/rollback
+    // window: otherwise a stale open handle can keep the old device instance
+    // alive and make the PING health check pass without a real rebind.
+    shared
+        .driver_update
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let _pause = DriverUpdatePause(shared);
+    let wait_deadline = Instant::now() + Duration::from_millis(2500);
+    while shared
+        .driver_handle_open
+        .load(std::sync::atomic::Ordering::Relaxed)
+        && Instant::now() < wait_deadline
+    {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if shared
+        .driver_handle_open
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        crate::log::warn("Обновление драйвера: engine не отпустил handle за 2.5 с, продолжаем");
+    }
     set_stage(shared, "Установка драйвера (подтвердите запрос UAC)…");
     let install_res = match run_elevated_pnputil(shared, &inf) {
         Ok(()) => wait_driver_health(Duration::from_secs(15)),
         Err(e) => Err(e),
     };
     if let Err(e) = install_res {
-        // rc2: safe rollback attempt. Deleting the newly added package lets
-        // Windows fall back to the previous driver package in the Driver Store.
+        // Safe rollback attempt. Deleting only the newly added, validated DSM
+        // package lets Windows fall back to the previous driver package.
         let note = try_rollback_new_driver_package(shared, &before);
         crate::log::warn(format!("Обновление драйвера не удалось: {e}.{note}"));
         return Err(format!("{e}.{note}"));
     }
     crate::log::info(format!(
-        "Драйвер обновлён до {} (pnputil + PING health check)",
+        "Драйвер обновлён до {} (pnputil, handle отпускался, PING health check)",
         module.version
     ));
     Ok(format!(
-        "Драйвер обновлён до {} (pnputil, PING подтверждён). Приложение автоматически переподключит устройство.",
+        "Драйвер обновлён до {} (pnputil, PING подтверждён). Приложение переподключит устройство автоматически.",
         module.version
     ))
 }
@@ -4441,7 +4460,7 @@ mod tests {
         assert_eq!(mods[2]["id"], "hid-driver");
         assert_eq!(mods[2]["status"], "not_installed");
         assert_eq!(mods[2]["installable"], false);
-        assert!(mods[2]["note"].as_str().unwrap_or("").contains("driver"));
+        assert!(mods[2]["note"].as_str().unwrap_or("").contains("не установлен"));
         assert_eq!(j["any_available"], true);
     }
 
@@ -5000,15 +5019,19 @@ mod tests {
         fs::write(dir.join("oem12.inf"), b"x").unwrap();
         fs::write(dir.join("oem3.inf"), b"x").unwrap();
         fs::write(dir.join("other.inf"), b"x").unwrap();
-        let before = snapshot_oem_infs(&dir);
+        let before = snapshot_oem_infs(&dir).unwrap();
         assert_eq!(before.len(), 2);
         assert!(before.contains("oem12.inf"));
         assert!(!before.contains("other.inf"));
         fs::write(dir.join("oem45.inf"), b"x").unwrap();
-        let after = snapshot_oem_infs(&dir);
+        let after = snapshot_oem_infs(&dir).unwrap();
         assert_eq!(new_oem_inf(&before, &after).as_deref(), Some("oem45.inf"));
         assert_eq!(new_oem_inf(&after, &after), None);
         let _ = fs::remove_dir_all(&dir);
+
+        // Fail-closed: an unreadable Driver Store directory is an error, not
+        // an empty snapshot (which could cause a rollback to pick a foreign INF).
+        assert!(snapshot_oem_infs(&dir.join("does-not-exist")).is_err());
 
         assert_eq!(
             pnputil_delete_params("OEM45.INF").as_deref(),
@@ -5026,5 +5049,35 @@ mod tests {
         a.insert("oem2.inf".to_string());
         assert_eq!(new_oem_inf(&b, &a).as_deref(), Some("oem2.inf"));
         assert_eq!(new_oem_inf(&a, &b), None);
+    }
+
+    #[test]
+    fn driver_inf_validation_and_unicode_safety() {
+        let good = "\u{feff}; комментарий про драйвер\r\n[Version]\r\nCatalogFile = dsmvmouse.cat\r\nDriverVer = 12/21/2026,1.0.0.0\r\n[Standard.NTamd64]\r\n%DeviceName% = DsmVmouse_Device, ROOT\\DSMVMOUSE\r\n";
+        assert_eq!(validate_dsm_inf_text(good).unwrap(), "1.0.0");
+        assert_eq!(parse_inf_driver_version(good).as_deref(), Some("1.0.0"));
+        // Non-ASCII lines before DriverVer must never panic on a char boundary.
+        let unicode = "; Драйвер виртуальной мыши\n; ещё комментарий\nDriverVer=1/2/2027,1.2.3.4\n";
+        assert_eq!(parse_inf_driver_version(unicode).as_deref(), Some("1.2.3.4"));
+
+        let foreign = "[Version]\nCatalogFile = other.cat\nDriverVer = 1/1/2026,9.9.9.0\n[Standard]\n%Dev% = Foo, USB\\VID_1234&PID_5678\n";
+        assert!(validate_dsm_inf_text(foreign).is_err(), "foreign INF must be rejected");
+        let no_catalog = good.replace("dsmvmouse.cat", "evil.cat");
+        assert!(validate_dsm_inf_text(&no_catalog).is_err());
+        let no_hwid = good.replace("ROOT\\DSMVMOUSE", "ROOT\\OTHER");
+        assert!(validate_dsm_inf_text(&no_hwid).is_err());
+        let no_ver = good.replace("DriverVer = 12/21/2026,1.0.0.0", "");
+        assert!(validate_dsm_inf_text(&no_ver).is_err());
+
+        // is_dsm_driver_store_inf is fail-closed for missing/foreign files.
+        let dir = std::env::temp_dir().join(format!("dsm_inf_check_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("oem7.inf"), good.as_bytes()).unwrap();
+        fs::write(dir.join("oem8.inf"), foreign.as_bytes()).unwrap();
+        assert!(is_dsm_driver_store_inf(&dir, "oem7.inf"));
+        assert!(!is_dsm_driver_store_inf(&dir, "oem8.inf"));
+        assert!(!is_dsm_driver_store_inf(&dir, "oem99.inf"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

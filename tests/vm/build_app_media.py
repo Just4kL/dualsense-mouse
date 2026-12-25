@@ -158,7 +158,7 @@ if not os.path.isfile(LICENSE_KEY):
     raise SystemExit("missing test license signing key: " + LICENSE_KEY)
 files.append(copy(LICENSE_KEY, "license-signing-key.xml"))
 ext_dir = os.path.join(DIST, "extensions", "swipe-keypad")
-for name in ("swipe-keypad.exe", "extension.json", "model.json", "lexicon.bin"):
+for name in ("swipe-keypad.exe", "extension.json", "model.json", "lexicon.bin", "SOURCES.md", "THIRD_PARTY_NOTICES.md"):
     files.append(copy(os.path.join(ext_dir, name), os.path.join("extensions", "swipe-keypad", name)))
 stt_dir = os.path.join(DIST, "extensions", "stt")
 for name in ("stt.exe", "extension.json", "stt.tzf", "silero_vad.onnx", "tinypar.tpar", "LICENSE", "THIRD_PARTY_NOTICES.txt", "README.md"):

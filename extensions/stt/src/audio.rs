@@ -160,11 +160,11 @@ fn hr_hex(hr: HRESULT) -> String {
 
 fn map_endpoint_error(hr: HRESULT) -> String {
     if hr == E_NOTFOUND {
-        "Микрофон не найден".to_string()
+        "Microphone not found / Микрофон не найден".to_string()
     } else if hr == E_ACCESSDENIED {
-        "Доступ к микрофону запрещён (разрешите микрофон в параметрах Windows)".to_string()
+        "Microphone access denied / Доступ к микрофону запрещён (разрешите микрофон в параметрах Windows)".to_string()
     } else {
-        format!("Не удалось открыть микрофон ({})", hr_hex(hr))
+        format!("Failed to open microphone / Не удалось открыть микрофон ({})", hr_hex(hr))
     }
 }
 
@@ -249,7 +249,7 @@ fn open_client() -> Result<(Vtables, bool, MixFormat), String> {
         // S_OK / S_FALSE are fine; RPC_E_CHANGED_MODE means another mode is
         // already active on this thread (still a valid COM apartment).
         if com_hr < 0 && com_hr != RPC_E_CHANGED_MODE {
-            return Err(format!("COM не инициализирован ({})", hr_hex(com_hr)));
+            return Err(format!("COM not initialized / COM не инициализирован ({})", hr_hex(com_hr)));
         }
         let mut enumerator: *mut c_void = std::ptr::null_mut();
         let hr = CoCreateInstance(
@@ -261,7 +261,7 @@ fn open_client() -> Result<(Vtables, bool, MixFormat), String> {
         );
         if hr < 0 {
             CoUninitialize();
-            return Err(format!("Аудиоподсистема недоступна ({})", hr_hex(hr)));
+            return Err(format!("Audio subsystem unavailable / Аудиоподсистема недоступна ({})", hr_hex(hr)));
         }
         let mut device: *mut c_void = std::ptr::null_mut();
         let hr = (enumerator_vtbl(enumerator).get_default_audio_endpoint)(
@@ -309,7 +309,7 @@ fn open_client() -> Result<(Vtables, bool, MixFormat), String> {
                 &mut client,
             );
             if hr < 0 {
-                return Err(format!("Аудиоклиент не создан ({})", hr_hex(hr)));
+                return Err(format!("Audio client not created / Аудиоклиент не создан ({})", hr_hex(hr)));
             }
             let (fmt_ptr, direct_this, mix_fmt): (*const WAVEFORMATEX, bool, MixFormat) =
                 if attempt == 0 {
@@ -319,7 +319,7 @@ fn open_client() -> Result<(Vtables, bool, MixFormat), String> {
                     let hr = (audio_client_vtbl(client).get_mix_format)(client, &mut mix);
                     if hr < 0 || mix.is_null() {
                         com_release(client);
-                        return Err(format!("Формат микрофона не получен ({})", hr_hex(hr)));
+                        return Err(format!("Microphone mix format unavailable / Формат микрофона не получен ({})", hr_hex(hr)));
                     }
                     let mf = format_from_waveformat(mix);
                     (mix, false, mf)
@@ -340,13 +340,13 @@ fn open_client() -> Result<(Vtables, bool, MixFormat), String> {
                 vt.client = client;
                 if !direct_this && !mix_fmt.supported() {
                     return Err(format!(
-                        "Формат микрофона не поддерживается ({} Гц, {} каналов, {} бит)",
+                        "Unsupported microphone format / Формат микрофона не поддерживается ({} Hz, {} ch, {} bit)",
                         mix_fmt.rate, mix_fmt.channels, mix_fmt.bits
                     ));
                 }
                 event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
                 if event.is_null() {
-                    return Err("Не удалось создать событие захвата".into());
+                    return Err("Failed to create capture event / Не удалось создать событие захвата".into());
                 }
                 vt.event = event;
                 com_result(
@@ -365,7 +365,7 @@ fn open_client() -> Result<(Vtables, bool, MixFormat), String> {
                 vt.capture = capture;
                 com_result(
                     (audio_client_vtbl(vt.client).start)(vt.client),
-                    "Запуск микрофона",
+                    "Start microphone / Запуск микрофона",
                 )?;
                 return Ok((vt, direct_this, mix_fmt));
             }
@@ -375,9 +375,9 @@ fn open_client() -> Result<(Vtables, bool, MixFormat), String> {
                 // endpoint mix format below.
                 continue;
             }
-            return Err(format!("Микрофон не инициализирован ({})", hr_hex(hr)));
+            return Err(format!("Microphone not initialized / Микрофон не инициализирован ({})", hr_hex(hr)));
         }
-        Err("Микрофон не инициализирован".into())
+        Err("Microphone not initialized / Микрофон не инициализирован".into())
     }
 }
 
@@ -489,7 +489,7 @@ impl MicCapture {
             .name("stt-mic".into())
             .stack_size(256 * 1024)
             .spawn(move || capture_thread(stop_thr, level_thr, ready_tx, max_samples))
-            .map_err(|e| format!("Поток микрофона не запущен: {e}"))?;
+            .map_err(|e| format!("Microphone thread not started / Поток микрофона не запущен: {e}"))?;
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
             Ok(Ok(())) => Ok(Self {
                 stop,
@@ -504,11 +504,11 @@ impl MicCapture {
             Err(RecvTimeoutError::Timeout) => {
                 stop.store(true, Ordering::SeqCst);
                 let _ = handle.join();
-                Err("Микрофон не ответил вовремя".into())
+                Err("Microphone did not respond in time / Микрофон не ответил вовремя".into())
             }
             Err(RecvTimeoutError::Disconnected) => {
                 let _ = handle.join();
-                Err("Поток микрофона завершился неожиданно".into())
+                Err("Microphone thread exited unexpectedly / Поток микрофона завершился неожиданно".into())
             }
         }
     }
@@ -527,12 +527,12 @@ impl MicCapture {
             Some(Ok(out)) => out,
             Some(Err(_)) => CaptureOutcome {
                 samples: Vec::new(),
-                error: Some("Поток микрофона аварийно завершился".into()),
+                error: Some("Microphone thread crashed / Поток микрофона аварийно завершился".into()),
                 capped: false,
             },
             None => CaptureOutcome {
                 samples: Vec::new(),
-                error: Some("Микрофон уже остановлен".into()),
+                error: Some("Microphone already stopped / Микрофон уже остановлен".into()),
                 capped: false,
             },
         }
@@ -677,7 +677,7 @@ fn capture_thread(
     if let Some(hr) = err_hr {
         if error.is_none() {
             error = Some(format!(
-                "Захват микрофона прерван (устройство отключено? {})",
+                "Microphone capture interrupted (device unplugged? {}) / Захват микрофона прерван",
                 hr_hex(hr)
             ));
         }
@@ -699,9 +699,9 @@ fn capture_thread(
 /// float. Used only by the diagnostic `--feed-wav` mode and tests; the
 /// extension never writes audio.
 pub fn read_wav_file(path: &std::path::Path) -> Result<Vec<f32>, String> {
-    let b = std::fs::read(path).map_err(|e| format!("WAV не прочитан: {e}"))?;
+    let b = std::fs::read(path).map_err(|e| format!("WAV read failed / WAV не прочитан: {e}"))?;
     if b.len() < 44 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
-        return Err("Не WAV-файл (нет RIFF/WAVE)".into());
+        return Err("Not a WAV file (missing RIFF/WAVE) / Не WAV-файл".into());
     }
     let mut pos = 12usize;
     let mut fmt: Option<MixFormat> = None;

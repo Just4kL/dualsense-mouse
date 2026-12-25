@@ -1,9 +1,16 @@
 # Источники данных и лицензии
 
+Этот файл входит в пакет расширения как `SOURCES.md` (рядом с
+`THIRD_PARTY_NOTICES.md`, где приведены полные тексты лицензий MIT и
+CC BY 4.0, а также атрибуция Leipzig Corpora Collection / synth-inc).
+`extension.json` (`package`) и `build.ps1` копируют оба файла в
+`dist/extensions/swipe-keypad/`, откуда их забирает сборка zip-архива.
+
 ## Частотные словари и словесные биграммы
 
 - **Слова:** hermitdave/FrequencyWords — <https://github.com/hermitdave/FrequencyWords>
-  - **Лицензия:** MIT (текст лицензии — в репозитории проекта).
+  - **Лицензия:** MIT (Copyright (c) 2016 Hermit Dave); полный текст —
+    `THIRD_PARTY_NOTICES.md`, раздел 1.
   - **Использованные файлы:**
     - `content/2018/ru/ru_full.txt` (полный частотный список)
     - `content/2018/en/en_full.txt`
@@ -14,9 +21,12 @@
   - **Первоисточник:** Leipzig Corpora Collection (D. Goldhahn, T. Eckart,
     U. Quasthoff), <https://corpora.uni-leipzig.de/>.
   - **Лицензия:** Creative Commons Attribution 4.0 International (CC BY 4.0),
-    <https://creativecommons.org/licenses/by/4.0/>. Производные данные
+    <https://creativecommons.org/licenses/by/4.0/> (юридический текст —
+    <https://creativecommons.org/licenses/by/4.0/legalcode>). Производные данные
     (веса переходов в `data/lexicon.bin`) распространяются под той же
-    лицензией с указанием авторства здесь и в `docs/SWIPE-KEYPAD.md`.
+    лицензией с указанием авторства здесь, в `THIRD_PARTY_NOTICES.md`
+    (раздел 2 и приложение A с полным текстом CC BY 4.0) и в
+    `docs/SWIPE-KEYPAD.md`.
 - **Что сделано (`src/bin/gen_lexicon.rs`):** нижний регистр; `ё` сохраняется
   в отображаемом написании слова (`text`), а геометрия свайпа использует
   нормализованные символы (`ё → е`), потому что на русской раскладке нет
@@ -33,7 +43,11 @@
   флаги u16, число языков u8, далее для каждого языка: тег, количество слов
   u32, записи слов `[длина u8][вес u16 LE][UTF-8]`, количество биграмм u32,
   записи биграмм `[prev u32][next u32][вес u16 LE]` (индексы слов).
-  Версия 1 отвергается явной проверкой и несовместима с v2.
+  Версия 1 отвергается явной проверкой и несовместима с v2. Загрузчик
+  (`Lexicon::from_bytes`) также отклоняет пустой файл, отсутствие любого из
+  языков `ru`/`en`, пустой словарь языка, неизвестный/повторный тег языка,
+  обрезанные записи и лишние байты в конце; `gen_lexicon` не записывает файл
+  с пустым RU- или EN-словарём.
 
 ## Модель свайп-декодера
 

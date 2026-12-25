@@ -1,5 +1,9 @@
 ﻿Set-QaSuite 'vm-updates-pin'
 
+# Synthetic release versions for QA: always newer than shipped extensions.
+$synthExt = '0.3.99'
+$synthStt = '0.2.99'
+
 function Set-PinRequired([bool]$required) {
     $b = Invoke-Api 'GET' '/api/bootstrap'
     $cfg = $b.config
@@ -15,7 +19,7 @@ function Count-HelperWindows {
 # straight to download (offline error) and never opens the helper window.
 $u0 = Invoke-Api 'GET' '/api/updates'
 Assert 'pin_disabled_by_default' ($u0.updates.security.pin_required -eq $false) ("pin_required=" + $u0.updates.security.pin_required) 'severe'
-[void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false })
+[void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false; ext_version = $synthExt; stt_version = $synthStt })
 $q0 = Invoke-Api 'POST' '/api/updates/install' @{ id = 'swipe-keypad' }
 Assert 'pin_off_install_queued' ($q0.ok -eq $true) '' 'moderate'
 Start-Sleep -Milliseconds 1200
@@ -30,7 +34,7 @@ Assert 'pin_required_can_be_enabled' ($uPin.updates.security.pin_required -eq $t
 
 # 4a) First PIN install attempt: setup PIN in native helper (Telegram-style:
 # 4 digit boxes per row, row 1 = PIN, row 2 = confirmation), then fake download -> error (offline).
-[void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false })
+[void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false; ext_version = $synthExt; stt_version = $synthStt })
 $q = Invoke-Api 'POST' '/api/updates/install' @{ id = 'swipe-keypad' }
 Assert 'pin_setup_install_queued' ($q.ok -eq $true) '' 'moderate'
 $helper = Wait-HelperWindow
@@ -78,7 +82,7 @@ if (Test-Path -LiteralPath $pinFile) {
 }
 
 # 4b) Second install attempt: existing PIN prompt, wrong PIN stays open, correct PIN proceeds.
-[void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false })
+[void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false; ext_version = $synthExt; stt_version = $synthStt })
 [void](Invoke-Api 'POST' '/api/updates/install' @{ id = 'swipe-keypad' })
 $helper = Wait-HelperWindow
 Assert 'pin_verify_window_appeared' ($null -ne $helper) '' 'severe'
@@ -103,7 +107,7 @@ $sigPath2 = Join-Path $installDir 'dsm-security.sig'
 $sigBak = Join-Path $installDir 'dsm-security.sig.bak'
 Move-Item -LiteralPath $sigPath2 -Destination $sigBak -Force
 try {
-    [void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false })
+    [void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false; ext_version = $synthExt; stt_version = $synthStt })
     [void](Invoke-Api 'POST' '/api/updates/install' @{ id = 'swipe-keypad' })
     Start-Sleep -Seconds 2
     $secCount = Count-HelperWindows
@@ -119,7 +123,7 @@ try {
 $helperBak = Join-Path $installDir 'dsm-security.exe.bak'
 Move-Item -LiteralPath $helperExe -Destination $helperBak -Force
 try {
-    [void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false })
+    [void](Invoke-Api 'POST' '/api/dev/updates' @{ driver_installed = $false; ext_version = $synthExt; stt_version = $synthStt })
     [void](Invoke-Api 'POST' '/api/updates/install' @{ id = 'swipe-keypad' })
     Start-Sleep -Seconds 2
     $u = Wait-UpdateResult 'swipe-keypad'
@@ -133,7 +137,7 @@ try {
 # first, app last), never opens the helper window, drains via offline errors.
 $uOff = Set-PinRequired $false
 Assert 'pin_required_can_be_disabled' ($uOff.updates.security.pin_required -eq $false) ("pin_required=" + $uOff.updates.security.pin_required) 'severe'
-$injAll = Invoke-Api 'POST' '/api/dev/updates' @{ app_version = '0.2.99'; ext_version = '0.3.1'; stt_version = '0.2.2'; driver_installed = $false }
+$injAll = Invoke-Api 'POST' '/api/dev/updates' @{ app_version = '0.2.99'; ext_version = $synthExt; stt_version = $synthStt; driver_installed = $false }
 Assert 'install_all_synthetic_injected' ($injAll.ok -eq $true -and $injAll.updates.any_available -eq $true) ("any_available=" + $injAll.updates.any_available) 'moderate'
 $all = Invoke-Api 'POST' '/api/updates/install-all' @{}
 $qIds = @($all.queued | ForEach-Object { [string]$_ })

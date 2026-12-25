@@ -80,15 +80,36 @@ pub enum DriverError {
     Open(u32),
     Ping(u32),
     Send(u32),
+    /// The driver answered PING but reports a different ABI version.
+    Abi { expected: u32, got: u32 },
+}
+
+fn win32_hint(code: u32) -> &'static str {
+    match code {
+        2 | 3 => " (путь или файл не найден)",
+        5 => " (доступ запрещён: ACL/антивирус)",
+        31 => " (устройство недоступно)",
+        1167 => " (устройство отключено или перезапускается)",
+        _ => "",
+    }
 }
 
 impl DriverError {
     pub fn describe(&self) -> String {
         match self {
             DriverError::NotInstalled => "устройство драйвера не найдено".to_string(),
-            DriverError::Open(c) => format!("не удалось открыть устройство драйвера (код {c})"),
-            DriverError::Ping(c) => format!("драйвер не ответил на PING (код {c})"),
-            DriverError::Send(c) => format!("драйвер отклонил ввод (код {c})"),
+            DriverError::Open(c) => {
+                format!("не удалось открыть устройство драйвера (код {c}){}", win32_hint(*c))
+            }
+            DriverError::Ping(c) => {
+                format!("драйвер не ответил на PING (код {c}){}", win32_hint(*c))
+            }
+            DriverError::Send(c) => {
+                format!("драйвер отклонил ввод (код {c}){}", win32_hint(*c))
+            }
+            DriverError::Abi { expected, got } => format!(
+                "несовместимая версия ABI драйвера: ожидается {expected}, получено {got}"
+            ),
         }
     }
 }
@@ -212,7 +233,10 @@ impl DriverMouse {
             }
             if version != DRIVER_ABI_VERSION {
                 CloseHandle(h);
-                return Err(DriverError::Ping(0));
+                return Err(DriverError::Abi {
+                    expected: DRIVER_ABI_VERSION,
+                    got: version,
+                });
             }
             Ok(DriverMouse { handle: h, version })
         }
@@ -262,7 +286,10 @@ impl DriverMouse {
             return Err(DriverError::Ping(unsafe { GetLastError() }));
         }
         if version != DRIVER_ABI_VERSION {
-            return Err(DriverError::Ping(0));
+            return Err(DriverError::Abi {
+                expected: DRIVER_ABI_VERSION,
+                got: version,
+            });
         }
         Ok(version)
     }

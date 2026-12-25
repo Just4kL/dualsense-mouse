@@ -226,10 +226,11 @@ pub fn installed_license_json(data_dir: &Path) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Entitlement providers (rc2 skeleton; NO gating is enabled)
+// Entitlement providers (pure core; edition policy lives in `crate::edition`)
 // ---------------------------------------------------------------------------
 
-/// Product ids exposed by `/api/license`. Gating stays disabled in rc2.
+/// Product ids exposed by `/api/license`. Default (Direct/Free) builds keep
+/// gating disabled; Shareware/Steam editions enable it via `edition.rs`.
 pub const PRODUCT_BASE: &str = "base";
 pub const PRODUCT_SWIPE_KEYPAD: &str = "swipe-keypad";
 
@@ -249,10 +250,25 @@ fn sanitize_id(raw: &str) -> String {
         .collect()
 }
 
-/// Dev/QA-only mock for the future Steamworks provider. The real
-/// `steam_api64.dll` integration is planned for rc3; rc2 only ships this pure
-/// skeleton (the normal build never links or loads the SDK). `DSM_STEAM_MOCK`
-/// values: ""/off, `owned`, `offline`, `owned,swipe-keypad`, `dlc`.
+/// Compile-time gated Steamworks provider seam. With `--features steam` this is
+/// where the dynamic `steam_api64.dll` binding will live; without an AppID it
+/// returns an offline (not running) snapshot. The default build never loads
+/// the Steam SDK.
+#[cfg(feature = "steam")]
+fn steam_provider_snapshot() -> SteamSnapshot {
+    SteamSnapshot::default()
+}
+
+#[cfg(not(feature = "steam"))]
+fn steam_provider_snapshot() -> SteamSnapshot {
+    SteamSnapshot::default()
+}
+
+/// Dev/QA-only mock for the Steamworks provider. The real `steam_api64.dll`
+/// integration needs an AppID; this parser is compiled only for tests/debug
+/// builds and is unreachable from release binaries. `DSM_STEAM_MOCK` values:
+/// ""/off, `owned`, `offline`, `owned,swipe-keypad`, `dlc`.
+#[cfg(any(test, debug_assertions))]
 pub fn parse_steam_mock(raw: &str) -> SteamSnapshot {
     let mut s = SteamSnapshot::default();
     for part in raw.split(',') {
@@ -281,10 +297,12 @@ pub fn parse_steam_mock(raw: &str) -> SteamSnapshot {
     s
 }
 
+#[cfg(any(test, debug_assertions))]
 pub fn mock_steam_snapshot() -> SteamSnapshot {
     parse_steam_mock(&std::env::var("DSM_STEAM_MOCK").unwrap_or_default())
 }
 
+#[cfg(any(test, debug_assertions))]
 fn mock_entitlements() -> Vec<String> {
     std::env::var("DSM_MOCK_ENTITLEMENTS")
         .unwrap_or_default()
@@ -300,9 +318,10 @@ fn mock_entitlements() -> Vec<String> {
         .collect()
 }
 
-/// Compose the non-gating entitlement status from the offline token, the
-/// (mock) Steam snapshot and dev-only mock entitlements. Pure and unit-tested.
-pub fn compose_status(
+/// Compose the entitlement status for an explicit edition. Pure and
+/// unit-tested; `mock` is only non-empty in debug/test builds.
+pub fn compose_status_with(
+    edition: crate::edition::Edition,
     offline: Result<Option<LicenseClaims>, String>,
     steam: &SteamSnapshot,
     mock: &[String],
@@ -370,18 +389,30 @@ pub fn compose_status(
         "source": source,
         "sources": sources,
         "active": !entitlements.is_empty(),
-        "gating_enabled": false,
+        "gating_enabled": edition.gating_enabled(),
+        "edition": edition.as_str(),
         "base": base_owned,
         "entitlements": entitlements,
         "products": products,
         "steam": {"running": steam.running, "owns_base": steam.owns_base, "dlc": steam.dlc},
         "offline_token": offline_json,
-        "note": "Гейтинг в rc2 не включён: статус носит информационный характер; Steamworks-провайдер — скелет до rc3.",
+        "note": edition.note(),
     })
+}
+
+/// Compose the status for the default direct build (tests/legacy callers).
+pub fn compose_status(
+    offline: Result<Option<LicenseClaims>, String>,
+    steam: &SteamSnapshot,
+    mock: &[String],
+    now: u64,
+) -> Value {
+    compose_status_with(crate::edition::Edition::Direct, offline, steam, mock, now)
 }
 
 /// Status for `/api/license` and `/api/bootstrap`. Opens/loads the device key
 /// (CNG) to verify an installed offline token; errors are reported, not fatal.
+/// Release builds never read mock entitlement environment variables.
 pub fn status_json(data_dir: &Path) -> Value {
     let now = now_secs();
     let offline = match crate::device_key::DeviceKey::open_or_create() {
@@ -391,7 +422,11 @@ pub fn status_json(data_dir: &Path) -> Value {
         },
         Err(e) => Err(format!("ключ устройства недоступен: {e}")),
     };
-    compose_status(offline, &mock_steam_snapshot(), &mock_entitlements(), now)
+    #[cfg(any(test, debug_assertions))]
+    let (steam, mock) = (mock_steam_snapshot(), mock_entitlements());
+    #[cfg(not(any(test, debug_assertions)))]
+    let (steam, mock) = (steam_provider_snapshot(), Vec::new());
+    compose_status_with(crate::edition::current(), offline, &steam, &mock, now)
 }
 
 #[cfg(test)]
@@ -489,5 +524,28 @@ mod tests {
         let mut bad_schema = good;
         bad_schema.schema = 2;
         assert!(validate_claims(&bad_schema, &"ab".repeat(32), 1_500).is_err());
+    }
+
+    #[test]
+    fn edition_controls_gating_and_note() {
+        use crate::edition::Edition;
+        for (ed, gating) in [
+            (Edition::Direct, false),
+            (Edition::Free, false),
+            (Edition::Shareware, true),
+            (Edition::Steam, true),
+        ] {
+            let v = compose_status_with(
+                ed,
+                Ok(None),
+                &SteamSnapshot::default(),
+                &[],
+                100,
+            );
+            assert_eq!(v["gating_enabled"], gating, "edition {ed:?}");
+            assert_eq!(v["edition"], ed.as_str());
+            assert!(!v["note"].as_str().unwrap().contains("rc2"));
+            assert!(!v["note"].as_str().unwrap().contains("rc3"));
+        }
     }
 }

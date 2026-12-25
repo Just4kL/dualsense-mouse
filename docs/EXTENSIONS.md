@@ -46,21 +46,22 @@ Release публикуется отдельным ассетом `swipe-keypad-0
   "schema": 1,
   "id": "swipe-keypad",
   "name": "Swipe-KeyPad",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "api": 2,
   "min_app": "0.2.1",
   "entry": "swipe-keypad.exe",
   "premium": true,
-  "description": "Виртуальная клавиатура: свайпы по тачпаду и перебежки D-pad",
+  "description": "Gamepad keyboard: touchpad swipe typing with RU/EN dictionary, predictions, D-pad hops, stick cursor and quick replies. / Клавиатура для геймпада: свайпы по тачпаду, словарь RU/EN, предсказания, D-pad, курсор, быстрые ответы.",
   "capabilities": ["input.raw", "input.capture", "overlay", "uia.probe", "text.inject", "swipe"],
-  "package": ["swipe-keypad.exe", "extension.json", "model.json", "lexicon.bin"]
+  "package": ["swipe-keypad.exe", "extension.json", "model.json", "lexicon.bin", "SOURCES.md", "THIRD_PARTY_NOTICES.md"]
 }
 ```
 
-`package` — необязательный список файлов (относительно папки расширения) для
-сборки плоского zip модульным апдейтером (`scripts\build-update-manifest.ps1`);
-если поле отсутствует, упаковываются все файлы папки, кроме `.zip`. Сам
-загрузчик расширений это поле не использует.
+`package` — список файлов (относительно папки расширения) для плоского zip
+модульного апдейтера (`scripts\build-update-manifest.ps1`). С rc7 хост проверяет
+каждый файл `package` при `validate_package`: имя безопасно, файл существует,
+не пуст и канонический путь внутри папки (это preflight моделей/словарей/лицензий).
+Если поле отсутствует (старые расширения), проверка не применяется.
 
 Проверки (ошибка → расширение получает статус `invalid`, в лог пишется
 предупреждение, остальные расширения и основная программа работают):
@@ -73,6 +74,8 @@ Release публикуется отдельным ассетом `swipe-keypad-0
 - `entry` — **только имя файла** `.exe` внутри папки расширения (без `/`, `\`,
   `:`, `..`, зарезервированных имён `CON`, `NUL`, …), файл существует,
   канонический путь остаётся внутри канонической папки расширения;
+- `package` (если задан): каждый файл — безопасное имя без `/`, `\`, `:`, `..`,
+  существует, не пуст и лежит внутри папки расширения;
 - `capabilities` фильтруются по белому списку: `input.raw`, `input.capture`,
   `input.observe`, `overlay`, `uia.probe`, `text.inject`, `swipe`. Неизвестные
   capability молча отбрасываются (поэтому новый манифест остаётся валидным на
@@ -131,10 +134,14 @@ UI; реальной оплаты/биллинга в проекте нет, и 
 ## Встроенное расширение Swipe-KeyPad
 
 - Исходники: `extensions/swipe-keypad/` (отдельный Cargo-крейт), готовая
-  сборка: `dist/extensions/swipe-keypad/` (`swipe-keypad.exe`,
-  `extension.json`, `model.json`, `lexicon.bin`; ~1,25 МБ).
-- Манифест: `id = swipe-keypad`, `version = 0.2.0`, `api = 2`,
+  сборка: `dist/extensions/swipe-keypad/` (`swipe-keypad.exe`, `extension.json`,
+  `model.json`, `lexicon.bin`, `SOURCES.md`, `THIRD_PARTY_NOTICES.md`; zip ~1,26 МБ).
+- Манифест: `id = swipe-keypad`, `version = 0.3.1`, `api = 2`,
   `min_app = 0.2.1`, `premium = true`, `entry = swipe-keypad.exe`.
+- Настройки (0.3.1): `<data_dir>\swipe\config.json` (`opacity`, `language`,
+  `auto_cap`, `quick_replies`, `reset_adaptation`), API `/api/swipe/config`,
+  карточка в «Системе → Расширения → Swipe-KeyPad: настройки»; изменение
+  перезапускает включённое расширение.
 - По умолчанию выключено; включается в «Система → Расширения» или
   `POST /api/extensions/toggle`. Состояние — в `<data_dir>\extensions.json`.
   В VM-прогоне 0.2.1 (`tests/vm/`, `FINAL RESULT: PASS`) `/api/bootstrap`
@@ -148,7 +155,7 @@ UI; реальной оплаты/биллинга в проекте нет, и 
   провайдер не порождал новый брошенный поток каждые ~600 мс; Win32-fallback
   (`GetGUIThreadInfo` + белый список классов) при этом продолжает работать.
   Хост лишь публикует сырой ввод и снимает захват по heartbeat/guard.
-- Архитектура, управление, декодер, тесты (39 в `cargo test --release`) и
+- Архитектура, управление, декодер, тесты (65 + 2 в `cargo test --release`) и
   ограничения — `docs/SWIPE-KEYPAD.md`; краткое описание и размеры —
   `extensions/swipe-keypad/README.md`. Обновление расширения идёт через
   модульный апдейтер (`docs/UPDATES.md`): перед загрузкой zip требуется
@@ -163,7 +170,7 @@ UI; реальной оплаты/биллинга в проекте нет, и 
 
 ## Голосовой ввод (STT, опционально)
 
-Отдельное расширение `stt` (`extensions/stt/`, API 2, `min_app = 0.2.1`,
+Отдельное расширение `stt` (`extensions/stt/`, API 2, `min_app = 0.2.7`, версия 0.2.3,
 по умолчанию выключено): офлайн speech-to-text на tinyasr (GPL-3.0-or-later,
 чистый Rust, пак en-ru-uk ~38 МБ + Silero VAD + tinypar). Манифест использует
 capability `overlay`, `uia.probe`, `text.inject` и **не** запрашивает

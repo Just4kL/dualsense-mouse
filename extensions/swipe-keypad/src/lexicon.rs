@@ -291,14 +291,25 @@ impl Lexicon {
         }
         let _flags = r.u16()?;
         let count = r.u8()?;
+        if count == 0 {
+            return Err("lexicon: пустой файл — нет ни одного языка".into());
+        }
+        if count > 8 {
+            return Err("lexicon: слишком много языков".into());
+        }
         r.take(3)?;
         let mut lex = Lexicon::default();
+        let mut seen_ru = false;
+        let mut seen_en = false;
         for _ in 0..count {
             let tl = r.u8()? as usize;
             let tag = std::str::from_utf8(r.take(tl)?)
                 .map_err(|_| "lexicon: битый тег".to_string())?
                 .to_string();
             let n = r.u32()? as usize;
+            if n == 0 {
+                return Err(format!("lexicon: пустой словарь языка {tag:?}"));
+            }
             if n > 200_000 {
                 return Err("lexicon: слишком много слов".into());
             }
@@ -306,6 +317,9 @@ impl Lexicon {
             l.words.reserve(n);
             for _ in 0..n {
                 let len = r.u8()? as usize;
+                if len == 0 {
+                    return Err("lexicon: пустое слово".into());
+                }
                 let w = r.u16()?;
                 let s = std::str::from_utf8(r.take(len)?)
                     .map_err(|_| "lexicon: битое слово".to_string())?
@@ -333,10 +347,30 @@ impl Lexicon {
             }
             l.set_next_words(&rows);
             match tag.as_str() {
-                "ru" => lex.ru = l,
-                "en" => lex.en = l,
-                _ => {}
+                "ru" => {
+                    if seen_ru {
+                        return Err("lexicon: язык ru указан дважды".into());
+                    }
+                    seen_ru = true;
+                    lex.ru = l;
+                }
+                "en" => {
+                    if seen_en {
+                        return Err("lexicon: язык en указан дважды".into());
+                    }
+                    seen_en = true;
+                    lex.en = l;
+                }
+                other => {
+                    return Err(format!("lexicon: неизвестный язык {other:?}"));
+                }
             }
+        }
+        if !seen_ru || !seen_en {
+            return Err("lexicon: нужны оба словаря — ru и en".into());
+        }
+        if r.pos != data.len() {
+            return Err("lexicon: лишние данные в конце файла".into());
         }
         Ok(lex)
     }
@@ -425,5 +459,74 @@ mod tests {
         old[4] = 1;
         old[5] = 0;
         assert!(Lexicon::from_bytes(&old).is_err());
+    }
+
+    /// Minimal v2 container builder for malformed-input tests.
+    fn raw_lex(langs: &[(&str, &[(&str, u16)])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(LEX_MAGIC);
+        out.extend_from_slice(&LEX_VERSION.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.push(langs.len() as u8);
+        out.extend_from_slice(&[0u8; 3]);
+        for (tag, words) in langs {
+            out.push(tag.len() as u8);
+            out.extend_from_slice(tag.as_bytes());
+            out.extend_from_slice(&(words.len() as u32).to_le_bytes());
+            for (w, wt) in words.iter() {
+                out.push(w.len() as u8);
+                out.extend_from_slice(&wt.to_le_bytes());
+                out.extend_from_slice(w.as_bytes());
+            }
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn rejects_empty_zero_language_one_language_unknown_duplicate_and_trailing() {
+        // Zero languages / completely empty file.
+        let err = Lexicon::from_bytes(&[]).unwrap_err();
+        assert!(err.contains("обрезан") || err.contains("сигнатура"), "{err}");
+        let err = Lexicon::from_bytes(&raw_lex(&[])).unwrap_err();
+        assert!(err.contains("пустой"), "{err}");
+        // One-language lexicons are not usable (RU-only or EN-only).
+        let err = Lexicon::from_bytes(&raw_lex(&[("ru", &[("привет", 100)])])).unwrap_err();
+        assert!(err.contains("ru") && err.contains("en"), "{err}");
+        let err = Lexicon::from_bytes(&raw_lex(&[("en", &[("hello", 100)])])).unwrap_err();
+        assert!(err.contains("ru") && err.contains("en"), "{err}");
+        // Language present with zero words.
+        let err = Lexicon::from_bytes(&raw_lex(&[("ru", &[]), ("en", &[("hello", 100)])])).unwrap_err();
+        assert!(err.contains("пустой словарь"), "{err}");
+        // Unknown or duplicate language tags.
+        let err = Lexicon::from_bytes(&raw_lex(&[
+            ("ru", &[("привет", 100)]),
+            ("en", &[("hello", 100)]),
+            ("de", &[("hallo", 100)]),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("неизвестный"), "{err}");
+        let err = Lexicon::from_bytes(&raw_lex(&[
+            ("ru", &[("привет", 100)]),
+            ("ru", &[("мир", 50)]),
+            ("en", &[("hello", 100)]),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("дважды"), "{err}");
+        // Trailing garbage after the last language block.
+        let mut good = raw_lex(&[("ru", &[("привет", 100)]), ("en", &[("hello", 100)])]);
+        let back = Lexicon::from_bytes(&good).expect("two non-empty languages are accepted");
+        assert_eq!(back.ru.len(), 1);
+        assert_eq!(back.en.len(), 1);
+        good.push(0);
+        let err = Lexicon::from_bytes(&good).unwrap_err();
+        assert!(err.contains("лишние"), "{err}");
+        // Serializing a lexicon with an empty language produces a file that
+        // the loader now rejects.
+        let ru_only = Lexicon {
+            ru: back.ru.clone(),
+            en: LangLex { tag: "en".into(), ..LangLex::default() },
+        };
+        assert!(Lexicon::from_bytes(&ru_only.to_bytes()).is_err());
     }
 }

@@ -13,7 +13,8 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   `build_app_media.py` берёт из `Cargo.toml`), отклонение
   сырого пути MSI помощником, `selftest`, device key, лицензии.
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
-  совпадает с `version.txt`/Cargo.toml, метка «Бета», Swipe-KeyPad `0.3.0` API 2, STT `0.2.2` в
+  совпадает с `version.txt`/Cargo.toml, метка «Бета», версии Swipe-KeyPad/STT читаются
+  из `C:\Test\extensions\*\extension.json` (0.3.1 / 0.2.3) — API 2, STT в
   расширениях и в модулях обновлений, capability `input.observe` без
   `input.capture`, `gamepad_feedback`, энергосбережение `energy_saver=true` по
   умолчанию, игровая отдача Forza `game_haptics.enabled=false` по умолчанию,

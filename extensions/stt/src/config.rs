@@ -11,9 +11,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const VK_PAUSE: u16 = 0x13;
-pub const VK_SPACE: u16 = 0x20;
-pub const VK_F9: u16 = 0x78;
-pub const VK_F10: u16 = 0x79;
 pub const MAX_RECORD_SECS: u32 = 60;
 pub const MAX_CUSTOM_COMMANDS: usize = 128;
 pub const MAX_COMMAND_PHRASES: usize = 12;
@@ -232,10 +229,6 @@ impl Config {
         c
     }
 
-    pub fn langs(&self) -> Vec<&'static str> {
-        vec![self.resolved_language()]
-    }
-
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join("stt").join("config.json");
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -274,17 +267,150 @@ pub fn trigger_held(cfg: &Config, hotkey: bool, mute_button: bool) -> bool {
     hotkey || (cfg.mute_button && mute_button)
 }
 
-/// Static validator for `--check-config` (STT 0.2.2). Returns human-readable
-/// errors; an empty list means the config is structurally usable.
+/// Result of `--check-config` (STT 0.2.3): validation runs on the RAW parsed
+/// JSON before clamping/sanitizing, so bad values are reported instead of
+/// silently fixed. `effective` is the clamped view used for the JSON summary.
+pub struct ConfigCheck {
+    pub errors: Vec<String>,
+    pub effective: Config,
+}
+
+/// Validate `<data_dir>/stt/config.json`. A missing file is valid (defaults).
+pub fn check_config_file(data_dir: &Path) -> ConfigCheck {
+    let path = data_dir.join("stt").join("config.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => check_config_text(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigCheck {
+            errors: Vec::new(),
+            effective: Config::default(),
+        },
+        Err(e) => ConfigCheck {
+            errors: vec![format!("config.json: файл не прочитан: {e}")],
+            effective: Config::default(),
+        },
+    }
+}
+
+/// Pure validator for raw config.json text (unit-tested): rejects invalid
+/// JSON, wrong field types, unknown enum values, out-of-range numbers and
+/// duplicate/invalid custom commands.
+pub fn check_config_text(text: &str) -> ConfigCheck {
+    let trimmed = text.trim_start_matches('\u{feff}');
+    let value: serde_json::Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(e) => {
+            return ConfigCheck {
+                errors: vec![format!("config.json: некорректный JSON: {e}")],
+                effective: Config::default(),
+            }
+        }
+    };
+    if !value.is_object() {
+        return ConfigCheck {
+            errors: vec!["config.json: корень должен быть JSON-объектом".into()],
+            effective: Config::default(),
+        };
+    }
+    let raw: Config = match serde_json::from_str(trimmed) {
+        Ok(c) => c,
+        Err(e) => {
+            return ConfigCheck {
+                errors: vec![format!("config.json: неверный тип или значение поля: {e}")],
+                effective: Config::default(),
+            }
+        }
+    };
+    let errors = validate(&raw);
+    ConfigCheck {
+        errors,
+        effective: raw.clamped(),
+    }
+}
+
+/// Static validator for `--check-config` (STT 0.2.2, raw-field checks in
+/// 0.2.3). Returns human-readable errors for the RAW config; an empty list
+/// means the config is valid and needs no clamping.
 pub fn validate(cfg: &Config) -> Vec<String> {
     fn norm_phrase(s: &str) -> String {
         s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     }
     let mut errors: Vec<String> = Vec::new();
-    let wake = norm_phrase(&cfg.wake_word);
-    if wake.is_empty() {
-        errors.push("wake_word пуст".into());
+    if cfg.hotkey_vk == 0 {
+        errors.push("hotkey_vk: недопустимое значение 0 (ожидается код клавиши 1..65535)".into());
     }
+    let lang = cfg.language.trim().to_ascii_lowercase();
+    if !matches!(lang.as_str(), "auto" | "ru" | "en") {
+        errors.push(format!(
+            "language: недопустимое значение «{}» (ожидается auto, ru или en)",
+            cfg.language
+        ));
+    }
+    if cfg.max_record_secs == 0 || cfg.max_record_secs > MAX_RECORD_SECS {
+        errors.push(format!(
+            "max_record_secs: {} вне диапазона 1..={} (значение было бы зажато)",
+            cfg.max_record_secs, MAX_RECORD_SECS
+        ));
+    }
+    let mode = cfg.voice_mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "auto" | "dictation" | "commands") {
+        errors.push(format!(
+            "voice_mode: недопустимое значение «{}» (ожидается auto, dictation или commands)",
+            cfg.voice_mode
+        ));
+    }
+    let wake_trim = cfg.wake_word.trim();
+    if wake_trim.is_empty() {
+        errors.push("wake_word пуст".into());
+    } else {
+        let filtered: String = wake_trim
+            .to_lowercase()
+            .chars()
+            .filter(|ch| ch.is_alphanumeric() || *ch == '-' || *ch == '_')
+            .collect();
+        if filtered.is_empty() {
+            errors.push(format!("wake_word: недопустимое значение «{}»", cfg.wake_word));
+        } else if filtered.chars().count() > 40 {
+            errors.push("wake_word: длиннее 40 символов".into());
+        } else if filtered != wake_trim.to_lowercase() {
+            errors.push(format!(
+                "wake_word: недопустимые символы в «{}» (разрешены буквы, цифры, '-' и '_')",
+                cfg.wake_word
+            ));
+        }
+    }
+    if cfg.volume_step == 0 || cfg.volume_step > 50 {
+        errors.push(format!(
+            "volume_step: {} вне диапазона 1..=50 (значение было бы зажато)",
+            cfg.volume_step
+        ));
+    }
+    if cfg.app_aliases.len() > 128 {
+        errors.push(format!(
+            "app_aliases: слишком много записей ({}, максимум 128)",
+            cfg.app_aliases.len()
+        ));
+    }
+    for (key, value) in &cfg.app_aliases {
+        let k = key.trim();
+        let v = value.trim();
+        if k.is_empty() {
+            errors.push(format!("app_aliases: пустой псевдоним для «{value}»"));
+        } else if v.is_empty() {
+            errors.push(format!("app_aliases[{k}]: пустой target"));
+        } else if k.chars().count() > 80 {
+            errors.push(format!("app_aliases[{k}]: псевдоним длиннее 80 символов"));
+        } else if v.chars().count() > 260 {
+            errors.push(format!("app_aliases[{k}]: target длиннее 260 символов"));
+        }
+    }
+    if cfg.custom_commands.len() > MAX_CUSTOM_COMMANDS {
+        errors.push(format!(
+            "custom_commands: слишком много команд ({}, максимум {})",
+            cfg.custom_commands.len(),
+            MAX_CUSTOM_COMMANDS
+        ));
+    }
+    let wake = norm_phrase(&cfg.wake_word);
     let builtin_wakes = ["jarvis", "джарвис", "жарвис"];
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for (i, cmd) in cfg.custom_commands.iter().enumerate() {
@@ -297,15 +423,29 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         }
         if cmd.target.trim().is_empty() {
             errors.push(format!("custom_commands[{i}]: пустой target"));
+        } else if cmd.target.trim().chars().count() > MAX_TARGET_CHARS {
+            errors.push(format!(
+                "custom_commands[{i}]: target длиннее {MAX_TARGET_CHARS} символов"
+            ));
         }
         if cmd.phrases.is_empty() {
             errors.push(format!("custom_commands[{i}]: нет ни одной фразы"));
+        } else if cmd.phrases.len() > MAX_COMMAND_PHRASES {
+            errors.push(format!(
+                "custom_commands[{i}]: слишком много фраз ({}, максимум {MAX_COMMAND_PHRASES})",
+                cmd.phrases.len()
+            ));
         }
         for phrase in &cmd.phrases {
             let p = norm_phrase(phrase);
             if p.is_empty() {
                 errors.push(format!("custom_commands[{i}]: пустая фраза"));
                 continue;
+            }
+            if phrase.trim().chars().count() > MAX_PHRASE_CHARS {
+                errors.push(format!(
+                    "custom_commands[{i}]: фраза длиннее {MAX_PHRASE_CHARS} символов"
+                ));
             }
             if let Some(prev) = seen.get(&p) {
                 errors.push(format!(
@@ -419,7 +559,7 @@ mod tests {
         assert_eq!(k.language, "auto");
         assert_eq!(k.voice_mode, "auto");
         assert_eq!(k.wake_word, "jarvis");
-        assert_eq!(k.langs(), vec![resolve_language("auto", system_ui_language())]);
+        assert_eq!(k.resolved_language(), resolve_language("auto", system_ui_language()));
     }
 
     #[test]
@@ -531,5 +671,111 @@ mod tests {
         let mut w = Config::default();
         w.custom_commands.push(CustomCommand { phrases: vec!["Jarvis открой".into()], kind: "launch".into(), target: "notepad.exe".into(), confirm: None });
         assert!(validate(&w).join("\n").contains("содержит кодовое слово"));
+    }
+
+    #[test]
+    fn check_config_text_reports_raw_errors_instead_of_clamped_ok() {
+        // Valid raw config passes and keeps its effective values.
+        let valid = r#"{
+            "language": "en", "voice_mode": "commands", "max_record_secs": 30, "volume_step": 20,
+            "wake_word": "Jarvis", "shell_enabled": true,
+            "custom_commands": [
+                {"phrases": ["почисти temp"], "type": "powershell", "target": "echo ok", "confirm": true},
+                {"phrases": ["открой блокнот"], "type": "launch", "target": "notepad.exe"}
+            ]
+        }"#;
+        let ok = check_config_text(valid);
+        assert!(ok.errors.is_empty(), "valid config must pass: {:?}", ok.errors);
+        assert_eq!(ok.effective.language, "en");
+        assert_eq!(ok.effective.voice_mode, "commands");
+        assert_eq!(ok.effective.custom_commands.len(), 2);
+        assert_eq!(ok.effective.volume_step, 20);
+
+        // Unknown type `python` must be reported, not silently clamped away.
+        let r = check_config_text(r#"{"custom_commands":[{"phrases":["запусти скрипт"],"type":"python","target":"script.py"}]}"#);
+        assert!(
+            r.errors.iter().any(|e| e.contains("неизвестный type") && e.contains("python")),
+            "{:?}",
+            r.errors
+        );
+        assert!(r.effective.custom_commands.is_empty(), "clamped summary view drops invalid entries");
+
+        // Empty target.
+        let r = check_config_text(r#"{"custom_commands":[{"phrases":["открой"],"type":"launch","target":"   "}]}"#);
+        assert!(r.errors.iter().any(|e| e.contains("пустой target")), "{:?}", r.errors);
+
+        // Invalid JSON and non-object roots.
+        let r = check_config_text("{not json");
+        assert!(r.errors.iter().any(|e| e.contains("некорректный JSON")), "{:?}", r.errors);
+        let r = check_config_text("[1,2,3]");
+        assert!(r.errors.iter().any(|e| e.contains("JSON-объектом")), "{:?}", r.errors);
+
+        // Wrong field types.
+        let r = check_config_text(r#"{"max_record_secs": "sixty"}"#);
+        assert!(r.errors.iter().any(|e| e.contains("неверный тип")), "{:?}", r.errors);
+        let r = check_config_text(r#"{"custom_commands": "none"}"#);
+        assert!(r.errors.iter().any(|e| e.contains("неверный тип")), "{:?}", r.errors);
+
+        // Clamp-only bad values are flagged instead of silently accepted.
+        let r = check_config_text(
+            r#"{"hotkey_vk":0,"max_record_secs":999,"volume_step":0,"language":"de","voice_mode":"hack","wake_word":"!!!"}"#,
+        );
+        let joined = r.errors.join("\n");
+        for needle in ["hotkey_vk", "max_record_secs", "volume_step", "language", "voice_mode", "wake_word"] {
+            assert!(joined.contains(needle), "{needle} error missing: {joined}");
+        }
+        // Empty / oversized command fields.
+        let r = check_config_text(r#"{"custom_commands":[{"phrases":[],"type":"launch","target":"x.exe"}]}"#);
+        assert!(r.errors.iter().any(|e| e.contains("нет ни одной фразы")), "{:?}", r.errors);
+        let r = check_config_text(r#"{"custom_commands":[{"phrases":["x"],"type":"launch","target":""}]}"#);
+        assert!(r.errors.iter().any(|e| e.contains("empty") || e.contains("пустой target")), "{:?}", r.errors);
+        let r = check_config_text(r#"{"custom_commands":[{"phrases":["ok"],"type":"launch","target":"x.exe"}],"app_aliases":{"":"a.exe"}}"#);
+        assert!(r.errors.iter().any(|e| e.contains("app_aliases")), "{:?}", r.errors);
+
+        // Duplicate phrases (case/whitespace normalized) and shell off.
+        let r = check_config_text(
+            r#"{"custom_commands":[
+                {"phrases":["Проверка связи"],"type":"launch","target":"notepad.exe"},
+                {"phrases":["проверка  связи"],"type":"cmd","target":"echo hi"}
+            ]}"#,
+        );
+        let joined = r.errors.join("\n");
+        assert!(joined.contains("дублирует"), "{joined}");
+        assert!(joined.contains("shell_enabled=false"), "{joined}");
+
+        // UTF-8 BOM is tolerated; case-insensitive enum/type spellings are valid.
+        let r = check_config_text("\u{feff}{\"language\":\"RU\",\"voice_mode\":\"Dictation\",\"custom_commands\":[{\"phrases\":[\"x\"],\"type\":\"PowerShell\",\"target\":\"echo ok\"}],\"shell_enabled\":true}");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.effective.language, "ru");
+        assert_eq!(r.effective.voice_mode, "dictation");
+    }
+
+    #[test]
+    fn check_config_file_handles_missing_valid_and_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!("dsm_stt_cfgcheck_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Missing file → defaults are valid.
+        let r = check_config_file(&dir);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        // Corrupt file → error (previously reported ok:true on defaults).
+        std::fs::create_dir_all(dir.join("stt")).unwrap();
+        std::fs::write(dir.join("stt").join("config.json"), b"{broken").unwrap();
+        let r = check_config_file(&dir);
+        assert!(r.errors.iter().any(|e| e.contains("некорректный JSON")), "{:?}", r.errors);
+        // Bad raw config → error.
+        std::fs::write(
+            dir.join("stt").join("config.json"),
+            br#"{"custom_commands":[{"phrases":["run"],"type":"python","target":""}]}"#,
+        )
+        .unwrap();
+        let r = check_config_file(&dir);
+        let joined = r.errors.join("\n");
+        assert!(joined.contains("python") && joined.contains("пустой target"), "{joined}");
+        // Valid config → no errors.
+        std::fs::write(dir.join("stt").join("config.json"), br#"{"language":"en"}"#).unwrap();
+        let r = check_config_file(&dir);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.effective.language, "en");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

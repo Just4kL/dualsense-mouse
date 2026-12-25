@@ -1383,7 +1383,7 @@ kbd { font: 600 11px/1 var(--mono); padding: 3px 6px; border-radius: 6px; backgr
   .prof-layout { grid-template-columns: minmax(0, 1fr); }
   .prof-list-card { position: static; max-height: 340px; }
 }
-@media (max-width: 900px) {
+@media (max-width: 1080px) {
   .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar {
     position: sticky; top: 0; height: auto; overflow: visible; flex-direction: row; flex-wrap: wrap; align-items: center;
@@ -3095,20 +3095,137 @@ html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 10
   .theme-toggle .seg-btn.is-active { border: 1px solid Highlight; color: Highlight; background: Canvas; }
 }
 
-@media (max-width: 900px) {
-  .topbar-actions { width: 100%; margin-left: 0; justify-content: flex-start; }
+@media (max-width: 1080px) {
+  .topbar-actions { width: auto; margin-left: auto; justify-content: flex-end; flex: 1 1 auto; }
   .sidebar-foot { display: none; }
   .sys-tabs { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
   .sys-tab { flex: 0 0 auto; }
+  /* RC7: brand + nav share one compact row (frees ~40px of the first screen). */
+  .sidebar { gap: 6px 10px; padding: 8px 14px; }
+  .nav { order: 2; flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; overflow-x: auto; padding: 0; margin: 0; }
+  .nav-item { min-height: 36px; }
+  html { scroll-padding-top: 72px; }
 }
 @media (max-width: 560px) {
   .topbar { padding: 12px 16px 10px; }
+  .topbar-actions { width: 100%; margin-left: 0; justify-content: flex-start; flex-basis: 100%; }
   .content { padding: 16px 16px 44px; }
   .page-heading p { display: none; }
-  .ui-mode-btn { padding: 0 9px; font-size: 12px; min-height: 28px; }
-  .theme-toggle .seg-btn { width: 32px; min-height: 30px; }
+  .ui-mode-btn { padding: 0 9px; font-size: 12px; min-height: 32px; }
+  .theme-toggle .seg-btn { width: 32px; min-height: 32px; }
   .theme-toggle .seg-btn.theme-toggle-auto { padding: 0 7px; }
   .save-pill { padding: 0 10px; font-size: 12px; }
   .simple-effects-select { max-width: none; }
   .simple-find .hint { flex-basis: 100%; }
+  .simple-hero, .simple-gamepad, .simple-scenarios, .simple-gyro, .simple-extra, .simple-updates, .simple-driver-card { padding: 14px; }
 }
+
+/* ==========================================================================
+   0.2.10-beta-rc7: fine tuning — unified control heights, wallpaper balance,
+   scroll offsets, logs, tablet/mobile header, accessibility, compact updates
+   ========================================================================== */
+:root { --ctl-h: 38px; }
+.btn { min-height: var(--ctl-h); }
+.input, .select, .textarea { min-height: var(--ctl-h); }
+.seg, .seg-sm, .seg-xs { padding: 2px; }
+.seg .seg-btn { min-height: 32px; }
+.seg-sm .seg-btn { min-height: 28px; }
+.upd-toolbar .seg-xs .seg-btn, .seg-xs .seg-btn { min-height: 26px; }
+.ui-mode-switch { padding: 2px; }
+.ui-mode-btn { min-height: 32px; }
+.save-pill, .btn-pause { min-height: var(--ctl-h); }
+.theme-toggle .seg-btn { min-height: 32px; }
+.theme-toggle .seg-btn.theme-toggle-auto { font-size: 12px; }
+.ob-theme-label, .battery-hist-note { font-size: 12px; }
+
+/* Unified simple-dashboard card padding (mobile override above keeps 14px). */
+.simple-hero, .simple-gamepad, .simple-scenarios, .simple-gyro, .simple-extra, .simple-updates, .simple-driver-card { padding: 18px 20px; }
+.simple-conn-title { display: block; margin: 0; font-size: 18px; font-weight: 700; line-height: 1.25; color: var(--text); }
+
+/* Wallpaper: readable image while cards stay opaque and chrome gets its own scrim. */
+.sidebar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-soft) 88%, transparent), color-mix(in srgb, var(--bg) 90%, transparent) 70%);
+  backdrop-filter: blur(18px) saturate(1.06);
+}
+.topbar { background: color-mix(in srgb, var(--bg) 82%, transparent); }
+:root[data-theme="light"] .sidebar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-soft) 88%, transparent), color-mix(in srgb, var(--bg) 90%, transparent) 70%);
+}
+:root[data-theme="light"] .topbar { background: color-mix(in srgb, var(--bg) 84%, transparent); }
+.fx-wallpaper { filter: blur(18px) saturate(1.06) brightness(0.78); }
+.fx-wallpaper.is-on { opacity: 1; }
+.fx-under::after {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg) 34%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 44%, transparent) 52%,
+    color-mix(in srgb, var(--bg) 84%, transparent) 100%);
+}
+:root[data-theme="light"] .fx-wallpaper { filter: blur(16px) saturate(1.12) brightness(1.03); }
+:root[data-theme="light"] .fx-wallpaper.is-on { opacity: 0.86; }
+:root[data-theme="light"] .fx-under::after {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg) 24%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 36%, transparent) 52%,
+    color-mix(in srgb, var(--bg) 80%, transparent) 100%);
+}
+
+/* Light-theme select chevron: --muted (#4B5B70) instead of low-contrast grey. */
+:root[data-theme="light"] .select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%234B5B70' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+/* Anchor scrolls clear the sticky header. */
+html { scroll-padding-top: 132px; }
+
+/* Compact simple-mode updates card. */
+.upd-simple-note { margin: 0 0 10px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.upd-simple-more { margin-top: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-soft); padding: 0 12px; }
+.upd-simple-more > summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; color: var(--text-2); list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.upd-simple-more > summary::-webkit-details-marker { display: none; }
+.upd-simple-more > summary::after { content: "+"; color: var(--muted); font-weight: 700; }
+.upd-simple-more[open] > summary::after { content: "−"; }
+.upd-simple-more .upd-list { margin: 0 0 12px; }
+.upd-simple-more .upd-changelog, .upd-simple-more .upd-foot { display: none; }
+.simple-updates .upd-toolbar { margin-bottom: 8px; }
+.simple-updates .upd-checked { display: block; }
+
+/* Logs scroll inside the card with a sticky table header. */
+.log-scroll { max-height: calc(100vh - 320px); overflow-y: auto; overflow-x: auto; }
+.log-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); }
+
+/* Banner polish: compact info line for dry-run. */
+.banner.is-compact { padding: 9px 14px; align-items: center; }
+.banner.is-compact .banner-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.banner.is-compact .banner-title { margin: 0; }
+.banner.is-compact .banner-text { margin: 0; }
+
+/* Simple Xbox diagram mode: DualSense-only controls dim out. */
+#simple-gamepad-card[data-controller-kind="xbox_wireless"] .ds-touch,
+#simple-gamepad-card[data-controller-kind="xbox_wireless"] [data-pad-btn="mute"],
+#simple-gamepad-card[data-controller-kind="xbox_wireless"] [data-pad-btn="ps"] { opacity: 0.18; }
+
+@media (prefers-reduced-motion: reduce) {
+  .upd-simple-more > summary::after { transition: none; }
+}
+@media (forced-colors: active) {
+  .theme-toggle .seg-btn.is-active { border: 1px solid Highlight; color: Highlight; background: Canvas; }
+}
+
+/* RC7: skip button for the retro DOOM splash (click/Esc also dismisses). */
+.retro-splash { cursor: pointer; }
+.rs-skip {
+  position: absolute; right: 20px; bottom: 18px; z-index: 5;
+  padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--surface) 78%, transparent); color: var(--text-2);
+  font: 600 12px/1 var(--font); cursor: pointer;
+}
+.rs-skip:hover { color: var(--text); border-color: var(--blue-bd); background: var(--surface-2); }
+.rs-skip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (max-width: 560px) { .rs-skip { right: 12px; bottom: 12px; padding: 7px 11px; font-size: 11.5px; } }
+
+/* RC7: Swipe-KeyPad settings card. */
+.swipe-replies-row { display: flex; align-items: center; gap: 8px; }
+.swipe-replies-row .input { flex: 1 1 auto; min-width: 0; }
+.swipe-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.swipe-actions .hint { margin: 0; }
+.swipe-card .stt-grid { margin-bottom: 10px; }

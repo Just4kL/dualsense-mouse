@@ -196,19 +196,17 @@ impl Router {
         Self { alarms, pending: None, catalog: None, data_dir: data_dir.to_path_buf() }
     }
 
-    /// Router with an explicit catalog (tests / deterministic diagnostics).
+    /// Router with an explicit catalog (unit tests only).
+    #[cfg(test)]
     pub fn with_catalog(data_dir: &Path, catalog: AppCatalog) -> Self {
         let mut r = Self::new(data_dir);
         r.catalog = Some(catalog);
         r
     }
 
+    #[cfg(test)]
     pub fn alarms(&self) -> &AlarmStore {
         &self.alarms
-    }
-
-    pub fn alarms_mut(&mut self) -> &mut AlarmStore {
-        &mut self.alarms
     }
 
     pub fn pending_kind(&self) -> Option<&'static str> {
@@ -220,24 +218,41 @@ impl Router {
     }
 
     fn resolve_query(&mut self, query: &str, cfg: &Config) -> Resolution {
-        if self.catalog.is_none() {
-            self.catalog = Some(AppCatalog::from_system());
-        }
-        let catalog = self.catalog.as_ref().expect("catalog initialized");
+        let catalog = self.catalog.get_or_insert_with(AppCatalog::from_system);
         apps::resolve_app(query, cfg, catalog)
     }
 
-    /// Fire the earliest due alarm (one per call). Dry-run never fires or
-    /// removes persisted alarms.
-    pub fn tick(&mut self, now_unix: u64, dry_run: bool) -> Option<Alarm> {
+    /// Earliest pending alarm trigger (Unix seconds), or None when none.
+    pub fn next_alarm_unix(&self) -> Option<u64> {
+        self.alarms.next_trigger_unix()
+    }
+
+    /// Remove and return ALL due alarms as one group (overdue alarms after
+    /// boot/sleep ring once, never as a storm). One per signal. Dry-run never
+    /// fires or removes persisted alarms.
+    pub fn tick_group(&mut self, now_unix: u64, dry_run: bool) -> Vec<Alarm> {
         if dry_run {
-            return None;
+            return Vec::new();
         }
-        self.alarms.take_next_due(now_unix)
+        self.alarms.take_due_group(now_unix)
     }
 
     /// Main entry: route one recognized phrase.
     pub fn on_text(&mut self, raw: &str, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+        self.on_text_with_alarm(raw, cfg, lang, now_unix, false)
+    }
+
+    /// Same as `on_text`, plus `alarm_ringing`: when an alarm signal/overlay is
+    /// active, «Jarvis, стоп/отмена» (Parsed::Cancel) stops it and reports a
+    /// truthful Done instead of "nothing to cancel".
+    pub fn on_text_with_alarm(
+        &mut self,
+        raw: &str,
+        cfg: &Config,
+        lang: Lang,
+        now_unix: u64,
+        alarm_ringing: bool,
+    ) -> Outcome {
         let mode = cfg.voice_mode.as_str();
         if mode == "dictation" {
             return Outcome::dictation();
@@ -266,6 +281,14 @@ impl Router {
                     PendingReply::Confirm => return self.resolve_pending_confirm(cfg, lang, now_unix),
                     PendingReply::Cancel => {
                         self.pending = None;
+                        if alarm_ringing {
+                            return Outcome::done(
+                                lang,
+                                "Отменено",
+                                "Cancelled",
+                                tr(lang, "Сигнал будильника остановлен", "Alarm signal stopped"),
+                            );
+                        }
                         return Outcome::done(lang, "Отменено", "Cancelled", "");
                     }
                     PendingReply::Choice(n) => return self.resolve_pending_choice(n, cfg, lang, now_unix),
@@ -290,7 +313,7 @@ impl Router {
                     tr(lang, "Скажите команду после «Jarvis»", "Say a command after \"Jarvis\""),
                 );
             }
-            return self.handle_command(&body_norm, &cleaned, cfg, lang, now_unix);
+            return self.handle_command(&body_norm, &cleaned, cfg, lang, now_unix, alarm_ringing);
         }
         // No wake word.
         if mode == "commands" {
@@ -325,15 +348,20 @@ impl Router {
             return true;
         }
         match parser::parse_builtin(clean) {
-            None => false,
             Some(Parsed::Launch { query }) => !matches!(self.resolve_query(&query, cfg), Resolution::NotFound),
-            Some(Parsed::Invalid(_)) | Some(Parsed::Cancel) | Some(Parsed::Undo) => false,
-            Some(Parsed::SearchWeb { explicit, .. }) => explicit,
-            Some(_) => true,
+            _ => parser::looks_like_non_launch_command(clean),
         }
     }
 
-    fn handle_command(&mut self, body_norm: &str, cleaned: &str, cfg: &Config, lang: Lang, now_unix: u64) -> Outcome {
+    fn handle_command(
+        &mut self,
+        body_norm: &str,
+        cleaned: &str,
+        cfg: &Config,
+        lang: Lang,
+        now_unix: u64,
+        alarm_ringing: bool,
+    ) -> Outcome {
         if let Some(cmd) = find_custom(body_norm, cleaned, cfg) {
             let confirm = cmd.requires_confirm();
             let action = match cmd.kind.as_str() {
@@ -396,12 +424,23 @@ impl Router {
                 "Invalid value",
                 invalid_detail(code, lang),
             ),
-            Parsed::Cancel => Outcome::hint(
-                lang,
-                "Нечего отменять",
-                "Nothing to cancel",
-                tr(lang, "Нет активного подтверждения", "No pending confirmation"),
-            ),
+            Parsed::Cancel => {
+                if alarm_ringing {
+                    Outcome::done(
+                        lang,
+                        "Сигнал остановлен",
+                        "Alarm stopped",
+                        tr(lang, "Будильник/таймер выключен", "Alarm/timer silenced"),
+                    )
+                } else {
+                    Outcome::hint(
+                        lang,
+                        "Нечего отменять",
+                        "Nothing to cancel",
+                        tr(lang, "Нет активного подтверждения", "No pending confirmation"),
+                    )
+                }
+            }
             Parsed::Launch { query } => self.launch_query(&query, cfg, lang, now_unix),
             Parsed::CloseWindow => {
                 // Bind the confirmation to the window that was active when the
@@ -741,11 +780,12 @@ mod tests {
         let o = r.on_text("Джарвис, таймер на 1 минуту", &real, Lang::Ru, 2000);
         assert_eq!(o.kind, OutcomeKind::Done);
         assert_eq!(r.alarms().count(), 1);
-        assert!(r.tick(2059, false).is_none());
-        let fired = r.tick(2060, false).expect("timer fires at due time");
-        assert_eq!(fired.kind, alarm::AlarmKind::Timer);
+        assert!(r.tick_group(2059, false).is_empty());
+        let fired = r.tick_group(2060, false);
+        assert_eq!(fired.len(), 1, "timer fires at due time");
+        assert_eq!(fired[0].kind, alarm::AlarmKind::Timer);
         assert_eq!(r.alarms().count(), 0);
-        assert!(r.tick(2061, false).is_none(), "one-shot");
+        assert!(r.tick_group(2061, false).is_empty(), "one-shot");
         // List and cancel.
         let _ = r.on_text("Джарвис, будильник на 23:59", &real, Lang::Ru, 3000);
         assert_eq!(r.alarms().count(), 1);
@@ -755,6 +795,77 @@ mod tests {
         let o = r.on_text("Джарвис, отмени будильник", &real, Lang::Ru, 3002);
         assert_eq!(o.kind, OutcomeKind::Done);
         assert_eq!(r.alarms().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn router_groups_overdue_alarms_into_a_single_tick_result() {
+        let dir = tmp_dir("group_router");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let real = Config { dry_run: false, ..Config::default() };
+        let o = r.on_text("Джарвис, таймер на 1 минуту", &real, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        let o = r.on_text("Джарвис, таймер на 2 минуты", &real, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert_eq!(r.next_alarm_unix(), Some(1060));
+        // At t=1600 both timers are overdue: they fire as ONE group, never one
+        // per tick (which caused the overlapping alarm storm after boot).
+        let due = r.tick_group(1600, false);
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0].due_unix, 1060);
+        assert_eq!(due[1].due_unix, 1120);
+        assert!(r.tick_group(1600, false).is_empty(), "no second wave");
+        assert_eq!(r.next_alarm_unix(), None);
+        // Dry-run never removes anything.
+        let _ = r.on_text("Джарвис, таймер на 1 минуту", &real, Lang::Ru, 2000);
+        assert_eq!(r.next_alarm_unix(), Some(2060));
+        assert!(r.tick_group(9999, true).is_empty());
+        assert_eq!(r.alarms().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_stops_ringing_alarm_and_reports_honestly() {
+        let dir = tmp_dir("alarm_stop");
+        let mut r = Router::with_catalog(&dir, catalog());
+        let cfg = dry_cfg();
+        // Nothing ringing and no pending prompt: unchanged honest hint.
+        let o = r.on_text_with_alarm("Jarvis, отмена", &cfg, Lang::Ru, 1000, false);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        assert!(o.title.contains("Нечего отменять"));
+        let o = r.on_text_with_alarm("Jarvis, cancel", &cfg, Lang::En, 1000, false);
+        assert_eq!(o.kind, OutcomeKind::Hint);
+        assert_eq!(o.title, "Nothing to cancel");
+
+        // Ringing: «Jarvis, стоп/отмена» and English equivalents report Done.
+        for (phrase, lang, expect_title) in [
+            ("Jarvis, стоп", Lang::Ru, "Сигнал остановлен"),
+            ("Джарвис, отмена", Lang::Ru, "Сигнал остановлен"),
+            ("Jarvis, cancel", Lang::En, "Alarm stopped"),
+            ("Jarvis, stop", Lang::En, "Alarm stopped"),
+        ] {
+            let o = r.on_text_with_alarm(phrase, &cfg, lang, 1000, true);
+            assert_eq!(o.kind, OutcomeKind::Done, "{phrase}: {o:?}");
+            assert_eq!(o.title, expect_title, "{phrase}");
+            assert!(!o.subtitle.is_empty(), "{phrase}");
+            assert_eq!(o.hold_ms, 2300, "{phrase}");
+        }
+
+        // Pending confirmation + ringing: cancel clears both and says so.
+        let o = r.on_text("Джарвис, закрой окно", &cfg, Lang::Ru, 1000);
+        assert_eq!(o.kind, OutcomeKind::Prompt);
+        let o = r.on_text_with_alarm("Джарвис, отмена", &cfg, Lang::Ru, 1001, true);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert_eq!(o.title, "Отменено");
+        assert!(o.subtitle.contains("остановлен"), "{o:?}");
+        assert_eq!(r.pending_kind(), None);
+        // Pending without ringing: original empty subtitle preserved.
+        let _ = r.on_text("Джарвис, закрой окно", &cfg, Lang::Ru, 1002);
+        let o = r.on_text_with_alarm("Джарвис, отмена", &cfg, Lang::Ru, 1003, false);
+        assert_eq!(o.kind, OutcomeKind::Done);
+        assert_eq!(o.title, "Отменено");
+        assert!(o.subtitle.is_empty());
+        assert_eq!(r.pending_kind(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

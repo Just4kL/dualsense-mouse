@@ -247,6 +247,13 @@ pub struct Shared {
     pub dev_driver: Mutex<Option<DevDriverOverride>>,
     /// Number of mouse events delivered through the simulated driver (QA).
     pub driver_mock_sends: AtomicU64,
+    /// Set by the updater while the HID driver package is being replaced:
+    /// the engine closes its device handle so `pnputil` can rebind the device
+    /// and the post-install health check cannot pass against a stale handle.
+    pub driver_update: AtomicBool,
+    /// True while the engine holds an open driver device handle (diagnostics
+    /// and updater pause handshake).
+    pub driver_handle_open: AtomicBool,
     /// Number of mouse events sent through SendInput (QA / diagnostics).
     pub sendinput_mouse_calls: AtomicU64,
     /// Recent recommendation preset snapshots for exact undo
@@ -356,6 +363,8 @@ impl Shared {
             input_backend: Mutex::new(crate::driver::InputBackendStatus::default()),
             dev_driver: Mutex::new(None),
             driver_mock_sends: AtomicU64::new(0),
+            driver_update: AtomicBool::new(false),
+            driver_handle_open: AtomicBool::new(false),
             sendinput_mouse_calls: AtomicU64::new(0),
             preset_snapshots: Mutex::new(VecDeque::new()),
             preset_seq: AtomicU64::new(0),

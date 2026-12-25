@@ -891,9 +891,12 @@ pub enum UpdateChannel {
 
 impl Default for UpdateChannel {
     fn default() -> Self {
-        // The app is currently in alpha; a prerelease build can only receive
-        // alpha/beta fixes from the prerelease channel.
-        Self::Prerelease
+        // Direct keeps the prerelease channel; Free/Shareware default to
+        // stable and the Steam edition is updated by the client (see edition.rs).
+        match crate::edition::current().default_channel() {
+            "stable" | "steam" => Self::Stable,
+            _ => Self::Prerelease,
+        }
     }
 }
 

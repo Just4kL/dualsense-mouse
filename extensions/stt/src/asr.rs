@@ -24,11 +24,11 @@ impl Asr {
         let vad_path = dir.join(VAD_FILE);
         if !asr_path.is_file() || !vad_path.is_file() {
             return Err(format!(
-                "не найдены файлы модели ({ASR_FILE} / {VAD_FILE})"
+                "model files not found / не найдены файлы модели ({ASR_FILE}, {VAD_FILE})"
             ));
         }
         let mut models = tinyasr::Models::load_file(&asr_path, &vad_path)
-            .map_err(|e| format!("модель не загружена: {e}"))?;
+            .map_err(|e| format!("model load failed / модель не загружена: {e}"))?;
         let para = dir.join(PARA_FILE);
         if para.is_file() {
             let _ = models.set_para_file(Some(&para));

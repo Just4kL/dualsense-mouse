@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "id": "stt",
-  "name": "Голосовой ввод",
-  "version": "0.2.2",
+  "name": "Voice Input & Jarvis Operator / Голосовой ввод",
+  "version": "0.2.3",
   "api": 2,
   "min_app": "0.2.7",
   "entry": "stt.exe",
   "premium": false,
-  "description": "Офлайн голосовой оператор Jarvis: диктовка (как раньше) и команды с кодовым словом «Jarvis/Джарвис» — громкость, окна, запуск приложений, буфер, будильники и таймеры, адаптивный словарь и контролируемые PowerShell/cmd команды. Микрофон открыт только во время записи; аудио не сохраняется, сеть не используется.",
+  "description": "Offline voice operator (EN/RU): dictation & Jarvis commands, timers, apps, volume, controlled PowerShell/cmd. Mic only while recording; no network. / Офлайн голосовой ввод и оператор Jarvis.",
   "capabilities": ["input.observe", "overlay", "uia.probe", "text.inject"],
   "package": ["stt.exe", "extension.json", "stt.tzf", "silero_vad.onnx", "tinypar.tpar", "LICENSE", "THIRD_PARTY_NOTICES.txt", "README.md"]
 }

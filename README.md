@@ -5,7 +5,7 @@ Xbox Wireless Controller (Xbox One / Series X|S / Elite) работают как
 клавиатура с профилями под активные окна, передачей управления играм, оверлеем заряда,
 веб-UI и необязательными модулями.
 
-**Текущая версия:** `0.2.10-beta-rc6` (Бета, RC6) · Swipe-KeyPad `0.3.0` · голосовой оператор STT `0.2.2` · драйвер HID `1.0.0`.
+**Текущая версия:** `0.2.10-beta-rc7` (Бета, RC7) · Swipe-KeyPad `0.3.1` · голосовой оператор STT `0.2.3` · драйвер HID `1.0.0`.
 Написан на Rust + Win32 API; Python используется только во вспомогательных VM-скриптах
 `tests/vm/*.py` и в поставку не входит.
 
@@ -16,6 +16,17 @@ Xbox Wireless Controller (Xbox One / Series X|S / Elite) работают как
   гироскоп/акселерометр; светодиод и вибрация отправляются в формате конкретной
   модели (DualSense 0x02/0x31, DualShock 4 0x05/0x11). Подробности —
   `docs/DUALSHOCK4.md`.
+- **RC7 — тонкая настройка и подготовка к Steam / User Market (0.2.10-beta-rc7):** единый числовой
+  компаратор версий (`beta-rc6 < rc7 < rc10`) для апдейтера и расширений; compile-time
+  редакции `Direct/Free/Shareware/Steam` и `UpdatePolicy` (`src/edition.rs`, поле `edition`
+  в манифесте), mock-энтайтлменты отключены в релизных сборках, `feature = "steam"` гейтит
+  Steam-провайдер; fail-closed откат драйвера (валидация INF, пауза handle, PING);
+  UX/UI: компактные «Обновления» в simple, заметнее обои в обеих темах, единые высоты
+  контролов 38 px, Xbox-схема и скрытие гироскопа в simple, контрастный шеврон select,
+  чистый копирайт, планшет ≤1080 px, стрелки ARIA-вкладок, `theme-early.js` без вспышки темы,
+  skip ретро-заставки DOOM; **STT 0.2.3** (сырой `--check-config`, группировка/стоп
+  будильников, DST) и **Swipe-KeyPad 0.3.1** (`SOURCES.md`/`THIRD_PARTY_NOTICES.md` в
+  пакете, `swipe/config.json`, EN-подписи, preflight/backoff, UIA LMB-reopen).
 - **Xbox Wireless Controller (0.2.10-beta-rc6):** Xbox One / One S / Series X|S / Elite по
   проводу (XInput 1.4) и Bluetooth (XInput или HID-фолбэк, отчёт 0x01); A/B/X/Y →
   ×/○/□/△, View → Create, Menu → Options, Guide → PS, Share → Mute, стики/триггеры/D-pad;
@@ -75,7 +86,7 @@ Xbox Wireless Controller (Xbox One / Series X|S / Elite) работают как
   настройка — `docs/GAME-FEEDBACK.md`. Для NFS Underground 2 честной поддержки
   нет: в PC-версии отсутствуют телеметрический API и штатная вибрация геймпада,
   а хуки/чтение памяти/моды противоречат политике безопасности.
-- **Голосовой оператор Jarvis (STT 0.2.2, опционально, выключен по умолчанию):**
+- **Голосовой оператор Jarvis (STT 0.2.3, опционально, выключен по умолчанию):**
   офлайн-диктовка сохранена, а команды начинаются с кодового слова **«Jarvis» /
   «Джарвис»** («Jarvis, прибавь звук», «Jarvis, открой Telegram», «Джарвис,
   ебани-ка танки»). Режимы `auto` (по умолчанию), `dictation`, `commands`;
@@ -150,13 +161,13 @@ Set / 2.7 МБ Private WS, веб-UI — 500.1 МБ Working Set / 150.1 МБ Pri
 
 Готовые файлы — в GitHub Releases (название релиза — `DualSense Mouse <версия>`):
 
-- `DualSenseMouse-0.2.10-beta-rc6-x64.msi` — per-user установщик;
-- `DualSenseMouse-0.2.10-beta-rc6-win64.zip` — portable-сборка (без драйвера);
-- `swipe-keypad-0.3.0.zip`, `stt-0.2.2.zip`, `dsmvmouse-1.0.0.zip` — модули (обновления из «Система → Обновления»);
+- `DualSenseMouse-0.2.10-beta-rc7-x64.msi` — per-user установщик;
+- `DualSenseMouse-0.2.10-beta-rc7-win64.zip` — portable-сборка (без драйвера);
+- `swipe-keypad-0.3.1.zip`, `stt-0.2.3.zip`, `dsmvmouse-1.0.0.zip` — модули (обновления из «Система → Обновления»);
 - `update-manifest.json` + `.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.10-beta-rc6-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.10-beta-rc7-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -266,19 +277,21 @@ powershell -File scripts\build-update-manifest.ps1
 
 ## Документация
 
-- `docs/TRUST.md` — доверие и ограничения 0.2.10-beta-rc6: что подписано, что нет, сеть, драйвер, PIN, приватность, батарея, лицензия, эффекты оформления, локальные обои Steam, Xbox Wireless Controller и SOS-поиск геймпада.
+- `docs/TRUST.md` — доверие и ограничения 0.2.10-beta-rc7: что подписано, что нет, сеть, драйвер, PIN, приватность, батарея, лицензия, редакции/гейтинг, эффекты оформления, локальные обои Steam, Xbox Wireless Controller и SOS-поиск геймпада.
 - `EULA.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` — черновик проприетарной EULA для Just4Sense Mouse, лицензия ядра и уведомления сторонних компонентов (GPL STT/tinyasr, DOOM, Swipe-KeyPad, Rust-крейты).
 - `docs/STEAM-SALES-ADVISORY.md` — рекомендации по продаже в Steam, лицензиям и DMCA/брендовым рискам (не юридическая консультация).
 - `docs/HID-DRIVER.md` — аудит HID-драйвера 1.0.0 (0.2.10-beta-rc2, включая откат pnputil), остаточные риски и чек-лист коммерческой подписи/attestation.
 - `docs/BATTERY.md` — батарея DualSense: что даёт HID (уровень 0–10 и статус), почему метод Chalmers недоступен через HID, формулы оценок, внешнее измерение остаточной ёмкости, API и формат `battery/telemetry.json`.
 - `docs/STEAM-LICENSE.md` — лицензии, офлайн-токены и архитектура будущей продажи через Steam.
 - `docs/ROUNDTABLE-0.2.10-rc1.md` — стол переговоров RC-цикла 0.2.10: батарея, драйвер, лицензия/Steam.
-- `docs/release-notes-0.2.10-beta-rc6.md` — изменения текущей версии (Xbox Wireless Controller по проводу и Bluetooth, вкладка «Оформление» с превью обложки, закрытие legacy- и QA-долгов).
+- `docs/release-notes-0.2.10-beta-rc7.md` — изменения текущей версии (версии/редакции/лицензии, безопасность отката драйвера, UX/UI-полировка, STT 0.2.3 и Swipe-KeyPad 0.3.1).
+- `docs/release-notes-0.2.10-beta-rc6.md` — предыдущий RC (Xbox Wireless Controller по проводу и Bluetooth, вкладка «Оформление» с превью обложки, закрытие legacy- и QA-долгов).
 - `docs/release-notes-0.2.10-beta-rc5.md` — предыдущий RC (полировка кода, глобальный переключатель Авто/Солнце/Луна, реорганизация вкладок и меню, мобильная шапка, визуальная полировка).
 - `docs/release-notes-0.2.10-beta-rc4.md` — предыдущий RC (12 мини-сценок «что за окно», сезонные эффекты, локальные обои Steam, история/тренд/напоминание батареи, контраст AA).
 - `docs/release-notes-0.2.10-beta-rc3.md` — предыдущий RC (тема на первом запуске, виджет «что за окно», слои эффектов и снег, SOS «Найти геймпад», схема геймпада, исправление кодирования вибрации).
 - `docs/release-notes-0.2.10-beta-rc2.md` — предыдущий RC (исправления батареи, EULA/бренд/лицензия, откат драйвера, zip 9.10.1, STT 0.2.2).
 - `docs/ROUNDTABLE-0.2.10-rc4-UX.md` — стол rc4: 12 мини-сценок, сезонные эффекты, локальные обои Steam (opt-in), история/тренд/напоминание батареи, контраст AA.
+- `docs/ROUNDTABLE-0.2.10-rc7.md` — стол переговоров RC7: пять ревизий (UX/UI, STT, Swipe-KeyPad, драйвер, архитектура/Steam/User Market), план RC7 и дорожная карта RC7–RC10.
 - `docs/ROUNDTABLE-0.2.10-rc6.md` — основной план RC6: Xbox Wireless Controller, вкладка «Оформление» и превью обложек, UX-тест обоев, закрытие legacy- и QA-долгов.
 - `docs/ROUNDTABLE-0.2.10-rc5-POLISH.md` — основной план RC5: полировка кода всех компонентов, UX/UI-полировка, меню/подменю, глобальный переключатель день/ночь.
 - `docs/ROUNDTABLE-0.2.10-rc3-UX.md` — стол переговоров UX/UI rc3: тема (выбор при первом запуске), «что за окном» (солнце/луна, 12 эскизов), нижний/верхний слои эффектов (снежинки), обои Steam.
@@ -290,7 +303,7 @@ powershell -File scripts\build-update-manifest.ps1
 - `docs/STT.md` — голосовой ввод и оператор Jarvis: архитектура, приватность, tinyasr, микрофон, лицензии, конфиг STT, API настроек и проверки.
 - `docs/SWIPE-KEYPAD.md` — архитектура и декодер Swipe-KeyPad.
 - `docs/EXTENSIONS.md` — контракт расширений и разделяемая память (API 2).
-- `docs/VOICE-OPERATOR.md` — голосовой оператор Jarvis (STT 0.2.2): кодовое слово, режимы, команды RU/EN, адаптивный словарь, `app_aliases`/`custom_commands`, контролируемые PowerShell/cmd, будильники, язык AUTO/РУС/ENG.
+- `docs/VOICE-OPERATOR.md` — голосовой оператор Jarvis (STT 0.2.3): кодовое слово, режимы, команды RU/EN, адаптивный словарь, `app_aliases`/`custom_commands`, контролируемые PowerShell/cmd, будильники, язык AUTO/РУС/ENG.
 - `docs/ROUNDTABLE-0.2.9.md` — стол переговоров 0.2.9: PIN по выбору (Telegram-окно), уведомление об обновлениях и «Обновить всё».
 - `docs/release-notes-0.2.9.md` — предыдущий RC (PIN по выбору, окно PIN в стиле Telegram, фоновая проверка с уведомлением, «Обновить всё»).
 - `docs/ROUNDTABLE-0.2.8.md` — стол переговоров 0.2.8: инцидент PIN-окна, доверие, глубокий аудит STT 0.2.0 и план улучшений.

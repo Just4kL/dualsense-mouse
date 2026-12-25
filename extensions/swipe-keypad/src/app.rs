@@ -2,10 +2,11 @@
 //!
 //! Activation: an active editable field (focus probe) + hold □ for 450 ms
 //! (cancelled if another button/stick/touch is used) shows the overlay and
-//! requests input capture. While open: × or LMB click on the field reopens it
-//! after a 600 ms cooldown; △ closes it; physical keyboard typing closes it
-//! (the key itself is not swallowed); losing field focus / guard / mode change
-//! closes it.
+//! requests input capture. While closed: × reopens it, or a left click on a
+//! real editable element (verified through UIA `ElementFromPoint`; uncertain
+//! or non-editable clicks never reopen) after a 600 ms cooldown; △ closes it;
+//! physical keyboard/mouse typing closes it (the key itself is not swallowed);
+//! losing field focus / guard / mode change closes it.
 //!
 //! Swipe typing: hold □ (450 ms hold opened it, or press □ again) and draw on
 //! the touchpad with one finger. Lifting the finger keeps the session and the
@@ -20,14 +21,19 @@ use crate::lexicon::norm_key;
 use crate::model::*;
 use crate::overlay::{Focus, Overlay, View};
 use crate::shm::*;
+use crate::ui::{UiLang, UiStrings};
 use crate::uia::FocusProbe;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_BACK, VK_LBUTTON, VK_RETURN};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
 pub const SQUARE_HOLD_MS: u64 = 450;
 pub const REOPEN_COOLDOWN_MS: u64 = 600;
 pub const FOCUS_LOST_CLOSE_MS: u64 = 350;
+/// A click-target UIA probe older than this is treated as "not verified".
+pub const CLICK_PROBE_TIMEOUT_MS: u64 = 450;
 const TOUCH_SAMPLE_GAP_PX: f32 = 9.0;
 const STICK_DEADZONE: i32 = 42;
 const CURSOR_SPEED_PX_PER_SEC: f32 = 900.0;
@@ -53,6 +59,62 @@ struct Stroke {
     points_px: Vec<(f32, f32)>,
     start_ms: u64,
     last_sample: (f32, f32),
+}
+
+/// Pending left-click validation: the UIA point probe was requested at `at`
+/// for foreground window `fg`.
+#[derive(Clone, Copy)]
+struct ClickProbe {
+    fg: isize,
+    at: u64,
+}
+
+/// Runtime options derived from `<data_dir>\swipe\config.json` and CLI data
+/// dir. Defaults reproduce the legacy 0.3.0 behaviour (RU UI, auto-cap on,
+/// model quick replies, no adaptation persistence).
+#[derive(Clone, Debug)]
+pub struct AppOptions {
+    pub ui_lang: UiLang,
+    pub auto_cap: bool,
+    /// Sanitized custom quick replies; `None`/empty keeps the model defaults.
+    pub quick_replies: Option<Vec<String>>,
+    /// File for persisted decoder adaptation; `None` disables persistence.
+    pub adapt_path: Option<PathBuf>,
+}
+
+impl Default for AppOptions {
+    fn default() -> Self {
+        Self {
+            ui_lang: UiLang::Ru,
+            auto_cap: true,
+            quick_replies: None,
+            adapt_path: None,
+        }
+    }
+}
+
+/// Pure gate for reopening the overlay from a left click. Reopen only when
+/// capture is still allowed, the cooldown elapsed, the foreground window is
+/// the one that was probed, the verdict is fresh, and UIA positively verified
+/// an editable element under the cursor. `None` (UIA unavailable, timeout,
+/// provider error) fails closed.
+pub fn click_reopens(
+    frame_ok: bool,
+    cooldown_ok: bool,
+    same_foreground: bool,
+    fresh: bool,
+    element_editable: Option<bool>,
+) -> bool {
+    frame_ok && cooldown_ok && same_foreground && fresh && element_editable == Some(true)
+}
+
+fn cursor_pos() -> Option<(i32, i32)> {
+    let mut pt = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } != 0 {
+        Some((pt.x, pt.y))
+    } else {
+        None
+    }
 }
 
 pub struct App {
@@ -112,6 +174,12 @@ pub struct App {
     pub log_enabled: bool,
     /// Unit-test override for the focus probe result (None = use the probe).
     pub test_editable: Option<bool>,
+    // extension options (config.json) and localized strings
+    ui: UiStrings,
+    auto_cap_enabled: bool,
+    custom_quick_replies: Option<Vec<String>>,
+    adapt_path: Option<PathBuf>,
+    click_probe: Option<ClickProbe>,
 }
 
 fn now_ms() -> u64 {
@@ -221,9 +289,31 @@ impl App {
             commits: Vec::new(),
             log_enabled: true,
             test_editable: None,
+            ui: UiStrings::new(UiLang::Ru),
+            auto_cap_enabled: true,
+            custom_quick_replies: None,
+            adapt_path: None,
+            click_probe: None,
         };
         app.rebuild_pages();
         app
+    }
+
+    /// Apply options from the extension config (`<data_dir>\swipe\config.json`).
+    pub fn apply_options(&mut self, opts: AppOptions) {
+        self.ui = UiStrings::new(opts.ui_lang);
+        self.auto_cap_enabled = opts.auto_cap;
+        self.custom_quick_replies = opts.quick_replies.filter(|v| !v.is_empty());
+        self.adapt_path = opts.adapt_path;
+        if !self.active {
+            self.auto_cap = self.auto_cap_enabled;
+        }
+        self.rebuild_pages();
+        self.dirty = true;
+    }
+
+    pub fn ui(&self) -> UiStrings {
+        self.ui
     }
 
     fn editable_now(&self) -> bool {
@@ -357,7 +447,7 @@ impl App {
             self.tick_active(now, now_inst);
             self.prev_buttons = self.frame.buttons;
         } else {
-            self.tick_closed(now);
+            self.tick_closed(now, now_inst);
             self.prev_buttons = self.frame.buttons;
         }
         if self.pages_dirty {
@@ -389,12 +479,13 @@ impl App {
     // ------------------------------------------------------------------
 
     fn can_open(&self) -> bool {
+        self.frame_open_ok() && self.editable_now()
+    }
+
+    /// Frame/capture permissions needed to show the overlay at all.
+    fn frame_open_ok(&self) -> bool {
         let f = &self.frame;
-        f.connected()
-            && f.capture_granted()
-            && f.input_allowed()
-            && !f.guard_blocked()
-            && self.editable_now()
+        f.connected() && f.capture_granted() && f.input_allowed() && !f.guard_blocked()
     }
 
     fn partner_activity(&self) -> bool {
@@ -427,10 +518,10 @@ impl App {
         f.touch[0].active || f.touch[1].active
     }
 
-    fn tick_closed(&mut self, now: u64) {
+    fn tick_closed(&mut self, now: u64, now_inst: Instant) {
         let f = self.frame;
         let can = self.can_open();
-        // Track LMB edges for reopen-on-click-on-field.
+        // Track LMB edges for reopen-on-click-on-editable-element.
         let lmb = btn_down(VK_LBUTTON);
         let lmb_edge = lmb && !self.lmb_prev;
         self.lmb_prev = lmb;
@@ -457,14 +548,41 @@ impl App {
         if self.active {
             return;
         }
-        // Reopen via × or LMB click on the field, respecting the cooldown.
-        if can && now.saturating_sub(self.closed_at) >= REOPEN_COOLDOWN_MS {
-            if cross_edge {
-                self.open(now, false);
-                self.log("повторный вызов: ×");
-            } else if lmb_edge {
-                self.open(now, false);
-                self.log("повторный вызов: ЛКМ");
+        let cooldown_ok = now.saturating_sub(self.closed_at) >= REOPEN_COOLDOWN_MS;
+        // Reopen via × (gamepad) after the cooldown.
+        if can && cooldown_ok && cross_edge {
+            self.open(now, false);
+            self.log("повторный вызов: ×");
+            return;
+        }
+        // LMB reopen: only a click on a real editable element confirmed by the
+        // UIA point probe (`ElementFromPoint` + the same editable-control
+        // inspection as the focus probe). Unavailable/timeout/negative verdict
+        // or a changed foreground window never reopen the overlay.
+        let frame_ok = self.frame_open_ok();
+        if lmb_edge {
+            self.click_probe = None;
+            if frame_ok && cooldown_ok {
+                if let Some((x, y)) = cursor_pos() {
+                    if self.probe.request_click_probe(x, y, now_inst) {
+                        self.click_probe = Some(ClickProbe { fg: self.probe.foreground() as isize, at: now });
+                        self.log("ЛКМ: проверка элемента под курсором через UIA");
+                    } else {
+                        self.log("ЛКМ: UIA-проверка недоступна — повторный вызов отклонён");
+                    }
+                }
+            }
+        }
+        if let Some(cp) = self.click_probe {
+            let verdict = self.probe.take_click_result(now_inst);
+            let fresh = now.saturating_sub(cp.at) <= CLICK_PROBE_TIMEOUT_MS;
+            let same_fg = self.probe.foreground() as isize == cp.fg;
+            if verdict.is_some() || !fresh || !same_fg || !frame_ok {
+                self.click_probe = None;
+                if click_reopens(frame_ok, cooldown_ok, same_fg, fresh, verdict) && !self.active {
+                    self.open(now, false);
+                    self.log("повторный вызов: ЛКМ по редактируемому элементу");
+                }
             }
         }
     }
@@ -487,6 +605,7 @@ impl App {
         self.active = true;
         self.square_armed = by_square;
         self.square_hold_start = None;
+        self.click_probe = None;
         self.cursor = None;
         self.cursor_target = None;
         self.stroke = None;
@@ -494,7 +613,7 @@ impl App {
         self.pending = None;
         self.editable_lost_since = None;
         self.shift = false;
-        self.auto_cap = true;
+        self.auto_cap = self.auto_cap_enabled;
         self.last_space_at = None;
         self.await_lift = false;
         // A freshly opened overlay starts a fresh text context: next-word
@@ -538,6 +657,7 @@ impl App {
         self.pending = None;
         self.editable_lost_since = None;
         self.closed_at = now;
+        self.click_probe = None;
         self.dpad_rep = [None; 4];
         self.await_lift = false;
         self.last_space_at = None;
@@ -562,7 +682,8 @@ impl App {
         let cur = unsafe { GetForegroundWindow() };
         let ok = self.probe.editable() && !fg.is_null() && fg == cur;
         if !ok {
-            self.set_status("Поле ввода потеряло фокус — ввод отменён", 2200, true, now);
+            let msg = self.ui.status_focus_lost();
+            self.set_status(msg, 2200, true, now);
             self.log("ввод отменён: активное окно изменилось или поле больше не редактируется");
             self.close(now, "фокус ввода изменился перед вставкой");
         }
@@ -641,7 +762,8 @@ impl App {
                 self.pending = None;
                 self.page = 0;
                 self.pages_dirty = true;
-                self.set_status("Свайп отменён", 1200, false, now);
+                let msg = self.ui.status_swipe_cancelled();
+                self.set_status(msg, 1200, false, now);
             } else {
                 self.do_backspace(now);
             }
@@ -919,7 +1041,12 @@ impl App {
                     start_ms: now,
                     last_sample: p,
                 });
+                // A new stroke supersedes the previous pending candidate. If it
+                // turns out too short or undecodable, the stale candidate must
+                // not survive to be committed on □ release.
+                self.pending = None;
                 self.preview.clear();
+                self.pages_dirty = true;
                 // Allow the first live preview as soon as min_duration_ms is
                 // reached instead of waiting for the previous stroke's timer.
                 self.last_stroke_commit = None;
@@ -1009,12 +1136,17 @@ impl App {
         self.preview.clear();
         self.last_stroke_commit = None;
         if too_short {
+            // A rejected short stroke clears the previous pending candidate,
+            // exactly like an undecodable stroke below: releasing □ afterwards
+            // must not commit an older word the user already tried to replace.
+            self.pending = None;
             self.log(&format!(
                 "свайп слишком короткий ({} px, {} мс) — игнорируется",
                 len.round() as i32,
                 dur
             ));
-            self.set_status("Слишком короткий свайп", 1400, false, now);
+            let msg = self.ui.status_too_short();
+            self.set_status(msg, 1400, false, now);
             self.pages_dirty = true;
             self.dirty = true;
             return;
@@ -1022,14 +1154,16 @@ impl App {
         let cands = self.decode_px(&pts);
         if cands.is_empty() {
             self.pending = None;
-            self.set_status("Не распознано", 1400, false, now);
+            let msg = self.ui.status_not_recognized();
+            self.set_status(msg, 1400, false, now);
             self.log("свайп: кандидатов нет");
         } else {
             let top: Vec<String> = cands.iter().take(3).map(|c| format!("{} ({:.2})", c.word, c.score)).collect();
             self.log(&format!("свайп распознан: {}", top.join(", ")));
             self.pending = Some(PendingSwipe { points_px: pts, candidates: cands, selected: 0 });
             self.page = 0;
-            self.set_status("Кандидаты: L1/R1 — выбрать, □ — вставить", 8000, false, now);
+            let msg = self.ui.status_candidates_help();
+            self.set_status(msg, 8000, false, now);
         }
         self.pages_dirty = true;
         self.dirty = true;
@@ -1059,7 +1193,7 @@ impl App {
                 // Sentence terminator resets context and arms auto-capitalization.
                 self.last_word = None;
                 self.current_word.clear();
-                self.auto_cap = true;
+                self.auto_cap = self.auto_cap_enabled;
                 self.last_space_at = None;
                 boundary = true;
             } else {
@@ -1087,12 +1221,8 @@ impl App {
     fn check_inject(&mut self, now: u64) {
         if self.injector.had_failure() {
             let code = self.injector.last_error();
-            self.set_status(
-                &format!("Не удалось ввести текст (код {code}; окно повышено?)"),
-                3500,
-                true,
-                now,
-            );
+            let msg = self.ui.status_inject_failed(code);
+            self.set_status(&msg, 3500, true, now);
             self.log(&format!("SendInput ошибка, код {code}"));
             self.injector.clear_failure();
         }
@@ -1150,7 +1280,7 @@ impl App {
         if ok {
             self.shift = false;
             if ends_sentence {
-                self.auto_cap = true;
+                self.auto_cap = self.auto_cap_enabled;
                 self.last_word = None;
             } else if ends_punct {
                 self.auto_cap = false;
@@ -1204,7 +1334,7 @@ impl App {
                     .collect();
                 self.last_word = words.last().cloned();
             }
-            self.auto_cap = ends_sentence;
+            self.auto_cap = ends_sentence && self.auto_cap_enabled;
             self.last_space_at = if separator { Some(now) } else { None };
             self.current_word.clear();
             self.commits.push(typed.clone());
@@ -1244,8 +1374,23 @@ impl App {
             // explained by the fit scale; feeding it back would poison the map.
             if !aligned {
                 self.decoder.adapt(&can, lang, &geo, &word);
+                self.persist_adaptation();
             }
-            self.set_status(&format!("Вставлено: {word}"), 1500, false, now);
+            let msg = self.ui.status_inserted(&word);
+            self.set_status(&msg, 1500, false, now);
+        }
+    }
+
+    /// Persist the decoder's online adaptation after it changed (only when a
+    /// data dir / adaptation path is configured; unit tests use `None`).
+    fn persist_adaptation(&self) {
+        let Some(path) = &self.adapt_path else { return };
+        if let Err(e) =
+            crate::config::save_adaptation(path, &self.decoder.adapt_ru, &self.decoder.adapt_en)
+        {
+            if self.log_enabled {
+                eprintln!("swipe-keypad: не удалось сохранить адаптацию: {e}");
+            }
         }
     }
 
@@ -1288,7 +1433,7 @@ impl App {
         self.check_inject(now);
         if ok {
             self.shift = false;
-            self.auto_cap = is_sentence_end(ch);
+            self.auto_cap = is_sentence_end(ch) && self.auto_cap_enabled;
             self.last_word = None;
             self.current_word.clear();
             self.last_space_at = None;
@@ -1396,7 +1541,7 @@ impl App {
                 self.keys.ignore_vk(VK_RETURN, now as u32, 240);
                 self.check_inject(now);
                 if ok {
-                    self.auto_cap = true;
+                    self.auto_cap = self.auto_cap_enabled;
                     self.last_space_at = None;
                     self.last_word = None;
                     self.commits.push("\n".into());
@@ -1424,7 +1569,7 @@ impl App {
                 self.check_inject(now);
                 if ok {
                     if double {
-                        self.auto_cap = true;
+                        self.auto_cap = self.auto_cap_enabled;
                         self.last_word = None;
                         self.current_word.clear();
                         self.last_space_at = None;
@@ -1494,9 +1639,11 @@ impl App {
         // Prediction strip:
         // 1) manual letters typed via keys/D-pad -> lexicon prefix completions
         //    (rebuilt on every letter/backspace);
-        // 2) otherwise next-word prediction from the corpus word-bigram model
-        //    (curated conversational transitions first, then corpus bigrams);
-        // 3) fallback defaults when nothing is known.
+        // 2) when there is no manual prefix (or the prefix has no dictionary
+        //    completions): next-word prediction from the corpus word-bigram
+        //    model (curated conversational transitions first, then corpus
+        //    bigrams) for the previous committed word;
+        // 3) fallback defaults only when nothing is known.
         // The context word must match the active layout language (EN context
         // never leaks Russian chips after a manual RU/EN switch and vice versa).
         let lang = self.lang_tag();
@@ -1511,20 +1658,25 @@ impl App {
                     words.push(w);
                 }
             }
-        } else if let Some(lw) = context_word {
-            if let Some(list) = self.model.next_words.get(lw) {
-                for w in list {
-                    if words.len() < 4 && !words.iter().any(|x| x == w) && word_matches_lang(w, lang) {
-                        words.push(w.clone());
+        }
+        // A manual prefix without completions must not drop the bigram context
+        // of the previous word and fall through to generic default chips.
+        if words.is_empty() {
+            if let Some(lw) = context_word {
+                if let Some(list) = self.model.next_words.get(lw) {
+                    for w in list {
+                        if words.len() < 4 && !words.iter().any(|x| x == w) && word_matches_lang(w, lang) {
+                            words.push(w.clone());
+                        }
                     }
                 }
-            }
-            for w in self.decoder.lex.predict_next(lang, lw, 8) {
-                if words.len() >= 4 {
-                    break;
-                }
-                if !words.iter().any(|x| x == &w) && word_matches_lang(&w, lang) {
-                    words.push(w);
+                for w in self.decoder.lex.predict_next(lang, lw, 8) {
+                    if words.len() >= 4 {
+                        break;
+                    }
+                    if !words.iter().any(|x| x == &w) && word_matches_lang(&w, lang) {
+                        words.push(w);
+                    }
                 }
             }
         }
@@ -1540,23 +1692,28 @@ impl App {
         if !words.is_empty() {
             pages.push(Page { kind: "words", items: words });
         }
-        // Quick replies: context-specific after the last word, else a
-        // language-appropriate default (EN must never show Russian chips).
-        let default_replies = match self.lang_tag() {
-            "ru" => &self.model.quick_replies.default,
-            _ => {
-                if self.model.quick_replies.en_default.is_empty() {
-                    &self.model.quick_replies.default
-                } else {
-                    &self.model.quick_replies.en_default
+        // Quick replies: a non-empty custom `quick_replies` list from
+        // config.json wins; otherwise context-specific after the last word,
+        // else a language-appropriate default (EN must never show RU chips).
+        let replies: Vec<String> = if let Some(custom) = &self.custom_quick_replies {
+            custom.clone()
+        } else {
+            let default_replies = match self.lang_tag() {
+                "ru" => &self.model.quick_replies.default,
+                _ => {
+                    if self.model.quick_replies.en_default.is_empty() {
+                        &self.model.quick_replies.default
+                    } else {
+                        &self.model.quick_replies.en_default
+                    }
                 }
-            }
+            };
+            context_word
+                .and_then(|lw| self.model.quick_replies.after.get(lw))
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .unwrap_or_else(|| default_replies.clone())
         };
-        let replies: Vec<String> = context_word
-            .and_then(|lw| self.model.quick_replies.after.get(lw))
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .unwrap_or_else(|| default_replies.clone());
         for chunk in replies.chunks(4) {
             pages.push(Page { kind: "replies", items: chunk.to_vec() });
         }
@@ -1612,19 +1769,19 @@ impl App {
             Vec::new()
         };
         let hover = if self.cursor.is_some() { self.cursor_target } else { None };
+        let ui = self.ui;
         let (status, error): (String, bool) = if let Some((text, _, err)) = &self.status_override {
             (text.clone(), *err)
         } else if self.stroke.is_some() {
-            ("Свайп…".to_string(), false)
+            (ui.status_swiping().to_string(), false)
         } else if self.pending.is_some() {
-            ("Кандидаты".to_string(), false)
+            (ui.status_candidates().to_string(), false)
         } else if self.square_armed {
-            ("Ведите по тачпаду".to_string(), false)
+            (ui.status_draw_hint().to_string(), false)
         } else {
             let kind_txt = match page_kind {
-                "words" => "Подсказки",
-                "replies" => "Быстрые ответы",
-                _ => "Подсказки",
+                "replies" => ui.page_replies(),
+                _ => ui.page_words(),
             };
             (kind_txt.to_string(), false)
         };
@@ -1642,6 +1799,7 @@ impl App {
             error,
             shift: self.shift || self.auto_cap,
             page_kind,
+            ui: &ui,
         };
         self.overlay.paint(&view);
     }
@@ -2709,5 +2867,218 @@ mod tests {
         tick(&mut app, &mut c, f, 16);
         f.buttons = 0;
         tick(&mut app, &mut c, f, 16);
+    }
+
+    #[test]
+    fn lmb_reopen_requires_verified_editable_element_and_fresh_state() {
+        assert!(click_reopens(true, true, true, true, Some(true)));
+        // Uncertain (UIA unavailable, timeout, provider error): fail closed.
+        assert!(!click_reopens(true, true, true, true, None));
+        // Negative verdict: the element under the cursor is not editable.
+        assert!(!click_reopens(true, true, true, true, Some(false)));
+        // Any missing precondition blocks reopen even with a positive verdict.
+        assert!(!click_reopens(false, true, true, true, Some(true)), "capture/guard lost");
+        assert!(!click_reopens(true, false, true, true, Some(true)), "cooldown");
+        assert!(!click_reopens(true, true, false, true, Some(true)), "foreground changed");
+        assert!(!click_reopens(true, true, true, false, Some(true)), "stale verdict");
+    }
+
+    #[test]
+    fn prefix_without_completions_falls_back_to_context_predictions() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        let t = c.t + 10;
+        assert!(app.commit_word("привет", t));
+        app.rebuild_pages();
+        assert_eq!(app.last_word.as_deref(), Some("привет"));
+        assert_eq!(app.pages[0].items[0], "как", "context after привет: {:?}", app.pages[0].items);
+        // A manual prefix with no dictionary completions must keep the context
+        // bigrams instead of falling through to generic default suggestions.
+        app.activate_key("ъ", t + 10);
+        assert_eq!(app.current_word, "ъ");
+        assert!(app.decoder.lex.complete_prefix("ru", "ъ", 4).is_empty());
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].kind, "words");
+        assert_eq!(app.pages[0].items[0], "как", "context fallback: {:?}", app.pages[0].items);
+        assert!(app.pages[0].items.contains(&"дела".to_string()));
+        assert!(!app.pages[0].items.iter().any(|w| w == "ок"), "must not fall back to defaults: {:?}", app.pages[0].items);
+        // Without any context word the same prefix still uses defaults.
+        app.last_word = None;
+        app.rebuild_pages();
+        assert_eq!(app.pages[0].items[0], "привет");
+    }
+
+    #[test]
+    fn short_second_swipe_clears_previous_pending_candidate() {
+        let mut app = build_app();
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16); // arm □
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        assert_eq!(app.pending.as_ref().unwrap().candidates[0].word, "привет");
+        assert_eq!(app.pages[0].kind, "candidates");
+        // Second stroke on the same □ hold: below min_duration_ms / min_path_px.
+        f.touch[0] = Touch { active: true, id: 9, x: 600, y: 400 };
+        tick(&mut app, &mut c, f, 15);
+        assert!(app.stroke.is_some());
+        assert!(app.pending.is_none(), "a new stroke supersedes the previous pending candidate");
+        f.touch[0] = Touch { active: true, id: 9, x: 604, y: 402 };
+        tick(&mut app, &mut c, f, 15);
+        f.touch[0] = Touch { active: false, id: 9, x: 0, y: 0 };
+        tick(&mut app, &mut c, f, 15);
+        assert!(app.stroke.is_none());
+        assert!(app.pending.is_none(), "short swipe must clear pending like a no-candidate swipe");
+        assert_ne!(app.pages[0].kind, "candidates", "stale candidate strip must be gone");
+        assert_eq!(app.status_override.as_ref().unwrap().0, "Слишком короткий свайп");
+        // Releasing □ must not commit the stale "привет".
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert!(app.injector.record.is_empty(), "stale candidate committed: {:?}", app.injector.record);
+        assert!(app.active);
+    }
+
+    #[test]
+    fn auto_cap_disabled_keeps_sentences_lowercase_but_manual_shift_works() {
+        let mut app = build_app();
+        app.apply_options(AppOptions {
+            ui_lang: UiLang::Ru,
+            auto_cap: false,
+            quick_replies: None,
+            adapt_path: None,
+        });
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        assert!(!app.auto_cap, "session starts without auto-cap");
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.injector.record.join(""), "привет ", "auto-cap off keeps lowercase");
+        let t = c.t + 10;
+        app.activate_key(K_PERIOD, t);
+        assert!(!app.auto_cap, "period must not arm auto-cap when disabled");
+        swipe_commit_here(&mut app, &mut c, &mut f, "дела");
+        assert_eq!(app.injector.record.join(""), "привет <BS>. дела ");
+        // Manual one-shot Shift still capitalizes.
+        app.activate_key(K_SHIFT, c.t + 20);
+        assert!(app.shift);
+        swipe_commit_here(&mut app, &mut c, &mut f, "спасибо");
+        assert_eq!(app.injector.record.join(""), "привет <BS>. дела Спасибо ");
+        assert!(!app.shift, "one-shot Shift is consumed");
+    }
+
+    #[test]
+    fn custom_quick_replies_override_model_defaults_and_context() {
+        let custom = vec!["Да".to_string(), "Нет".to_string(), "Позже".to_string()];
+        let mut app = build_app();
+        app.apply_options(AppOptions {
+            ui_lang: UiLang::Ru,
+            auto_cap: true,
+            quick_replies: Some(custom.clone()),
+            adapt_path: None,
+        });
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        let replies = |app: &App| -> Vec<String> {
+            app.pages.iter().filter(|p| p.kind == "replies").flat_map(|p| p.items.clone()).collect()
+        };
+        assert_eq!(replies(&app), custom);
+        // Contextual model replies do not replace the configured list.
+        app.last_word = Some("привет".into());
+        app.rebuild_pages();
+        assert_eq!(replies(&app), custom);
+        // English layout shows the configured list as well.
+        let t = c.t + 10;
+        app.activate_key(K_LANG, t);
+        app.rebuild_pages();
+        assert_eq!(app.lang_tag(), "en");
+        assert_eq!(replies(&app), custom);
+        // With the option removed the model defaults/context lists return.
+        app.apply_options(AppOptions::default());
+        app.activate_key(K_LANG, t + 5);
+        app.rebuild_pages();
+        assert_eq!(app.lang_tag(), "ru");
+        let defaults = replies(&app);
+        assert!(defaults.iter().any(|r| r == "Ок"), "{defaults:?}");
+    }
+
+    #[test]
+    fn english_ui_strings_are_used_for_overlay_statuses_and_errors() {
+        let mut app = build_app();
+        app.apply_options(AppOptions {
+            ui_lang: UiLang::En,
+            auto_cap: true,
+            quick_replies: None,
+            adapt_path: None,
+        });
+        assert_eq!(app.ui().lang(), UiLang::En);
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.status_override.as_ref().unwrap().0, "Inserted: привет");
+        // Too-short swipe status is English (RU stays the default elsewhere).
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        f.touch[0] = Touch { active: true, id: 5, x: 700, y: 500 };
+        tick(&mut app, &mut c, f, 15);
+        f.touch[0] = Touch { active: false, id: 5, x: 0, y: 0 };
+        tick(&mut app, &mut c, f, 15);
+        assert_eq!(app.status_override.as_ref().unwrap().0, "Swipe too short");
+        // Failed SendInput status is English.
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        app.injector = Injector::dry_run_failing(5);
+        let t = c.t + 10;
+        app.activate_key("a", t);
+        assert_eq!(
+            app.status_override.as_ref().unwrap().0,
+            "Text input failed (code 5; elevated window?)"
+        );
+        assert!(app.status_override.as_ref().unwrap().2, "error flag stays set");
+    }
+
+    #[test]
+    fn successful_swipe_persists_adaptation_when_path_configured() {
+        let dir = std::env::temp_dir().join(format!("dsm-swipe-adapt-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = crate::config::adaptation_path(&dir);
+        let mut app = build_app();
+        app.apply_options(AppOptions {
+            ui_lang: UiLang::Ru,
+            auto_cap: true,
+            quick_replies: None,
+            adapt_path: Some(path.clone()),
+        });
+        let mut c = Clock::new();
+        let mut f = frame();
+        open_by_square(&mut app, &mut c);
+        f.buttons = BTN_SQUARE;
+        tick(&mut app, &mut c, f, 16);
+        swipe_and_lift(&mut app, &mut c, &mut f, "привет");
+        f.buttons = 0;
+        tick(&mut app, &mut c, f, 16);
+        assert_eq!(app.decoder.adaptation("ru").accepted, 1);
+        let (ru, en) = crate::config::load_adaptation(&path).expect("adaptation.json written");
+        assert_eq!(ru.accepted, 1);
+        assert_eq!(en.accepted, 0);
+        assert_eq!(ru.dx, app.decoder.adapt_ru.dx);
+        assert_eq!(ru.dy, app.decoder.adapt_ru.dy);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

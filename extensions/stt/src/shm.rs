@@ -17,31 +17,56 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 pub const EXT_MAGIC: u32 = 0x5853_4D44; // "DSMX" little-endian
 pub const EXT_API: u32 = 2;
 
+// Host API 2 wire flags/buttons (complete set kept for the shared-memory
+// contract; the STT client only consumes a subset at runtime).
+#[allow(dead_code)]
 pub const IN_CONNECTED: u32 = 1 << 0;
+#[allow(dead_code)]
 pub const IN_FULL: u32 = 1 << 1;
+#[allow(dead_code)]
 pub const IN_GUARD_BLOCKED: u32 = 1 << 2;
+#[allow(dead_code)]
 pub const IN_CAPTURE_GRANTED: u32 = 1 << 3;
+#[allow(dead_code)]
 pub const IN_INPUT_ALLOWED: u32 = 1 << 4;
 /// The motion tail (gyro/accel/sensor_timestamp) is valid for this frame.
 pub const IN_MOTION_VALID: u32 = 1 << 5;
 
+#[allow(dead_code)]
 pub const BTN_SQUARE: u32 = 1 << 0;
+#[allow(dead_code)]
 pub const BTN_CROSS: u32 = 1 << 1;
+#[allow(dead_code)]
 pub const BTN_CIRCLE: u32 = 1 << 2;
+#[allow(dead_code)]
 pub const BTN_TRIANGLE: u32 = 1 << 3;
+#[allow(dead_code)]
 pub const BTN_DPAD_UP: u32 = 1 << 4;
+#[allow(dead_code)]
 pub const BTN_DPAD_RIGHT: u32 = 1 << 5;
+#[allow(dead_code)]
 pub const BTN_DPAD_DOWN: u32 = 1 << 6;
+#[allow(dead_code)]
 pub const BTN_DPAD_LEFT: u32 = 1 << 7;
+#[allow(dead_code)]
 pub const BTN_L1: u32 = 1 << 8;
+#[allow(dead_code)]
 pub const BTN_R1: u32 = 1 << 9;
+#[allow(dead_code)]
 pub const BTN_L2_DIGITAL: u32 = 1 << 10;
+#[allow(dead_code)]
 pub const BTN_R2_DIGITAL: u32 = 1 << 11;
+#[allow(dead_code)]
 pub const BTN_CREATE: u32 = 1 << 12;
+#[allow(dead_code)]
 pub const BTN_OPTIONS: u32 = 1 << 13;
+#[allow(dead_code)]
 pub const BTN_L3: u32 = 1 << 14;
+#[allow(dead_code)]
 pub const BTN_R3: u32 = 1 << 15;
+#[allow(dead_code)]
 pub const BTN_PS: u32 = 1 << 16;
+#[allow(dead_code)]
 pub const BTN_TOUCH_CLICK: u32 = 1 << 17;
 pub const BTN_MUTE: u32 = 1 << 18;
 
@@ -100,6 +125,7 @@ const _: () = assert!(std::mem::offset_of!(ExtShared, accel) == 102);
 const _: () = assert!(std::mem::offset_of!(ExtShared, sensor_timestamp) == 108);
 
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(dead_code)] // complete decoded touch record (wire contract)
 pub struct Touch {
     pub active: bool,
     pub id: u8,
@@ -107,8 +133,10 @@ pub struct Touch {
     pub y: u16,
 }
 
-/// One decoded host input frame.
+/// One decoded host input frame (API 2 wire contract; the STT client reads
+/// only the flags, freshness/button bits and motion validity at runtime).
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(dead_code)]
 pub struct InputFrame {
     pub flags: u32,
     pub tick_ms: u32,
@@ -131,27 +159,14 @@ impl InputFrame {
     pub fn btn(&self, bit: u32) -> bool {
         self.buttons & bit != 0
     }
-    pub fn connected(&self) -> bool {
-        self.flags & IN_CONNECTED != 0
-    }
-    pub fn full(&self) -> bool {
-        self.flags & IN_FULL != 0
-    }
-    pub fn capture_granted(&self) -> bool {
-        self.flags & IN_CAPTURE_GRANTED != 0
-    }
-    pub fn input_allowed(&self) -> bool {
-        self.flags & IN_INPUT_ALLOWED != 0
-    }
-    pub fn guard_blocked(&self) -> bool {
-        self.flags & IN_GUARD_BLOCKED != 0
-    }
     /// True when the host marked the motion tail as valid for this frame
     /// (full report, input allowed). Otherwise gyro/accel/timestamp are zero.
+    #[cfg(test)]
     pub fn motion_valid(&self) -> bool {
         self.flags & IN_MOTION_VALID != 0
     }
     /// Motion telemetry for diagnostics/tests; `None` when not valid.
+    #[cfg(test)]
     pub fn motion(&self) -> Option<([i16; 3], [i16; 3], u32)> {
         if self.motion_valid() {
             Some((self.gyro, self.accel, self.sensor_timestamp))
@@ -178,7 +193,6 @@ pub fn mute_trigger(frame: Option<InputFrame>, now_ms: u32) -> bool {
 pub struct Shm {
     handle: HANDLE,
     ptr: *mut ExtShared,
-    name: String,
 }
 
 unsafe impl Send for Shm {}
@@ -191,7 +205,7 @@ impl Shm {
             let handle = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr());
             if handle.is_null() {
                 return Err(format!(
-                    "OpenFileMappingW({name}): ошибка {}",
+                    "OpenFileMappingW({name}) failed / ошибка {}",
                     GetLastError()
                 ));
             }
@@ -206,14 +220,10 @@ impl Shm {
             if ptr.is_null() {
                 let e = GetLastError();
                 CloseHandle(handle);
-                return Err(format!("MapViewOfFile({name}): ошибка {e}"));
+                return Err(format!("MapViewOfFile({name}) failed / ошибка {e}"));
             }
-            Ok(Shm { handle, ptr, name: name.to_string() })
+            Ok(Shm { handle, ptr })
         }
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
     }
 
     /// Seqlock read of the host's input block. Returns None if the block is

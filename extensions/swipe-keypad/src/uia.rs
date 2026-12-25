@@ -14,7 +14,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER};
 use windows_sys::Win32::UI::Accessibility::{
     UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId,
@@ -58,6 +58,7 @@ const UIA_COOLDOWN: Duration = Duration::from_secs(30);
 // IUIAutomation vtable indices.
 const UIA_GET_FOCUSED_ELEMENT: usize = 8;
 const UIA_ELEMENT_FROM_HANDLE: usize = 6;
+const UIA_ELEMENT_FROM_POINT: usize = 7;
 // IUIAutomationElement vtable indices.
 const EL_GET_CURRENT_PATTERN_AS: usize = 14;
 const EL_GET_CURRENT_PATTERN: usize = 16;
@@ -182,6 +183,29 @@ unsafe fn probe_with(uia: *mut c_void, fg: HWND) -> bool {
     res
 }
 
+/// Click target probe: `ElementFromPoint` at screen coordinates, then the same
+/// fail-closed editability inspection as the focused-element probe (same
+/// process as the foreground window, not password, enabled, writable edit/
+/// document/combo). Any failure/timeout is reported as not editable.
+unsafe fn probe_point_with(uia: *mut c_void, fg: HWND, x: i32, y: i32) -> bool {
+    if fg.is_null() {
+        return false;
+    }
+    let element_from_point: unsafe extern "system" fn(
+        *mut c_void,
+        POINT,
+        *mut *mut c_void,
+    ) -> i32 = vcall(uia, UIA_ELEMENT_FROM_POINT);
+    let mut el: *mut c_void = std::ptr::null_mut();
+    let hr = element_from_point(uia, POINT { x, y }, &mut el);
+    if hr < 0 || el.is_null() {
+        return false;
+    }
+    let res = inspect_element(el, fg);
+    com_release(el);
+    res
+}
+
 struct WorkerGuard(Arc<AtomicUsize>);
 
 impl Drop for WorkerGuard {
@@ -213,9 +237,17 @@ fn worker_loop(rx: Receiver<Req>, tx: SyncSender<Rep>, alive: Arc<AtomicUsize>) 
         let editable = if uia.is_null() {
             false
         } else {
-            unsafe { probe_with(uia, req.fg as HWND) }
+            unsafe {
+                match req.kind {
+                    ReqKind::Focus => probe_with(uia, req.fg as HWND),
+                    ReqKind::Point { x, y } => probe_point_with(uia, req.fg as HWND, x, y),
+                }
+            }
         };
-        if tx.send(Rep { id: req.id, fg: req.fg, editable }).is_err() {
+        if tx
+            .send(Rep { id: req.id, fg: req.fg, kind: req.kind, editable })
+            .is_err()
+        {
             break;
         }
     }
@@ -225,14 +257,23 @@ fn worker_loop(rx: Receiver<Req>, tx: SyncSender<Rep>, alive: Arc<AtomicUsize>) 
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReqKind {
+    Focus,
+    /// UIA `ElementFromPoint` at screen coordinates (LMB reopen validation).
+    Point { x: i32, y: i32 },
+}
+
 struct Req {
     id: u64,
     fg: isize,
+    kind: ReqKind,
 }
 
 struct Rep {
     id: u64,
     fg: isize,
+    kind: ReqKind,
     editable: bool,
 }
 
@@ -242,6 +283,10 @@ pub struct FocusProbe {
     rep_rx: Option<Receiver<Rep>>,
     next_id: u64,
     pending: Option<(u64, Instant)>,
+    /// A click-target probe (`ElementFromPoint`) waiting for its reply.
+    click_pending: Option<(u64, Instant)>,
+    /// Verdict of the last answered or timed-out click-target probe.
+    click_reply: Option<(Instant, bool)>,
     last_sent: Option<Instant>,
     last_timeout: Option<Instant>,
     last_reply: Option<(Instant, isize, bool)>,
@@ -268,6 +313,8 @@ impl FocusProbe {
             rep_rx: None,
             next_id: 0,
             pending: None,
+            click_pending: None,
+            click_reply: None,
             last_sent: None,
             last_timeout: None,
             last_reply: None,
@@ -292,6 +339,9 @@ impl FocusProbe {
 
     fn spawn_worker(&mut self) {
         self.last_worker_attempt = Some(Instant::now());
+        // A click probe bound to an abandoned worker can never be answered;
+        // drop it (fail-closed: the click will not reopen the overlay).
+        self.click_pending = None;
         // Hard cap: never accumulate more than MAX_UIA_WORKERS threads, even
         // if a hung provider never returns from a COM call.
         if self.workers_alive.load(Ordering::SeqCst) >= MAX_UIA_WORKERS {
@@ -358,15 +408,25 @@ impl FocusProbe {
         if let Some(rx) = &self.rep_rx {
             loop {
                 match rx.try_recv() {
-                    Ok(rep) => {
-                        if let Some((id, _)) = self.pending {
-                            if rep.id == id {
-                                self.pending = None;
-                                self.consecutive_timeouts = 0;
-                                self.last_reply = Some((now, rep.fg, rep.editable));
+                    Ok(rep) => match rep.kind {
+                        ReqKind::Focus => {
+                            if let Some((id, _)) = self.pending {
+                                if rep.id == id {
+                                    self.pending = None;
+                                    self.consecutive_timeouts = 0;
+                                    self.last_reply = Some((now, rep.fg, rep.editable));
+                                }
                             }
                         }
-                    }
+                        ReqKind::Point { .. } => {
+                            if let Some((id, _)) = self.click_pending {
+                                if rep.id == id {
+                                    self.click_pending = None;
+                                    self.click_reply = Some((now, rep.editable));
+                                }
+                            }
+                        }
+                    },
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => break,
                 }
@@ -417,7 +477,7 @@ impl FocusProbe {
             } else if let Some(tx) = &self.req_tx {
                 self.next_id = self.next_id.wrapping_add(1);
                 let id = self.next_id;
-                if tx.try_send(Req { id, fg: now_fg as isize }).is_ok() {
+                if tx.try_send(Req { id, fg: now_fg as isize, kind: ReqKind::Focus }).is_ok() {
                     self.pending = Some((id, now));
                 }
             }
@@ -481,6 +541,65 @@ impl FocusProbe {
 
     pub fn timeouts(&self) -> u32 {
         self.timeouts
+    }
+
+    /// Ask the UIA worker which element is under the screen point `(x, y)` and
+    /// whether it is a writable edit control belonging to the current
+    /// foreground window. Non-blocking: returns `false` when UIA is currently
+    /// unavailable (no live worker / circuit breaker open) — callers must treat
+    /// that as "not verified" and not reopen the overlay.
+    pub fn request_click_probe(&mut self, x: i32, y: i32, now: Instant) -> bool {
+        self.click_pending = None;
+        self.click_reply = None;
+        if self.circuit_until.is_some() || self.fg.is_null() {
+            return false;
+        }
+        let Some(tx) = &self.req_tx else {
+            return false;
+        };
+        self.next_id = self.next_id.wrapping_add(1);
+        let id = self.next_id;
+        let fg = self.fg as isize;
+        if tx.try_send(Req { id, fg, kind: ReqKind::Point { x, y } }).is_ok() {
+            self.click_pending = Some((id, now));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Poll the click-target verdict without blocking. `None` while the worker
+    /// has not answered yet; `Some(editable)` once answered or after
+    /// `REPLY_TIMEOUT` (timeouts resolve to `false` — fail closed).
+    pub fn take_click_result(&mut self, now: Instant) -> Option<bool> {
+        let reply = self.click_reply;
+        let requested = self.click_pending.map(|(_, t)| t);
+        let verdict = resolve_click_reply(reply, requested, now, REPLY_TIMEOUT);
+        if verdict.is_some() {
+            self.click_pending = None;
+            self.click_reply = None;
+        }
+        verdict
+    }
+}
+
+/// Pure verdict resolver for the click-target probe: an answered probe is
+/// final; an unanswered probe older than `timeout` resolves to `false`
+/// (uncertain → do not reopen); otherwise `None` (still pending).
+pub fn resolve_click_reply(
+    reply: Option<(Instant, bool)>,
+    requested_at: Option<Instant>,
+    now: Instant,
+    timeout: Duration,
+) -> Option<bool> {
+    if let Some((_, editable)) = reply {
+        return Some(editable);
+    }
+    let t0 = requested_at?;
+    if now.saturating_duration_since(t0) > timeout {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -717,5 +836,32 @@ mod tests {
         // bounded.
         let _ = (p.editable(), p.source(), p.foreground(), p.timeouts());
         assert!(p.workers_alive.load(Ordering::SeqCst) <= MAX_UIA_WORKERS);
+    }
+
+    #[test]
+    fn click_probe_verdict_fails_closed_on_timeout_and_waits_while_pending() {
+        let t0 = Instant::now();
+        // Still waiting for the UIA worker: uncertain, keep waiting.
+        assert_eq!(resolve_click_reply(None, Some(t0), t0 + Duration::from_millis(100), REPLY_TIMEOUT), None);
+        assert_eq!(resolve_click_reply(None, None, t0, REPLY_TIMEOUT), None);
+        // Reply arrived: positive only for an editable element.
+        assert_eq!(
+            resolve_click_reply(Some((t0, true)), Some(t0), t0 + Duration::from_millis(10), REPLY_TIMEOUT),
+            Some(true)
+        );
+        assert_eq!(
+            resolve_click_reply(Some((t0, false)), Some(t0), t0 + Duration::from_millis(10), REPLY_TIMEOUT),
+            Some(false)
+        );
+        // No reply within the timeout: resolves to not editable (never reopen).
+        assert_eq!(
+            resolve_click_reply(None, Some(t0), t0 + REPLY_TIMEOUT + Duration::from_millis(1), REPLY_TIMEOUT),
+            Some(false)
+        );
+        // A probe without any foreground window cannot be requested.
+        let mut p = FocusProbe::new();
+        p.fg = std::ptr::null_mut();
+        assert!(!p.request_click_probe(10, 10, t0));
+        assert_eq!(p.take_click_result(t0), None);
     }
 }

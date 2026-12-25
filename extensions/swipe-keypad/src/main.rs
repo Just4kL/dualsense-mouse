@@ -9,6 +9,10 @@
 //! Usage (normally spawned by the host):
 //!   swipe-keypad.exe --shm Local\DualSenseMouse.Ext.swipe-keypad.<nonce>.v2
 //!                    [--api 2] [--parent-pid N] [--data-dir DIR] [--app-dir DIR]
+//! `--data-dir` selects the per-extension state folder:
+//!   <data_dir>\swipe\config.json       optional settings (read at startup)
+//!   <data_dir>\swipe\adaptation.json   persisted decoder adaptation
+//!   <data_dir>\reports\pending         queued error/crash reports
 //! Diagnostics:
 //!   swipe-keypad.exe --probe-focus [ms]   print focus-probe result and exit
 //!   swipe-keypad.exe --version
@@ -16,12 +20,15 @@
 #![allow(dead_code)]
 
 mod app;
+mod config;
 mod decoder;
 mod inject;
 mod lexicon;
 mod model;
 mod overlay;
+mod resources;
 mod shm;
+mod ui;
 mod uia;
 
 use std::collections::BTreeMap;
@@ -35,6 +42,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
 use crate::shm::InputFrame;
+use crate::ui::{os_ui_langid, UiStrings};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -106,26 +114,15 @@ fn exe_dir() -> PathBuf {
 /// Find a resource bundled with the extension (`model.json`, `lexicon.bin`).
 /// Only the extension's own folder and the host's bundled extensions folder
 /// are trusted; cwd and loose user-data files are deliberately not consulted.
+/// `--data-dir` is for per-user state (config, adaptation, reports), never for
+/// executable resources.
 fn find_resource(args: &Args, name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     candidates.push(exe_dir().join(name));
     if let Some(app) = &args.app_dir {
         candidates.push(app.join("extensions").join("swipe-keypad").join(name));
     }
-    let _ = &args.data_dir; // kept in the CLI for host compatibility
     candidates.into_iter().find(|p| p.is_file())
-}
-
-/// Read a data file with a size cap so a corrupt/huge file cannot exhaust RAM.
-fn read_limited(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    let meta = std::fs::metadata(path)?;
-    if meta.len() > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("файл больше допустимого размера ({} байт)", max_bytes),
-        ));
-    }
-    std::fs::read(path)
 }
 
 fn parent_alive(pid: u32) -> bool {
@@ -199,6 +196,67 @@ fn report_context(app: &app::App, app_version: &str) -> dsm_reporter::Context {
     }
 }
 
+/// Minimal crash-safe context used before the App exists (config, shared
+/// memory and resource loading). Lets the panic/crash hooks attached right
+/// after `init_process` still write a useful pending report.
+fn set_startup_context(args: &Args, stage: &str) {
+    let mut fields = BTreeMap::new();
+    fields.insert("active_extension".into(), "swipe-keypad".into());
+    fields.insert("extension_status".into(), "starting".into());
+    fields.insert("last_stage".into(), stage.into());
+    fields.insert("thread".into(), "main".into());
+    fields.insert("uptime_secs".into(), (mono_ms() / 1000).to_string());
+    let ctx = dsm_reporter::Context {
+        app_version: args.app_version.clone(),
+        module: "swipe-keypad".into(),
+        module_version: VERSION.to_string(),
+        snapshot: dsm_reporter::Snapshot { fields },
+        events: Vec::new(),
+    };
+    dsm_reporter::context::set_context(&ctx);
+}
+
+/// Report a fatal startup validation error (localized stderr line + queued
+/// sanitized error report) and exit with the stage-specific code.
+fn startup_fail(
+    report_dir: &Path,
+    app_version: &str,
+    ui: &UiStrings,
+    code: &str,
+    exit_code: i32,
+    detail: &str,
+) -> ! {
+    let base = ui.startup_base(code);
+    eprintln!("swipe-keypad: [{code}] {base}");
+    if !detail.is_empty() {
+        eprintln!("swipe-keypad:   {detail}");
+    }
+    let mut fields = BTreeMap::new();
+    fields.insert("active_extension".to_string(), "swipe-keypad".to_string());
+    fields.insert("extension_status".to_string(), "startup-error".to_string());
+    fields.insert("last_stage".to_string(), code.to_ascii_lowercase());
+    fields.insert("uptime_secs".to_string(), (mono_ms() / 1000).to_string());
+    let title = format!("Swipe-KeyPad: ошибка запуска ({code})");
+    let desc = if detail.is_empty() {
+        format!("{code}: {base}")
+    } else {
+        format!("{code}: {base} — {detail}")
+    };
+    let report = dsm_reporter::make_report(
+        dsm_reporter::ReportKind::Error,
+        dsm_reporter::Severity::Moderate,
+        "swipe-keypad",
+        VERSION,
+        app_version,
+        &title,
+        &desc,
+        &fields,
+        &[],
+    );
+    let _ = dsm_reporter::enqueue_report(report_dir, &report);
+    std::process::exit(exit_code);
+}
+
 fn spawn_hang_watchdog(
     heartbeat: Arc<AtomicU64>,
     report_dir: PathBuf,
@@ -235,6 +293,22 @@ fn spawn_hang_watchdog(
         });
 }
 
+fn open_shm_with_retry(name: &str) -> Result<shm::Shm, String> {
+    let mut last = String::from("unknown error");
+    // The host creates the mapping before spawning us; retry briefly anyway.
+    for _ in 0..40 {
+        match shm::Shm::open(name) {
+            Ok(s) => return Ok(s),
+            Err(e) => {
+                eprintln!("swipe-keypad: {e}");
+                last = e;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    Err(last)
+}
+
 fn main() {
     let args = parse_args();
     if args.version {
@@ -244,96 +318,123 @@ fn main() {
     if let Some(ms) = args.probe_focus_ms {
         std::process::exit(run_probe_diagnostic(ms));
     }
+
+    // `--data-dir` selects the per-user extension state folder. When absent
+    // (manual launch), fall back to the exe folder as before.
+    let data_root = args.data_dir.clone().unwrap_or_else(exe_dir);
+
+    // Error reporting is process-local: the extension never calls the host
+    // directly, it only drops sanitized reports into <data_dir>\reports\pending
+    // (host drains and uploads them). Reporter and crash hooks are armed before
+    // config/resource loading so startup failures and crashes are captured.
+    dsm_reporter::context::init_process(&data_root);
+    set_startup_context(&args, "config");
+    dsm_reporter::context::install_crash_hooks();
+
+    let (cfg, cfg_warning) = config::load_config(&data_root);
+    let ui = UiStrings::new(cfg.resolve_language(os_ui_langid()));
+    if let Some(w) = cfg_warning {
+        eprintln!("swipe-keypad: config: {w}");
+    }
+
     if args.api != shm::EXT_API {
-        eprintln!(
-            "swipe-keypad: несовместимый API хоста {} (нужен {})",
-            args.api,
-            shm::EXT_API
+        startup_fail(
+            &data_root,
+            &args.app_version,
+            &ui,
+            "E_API",
+            2,
+            &format!("host api {} != required api {}", args.api, shm::EXT_API),
         );
-        std::process::exit(2);
     }
     let Some(shm_name) = args.shm.clone() else {
-        eprintln!("swipe-keypad: не задан --shm <имя> (запускается хостом DualSense Mouse)");
-        std::process::exit(2);
+        startup_fail(&data_root, &args.app_version, &ui, "E_SHM_ARG", 2, "");
     };
-    // The host creates the mapping before spawning us; retry briefly anyway.
-    let mut shm = None;
-    for _ in 0..40 {
-        match shm::Shm::open(&shm_name) {
-            Ok(s) => {
-                shm = Some(s);
-                break;
-            }
-            Err(e) => {
-                eprintln!("swipe-keypad: {e}");
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-    let Some(shm) = shm else {
-        eprintln!("swipe-keypad: не удалось открыть канал {shm_name}");
-        std::process::exit(3);
+    set_startup_context(&args, "shm_open");
+    let shm = match open_shm_with_retry(&shm_name) {
+        Ok(s) => s,
+        Err(e) => startup_fail(
+            &data_root,
+            &args.app_version,
+            &ui,
+            "E_SHM_OPEN",
+            3,
+            &format!("{shm_name}: {e}"),
+        ),
     };
+
+    // Resources are validated before any decoder/overlay work: missing, empty,
+    // oversized, malformed or one-language data exits with a clear code and a
+    // queued report instead of a silent respawn loop.
+    set_startup_context(&args, "resources");
     let Some(model_path) = find_resource(&args, "model.json") else {
-        eprintln!("swipe-keypad: не найден model.json рядом с расширением");
-        std::process::exit(4);
+        startup_fail(
+            &data_root,
+            &args.app_version,
+            &ui,
+            "E_MODEL_MISSING",
+            4,
+            "model.json not found next to the extension executable",
+        );
     };
     let Some(lex_path) = find_resource(&args, "lexicon.bin") else {
-        eprintln!("swipe-keypad: не найден lexicon.bin рядом с расширением");
-        std::process::exit(4);
+        startup_fail(
+            &data_root,
+            &args.app_version,
+            &ui,
+            "E_LEXICON_MISSING",
+            4,
+            "lexicon.bin not found next to the extension executable",
+        );
     };
-    let model_text = match read_limited(&model_path, 1024 * 1024) {
-        Ok(b) => match String::from_utf8(b) {
-            Ok(t) => t,
-            Err(_) => {
-                eprintln!("swipe-keypad: {} не является UTF-8", model_path.display());
-                std::process::exit(4);
-            }
-        },
-        Err(e) => {
-            eprintln!("swipe-keypad: {} не читается: {e}", model_path.display());
-            std::process::exit(4);
-        }
-    };
-    let model: model::Model = match serde_json::from_str(&model_text) {
+    let model = match resources::load_model(&model_path) {
         Ok(m) => m,
-        Err(e) => {
-            eprintln!("swipe-keypad: битый model.json: {e}");
-            std::process::exit(4);
-        }
+        Err(e) => startup_fail(&data_root, &args.app_version, &ui, e.code, 4, &e.detail),
     };
+    let lex = match resources::load_lexicon(&lex_path) {
+        Ok(l) => l,
+        Err(e) => startup_fail(&data_root, &args.app_version, &ui, e.code, 4, &e.detail),
+    };
+
+    set_startup_context(&args, "decoder");
     let geo_ru = model::Geometry::build("ru", &model.keyboard.ru, &model.keyboard);
     let geo_en = model::Geometry::build("en", &model.keyboard.en, &model.keyboard);
     let geo_sym = model::Geometry::build("sym", &model.keyboard.sym, &model.keyboard);
-    let lex_bytes = match read_limited(&lex_path, 8 * 1024 * 1024) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("swipe-keypad: {} не читается: {e}", lex_path.display());
-            std::process::exit(4);
-        }
-    };
-    let lex = match lexicon::Lexicon::from_bytes(&lex_bytes) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("swipe-keypad: {e}");
-            std::process::exit(4);
-        }
-    };
-    let decoder = decoder::Decoder::new(
+    let mut decoder = decoder::Decoder::new(
         lex,
         model.heatmap.clone(),
         model.decoder.points as usize,
         &geo_ru,
         &geo_en,
     );
-    let overlay = match overlay::Overlay::new(model.transparency_percent) {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("swipe-keypad: {e}");
-            std::process::exit(5);
+
+    // Adaptation persistence lives next to config.json and is used only when
+    // the host passed --data-dir (never next to a manually launched exe).
+    let adapt_path = args.data_dir.as_ref().map(|d| config::adaptation_path(d));
+    if cfg.reset_adaptation {
+        decoder.reset_adaptation();
+        if let Some(path) = &adapt_path {
+            match config::save_adaptation(path, &decoder.adapt_ru, &decoder.adapt_en) {
+                Ok(()) => eprintln!("swipe-keypad: адаптация сброшена по config.json"),
+                Err(e) => eprintln!("swipe-keypad: не удалось сбросить адаптацию: {e}"),
+            }
         }
+    } else if let Some(path) = &adapt_path {
+        if let Some((ru, en)) = config::load_adaptation(path) {
+            decoder.adapt_ru = ru;
+            decoder.adapt_en = en;
+            eprintln!(
+                "swipe-keypad: адаптация загружена (ru: {}, en: {})",
+                decoder.adapt_ru.accepted, decoder.adapt_en.accepted
+            );
+        }
+    }
+
+    let transparency = cfg.transparency_percent();
+    let overlay = match overlay::Overlay::new(transparency) {
+        Ok(o) => o,
+        Err(e) => startup_fail(&data_root, &args.app_version, &ui, "E_OVERLAY", 5, &e),
     };
-    let transparency = model.transparency_percent;
     let mut app = app::App::new(
         model,
         [geo_ru, geo_en, geo_sym],
@@ -342,22 +443,25 @@ fn main() {
         inject::Injector::new(),
         uia::FocusProbe::new(),
     );
+    app.apply_options(app::AppOptions {
+        ui_lang: ui.lang(),
+        auto_cap: cfg.auto_cap,
+        quick_replies: cfg.quick_replies.clone(),
+        adapt_path,
+    });
     let (ru_n, en_n) = app.lexicon_sizes();
     eprintln!(
-        "swipe-keypad {VERSION}: запущен, канал {shm_name}, ru={ru_n} en={en_n} слов, прозрачность {transparency}% (альфа {})",
-        app.overlay.alpha()
+        "swipe-keypad {VERSION}: запущен, канал {shm_name}, ru={ru_n} en={en_n} слов, непрозрачность {}% (альфа {}), язык интерфейса {}, автозаглавная {}, быстрые ответы {}",
+        cfg.opacity,
+        app.overlay.alpha(),
+        ui.lang().tag(),
+        if cfg.auto_cap { "вкл" } else { "выкл" },
+        if cfg.quick_replies.is_some() { "из config" } else { "по умолчанию" }
     );
-    // Error reporting is process-local: the extension never calls the host
-    // directly, it only drops sanitized reports into <data_dir>\reports\pending
-    // (host drains and uploads them). Panic/native crash hooks use the same
-    // pre-serialized context slot.
-    let report_dir = args.data_dir.clone().unwrap_or_else(exe_dir);
-    dsm_reporter::context::init_process(&report_dir);
-    dsm_reporter::context::install_crash_hooks();
     let initial_ctx = report_context(&app, &args.app_version);
     dsm_reporter::context::set_context(&initial_ctx);
     let heartbeat = Arc::new(AtomicU64::new(mono_ms()));
-    spawn_hang_watchdog(heartbeat.clone(), report_dir);
+    spawn_hang_watchdog(heartbeat.clone(), data_root);
     let mut last_ctx_update = Instant::now() - Duration::from_secs(1);
     // 1 ms timer resolution so the deadline-scheduled loop really runs at
     // 125–250 Hz instead of the default ~15.6 ms sleep granularity.

@@ -36,14 +36,37 @@ fn defaults() -> Map<String, Value> {
     m
 }
 
-fn read_object(path: &Path) -> Map<String, Value> {
+/// Read the JSON object and, when the file exists but is corrupt, keep a
+/// timestamped backup (`config.json.corrupt-<unix>`) so custom commands,
+/// aliases and hotkeys are never silently lost on the next save.
+fn read_object_with_warning(path: &Path) -> (Map<String, Value>, Option<String>) {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return Map::new();
+        return (Map::new(), None);
     };
     match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(m)) => m,
-        _ => Map::new(),
+        Ok(Value::Object(m)) => (m, None),
+        _ => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let name = format!("config.json.corrupt-{stamp}");
+            let backup = path.with_file_name(&name);
+            let warning = match std::fs::copy(path, &backup) {
+                Ok(_) => format!(
+                    "Файл настроек STT повреждён; исходник сохранён как {name}, загружены значения по умолчанию."
+                ),
+                Err(e) => format!(
+                    "Файл настроек STT повреждён и не читается; резервная копия не создана ({e}), загружены значения по умолчанию."
+                ),
+            };
+            (Map::new(), Some(warning))
+        }
     }
+}
+
+fn read_object(path: &Path) -> Map<String, Value> {
+    read_object_with_warning(path).0
 }
 
 fn sanitize_field(key: &str, value: &Value) -> Option<Value> {
@@ -98,7 +121,7 @@ fn with_defaults(fields: &mut Map<String, Value>) {
     }
 }
 
-fn public_view(fields: &Map<String, Value>) -> Value {
+fn public_view(fields: &Map<String, Value>, warning: Option<&str>) -> Value {
     let mut out = Map::new();
     for &k in UI_KEYS {
         if let Some(v) = fields.get(k) {
@@ -117,13 +140,16 @@ fn public_view(fields: &Map<String, Value>) -> Value {
         .unwrap_or(0);
     out.insert("custom_commands_count".into(), json!(custom_count));
     out.insert("app_aliases_count".into(), json!(aliases_count));
+    if let Some(w) = warning {
+        out.insert("config_warning".into(), json!(w));
+    }
     Value::Object(out)
 }
 
 pub fn load_public_at(path: &Path) -> Value {
-    let mut fields = read_object(path);
+    let (mut fields, warning) = read_object_with_warning(path);
     with_defaults(&mut fields);
-    public_view(&fields)
+    public_view(&fields, warning.as_deref())
 }
 
 pub fn load_public() -> Value {
@@ -162,7 +188,7 @@ pub fn save_patch_at(path: &Path, patch: &Value) -> Result<Value, String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("не удалось сохранить настройки STT: {e}"));
     }
-    Ok(public_view(&fields))
+    Ok(public_view(&fields, None))
 }
 
 pub fn save_patch(patch: &Value) -> Result<Value, String> {
@@ -248,6 +274,35 @@ mod tests {
         assert_eq!(saved2["volume_step"], 1);
         assert_eq!(saved2["dry_run"], false);
         assert!(save_patch_at(&p, &json!(["not", "an", "object"])).is_err());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn corrupt_config_is_backed_up_instead_of_silently_lost() {
+        let p = tmp_path("corrupt");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{ broken json with custom_commands").unwrap();
+        let v = load_public_at(&p);
+        assert_eq!(v["language"], "auto");
+        let warn = v["config_warning"].as_str().expect("warning must be exposed");
+        assert!(warn.contains("config.json.corrupt-"), "warning: {warn}");
+        let backups: Vec<_> = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("config.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "exactly one backup created");
+        assert_eq!(
+            std::fs::read_to_string(backups[0].path()).unwrap(),
+            "{ broken json with custom_commands"
+        );
+        // A later save writes a valid config; the backup stays intact and the
+        // returned public view no longer carries the warning.
+        let saved = save_patch_at(&p, &json!({ "language": "ru" })).unwrap();
+        assert!(saved.get("config_warning").is_none());
+        let disk: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(disk["language"], "ru");
+        assert!(backups[0].path().exists());
         let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
     }
 }

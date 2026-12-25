@@ -62,8 +62,17 @@ try {
         Copy-Item (Join-Path $here 'extension.json') (Join-Path $dest 'extension.json') -Force
         Copy-Item (Join-Path $here 'data\model.json') (Join-Path $dest 'model.json') -Force
         Copy-Item (Join-Path $here 'data\lexicon.bin') (Join-Path $dest 'lexicon.bin') -Force
+        # Attribution travels with the package (flat names, as listed in
+        # extension.json "package" and expected by scripts\build-update-manifest.ps1).
+        Copy-Item (Join-Path $here 'data\SOURCES.md') (Join-Path $dest 'SOURCES.md') -Force
+        Copy-Item (Join-Path $here 'THIRD_PARTY_NOTICES.md') (Join-Path $dest 'THIRD_PARTY_NOTICES.md') -Force
+        foreach ($f in @($extManifest.package)) {
+            if (-not (Test-Path -LiteralPath (Join-Path $dest ([string]$f)) -PathType Leaf)) {
+                throw "В dist отсутствует файл из extension.json package: $f"
+            }
+        }
         Write-Host "Swipe-KeyPad установлен в $dest"
-        Get-ChildItem $dest | ForEach-Object { '{0,-20} {1,8} байт' -f $_.Name, $_.Length }
+        Get-ChildItem $dest | ForEach-Object { '{0,-24} {1,9} байт' -f $_.Name, $_.Length }
     }
 } finally {
     Pop-Location

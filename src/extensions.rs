@@ -76,6 +76,9 @@ const HOST_TICK: Duration = Duration::from_millis(16);
 const RESCAN_EVERY: Duration = Duration::from_millis(350);
 const HEARTBEAT_STALE_MS: u32 = 1000;
 const SPAWN_RETRY: Duration = Duration::from_secs(3);
+/// Stop automatic respawn after this many consecutive fast crashes; the user
+/// must toggle/restart the extension explicitly (clears the counter).
+const MAX_CONSECUTIVE_CRASHES: u32 = 6;
 
 // Button bitmasks in the extension input block.
 pub const BTN_SQUARE: u32 = 1 << 0;
@@ -444,6 +447,11 @@ struct RawManifest {
     premium: bool,
     #[serde(default)]
     capabilities: Vec<String>,
+    /// Declared package payload (flat file names inside the extension folder).
+    /// When present, every listed file must exist and be non-empty — this is
+    /// the host-side preflight for models/dictionaries/SOURCES.
+    #[serde(default)]
+    package: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -489,51 +497,13 @@ pub fn valid_extension_id(id: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-/// Parse a semver-like version `X[.Y[.Z]][-prerelease][+build]`.
-/// The numeric core is returned; the prerelease suffix is validated but
-/// ignored for compatibility checks, so `0.2.0-alpha.1` satisfies
-/// `min_app = "0.2.0"` (prereleases of the same core are compatible).
+/// Numeric core `(major, minor, patch)` via the shared version parser.
 fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
-    let trimmed = s.trim();
-    let no_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
-    let (core, rest) = match no_v.find(['-', '+']) {
-        Some(i) => (&no_v[..i], &no_v[i..]),
-        None => (no_v, ""),
-    };
-    if let Some(after_dash) = rest.strip_prefix('-') {
-        let pre = after_dash.split('+').next().unwrap_or("");
-        if pre.is_empty() || !pre.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-            return None;
-        }
-        if let Some(build) = after_dash.split('+').nth(1) {
-            if build.is_empty() || !build.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-                return None;
-            }
-        }
-    } else if let Some(build) = rest.strip_prefix('+') {
-        if build.is_empty() || !build.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-            return None;
-        }
-    }
-    let parts: Vec<&str> = core.split('.').collect();
-    if parts.is_empty() || parts.len() > 3 {
-        return None;
-    }
-    let mut nums = [0u32; 3];
-    for (i, p) in parts.iter().enumerate() {
-        if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        nums[i] = p.parse().ok()?;
-    }
-    Some((nums[0], nums[1], nums[2]))
+    crate::version::Version::parse(s).map(|v| (v.major as u32, v.minor as u32, v.patch as u32))
 }
 
 fn version_at_least(current: &str, min: &str) -> bool {
-    match (parse_version(current), parse_version(min)) {
-        (Some(c), Some(m)) => c >= m,
-        _ => false,
-    }
+    crate::version::core_at_least(current, min)
 }
 
 fn is_reserved_device_name(name: &str) -> bool {
@@ -637,6 +607,34 @@ pub fn validate_package(folder: &Path) -> ExtensionPackage {
     };
     if !entry_canon.starts_with(&root_canon) || entry_canon == root_canon {
         return invalid("entry указывает за пределы папки расширения".into());
+    }
+    // Package preflight: models, dictionaries, license notices and other
+    // declared payload files must be present, non-empty and inside the folder.
+    for raw_name in &raw.package {
+        let n = raw_name.trim();
+        if n.is_empty()
+            || n.len() > 96
+            || n.contains('/')
+            || n.contains('\\')
+            || n.contains(':')
+            || n.contains("..")
+            || is_reserved_device_name(n)
+        {
+            return invalid(format!("package: недопустимое имя файла «{raw_name}»"));
+        }
+        let p = folder.join(n);
+        let meta = match fs::metadata(&p) {
+            Ok(m) if m.is_file() => m,
+            Ok(_) => return invalid(format!("package: {n} не является файлом")),
+            Err(_) => return invalid(format!("package: отсутствует обязательный файл {n}")),
+        };
+        if meta.len() == 0 {
+            return invalid(format!("package: файл {n} пуст"));
+        }
+        match fs::canonicalize(&p) {
+            Ok(c) if c.starts_with(&root_canon) && c != root_canon => {}
+            _ => return invalid(format!("package: файл {n} указывает за пределы папки расширения")),
+        }
     }
     let mut capabilities: Vec<String> = Vec::new();
     for c in &raw.capabilities {
@@ -979,7 +977,11 @@ pub fn run(shared: Arc<Shared>) {
     let mut children: HashMap<String, ChildRun> = HashMap::new();
     let mut packages: Vec<ExtensionPackage> = Vec::new();
     let mut last_scan = Instant::now() - RESCAN_EVERY;
+    // Value = (next retry instant, human-readable status). The retry delay
+    // grows exponentially and stops after MAX_CONSECUTIVE_CRASHES until the
+    // user explicitly toggles/restarts the extension.
     let mut spawn_failures: HashMap<String, (Instant, String)> = HashMap::new();
+    let mut consecutive_failures: HashMap<String, u32> = HashMap::new();
     let mut logged_invalid: HashSet<String> = HashSet::new();
     let mut logged_missing: HashSet<String> = HashSet::new();
     let mut logged_errors: HashSet<String> = HashSet::new();
@@ -1016,6 +1018,7 @@ pub fn run(shared: Arc<Shared>) {
         for (id, on) in &enabled_map {
             if *on && !prev_enabled.get(id).copied().unwrap_or(false) {
                 spawn_failures.remove(id);
+                consecutive_failures.remove(id);
             }
         }
         prev_enabled = enabled_map.clone();
@@ -1051,34 +1054,54 @@ pub fn run(shared: Arc<Shared>) {
         }
 
         // Reap crashed/exited children.
-        let mut exited: Vec<(String, String)> = Vec::new();
+        let mut exited: Vec<(String, String, Duration)> = Vec::new();
         for (id, child) in children.iter_mut() {
             if let Ok(Some(st)) = child.child.try_wait() {
-                exited.push((id.clone(), st.to_string()));
+                exited.push((id.clone(), st.to_string(), child.started.elapsed()));
             }
         }
-        for (id, st) in exited {
+        for (id, st, uptime) in exited {
             children.remove(&id);
             if let Ok(mut counts) = shared.ext_crashes.lock() {
                 let n = counts.entry(id.clone()).or_insert(0);
                 *n = n.saturating_add(1);
             }
-            // Back off before respawning an extension that just exited (bad
-            // data file, crash loop, API mismatch): at most one restart per
-            // SPAWN_RETRY. Without this a broken enabled extension would be
-            // respawned every host tick (~30 ms).
-            spawn_failures.insert(
-                id.clone(),
+            // A process that ran for a minute before exiting is not a crash
+            // loop: start its backoff sequence from scratch.
+            if uptime >= Duration::from_secs(60) {
+                consecutive_failures.remove(&id);
+            }
+            let count = consecutive_failures.entry(id.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            let n = *count;
+            let now_exit = Instant::now();
+            let (next_at, msg, warn_text) = if n >= MAX_CONSECUTIVE_CRASHES {
                 (
-                    Instant::now(),
-                    format!("процесс завершился ({st}); перезапуск через {} с", SPAWN_RETRY.as_secs()),
-                ),
-            );
-            if logged_errors.insert(format!("exit:{id}:{st}")) {
-                log::warn(format!(
-                    "Процесс расширения {id} завершился ({st}); перезапуск не раньше чем через {} с",
-                    SPAWN_RETRY.as_secs()
-                ));
+                    now_exit + Duration::from_secs(24 * 3600),
+                    format!(
+                        "процесс завершился ({st}); перезапуск остановлен после {n} сбоев подряд — выключите и включите расширение заново"
+                    ),
+                    format!(
+                        "Процесс расширения {id} завершился ({st}); перезапуск остановлен после {n} сбоев подряд"
+                    ),
+                )
+            } else {
+                let delay = SPAWN_RETRY * 2u32.pow((n - 1).min(4));
+                (
+                    now_exit + delay,
+                    format!(
+                        "процесс завершился ({st}); перезапуск через {} с",
+                        delay.as_secs()
+                    ),
+                    format!(
+                        "Процесс расширения {id} завершился ({st}); перезапуск не раньше чем через {} с (сбой {n}/{MAX_CONSECUTIVE_CRASHES})",
+                        delay.as_secs()
+                    ),
+                )
+            };
+            spawn_failures.insert(id.clone(), (next_at, msg));
+            if logged_errors.insert(format!("exit:{id}:{st}:{n}")) {
+                log::warn(warn_text);
             }
         }
 
@@ -1093,8 +1116,8 @@ pub fn run(shared: Arc<Shared>) {
             if children.contains_key(&pkg.id) {
                 continue;
             }
-            if let Some((at, _)) = spawn_failures.get(&pkg.id) {
-                if now.duration_since(*at) < SPAWN_RETRY {
+            if let Some((next_at, _)) = spawn_failures.get(&pkg.id) {
+                if now < *next_at {
                     continue;
                 }
             }
@@ -1123,14 +1146,14 @@ pub fn run(shared: Arc<Shared>) {
                         );
                     }
                     Err(e) => {
-                        spawn_failures.insert(pkg.id.clone(), (now, e.clone()));
+                        spawn_failures.insert(pkg.id.clone(), (now + SPAWN_RETRY, e.clone()));
                         if logged_errors.insert(format!("spawn:{}", pkg.id)) {
                             log::warn(format!("Расширение {} не запущено: {e}", pkg.id));
                         }
                     }
                 },
                 Err(e) => {
-                    spawn_failures.insert(pkg.id.clone(), (now, e.clone()));
+                    spawn_failures.insert(pkg.id.clone(), (now + SPAWN_RETRY, e.clone()));
                     if logged_errors.insert(format!("spawn:{}", pkg.id)) {
                         log::warn(format!("Расширение {}: канал недоступен: {e}", pkg.id));
                     }

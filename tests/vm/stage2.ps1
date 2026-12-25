@@ -7,6 +7,15 @@ $testDir = 'C:\Test'
 # Cargo.toml, so stages never hardcode an RC suffix.
 $version = ''
 try { $version = (Get-Content -LiteralPath (Join-Path $testDir 'version.txt') -Raw -Encoding UTF8).Trim() } catch {}
+# Extension versions come from the copied manifests (no RC literals in stages).
+$sttExtVersion = ''
+$swipeExtVersion = ''
+$sttExtName = ''
+$swipeExtName = ''
+try { $sttExtVersion = [string]((Get-Content -LiteralPath (Join-Path $testDir 'extensions\stt\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version) } catch {}
+try { $swipeExtVersion = [string]((Get-Content -LiteralPath (Join-Path $testDir 'extensions\swipe-keypad\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version) } catch {}
+try { $sttExtName = [string]((Get-Content -LiteralPath (Join-Path $testDir 'extensions\stt\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json).name) } catch {}
+try { $swipeExtName = [string]((Get-Content -LiteralPath (Join-Path $testDir 'extensions\swipe-keypad\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json).name) } catch {}
 $logFile = Join-Path $testDir 'result.txt'
 $script:serial = $null
 $script:fail = 0

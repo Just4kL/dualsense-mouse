@@ -31,7 +31,7 @@ try {
             $za = [IO.Compression.ZipFile]::OpenRead($zipPath)
             try {
                 $names = @($za.Entries | ForEach-Object { $_.FullName })
-                $want = @('stt.exe', 'extension.json', 'stt.tzf', 'silero_vad.onnx', 'tinypar.tpar', 'LICENSE', 'THIRD_PARTY_NOTICES.txt')
+                $want = @('stt.exe', 'extension.json', 'stt.tzf', 'silero_vad.onnx', 'tinypar.tpar', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'README.md')
                 $missing = @($want | Where-Object { $names -notcontains $_ })
                 $zipOk = ($missing.Count -eq 0) -and ($names.Count -le 32)
                 $zipDetail = ("entries=" + $names.Count + " missing=" + ($missing -join ','))
@@ -56,10 +56,10 @@ try {
         Assert-Qa -Name 'stt_manifest_observes_input_readonly' -Condition (($caps -contains 'input.observe') -and ($caps -notcontains 'input.capture') -and ($caps -notcontains 'input.raw')) -Detail ("caps=" + ($caps -join ',')) -Severity 'severe' -Category 'stt'
 
         $verOut = & $sttExe --version 2>&1 | Out-String
-        Assert-Qa -Name 'stt_version_cli' -Condition ($LASTEXITCODE -eq 0 -and $verOut -match 'Voice Input \(STT\) 0\.2\.2 ' -and $verOut -match 'extension api 2' -and $verOut -match 'tinyasr') -Detail $verOut.Trim() -Severity 'severe' -Category 'stt'
+        Assert-Qa -Name 'stt_version_cli' -Condition ($LASTEXITCODE -eq 0 -and $verOut -match ('Voice Input \(STT\) ' + [regex]::Escape($ver) + ' ') -and $verOut -match 'extension api 2' -and $verOut -match 'tinyasr') -Detail $verOut.Trim() -Severity 'severe' -Category 'stt'
 
         $stOut = & $sttExe --selftest 2>&1 | Out-String
-        $stOk = ($LASTEXITCODE -eq 0) -and ($stOut -match 'STT SELFTEST PASS') -and ($stOut -match 'version=0\.2\.2') -and ($stOut -match 'langs=[^\r\n]*en[^\r\n]*ru')
+        $stOk = ($LASTEXITCODE -eq 0) -and ($stOut -match 'STT SELFTEST PASS') -and ($stOut -match ('version=' + [regex]::Escape($ver))) -and ($stOut -match 'langs=[^\r\n]*en[^\r\n]*ru')
         Assert-Qa -Name 'stt_selftest_loads_models' -Condition $stOk -Detail $stOut.Trim() -Severity 'severe' -Category 'stt'
 
         # Voice operator CLI (STT 0.2.1): dry-run routing without microphone or side effects.
@@ -115,6 +115,23 @@ try {
             $rBad = (& $sttExe --route-command 'Jarvis, abracadabra' --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             Assert-Qa -Name 'stt_route_unknown_command_rejected' -Condition ($rBad.outcomes[0].kind -eq 'error') ($rBad | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
             Assert-Qa -Name 'stt_route_dry_run_creates_no_alarms' -Condition (-not (Test-Path -LiteralPath (Join-Path $routeDir 'stt\alarms.json'))) 'alarms.json must not exist' -Severity 'moderate' -Category 'stt'
+            # STT 0.2.3: --check-config validates the RAW file (no silent clamping).
+            $rawDir = Join-Path $env:TEMP ('dsm-stt-rawcfg-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Force -Path (Join-Path $rawDir 'stt') | Out-Null
+            try {
+                $rawCases = @(
+                    @{ n = 'bad_type'; t = '{"custom_commands":[{"phrases":["x"],"type":"python","target":"print(1)"}]}' },
+                    @{ n = 'empty_target'; t = '{"custom_commands":[{"phrases":["x"],"type":"cmd","target":""}]}' },
+                    @{ n = 'corrupt_json'; t = '{ broken json' }
+                )
+                foreach ($rcse in $rawCases) {
+                    [IO.File]::WriteAllText((Join-Path $rawDir 'stt\config.json'), $rcse.t, (New-Object System.Text.UTF8Encoding($false)))
+                    $rawOut = (& $sttExe --check-config --data-dir $rawDir 2>&1 | Out-String)
+                    $rawCode = $LASTEXITCODE
+                    $rawJson = $null; try { $rawJson = $rawOut | ConvertFrom-Json } catch {}
+                    Assert-Qa -Name ('stt_check_config_raw_rejects_' + $rcse.n) -Condition ($rawCode -eq 2 -and $null -ne $rawJson -and $rawJson.ok -eq $false -and @($rawJson.errors).Count -ge 1) ("exit=" + $rawCode + " out=" + $rawOut.Trim()) -Severity 'severe' -Category 'stt'
+                }
+            } finally { Remove-Item -LiteralPath $rawDir -Recurse -Force -ErrorAction SilentlyContinue }
         } finally { Remove-Item -LiteralPath $routeDir -Recurse -Force -ErrorAction SilentlyContinue }
 
         # 0.5 s of silence as a 16 kHz mono PCM16 WAV: runs the real model/VAD/file

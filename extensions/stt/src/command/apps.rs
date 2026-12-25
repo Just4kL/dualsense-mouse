@@ -41,17 +41,6 @@ pub struct AppCandidate {
     pub kind: LaunchKind,
 }
 
-impl AppCandidate {
-    pub fn target_label(&self) -> String {
-        match &self.kind {
-            LaunchKind::Shortcut(p) => p.to_string_lossy().to_string(),
-            LaunchKind::Exe(p) => p.clone(),
-            LaunchKind::Uri(u) => u.clone(),
-            LaunchKind::Uwp(id) => id.clone(),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct Entry {
     display: String,
@@ -64,6 +53,7 @@ pub struct AppCatalog {
 }
 
 impl AppCatalog {
+    #[cfg(test)]
     pub fn from_entries(entries: Vec<AppCandidate>) -> Self {
         let entries = entries
             .into_iter()
@@ -98,10 +88,6 @@ impl AppCatalog {
         entries.sort_by(|a, b| a.norm.cmp(&b.norm).then(a.display.cmp(&b.display)));
         entries.dedup_by(|a, b| a.norm == b.norm && a.kind == b.kind);
         Self { entries }
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
     }
 
     /// Return scored matches; the caller decides ambiguity from the top score.

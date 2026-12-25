@@ -269,22 +269,6 @@ pub enum HopDir {
     Down,
 }
 
-/// How a key label should be displayed on the overlay.
-pub fn key_caption(label: &str) -> &str {
-    match label {
-        K_SHIFT => "⇧",
-        K_BACK => "⌫",
-        K_123 => "123",
-        K_LETTERS => "АБВ",
-        K_LANG => "РУ/EN",
-        K_SPACE => "пробел",
-        K_PERIOD => ".",
-        K_COMMA => ",",
-        K_ENTER => "Ввод",
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

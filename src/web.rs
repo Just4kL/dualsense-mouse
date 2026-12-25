@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const STYLE_CSS: &str = include_str!("ui/style.css");
 const APP_JS: &str = include_str!("ui/app.js");
+const THEME_EARLY_JS: &str = include_str!("ui/theme-early.js");
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -90,6 +91,7 @@ fn embedded_asset(name: &str) -> Option<&'static str> {
         "index.html" => Some(INDEX_HTML),
         "style.css" => Some(STYLE_CSS),
         "app.js" => Some(APP_JS),
+        "theme-early.js" => Some(THEME_EARLY_JS),
         _ => None,
     }
 }
@@ -998,6 +1000,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             "/" | "/index.html" => ("index.html", "text/html; charset=utf-8"),
             "/style.css" => ("style.css", "text/css; charset=utf-8"),
             "/app.js" => ("app.js", "application/javascript; charset=utf-8"),
+            "/theme-early.js" => ("theme-early.js", "application/javascript; charset=utf-8"),
             "/favicon.ico" => {
                 send_response(stream, 204, "image/x-icon", &[], &[]);
                 return Ok(());
@@ -1569,6 +1572,55 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                         stream,
                         200,
                         &json!({"ok": true, "config": cfg, "restarted": restarted, "extensions": ext}),
+                    );
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", "/api/swipe/config") => {
+            send_json(
+                stream,
+                200,
+                &json!({"ok": true, "config": crate::swipe_config::load_public()}),
+            );
+        }
+        ("PUT", "/api/swipe/config") => {
+            let patch: serde_json::Value = parse_json(&req)?;
+            match crate::swipe_config::save_patch(&patch) {
+                Ok((mut cfg, reset_requested)) => {
+                    let enabled = shared
+                        .ext_enabled
+                        .lock()
+                        .map(|m| m.get("swipe-keypad").copied().unwrap_or(false))
+                        .unwrap_or(false);
+                    let mut restarted = false;
+                    if enabled {
+                        match crate::extensions::restart(shared, "swipe-keypad") {
+                            Ok(_) => restarted = true,
+                            Err(e) => log::warn(format!(
+                                "Swipe-KeyPad: перезапуск после сохранения настроек не удался: {e}"
+                            )),
+                        }
+                    }
+                    if reset_requested {
+                        match crate::swipe_config::clear_reset() {
+                            Ok(cleared) => cfg = cleared,
+                            Err(e) => log::warn(format!(
+                                "Swipe-KeyPad: не удалось сбросить флаг reset_adaptation: {e}"
+                            )),
+                        }
+                    }
+                    let ext = crate::extensions::list_json(shared);
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "config": cfg,
+                            "restarted": restarted,
+                            "reset_adaptation": reset_requested,
+                            "extensions": ext
+                        }),
                     );
                 }
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
