@@ -5,7 +5,11 @@
 //! reconnects automatically.
 //!
 //! Priority when several pads are attached: Sony HID (full feature set) →
-//! XInput (wired Xbox and XInput-visible wireless pads) → Xbox Bluetooth HID.
+//! XInput (wired Xbox and XInput-visible wireless pads, including Bluetooth
+//! pads on Windows) → Xbox Bluetooth HID fallback (pads XInput does not
+//! expose). The fallback must stay behind XInput: opening a Windows HID
+//! collection of a Bluetooth Xbox pad first can leave the app without valid
+//! state packets while XInput would have worked.
 //!
 //! Bluetooth notes: DualSense feature reports 0x05/0x09/0x20 coerce the
 //! controller into the full 78-byte 0x31 report (touchpad + battery);
@@ -62,7 +66,7 @@ struct OpenedHid {
     xbox_pid: Option<u16>,
 }
 
-fn find_and_open(api: &mut HidApi) -> Result<OpenedHid, Option<String>> {
+fn find_and_open(api: &mut HidApi, include_xbox_bt: bool) -> Result<OpenedHid, Option<String>> {
     api.refresh_devices()
         .map_err(|e| Some(format!("Не удалось перечислить HID-устройства: {e}")))?;
     let mut sony: Vec<(CString, String, bool, ControllerKind)> = Vec::new();
@@ -71,7 +75,8 @@ fn find_and_open(api: &mut HidApi) -> Result<OpenedHid, Option<String>> {
         if let Some(kind) = sony_controller_kind(info) {
             let bt = is_bluetooth(info);
             sony.push((info.path().to_owned(), device_label(info, kind), bt, kind));
-        } else if is_bluetooth(info)
+        } else if include_xbox_bt
+            && is_bluetooth(info)
             && xbox::is_xbox_hid_product(
                 info.vendor_id(),
                 info.product_id(),
@@ -634,7 +639,64 @@ pub fn run(shared: Arc<Shared>) {
             sleep_interruptible(&shared, RETRY_DELAY);
             continue;
         };
-        let opened = find_and_open(api_ref);
+        // Priority: Sony HID (full feature set) → XInput (wired and wireless
+        // Xbox pads, including Bluetooth) → Xbox Bluetooth HID fallback (only
+        // for pads Windows does not expose through XInput).
+        let opened = match find_and_open(api_ref, false) {
+            Ok(opened) => Ok(opened),
+            Err(sony_err) => {
+                // XInput comes before the Xbox HID fallback: Windows exposes
+                // Bluetooth Xbox pads through XInput too, and that is the
+                // reliable Windows path. The hidapi fallback is used only
+                // when XInput does not report a connected slot.
+                if let Some(xapi) = xinput.as_ref() {
+                    if let Some(slot) = xapi.connected_slot() {
+                        ever_opened = true;
+                        last_status = None;
+                        let info = xapi.battery_info(slot);
+                        let (transport, battery) = xbox::xinput_transport_and_battery(
+                            info,
+                            xapi.is_wireless(slot),
+                        );
+                        let label = format!(
+                            "{}, {}, XInput слот {}",
+                            ControllerKind::XboxWireless.name(),
+                            transport.label(),
+                            slot
+                        );
+                        set_connected_initial(
+                            &shared,
+                            transport,
+                            &label,
+                            ControllerKind::XboxWireless,
+                        );
+                        let end = read_loop_xinput(&shared, xapi, slot, transport, battery);
+                        match end {
+                            ReadEnd::SwitchToUsb => continue,
+                            ReadEnd::Stopped => {
+                                set_disconnected(&shared, None);
+                                log::info("Контроллер отпущен: завершение работы");
+                                break;
+                            }
+                            ReadEnd::Lost(reason) => {
+                                set_disconnected(&shared, None);
+                                if !shared.is_running() {
+                                    log::info(format!("Контроллер отпущен: {reason}"));
+                                    break;
+                                }
+                                log::warn(format!("Соединение с контроллером потеряно: {reason}"));
+                                sleep_interruptible(&shared, REOPEN_DELAY);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                match find_and_open(api_ref, true) {
+                    Ok(opened) => Ok(opened),
+                    Err(xbox_err) => Err(xbox_err.or(sony_err)),
+                }
+            }
+        };
         match opened {
             Ok(opened) => {
                 ever_opened = true;
@@ -687,50 +749,7 @@ pub fn run(shared: Arc<Shared>) {
                 }
             }
             Err(err) => {
-                // No Sony or Xbox HID device to open: XInput covers wired Xbox
-                // controllers and wireless pads that Windows exposes via XInput.
-                if let Some(xapi) = xinput.as_ref() {
-                    if let Some(slot) = xapi.connected_slot() {
-                        ever_opened = true;
-                        last_status = None;
-                        let info = xapi.battery_info(slot);
-                        let (transport, battery) = xbox::xinput_transport_and_battery(
-                            info,
-                            xapi.is_wireless(slot),
-                        );
-                        let label = format!(
-                            "{}, {}, XInput слот {}",
-                            ControllerKind::XboxWireless.name(),
-                            transport.label(),
-                            slot
-                        );
-                        set_connected_initial(
-                            &shared,
-                            transport,
-                            &label,
-                            ControllerKind::XboxWireless,
-                        );
-                        let end = read_loop_xinput(&shared, xapi, slot, transport, battery);
-                        match end {
-                            ReadEnd::SwitchToUsb => continue,
-                            ReadEnd::Stopped => {
-                                set_disconnected(&shared, None);
-                                log::info("Контроллер отпущен: завершение работы");
-                                break;
-                            }
-                            ReadEnd::Lost(reason) => {
-                                set_disconnected(&shared, None);
-                                if !shared.is_running() {
-                                    log::info(format!("Контроллер отпущен: {reason}"));
-                                    break;
-                                }
-                                log::warn(format!("Соединение с контроллером потеряно: {reason}"));
-                                sleep_interruptible(&shared, REOPEN_DELAY);
-                            }
-                        }
-                        continue;
-                    }
-                }
+                // No Sony HID, no XInput slot and no Xbox Bluetooth HID pad.
                 set_disconnected(&shared, err.clone());
                 if let Some(msg) = &err {
                     if last_status.as_deref() != Some(msg.as_str()) {

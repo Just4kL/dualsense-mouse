@@ -120,7 +120,7 @@ fn module_kind(id: &str) -> Option<ModuleKind> {
 /// The driver ABI does not carry a package semver, so the updater tracks the
 /// installed driver package version in `<data_dir>/modules.json`; until an
 /// update is installed this is the version of the bundled/manual package.
-pub const BUNDLED_DRIVER_VERSION: &str = "1.0.0";
+pub const BUNDLED_DRIVER_VERSION: &str = "1.1.0";
 
 const MANIFEST_SCHEMA: u32 = 1;
 const MANIFEST_ASSET: &str = "update-manifest.json";
@@ -1254,18 +1254,27 @@ fn save_modules_meta(meta: &InstalledModules) -> Result<(), String> {
 /// that exists but fails to start is still an installed (broken) driver and
 /// should be updatable.
 fn probe_driver_version(meta: &InstalledModules) -> Option<String> {
+    // Only a driver that actually answers PING is reported as installed; a
+    // present-but-broken device (ABI mismatch, WUDFHost down, ACL error) must
+    // not be advertised as a healthy tracked version.
+    let dev = match DriverMouse::open() {
+        Ok(d) => d,
+        Err(_) => return None,
+    };
+    // The driver ABI tells 1.0.x (ABI 1, mouse only) from 1.1.x (ABI 2, mouse
+    // + gamepad). If a 1.1 package was installed manually without updating
+    // modules.json, detect it by ABI so the updater does not loop on 1.0.0.
+    let abi_version = if dev.supports_gamepad() { BUNDLED_DRIVER_VERSION } else { "1.0.0" };
     let tracked = meta
         .versions
         .get(DRIVER_MODULE_ID)
         .filter(|v| Version::parse(v).is_some())
         .cloned()
-        .unwrap_or_else(|| BUNDLED_DRIVER_VERSION.to_string());
-    // Only a driver that actually answers PING is reported as installed; a
-    // present-but-broken device (ABI mismatch, WUDFHost down, ACL error) must
-    // not be advertised as a healthy tracked version.
-    match DriverMouse::open() {
-        Ok(_) => Some(tracked),
-        Err(_) => None,
+        .unwrap_or_else(|| abi_version.to_string());
+    if tracked == "1.0.0" && abi_version == BUNDLED_DRIVER_VERSION {
+        Some(BUNDLED_DRIVER_VERSION.to_string())
+    } else {
+        Some(tracked)
     }
 }
 

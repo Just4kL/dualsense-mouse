@@ -5,9 +5,11 @@
 //! SendInput exactly as before.
 
 use crate::driver::{
-    button_input, buttons_mask, choose_backend, move_input, split_move, split_wheel, wheel_input,
-    DsmMouseInput, DriverMouse, InputBackendStatus, MouseBackendKind, DRIVER_ABI_VERSION,
+    button_input, buttons_mask, choose_backend, gamepad_from_state, move_input, split_move,
+    split_wheel, wheel_input, DsmGamepadInput, DsmMouseInput, DriverMouse, InputBackendStatus,
+    MouseBackendKind, DRIVER_ABI_VERSION,
 };
+use crate::dualsense::ControllerState;
 use crate::engine2::DoomOutput;
 use crate::log;
 use crate::model::{CursorModeV2, DoomSettings, MouseButtonName};
@@ -85,6 +87,10 @@ pub struct WinSink {
     /// WUDFHost/removed device is detected even without mouse activity.
     driver_next_ping: Instant,
     published_status: Option<PublishedBackend>,
+    /// Last HID gamepad report accepted by the driver. `None` means no report
+    /// was sent yet (or the driver became unavailable); `Some(DsmGamepadInput::default())`
+    /// means the physical state is neutral / was centered.
+    gamepad_last: Option<crate::driver::DsmGamepadInput>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +126,7 @@ impl WinSink {
             driver_next_probe: Instant::now(),
             driver_next_ping: Instant::now(),
             published_status: None,
+            gamepad_last: None,
         }
     }
 
@@ -160,6 +167,7 @@ impl WinSink {
     fn note_driver_failure(&mut self, msg: String) {
         self.driver = None;
         self.driver_mock = false;
+        self.gamepad_last = None;
         self.driver_state = "error";
         self.driver_error = Some(msg);
         self.driver_version = None;
@@ -186,6 +194,88 @@ impl WinSink {
             MouseBackendKind::SendInput,
             Some("driver_error"),
         );
+    }
+
+    /// True when gamepad reports can be accepted right now: a simulated
+    /// driver in QA, or a real driver with ABI >= 2 (driver 1.1.x+). A mouse-
+    /// only ABI 1 driver keeps working for the mouse but has no gamepad TLC.
+    fn gamepad_available(&self) -> bool {
+        if self.driver_mock {
+            return self.driver_state == "ready";
+        }
+        self.driver
+            .as_ref()
+            .map(|d| d.supports_gamepad())
+            .unwrap_or(false)
+    }
+
+    /// Submit one gamepad report through the driver (or QA mock) and publish
+    /// diagnostics. A mid-flight failure drops the driver like a mouse failure
+    /// (the mouse backend falls back to SendInput; the gamepad waits for the
+    /// driver to recover and then re-sends the current physical state).
+    fn send_gamepad_report(&mut self, payload: DsmGamepadInput) -> bool {
+        if !self.driver_mock {
+            let Some(d) = &self.driver else { return false };
+            if let Err(e) = d.send_gamepad(&payload) {
+                let msg = e.describe();
+                log::warn(format!(
+                    "Драйвер виртуального геймпада недоступен ({msg}); переключаюсь на SendInput"
+                ));
+                self.note_driver_failure(msg);
+                return false;
+            }
+        }
+        self.gamepad_last = Some(payload);
+        self.shared
+            .driver_gamepad_sends
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut last) = self.shared.driver_gamepad_last.lock() {
+            *last = Some(payload);
+        }
+        true
+    }
+
+    /// Center the virtual gamepad once (no buttons, hat/axes centered). Used
+    /// on suspend/release/mode changes/driver drop so a held stick or button
+    /// can never stay stuck in a legacy game.
+    fn gamepad_neutral(&mut self) {
+        let neutral = DsmGamepadInput::default();
+        if self.gamepad_last.is_none() || self.gamepad_last == Some(neutral) {
+            return;
+        }
+        if self.gamepad_available() {
+            let _ = self.send_gamepad_report(neutral);
+        } else {
+            self.gamepad_last = None;
+        }
+    }
+
+    /// Engine hook (called every tick, before mode branches): forward the
+    /// physical controller to the virtual HID Game Pad when the legacy-gamepad
+    /// option is enabled and input is in an allowed mode. Any other call sends
+    /// one neutral report (centers axes, releases buttons).
+    pub fn virtual_gamepad(&mut self, state: Option<&ControllerState>, enabled: bool) {
+        if !self.inject {
+            return;
+        }
+        let wanted = if enabled {
+            state.map(gamepad_from_state)
+        } else {
+            None
+        };
+        match wanted {
+            Some(payload) => {
+                if self.gamepad_last == Some(payload) {
+                    return;
+                }
+                if !self.gamepad_available() {
+                    self.gamepad_last = None;
+                    return;
+                }
+                let _ = self.send_gamepad_report(payload);
+            }
+            None => self.gamepad_neutral(),
+        }
     }
 
     fn publish_backend_status(&mut self, kind: MouseBackendKind, reason: Option<&'static str>) {
@@ -284,9 +374,11 @@ impl WinSink {
         let dev = self.shared.dev_driver.lock().ok().and_then(|g| g.clone());
         let updating = self.shared.driver_update.load(Ordering::Relaxed);
         if updating {
-            // The updater is replacing the driver package: release our device
-            // handle (so pnputil can rebind and health checks open a fresh
-            // handle) and fall back to SendInput until the flag clears.
+            // The updater is replacing the driver package: center the virtual
+            // gamepad, release our device handle (so pnputil can rebind and
+            // health checks open a fresh handle) and fall back to SendInput
+            // until the flag clears.
+            self.gamepad_neutral();
             if self.driver.is_some() {
                 self.driver = None;
                 log::info("Обновление драйвера: handle отпущен, временно используется SendInput");
@@ -296,6 +388,7 @@ impl WinSink {
             self.driver_version = None;
             self.driver_next_probe = now;
         } else if !pref_driver {
+            self.gamepad_neutral();
             self.driver = None;
             self.driver_mock = false;
             self.driver_state = "disabled";
@@ -303,6 +396,7 @@ impl WinSink {
             self.driver_version = None;
         } else if let Some(d) = dev {
             // QA simulation replaces the real device completely.
+            self.gamepad_neutral();
             self.driver = None;
             self.driver_mock = false;
             match d.present {
@@ -324,7 +418,9 @@ impl WinSink {
                 }
             }
         } else if self.driver_mock {
-            // Left the QA simulation: reset and probe the real device next tick.
+            // Left the QA simulation: center the mock gamepad, reset and
+            // probe the real device next tick.
+            self.gamepad_neutral();
             self.driver_mock = false;
             self.driver_state = "unknown";
             self.driver_error = None;
@@ -811,6 +907,9 @@ impl WinSink {
     /// remember what is still held and drop the state without sending
     /// anything — SendInput is blocked anyway and would only fail/spam.
     pub fn suspend(&mut self) {
+        // Center the virtual HID gamepad (if it was active): a held stick or
+        // button must not stay stuck while the guard blocks input.
+        self.gamepad_neutral();
         // The direct gamepad → DOOM channel is independent of SendInput; mark
         // it inactive so doom.exe releases every synthetic DOOM key.
         if let Some(link) = self.shared.doom_link.lock().ok().and_then(|g| g.clone()) {
@@ -938,6 +1037,7 @@ impl WinSink {
         self.mmb = false;
         self.pending_keys.clear();
         self.pending_buttons = [false; 3];
+        self.gamepad_neutral();
     }
 }
 
@@ -1016,6 +1116,9 @@ impl crate::engine2::Sink for WinSink {
     }
     fn release_all(&mut self) {
         WinSink::release_all(self);
+    }
+    fn virtual_gamepad(&mut self, state: Option<&ControllerState>, enabled: bool) {
+        WinSink::virtual_gamepad(self, state, enabled);
     }
 }
 
@@ -1343,5 +1446,71 @@ mod tests {
         assert_eq!(down.driver_state, "error");
         assert!(!sink.driver_mock);
         assert_eq!(sink.mouse_backend, MouseBackendKind::SendInput);
+    }
+
+    #[test]
+    fn virtual_gamepad_bridge_sends_on_change_and_centers_on_disable() {
+        use std::sync::atomic::Ordering;
+        let shared = Arc::new(crate::state::Shared::new(
+            crate::model::ConfigV2::default(),
+            std::path::PathBuf::from("unused_test_config.json"),
+            false,
+            None,
+        ));
+        let mut sink = WinSink::new(true, shared.clone());
+        *shared.dev_driver.lock().unwrap() = Some(crate::state::DevDriverOverride {
+            present: Some(true),
+            fail_send: false,
+        });
+        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        assert!(sink.driver_mock && sink.gamepad_available());
+
+        let mut st = ControllerState::default();
+        st.lx = 128;
+        st.ly = 128;
+        st.rx = 128;
+        st.ry = 128;
+        // Neutral physical state: first call sends one report, second is deduped.
+        sink.virtual_gamepad(Some(&st), true);
+        assert_eq!(shared.driver_gamepad_sends.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *shared.driver_gamepad_last.lock().unwrap(),
+            Some(DsmGamepadInput::default())
+        );
+        sink.virtual_gamepad(Some(&st), true);
+        assert_eq!(shared.driver_gamepad_sends.load(Ordering::Relaxed), 1);
+
+        // Button press sends a changed report (with the Cross bit set).
+        st.cross = true;
+        let expected = gamepad_from_state(&st);
+        assert_eq!(expected.buttons, crate::driver::PAD_BTN_CROSS);
+        sink.virtual_gamepad(Some(&st), true);
+        assert_eq!(shared.driver_gamepad_sends.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            *shared.driver_gamepad_last.lock().unwrap(),
+            Some(expected)
+        );
+
+        // Disabling or losing state sends one neutral report and then stops.
+        sink.virtual_gamepad(None, false);
+        assert_eq!(shared.driver_gamepad_sends.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            *shared.driver_gamepad_last.lock().unwrap(),
+            Some(DsmGamepadInput::default())
+        );
+        sink.virtual_gamepad(None, false);
+        sink.virtual_gamepad(Some(&st), false);
+        assert_eq!(shared.driver_gamepad_sends.load(Ordering::Relaxed), 3);
+
+        // Without a driver (or with a mouse-only ABI 1 driver) the bridge is a
+        // no-op and never increments the counter.
+        sink.virtual_gamepad(None, false);
+        *shared.dev_driver.lock().unwrap() = Some(crate::state::DevDriverOverride {
+            present: None,
+            fail_send: false,
+        });
+        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        sink.virtual_gamepad(Some(&st), true);
+        assert_eq!(shared.driver_gamepad_sends.load(Ordering::Relaxed), 3);
     }
 }

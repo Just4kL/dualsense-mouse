@@ -9,6 +9,8 @@
   <script src="/theme-early.js"></script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="electronika.css">
+  <script defer src="i18n-en.js"></script>
+  <script defer src="i18n.js"></script>
   <script defer src="app.js"></script>
   <script defer src="electronika.js"></script>
   <script defer src="electronika-games.js"></script>
@@ -89,6 +91,10 @@
           <div class="ui-mode-switch" id="ui-mode-switch" role="group" aria-label="Режим интерфейса">
             <button type="button" class="ui-mode-btn" data-ui-mode="simple" aria-pressed="false" title="Упрощённый режим: только основное и готовые преднастройки">Простой</button>
             <button type="button" class="ui-mode-btn is-active" data-ui-mode="advanced" aria-pressed="true" title="Продвинутый режим: все разделы и тонкие настройки">Продвинутый</button>
+          </div>
+          <div class="seg lang-toggle" id="hdr-lang-seg" role="group" aria-label="Язык интерфейса / Interface language" title="Язык интерфейса / Interface language">
+            <button type="button" class="seg-btn lang-toggle-btn is-active" data-lang="ru" aria-pressed="true" title="Русский язык / Russian">RU</button>
+            <button type="button" class="seg-btn lang-toggle-btn" data-lang="en" aria-pressed="false" title="English / Английский язык">EN</button>
           </div>
           <div class="seg theme-toggle" id="hdr-theme-seg" role="group" aria-label="Тема оформления: авто, день или ночь" title="Тема оформления">
             <button type="button" class="seg-btn theme-toggle-btn theme-toggle-auto is-active" data-hdr-theme="auto" aria-pressed="true" aria-label="Авто — как в системе" title="Авто — как в системе">Авто</button>
@@ -780,7 +786,7 @@
             <article class="pillar">
               <h3>Игры и Steam: handoff</h3>
               <ul class="pillar-list">
-                <li>В игре эмуляция полностью выключена: <b>DualSense остаётся доступен игре</b>, работают только системные слоты (L3+R3, стрелки + свайпы).</li>
+                <li>В игре эмуляция мыши и клавиатуры полностью выключена: <b>DualSense остаётся доступен игре</b>, работают только системные слоты (L3+R3, стрелки + свайпы) и виртуальный HID-геймпад, если он включён.</li>
                 <li>При сворачивании или закрытии игры управление возвращается обычному профилю.</li>
                 <li>Если в Steam Input включена desktop-раскладка, возможен двойной ввод — отключите её для игр.</li>
               </ul>

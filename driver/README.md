@@ -1,6 +1,7 @@
-# Драйвер виртуальной мыши DSM (UMDF 2 + Virtual HID Framework)
+# Драйвер виртуальной мыши и HID-геймпада DSM (UMDF 2 + Virtual HID Framework)
 
-**Статус: исходник исправлен и собран в реальный UMDF 2 + VHF драйвер;
+**Статус: версия 1.1.0 (ABI 2) — виртуальная мышь + виртуальный HID-геймпад
+для старых игр.** Исходник собирается в реальный UMDF 2 + VHF драйвер;
 подписанный пакет лежит в `vmouse\x64\Release\`** (`dsmvmouse.inf`,
 `dsmvmouse.dll`, `dsmvmouse.cat`). Подпись — Authenticode SHA-256 с
 RFC3161-таймстемпом, тем же самоподписанным сертификатом разработчика из
@@ -9,10 +10,17 @@ RFC3161-таймстемпом, тем же самоподписанным се�
 (см. `safe-zone\scripts\04-trust-and-install.ps1`). Без установленного драйвера
 DualSense Mouse полностью работает через `SendInput`, как раньше.
 
-> Аудит 0.2.10-beta-rc1, остаточные риски и чек-лист коммерческой
+> **Зачем геймпад и почему не SendInput:** `docs/LEGACY-GAMEPAD.md`.
+> Аудит 1.0.0, остаточные риски и чек-лист коммерческой
 > подписи/attestation для Steam-релиза — `docs/HID-DRIVER.md`.
 
-**Что исправлено в этой версии:** критическая гонка use-after-free хэндла VHF
+**Что нового в 1.1.0 (RC9.1):** в тот же VHF-дескриптор добавлена HID
+Game Pad TLC (Report ID 2: 16 кнопок, POV hat, 6 абсолютных осей 16 бит);
+новый IOCTL `IOCTL_DSM_VMOUSE_GAMEPAD` (`0x0022200C`), `PING` → ABI 2,
+`RESET` центрирует и мышь, и геймпад. Мышь (Report ID 1) и ACL/INF-политики
+не изменились; жизненный цикл VHF остаётся под тем же `WDFWAITLOCK`.
+
+**Что было исправлено в 1.0.0:** критическая гонка use-after-free хэндла VHF
 между `DsmSubmitInput` и `DsmEvtReleaseHardware`, гонка work item запуска VHF с
 освобождением ресурсов, несинхронизированный `StartError`, а также ACL
 устройства и политика kernel-mode клиентов в INF (подробности ниже).
@@ -21,29 +29,34 @@ DualSense Mouse полностью работает через `SendInput`, ка
 
 | Файл | Назначение |
 | --- | --- |
-| `dsm_vmouse_ioctl.h` | Общий протокол user-mode ↔ драйвер (GUID интерфейса, IOCTL-коды, `DSM_VMOUSE_INPUT`). Должен совпадать с `src/driver.rs` (проверяется unit-тестом `protocol_constants_match_driver_header`). |
-| `vmouse/dsmvmouse.c` | UMDF 2 драйвер + VHF: создаёт виртуальную HID-мышь (5 кнопок, относительные X/Y 16 бит, колесо и горизонтальное колесо 8 бит, Report ID 1) и принимает три IOCTL. Исправлен жизненный цикл VHF (WDF wait-lock, см. ниже). |
-| `vmouse/dsmvmouse.inf` | INF root-устройства `ROOT\DSMVMOUSE` (класс System, UMDF 2.15, `LowerFilters=vhf`, `VhfMode=1`, `Security` ACL, `RejectKernelModeClients`). |
-| `vmouse/x64/Release/` | Готовый подписанный пакет: `dsmvmouse.inf`, `dsmvmouse.dll` (собран из `vmouse\dsmvmouse.c`, импортирует WDF/VHF, экспортирует `FxDriverEntryUm`), `dsmvmouse.cat`. |
+| `dsm_vmouse_ioctl.h` | Общий протокол user-mode ↔ драйвер: GUID интерфейса, IOCTL-коды (`PING`/`INPUT`/`RESET`/`GAMEPAD`), `DSM_VMOUSE_INPUT` (12 байт), `DSM_VMOUSE_GAMEPAD_INPUT` (16 байт), константы hat/осей; ABI 2. Должен совпадать с `src/driver.rs` (unit-тест `protocol_constants_match_driver_header`). |
+| `vmouse/dsmvmouse.c` | UMDF 2 драйвер + VHF: виртуальная HID-мышь (Report ID 1) и HID Game Pad (Report ID 2: 16 кнопок, POV hat, 6 осей X/Y/Z/Rx/Ry/Rz); 4 IOCTL. Жизненный цикл VHF — WDF wait-lock. |
+| `vmouse/dsmvmouse.inf` | INF root-устройства `ROOT\DSMVMOUSE` (класс System, UMDF 2.15, `LowerFilters=vhf`, `VhfMode=1`, `Security` ACL, `RejectKernelModeClients`), `DriverVer = 12/25/2026,1.1.0.0`. |
+| `vmouse/x64/Release/` | Готовый подписанный пакет 1.1.0: `dsmvmouse.inf`, `dsmvmouse.dll` (собран из `vmouse\dsmvmouse.c`, импортирует `VhfUm.DLL`, экспортирует `FxDriverEntryUm`), `dsmvmouse.cat`. |
 | `install.ps1` / `uninstall.ps1` | Установка/удаление из консоли администратора (через `pnputil`/`devcon`). |
-| `safe-zone/` | Сертификаты, `signtool`/`Inf2Cat`/`devcon`, скрипты подписи и проверки, старая песочница. |
+| `safe-zone/` | Сертификаты, `signtool`/`Inf2Cat`/`devcon`, скрипты сборки/подписи/проверки, VM-тест, `wdk-compat/` (MinGW-сборка). |
 
 ## Что делает драйвер
 
 - Создаёт root-перечисляемое устройство `ROOT\DSMVMOUSE` с интерфейсом
   `{6b1f9c2e-3d4a-4c8b-9f61-2a7d5e0c8a41}`.
-- Через `VhfCreate`/`VhfStart` регистрирует виртуальную HID-мышь; Windows
-  загружает для неё стандартные `mouhid`/`mouclass`, поэтому ввод виден всем
-  приложениям, включая игры с Raw Input.
+- Через `VhfCreate`/`VhfStart` регистрирует один VHF-дескриптор с двумя
+  top-level collections:
+  - **Mouse** (Report ID 1): 5 кнопок, относительные X/Y ±32767, колесо и
+    AC Pan; Windows загружает стандартные `mouhid`/`mouclass`.
+  - **Game Pad** (Report ID 2): 16 кнопок, POV hat, 6 абсолютных 16-битных
+    осей; Windows показывает `HID-compliant game controller`, который видят
+    DirectInput8/`joyGetPosEx` игры (NFS Underground 2 и др.).
 - IOCTL (см. `dsm_vmouse_ioctl.h`):
-  - `IOCTL_DSM_VMOUSE_PING` (`0x00222000`) — возвращает `u32` версию ABI (`1`);
-  - `IOCTL_DSM_VMOUSE_INPUT` (`0x00222004`) — принимает 12-байтовую
-    `DSM_VMOUSE_INPUT` и отправляет HID input report (8 байт: Report ID,
-    кнопки, X, Y, колесо, hwheel);
-  - `IOCTL_DSM_VMOUSE_RESET` (`0x00222008`) — отправляет отчёт с отпущенными
-    кнопками.
+  - `IOCTL_DSM_VMOUSE_PING` (`0x00222000`) — возвращает `u32` версию ABI (`2`);
+  - `IOCTL_DSM_VMOUSE_INPUT` (`0x00222004`) — 12-байтовая
+    `DSM_VMOUSE_INPUT` → HID mouse report (8 байт);
+  - `IOCTL_DSM_VMOUSE_GAMEPAD` (`0x0022200C`) — 16-байтовая
+    `DSM_VMOUSE_GAMEPAD_INPUT` → HID Game Pad report (16 байт);
+  - `IOCTL_DSM_VMOUSE_RESET` (`0x00222008`) — отпускает кнопки мыши и
+    центрирует геймпад (кнопки 0, hat 8, оси 32768).
 - Драйвер пассивен: без открытого интерфейса и IOCTL от `DualSenseMouse.exe` он
-  ничего не делает, реальную мышь не перехватывает и хуков не ставит.
+  ничего не делает, реальную мышь/геймпад не перехватывает и хуков не ставит.
 
 ## Исправления безопасности в этой версии
 
@@ -80,12 +93,16 @@ DualSense Mouse полностью работает через `SendInput`, ка
   `safe-zone\README-COMMERCIAL-CERT.md`. Attestation/WHQL требуют EV-сертификат
   и Partner Center; Windows Server / S mode / Windows Update — только через
   них.
-- **Проверено в VM.** Пакет установлен и проверен в Windows 11 24H2 Enterprise
-  Evaluation (QEMU + WHPX, testsigning + самоподписанный сертификат):
-  устройство `DualSense Mouse Virtual Mouse (DSM)` запускается, появляется
-  `HID-compliant mouse`, все 10 проверок `dsmtest.exe` (PING ABI=1, INPUT,
-  RESET, негативные IOCTL, движение курсора) — **PASS**. См.
-  `safe-zone\vm-test\last-run-serial.txt`.
+- **Проверено в VM.** Пакет 1.1.0 (ABI 2) установлен и проверен в Windows 11
+  24H2 Enterprise Evaluation (QEMU + WHPX, testsigning + самоподписанный
+  сертификат): устройство `DualSense Mouse Virtual HID (Mouse + Gamepad)`
+  запускается, появляются `HID-compliant mouse` и
+  `HID-compliant game controller`, все 17 проверок `dsmtest.exe` — **PASS**
+  (PING ABI=2; INPUT/RESET/негативные IOCTL; GAMEPAD негативные проверки
+  flags/hat/буфера; DirectInput8 перечисляет геймпад `vidpid=0x00011209`,
+  axes=6, buttons=16, povs=1; чтение состояния X/Y/Z/Rx/Ry/Rz, POV 9000° и
+  кнопок 1/3; после RESET оси `32767`, POV в центре, кнопки 0; движение
+  курсора). См. `safe-zone\vm-test\last-run-serial.txt`.
 
 Проверка:
 
@@ -94,6 +111,34 @@ powershell -ExecutionPolicy Bypass -File driver\safe-zone\scripts\verify.ps1
 ```
 
 ## Требования для сборки
+
+### Быстрая сборка без Visual Studio (MinGW + WDK NuGet) — рекомендуется
+
+1. Скачайте NuGet-пакет `Microsoft.Windows.WDK.x64` версии `10.0.26100.6584`
+   (`https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK.x64/10.0.26100.6584`),
+   распакуйте как zip: нужна папка `c` (внутри `Include\wdf\umdf\2.15`,
+   `Lib\wdf\umdf\x64\2.15`, `Lib\10.0.26100.0\um\x64\VhfUm.lib`). Укажите её
+   в переменной `DSM_WDK_ROOT` или положите в
+   `driver\safe-zone\tools\wdk\c` / `%TEMP%\opencode\wdk_extract\c`.
+2. Нужен MinGW-w64 (gcc/ar/windres/objdump) — путь ищется в WinGet-пакете
+   `BrechtSanders.WinLibs.POSIX.UCRT_*` или задаётся `DSM_MINGW_BIN`.
+3. Сборка/подпись/проверка:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File driver\safe-zone\scripts\02-build-driver.ps1
+powershell -ExecutionPolicy Bypass -File driver\safe-zone\scripts\03-sign-package.ps1
+powershell -ExecutionPolicy Bypass -File driver\safe-zone\scripts\verify.ps1
+```
+
+`02-build-driver.ps1` компилирует `driver\vmouse\dsmvmouse.c`, использует
+`driver\safe-zone\wdk-compat\` (UMDF-объявления `vhf.h`, SAL-шимы, guard-заглушка,
+`.def` с `FxDriverEntryUm`) и патчит несовместимые с GCC заголовки WDF во временной
+копии; `03-sign-package.ps1` собирает `driver\vmouse\x64\Release` (DLL → Inf2Cat →
+CAT, подпись dev-сертификатом). Для коммерческой подписи — `05-sign-main-commercial.ps1`.
+VM-тест: `driver\safe-zone\vm-test\README.md` (`dsmtest.exe` проверяет ABI 2,
+GAMEPAD IOCTL, DirectInput8-перечисление/состояние, RESET и мышь).
+
+### Visual Studio + WDK (альтернатива)
 
 - Windows 10/11 x64, Visual Studio 2022 с рабочей нагрузкой «Разработка
   драйверов Windows» (C++), **WDK 10.0.26100** или новее.
@@ -165,7 +210,8 @@ root-устройства нужен `devcon.exe` из WDK (если его не
 - **Проверено в тестовой VM, не на рабочей машине.** Драйвер установлен и
   проверен в Windows 11 24H2 Enterprise Evaluation под QEMU/WHPX с
   `testsigning` и самоподписанным сертификатом: устройство запускается,
-  `HID-compliant mouse` появляется, все 10 проверок `dsmtest.exe` — PASS
+  появляются `HID-compliant mouse` и `HID-compliant game controller`, все 17
+  проверок `dsmtest.exe` (включая DirectInput8 и GAMEPAD IOCTL) — PASS
   (`safe-zone\vm-test\last-run-serial.txt`). На рабочей машине с Secure Boot
   без `testsigning` самоподписанный пакет не загрузится: нужен доверенный
   сертификат (attestation/WHQL) или тестовая VM. Перед установкой на реальную

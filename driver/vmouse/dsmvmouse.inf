@@ -1,6 +1,8 @@
-; DualSense Mouse — virtual mouse driver package (UMDF 2 + VHF, root device).
-; Build dsmvmouse.dll with WDK, generate dsmvmouse.cat, sign the package,
-; then install from an elevated prompt (see driver/README.md).
+; DualSense Mouse — virtual HID mouse + legacy gamepad driver package
+; (UMDF 2 + VHF, root device).
+; Build dsmvmouse.dll with the WDK/MinGW build script, generate
+; dsmvmouse.cat, sign the package, then install from an elevated prompt
+; (see driver/README.md).
 
 [Version]
 Signature   = "$Windows NT$"
@@ -8,7 +10,7 @@ Class       = System
 ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %ManufacturerName%
 CatalogFile = dsmvmouse.cat
-DriverVer   = 12/21/2026,1.0.0.0
+DriverVer   = 12/25/2026,1.1.0.0
 PnpLockdown = 1
 
 [Manufacturer]
@@ -65,5 +67,5 @@ ServiceBinary      = %12%\UMDF\dsmvmouse.dll
 
 [Strings]
 ManufacturerName = "DualSense Mouse"
-DeviceName       = "DualSense Mouse Virtual Mouse (DSM)"
-DiskName         = "DualSense Mouse Virtual Mouse Installation Disk"
+DeviceName       = "DualSense Mouse Virtual HID (Mouse + Gamepad)"
+DiskName         = "DualSense Mouse Virtual HID Installation Disk"

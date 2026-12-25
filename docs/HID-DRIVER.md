@@ -1,9 +1,37 @@
-# HID-драйвер виртуальной мыши DSM: статус, аудит и путь к коммерческой подписи
+# HID-драйвер DSM: статус, аудит и путь к коммерческой подписи
 
-Дата: 2026-12-25. Версия драйвера: **1.0.0** (без изменений в 0.2.10-beta-rc1–rc7).
-Основание: цикл 0.2.10-beta-rc1–rc7; rc1 — аудит, rc2 — откат `pnputil` + health-check,
-rc7 — fail-closed откат, валидация INF, пауза handle движка и проверка результата;
-подготовка к публичному/Steam-релизу без изменения уже проверенного бинарника.
+Дата: 2026-12-25. Версия драйвера: **1.1.0 (ABI 2)** в 0.2.10-beta-rc9.1;
+аудит ниже — по базе **1.0.0** (0.2.10-beta-rc1–rc7) и остаётся в силе.
+Основание: цикл 0.2.10-beta-rc1–rc7 (rc1 — аудит, rc2 — откат `pnputil` +
+health-check, rc7 — fail-closed откат, валидация INF, пауза handle движка и
+проверка результата); rc9.1 — расширение Game Pad без изменения модели угроз.
+
+## 0. RC9.1 — драйвер 1.1.0 (ABI 2): виртуальный HID-геймпад
+
+- В один VHF-дескриптор добавлена вторая top-level collection **Game Pad**
+  (Report ID 2: 16 кнопок, POV hat, 6 абсолютных 16-битных осей X/Y/Z/Rx/Ry/Rz;
+  `struct dsm_vmouse_gamepad_input`, 16 байт) при сохранении мыши (Report ID 1).
+  Windows перечисляет её как стандартный `HID-compliant game controller`, что
+  даёт совместимость со старыми DirectInput8/`joyGetPosEx` играми (NFS
+  Underground 2 и др.) без ViGEm/хуков/per-game хакa.
+- ABI поднят до **2**; новый IOCTL `IOCTL_DSM_VMOUSE_GAMEPAD` (`0x0022200C`);
+  `IOCTL_DSM_VMOUSE_RESET` отпускает кнопки мыши **и** центрирует геймпад.
+  Приложение принимает ABI 1..2 (старый драйвер 1.0 продолжает работать для
+  мыши; геймпад тогда недоступен и настройка безопасно игнорируется).
+- `DsmSubmitGamepad` использует тот же `WDFWAITLOCK`/`Stopping`/`StartError`,
+  что и `DsmSubmitInput`; ACL (`SYSTEM/Administrators/Interactive`),
+  `RejectKernelModeClients`, `ProcessSharingDisabled`, `PnpLockdown=1` не
+  менялись; новых сетевых/права/хуков нет.
+- INF: `DriverVer = 12/25/2026,1.1.0.0`, DeviceName «DualSense Mouse Virtual HID
+  (Mouse + Gamepad)»; ресурс `.rc` 1.1.0.0. Пакет — `dsmvmouse-1.1.0.zip`.
+- Сборка теперь воспроизводимая: `02-build-driver.ps1` (MinGW + WDK NuGet
+  UMDF 2.15, `wdk-compat/`), подпись `03-sign-package.ps1` (DLL → Inf2Cat →
+  CAT). Проверено в VM (`dsmtest.exe`): PING=2, GAMEPAD IOCTL, DirectInput8
+  перечисление/чтение состояния, RESET-центрирование, мышь/курсор.
+- Подробности проблемы, раскладка, DirectInput vs XInput, границы и риски —
+  **`docs/LEGACY-GAMEPAD.md`**. Живой тест на реальных старых играх ещё
+  предстоит; XInput-only игры вне области; коммерческая/attestation-подпись —
+  по-прежнему внешний блокер.
 
 ## 1. Коротко
 
@@ -13,7 +41,7 @@ rc7 — fail-closed откат, валидация INF, пауза handle дви
   `driver/vmouse/dsmvmouse.inf`, общий протокол `driver/dsm_vmouse_ioctl.h`.
 - Без драйвера приложение полностью работает через `SendInput`. Portable-сборка
   и установщик MSI драйвер не ставят; драйвер поставляется отдельным архивом
-  `dsmvmouse-1.0.0.zip` и обновляется модулем `hid-driver` только если уже
+  `dsmvmouse-1.1.0.zip` (ранее `dsmvmouse-1.0.0.zip`) и обновляется модулем `hid-driver` только если уже
   установлен (`pnputil` + UAC).
 - Сейчас пакет подписан **самоподписанным тестовым сертификатом**
   `CN=DualSense Mouse Driver Development`. Обычный пользователь без

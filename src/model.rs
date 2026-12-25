@@ -702,6 +702,33 @@ impl Default for UiMode {
     }
 }
 
+/// Interface language (`app.ui_lang`). Russian stays the default so existing
+/// configs and screenshots are unchanged; English is an opt-in localization
+/// applied by `src/ui/i18n.js` (runtime DOM/attribute dictionary) and the
+/// `<html lang>` / language switch in the top bar.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLang {
+    Ru,
+    En,
+}
+
+impl Default for UiLang {
+    fn default() -> Self {
+        Self::Ru
+    }
+}
+
+impl UiLang {
+    #[allow(dead_code)] // used by tests / future server-side locale strings
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ru => "ru",
+            Self::En => "en",
+        }
+    }
+}
+
 /// What happens when an anti-cheat is detected. `Passive` is the default
 /// safety switch (input pause); `SendInput` keeps normal input running through
 /// SendInput while the optional mouse driver stays disabled.
@@ -988,9 +1015,16 @@ pub struct AppSettings {
     /// Web UI presentation mode (`Simple` for brand-new configs; migrated
     /// configs are switched to `Advanced` by the v7 migration).
     pub ui_mode: UiMode,
+    /// Interface language: Russian (default) or English (`i18n.js`).
+    pub ui_lang: UiLang,
     /// Use the optional DSM virtual mouse driver (when installed and allowed)
     /// instead of SendInput for cursor movement, buttons and wheel.
     pub mouse_driver: bool,
+    /// Forward the physical controller to the driver's HID Game Pad collection
+    /// (Report ID 2, driver 1.1.x / ABI 2) so legacy DirectInput/joyGetPosEx
+    /// games see a standard gamepad. Requires the driver to be enabled; safely
+    /// ignored when only a mouse-only ABI 1 driver is installed. Default: on.
+    pub legacy_gamepad: bool,
     /// Reaction to a detected anti-cheat: `Passive` (default, pause all
     /// input) or `SendInput` (keep working through SendInput, driver off).
     pub anticheat_action: AntiCheatAction,
@@ -1036,7 +1070,9 @@ impl Default for AppSettings {
             mouse_stick: MouseStick::Left,
             browser_gestures: true,
             ui_mode: UiMode::Simple,
+            ui_lang: UiLang::Ru,
             mouse_driver: true,
+            legacy_gamepad: true,
             anticheat_action: AntiCheatAction::Passive,
             auto_update: false,
             update_pin_required: false,
@@ -1666,6 +1702,19 @@ mod tests {
         assert!(!cfg.app.hide_pin_from_capture);
         assert!(!cfg.app.update_pin_required, "PIN confirmation is off by default since 0.2.9");
         assert_eq!(cfg.app.update_channel, UpdateChannel::Prerelease);
+        // RC9.1 additive fields (schema v11, optional): RU UI + legacy gamepad
+        // bridge on by default.
+        assert_eq!(cfg.app.ui_lang, UiLang::Ru);
+        assert_eq!(cfg.app.ui_lang.as_str(), "ru");
+        assert!(cfg.app.legacy_gamepad);
+        let en: ConfigV2 = serde_json::from_str(
+            r#"{"schema_version":11,"app":{"ui_lang":"en","legacy_gamepad":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(en.app.ui_lang, UiLang::En);
+        assert_eq!(en.app.ui_lang.as_str(), "en");
+        assert!(!en.app.legacy_gamepad);
+        assert_eq!(serde_json::to_string(&UiLang::En).unwrap(), "\"en\"");
         let enabled: ConfigV2 = serde_json::from_str(r#"{"schema_version":11,"app":{"auto_update":true,"hide_pin_from_capture":true,"update_pin_required":true}}"#).unwrap();
         assert!(enabled.app.auto_update);
         assert!(enabled.app.hide_pin_from_capture);

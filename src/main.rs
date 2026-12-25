@@ -530,7 +530,10 @@ fn engine_worker(shared: Arc<Shared>) {
         } else {
             raw_state
         };
-        let profile: Option<&crate::model::Profile> = if mode == Mode::Normal {
+        // Mismatch needs the profile of the window under the cursor too: the
+        // engine keeps only cursor motion + mouse buttons live in that mode
+        // (keyboard/macro/launch/scroll stay blocked).
+        let profile: Option<&crate::model::Profile> = if matches!(mode, Mode::Normal | Mode::Mismatch) {
             let seq = shared.cfg_seq();
             let hit = matches!(
                 &profile_cache,

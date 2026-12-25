@@ -1,6 +1,6 @@
 /*
- * DualSense Mouse — optional virtual mouse driver (UMDF 2 + Virtual HID
- * Framework).
+ * DualSense Mouse — optional virtual HID mouse + legacy gamepad driver
+ * (UMDF 2 + Virtual HID Framework).
  *
  * Builds as a "User Mode Driver (UMDF 2)" project (Visual Studio 2022 + WDK)
  * or with the MinGW/WDF build script in driver/safe-zone/scripts; see
@@ -9,16 +9,25 @@
  * What it does:
  *   - creates a root-enumerated UMDF device (ROOT\DSMVMOUSE, INF in the same
  *     folder) that exposes the device interface GUID_DEVINTERFACE_DSM_VMOUSE;
- *   - creates a Virtual HID Framework mouse (5 buttons, 16-bit relative X/Y,
- *     8-bit wheel + AC Pan, Report ID 1);
- *   - accepts three IOCTLs from DualSenseMouse.exe (driver/dsm_vmouse_ioctl.h):
- *       IOCTL_DSM_VMOUSE_PING   -> returns DSM_VMOUSE_ABI_VERSION;
- *       IOCTL_DSM_VMOUSE_INPUT  -> submits one HID input report;
- *       IOCTL_DSM_VMOUSE_RESET  -> submits a zero-button report.
+ *   - creates ONE Virtual HID Framework device with two top-level collections
+ *     (Report IDs are unique per descriptor):
+ *       * Mouse (Report ID 1): 5 buttons, 16-bit relative X/Y, 8-bit wheel +
+ *         AC Pan;
+ *       * Game Pad (Report ID 2): 16 buttons, one POV hat, six absolute
+ *         16-bit axes (X, Y, Z, Rx, Ry, Rz). Windows enumerates it as a
+ *         generic HID game controller, so DirectInput and joyGetPosEx legacy
+ *         games (e.g. NFS Underground 2) see a standard gamepad without
+ *         needing a DualSense-specific driver;
+ *   - accepts four IOCTLs from DualSenseMouse.exe (driver/dsm_vmouse_ioctl.h):
+ *       IOCTL_DSM_VMOUSE_PING    -> returns DSM_VMOUSE_ABI_VERSION (2);
+ *       IOCTL_DSM_VMOUSE_INPUT   -> submits one relative mouse report (ID 1);
+ *       IOCTL_DSM_VMOUSE_GAMEPAD -> submits one absolute gamepad report (ID 2);
+ *       IOCTL_DSM_VMOUSE_RESET   -> releases all mouse buttons and centers the
+ *                                   gamepad (no stuck inputs after release).
  *
- * The driver never touches the real mouse, installs no hooks and does nothing
- * unless the application opens the interface and sends IOCTLs. Without the
- * application it is idle.
+ * The driver never touches the real mouse/gamepad, installs no hooks, reads no
+ * memory and does nothing unless the application opens the interface and sends
+ * IOCTLs. Without the application it is idle.
  *
  * Threading / lifetime:
  *   All access to VhfHandle, VhfIoTarget, StartError and the start/stop state
@@ -41,18 +50,34 @@
 
 #define DSM_VMOUSE_REPORT_ID 1u
 #define DSM_VMOUSE_REPORT_BYTES 8u /* report id + buttons + X(2) + Y(2) + wheel + hwheel */
+#define DSM_VMOUSE_GAMEPAD_REPORT_ID 2u
+#define DSM_VMOUSE_GAMEPAD_REPORT_BYTES 16u /* id + buttons(2) + hat/pad + 6 axes(12) */
 #define DSM_VMOUSE_VID 0x1209u
 #define DSM_VMOUSE_PID 0x0001u
-#define DSM_VMOUSE_VER 0x0100u
+#define DSM_VMOUSE_VER 0x0110u
 
 /*
- * HID report descriptor: relative mouse.
+ * HID report descriptor: two top-level collections.
+ *
+ * Mouse TLC (Report ID 1):
  *   byte 0: Report ID (1)
  *   byte 1: buttons 1..5 (bits 0..4), 3 padding bits
  *   bytes 2..3: X, signed 16-bit little-endian, relative
  *   bytes 4..5: Y, signed 16-bit little-endian, relative
  *   byte 6: wheel, signed 8-bit, relative
  *   byte 7: AC Pan (horizontal wheel), signed 8-bit, relative
+ *
+ * Game Pad TLC (Report ID 2):
+ *   byte 0: Report ID (2)
+ *   bytes 1..2: buttons 1..16, absolute (bit 0 = Button 1)
+ *   byte 3: low nibble = hat switch 0..7 (null state 8 = centered),
+ *           high nibble = 4-bit constant padding
+ *   bytes 4..15: X, Y, Z, Rx, Ry, Rz, 16-bit absolute 0..65535 each
+ *
+ * Windows' HID class driver (mshidumdf + hidclass) splits the two TLCs into
+ * two child HID collections: "HID-compliant mouse" and "HID-compliant game
+ * controller". Splitting them lets old DirectInput/joyGetPosEx games see a
+ * standard gamepad while the existing mouse path is unchanged.
  */
 static const UCHAR g_DsmReportDescriptor[] = {
     0x05, 0x01,             /* Usage Page (Generic Desktop) */
@@ -89,7 +114,51 @@ static const UCHAR g_DsmReportDescriptor[] = {
     0x95, 0x02,             /*     Report Count (2) */
     0x81, 0x06,             /*     Input (Data, Variable, Relative) */
     0xC0,                   /*   End Collection (Physical) */
-    0xC0                    /* End Collection (Application) */
+    0xC0,                   /* End Collection (Application: Mouse) */
+
+    /* ---- Top-level collection 2: standard Game Pad (Report ID 2) ---- */
+    0x05, 0x01,             /* Usage Page (Generic Desktop) */
+    0x09, 0x05,             /* Usage (Game Pad) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, DSM_VMOUSE_GAMEPAD_REPORT_ID,
+    0x05, 0x09,             /*   Usage Page (Button) */
+    0x19, 0x01,             /*   Usage Minimum (Button 1) */
+    0x29, 0x10,             /*   Usage Maximum (Button 16) */
+    0x15, 0x00,             /*   Logical Minimum (0) */
+    0x25, 0x01,             /*   Logical Maximum (1) */
+    0x75, 0x01,             /*   Report Size (1) */
+    0x95, 0x10,             /*   Report Count (16) */
+    0x81, 0x02,             /*   Input (Data, Variable, Absolute) */
+    0x05, 0x01,             /*   Usage Page (Generic Desktop) */
+    0x09, 0x39,             /*   Usage (Hat Switch) */
+    0x15, 0x00,             /*   Logical Minimum (0) */
+    0x25, 0x07,             /*   Logical Maximum (7) */
+    0x35, 0x00,             /*   Physical Minimum (0) */
+    0x46, 0x3B, 0x01,       /*   Physical Maximum (315) */
+    0x65, 0x14,             /*   Unit (Eng Rot: Degrees) */
+    0x75, 0x04,             /*   Report Size (4) */
+    0x95, 0x01,             /*   Report Count (1) */
+    0x81, 0x42,             /*   Input (Data, Variable, Absolute, Null State) */
+    0x65, 0x00,             /*   Unit (None) */
+    0x75, 0x04,             /*   Report Size (4) */
+    0x95, 0x01,             /*   Report Count (1) */
+    0x81, 0x03,             /*   Input (Constant, Variable, Absolute) padding */
+    0x09, 0x30,             /*   Usage (X) */
+    0x09, 0x31,             /*   Usage (Y) */
+    0x09, 0x32,             /*   Usage (Z) */
+    0x09, 0x33,             /*   Usage (Rx) */
+    0x09, 0x34,             /*   Usage (Ry) */
+    0x09, 0x35,             /*   Usage (Rz) */
+    0x15, 0x00,             /*   Logical Minimum (0) */
+    /* 65535 needs the 4-byte HID logical-maximum encoding: the 2-byte form
+       0xFF 0xFF is read as signed -1 by the Windows HID parser, leaving the
+       axes stuck with the buttons' previous logical maximum (1) and making
+       DirectInput quantize every axis to 0/65535. */
+    0x27, 0xFF, 0xFF, 0x00, 0x00, /* Logical Maximum (65535) */
+    0x75, 0x10,             /*   Report Size (16) */
+    0x95, 0x06,             /*   Report Count (6) */
+    0x81, 0x02,             /*   Input (Data, Variable, Absolute) */
+    0xC0                    /* End Collection (Application: Game Pad) */
 };
 
 typedef struct _DSM_DEVICE_CONTEXT {
@@ -371,6 +440,54 @@ static NTSTATUS DsmSubmitInput(_In_ PDSM_DEVICE_CONTEXT ctx, _In_ const DSM_VMOU
     return status;
 }
 
+/* Build the 16-byte HID Game Pad report (Report ID 2) from user mode. */
+static VOID DsmBuildGamepadReport(_In_ const DSM_VMOUSE_GAMEPAD_INPUT *in,
+                                  _Out_writes_(DSM_VMOUSE_GAMEPAD_REPORT_BYTES) UCHAR *report)
+{
+    UCHAR hat = (in->hat <= (UCHAR)DSM_HAT_CENTERED) ? in->hat : (UCHAR)DSM_HAT_CENTERED;
+
+    report[0] = (UCHAR)DSM_VMOUSE_GAMEPAD_REPORT_ID;
+    report[1] = (UCHAR)(in->buttons & 0xFF);
+    report[2] = (UCHAR)((in->buttons >> 8) & 0xFF);
+    report[3] = (UCHAR)(hat & 0x0F); /* high nibble: constant padding */
+    report[4] = (UCHAR)(in->x & 0xFF);
+    report[5] = (UCHAR)((in->x >> 8) & 0xFF);
+    report[6] = (UCHAR)(in->y & 0xFF);
+    report[7] = (UCHAR)((in->y >> 8) & 0xFF);
+    report[8] = (UCHAR)(in->z & 0xFF);
+    report[9] = (UCHAR)((in->z >> 8) & 0xFF);
+    report[10] = (UCHAR)(in->rx & 0xFF);
+    report[11] = (UCHAR)((in->rx >> 8) & 0xFF);
+    report[12] = (UCHAR)(in->ry & 0xFF);
+    report[13] = (UCHAR)((in->ry >> 8) & 0xFF);
+    report[14] = (UCHAR)(in->rz & 0xFF);
+    report[15] = (UCHAR)((in->rz >> 8) & 0xFF);
+}
+
+static NTSTATUS DsmSubmitGamepad(_In_ PDSM_DEVICE_CONTEXT ctx, _In_ const DSM_VMOUSE_GAMEPAD_INPUT *in)
+{
+    UCHAR report[DSM_VMOUSE_GAMEPAD_REPORT_BYTES];
+    HID_XFER_PACKET packet;
+    NTSTATUS status;
+
+    DsmBuildGamepadReport(in, report);
+    RtlZeroMemory(&packet, sizeof(packet));
+    packet.reportId = DSM_VMOUSE_GAMEPAD_REPORT_ID;
+    packet.reportBuffer = report;
+    packet.reportBufferLen = DSM_VMOUSE_GAMEPAD_REPORT_BYTES;
+
+    /* Same lifetime lock as DsmSubmitInput: VhfDelete in ReleaseHardware
+       cannot run while a gamepad report is being submitted. */
+    WdfWaitLockAcquire(ctx->Lock, NULL);
+    if (ctx->VhfHandle == NULL) {
+        status = (ctx->StartError != STATUS_SUCCESS) ? ctx->StartError : STATUS_DEVICE_NOT_READY;
+    } else {
+        status = VhfReadReportSubmit(ctx->VhfHandle, &packet);
+    }
+    WdfWaitLockRelease(ctx->Lock);
+    return status;
+}
+
 VOID DsmEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request,
                            _In_ size_t OutputBufferLength, _In_ size_t InputBufferLength,
                            _In_ ULONG IoControlCode)
@@ -413,10 +530,46 @@ VOID DsmEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request,
         break;
     }
 
+    case IOCTL_DSM_VMOUSE_GAMEPAD: {
+        PDSM_VMOUSE_GAMEPAD_INPUT in = NULL;
+        if (InputBufferLength < sizeof(DSM_VMOUSE_GAMEPAD_INPUT)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(DSM_VMOUSE_GAMEPAD_INPUT), (PVOID *)&in, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+        if (in->flags != 0 || in->hat > (UINT8)DSM_HAT_CENTERED) {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        status = DsmSubmitGamepad(ctx, in);
+        break;
+    }
+
     case IOCTL_DSM_VMOUSE_RESET: {
         DSM_VMOUSE_INPUT zero;
+        DSM_VMOUSE_GAMEPAD_INPUT neutral;
+        NTSTATUS mouseStatus;
+
         RtlZeroMemory(&zero, sizeof(zero));
-        status = DsmSubmitInput(ctx, &zero);
+        mouseStatus = DsmSubmitInput(ctx, &zero);
+
+        RtlZeroMemory(&neutral, sizeof(neutral));
+        neutral.hat = (UINT8)DSM_HAT_CENTERED;
+        neutral.x = (UINT16)DSM_GAMEPAD_AXIS_MID;
+        neutral.y = (UINT16)DSM_GAMEPAD_AXIS_MID;
+        neutral.z = (UINT16)DSM_GAMEPAD_AXIS_MID;
+        neutral.rx = (UINT16)DSM_GAMEPAD_AXIS_MID;
+        neutral.ry = (UINT16)DSM_GAMEPAD_AXIS_MID;
+        neutral.rz = (UINT16)DSM_GAMEPAD_AXIS_MID;
+        status = DsmSubmitGamepad(ctx, &neutral);
+        if (!NT_SUCCESS(mouseStatus)) {
+            /* Preserve the mouse error, but both reports were attempted so
+               neither stuck buttons nor a stuck axis can survive RESET. */
+            status = mouseStatus;
+        }
         break;
     }
 

@@ -22,6 +22,8 @@ const INDEX_HTML: &str = include_str!("ui/index.html");
 const STYLE_CSS: &str = include_str!("ui/style.css");
 const APP_JS: &str = include_str!("ui/app.js");
 const THEME_EARLY_JS: &str = include_str!("ui/theme-early.js");
+const I18N_EN_JS: &str = include_str!("ui/i18n-en.js");
+const I18N_JS: &str = include_str!("ui/i18n.js");
 const CREDIT_SPLASH_SVG: &str = include_str!("../assets/credit-splash.svg");
 const ELECTRONIKA_JS: &str = include_str!("ui/electronika.js");
 const ELECTRONIKA_GAMES_JS: &str = include_str!("ui/electronika-games.js");
@@ -96,6 +98,8 @@ fn embedded_asset(name: &str) -> Option<&'static str> {
         "style.css" => Some(STYLE_CSS),
         "app.js" => Some(APP_JS),
         "theme-early.js" => Some(THEME_EARLY_JS),
+        "i18n-en.js" => Some(I18N_EN_JS),
+        "i18n.js" => Some(I18N_JS),
         "credit-splash.svg" => Some(CREDIT_SPLASH_SVG),
         "electronika.css" => Some(ELECTRONIKA_CSS),
         "electronika.js" => Some(ELECTRONIKA_JS),
@@ -407,6 +411,9 @@ fn display_json(shared: &Shared) -> Value {
             "error": ib.driver_error,
             "mock": ib.mock,
             "sends": shared.driver_mock_sends.load(Ordering::Relaxed),
+            "gamepad_supported": ib.driver_version.map(|v| v >= 2).unwrap_or(false),
+            "gamepad_sends": shared.driver_gamepad_sends.load(Ordering::Relaxed),
+            "gamepad_last": gamepad_last_json(shared),
         },
         "sendinput_mouse_calls": shared.sendinput_mouse_calls.load(Ordering::Relaxed),
         "ui_focused": shared.ui_focused(),
@@ -431,6 +438,17 @@ fn display_json(shared: &Shared) -> Value {
         "game_haptics": crate::game_feedback::status_json(shared),
         "cfg_seq": shared.cfg_seq(),
     })
+}
+
+fn gamepad_last_json(shared: &Shared) -> Value {
+    let last = shared.driver_gamepad_last.lock().ok().and_then(|g| *g);
+    match last {
+        Some(p) => json!({
+            "buttons": p.buttons, "hat": p.hat,
+            "x": p.x, "y": p.y, "z": p.z, "rx": p.rx, "ry": p.ry, "rz": p.rz,
+        }),
+        None => Value::Null,
+    }
 }
 
 fn energy_json(shared: &Shared) -> Value {
@@ -658,7 +676,7 @@ fn recommendations(shared: &Shared) -> Vec<Value> {
         out.push(json!({
             "id": "game_handoff",
             "title": "Игровой режим активен",
-            "description": "Управление передано игре/Steam: курсор, колесо, клики и профильные кнопки отключены. Всегда работают только L3+R3 (Alt+Enter) и стрелки + свайпы тачпада (↓+↑↓ — свернуть все окна, ↑+↑↓ — развернуть).",
+            "description": "Эмуляция мыши и клавиатуры передана игре/Steam: курсор, колесо, клики и профильные кнопки отключены. Всегда работают только L3+R3 (Alt+Enter), стрелки + свайпы тачпада (↓+↑↓ — свернуть все окна, ↑+↑↓ — развернуть) и виртуальный HID-геймпад, если он включён.",
             "changes": [],
             "applied": true,
             "profile": p.id,
@@ -1009,6 +1027,8 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             "/style.css" => ("style.css", "text/css; charset=utf-8"),
             "/app.js" => ("app.js", "application/javascript; charset=utf-8"),
             "/theme-early.js" => ("theme-early.js", "application/javascript; charset=utf-8"),
+            "/i18n-en.js" => ("i18n-en.js", "application/javascript; charset=utf-8"),
+            "/i18n.js" => ("i18n.js", "application/javascript; charset=utf-8"),
             "/credit-splash.svg" => ("credit-splash.svg", "image/svg+xml; charset=utf-8"),
             "/electronika.css" => ("electronika.css", "text/css; charset=utf-8"),
             "/electronika.js" => ("electronika.js", "application/javascript; charset=utf-8"),
@@ -1277,6 +1297,12 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     .driver_mock_sends
                     .store(0, Ordering::Relaxed);
                 shared
+                    .driver_gamepad_sends
+                    .store(0, Ordering::Relaxed);
+                if let Ok(mut last) = shared.driver_gamepad_last.lock() {
+                    *last = None;
+                }
+                shared
                     .sendinput_mouse_calls
                     .store(0, Ordering::Relaxed);
             }
@@ -1313,6 +1339,9 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 "driver_error": ib.driver_error,
                 "mock": ib.mock,
                 "driver_mock_sends": shared.driver_mock_sends.load(Ordering::Relaxed),
+                "driver_gamepad_supported": ib.driver_version.map(|v| v >= 2).unwrap_or(false),
+                "driver_gamepad_sends": shared.driver_gamepad_sends.load(Ordering::Relaxed),
+                "driver_gamepad_last": gamepad_last_json(shared),
                 "sendinput_mouse_calls": shared.sendinput_mouse_calls.load(Ordering::Relaxed),
                 "anticheat": {
                     "passive": ac.passive, "active": ac.active, "scan_ok": ac.scan_ok,
@@ -1990,6 +2019,33 @@ mod tests {
             rt.active_profile = Some("desktop".into());
         }
         assert!(recommendations(&shared).is_empty());
+    }
+
+    #[test]
+    fn i18n_assets_are_embedded_and_wired() {
+        let engine = embedded_asset("i18n.js").expect("i18n.js embedded");
+        let dict = embedded_asset("i18n-en.js").expect("i18n-en.js embedded");
+        let html = embedded_asset("index.html").expect("index.html embedded");
+        assert!(engine.contains("window.DSM_I18N"), "engine export missing");
+        assert!(engine.contains("MutationObserver"), "dynamic translation observer missing");
+        assert!(dict.contains("window.DSM_I18N_EN"), "dictionary missing");
+        assert!(dict.contains("\"Виртуальный геймпад\": \"Virtual gamepad\""), "gamepad label missing in EN dictionary");
+        assert!(dict.contains("\"Геймпад\": \"Gamepad\""), "nav label missing in EN dictionary");
+        assert!(html.contains("src=\"i18n-en.js\"") && html.contains("src=\"i18n.js\""), "scripts not included in index.html");
+        assert!(html.contains("id=\"hdr-lang-seg\"") && html.contains("data-lang=\"en\""), "RU/EN switch missing in header");
+    }
+
+    #[test]
+    fn simple_gamepad_diagram_is_symmetric_and_has_full_shell() {
+        let js = embedded_asset("app.js").expect("app.js embedded");
+        // The simple-screen diagram must draw the full DualSense body (no
+        // bottom notch) and place both sticks symmetrically inside the shell.
+        assert!(js.contains("M118 38 C86 34 56 46 38 74"), "new symmetric shell path missing");
+        assert!(js.contains("C122 196 138 194 154 194 L266 194"), "center body bottom missing");
+        assert!(!js.contains("L138 150 H282 L314 196"), "old notched shell path must be gone");
+        assert!(js.contains("data-pad-stick=\"l\"><circle cx=\"158\" cy=\"162\" r=\"26\""), "left stick position changed");
+        assert!(js.contains("data-pad-stick=\"r\"><circle cx=\"262\" cy=\"162\" r=\"26\""), "right stick is not mirrored");
+        assert!(js.contains("class=\"ds-dpad-hub\""), "dpad hub missing");
     }
 
     #[test]

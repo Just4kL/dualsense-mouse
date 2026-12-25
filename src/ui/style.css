@@ -2841,6 +2841,7 @@ html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 10
 .ds-btn.ds-touch.is-pressed rect { fill: var(--violet-bg); stroke: var(--violet); filter: drop-shadow(0 0 6px var(--violet-bd)); }
 .ds-btn.ds-touch.is-pressed text { fill: var(--violet-ink); }
 .ds-stick-dot { fill: var(--surface); stroke: var(--blue); stroke-width: 2; transition: cx 60ms linear, cy 60ms linear; }
+.ds-pad .ds-dpad-hub { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.3; pointer-events: none; }
 .ds-pad .ds-btn, .ds-pad .ds-stick { cursor: default; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2919,6 +2920,22 @@ html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 10
   padding: 2px; gap: 2px; border-radius: 999px; flex: none;
   background: var(--bg-soft);
 }
+
+/* 0.2.10-rc9.1: RU/EN interface language switch in the header */
+.lang-toggle {
+  padding: 2px; gap: 2px; border-radius: 999px; flex: none;
+  background: var(--bg-soft);
+}
+.lang-toggle .seg-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 34px; min-height: 30px; padding: 0 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: .02em; color: var(--muted);
+  transition: background var(--t-med) ease, color var(--t-med) ease, box-shadow var(--t-med) ease;
+}
+.lang-toggle .seg-btn:not(.is-active):hover { color: var(--text); background: var(--surface-2); }
+.lang-toggle .seg-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.lang-toggle .seg-btn.is-active { color: var(--text); background: var(--surface-3); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 1px 4px rgba(0, 0, 0, .18); }
+:root[data-theme="light"] .lang-toggle .seg-btn.is-active { background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .14); }
 .theme-toggle .seg-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 34px; min-height: 30px; padding: 0; border-radius: 999px;

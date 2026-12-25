@@ -8,7 +8,11 @@
 //!   gestures modelled on Yandex Browser).
 //! * Always-on system layer: L3+R3 = Alt+Enter; Arrow + touchpad swipe matrix
 //!   (↓+↑↓ minimize all, ↑+↑↓ restore all, plus recommended media/desktop actions).
-//! * In Handoff/Mismatch only the system layer is active; profile input is off.
+//! * In Handoff only the system layer is active; profile input is off.
+//! * In Mismatch (cursor window != foreground) only cursor movement, mouse
+//!   buttons and the system layer stay live; keyboard/macro/launch/scroll
+//!   actions remain blocked until the window is activated (the cursor itself
+//!   must never freeze on another window).
 //! * Secret code: D-pad ↑↑↓↓←→←→ then × (Cross) on the focused web UI.
 
 use crate::dualsense::{ControllerState, TouchPoint};
@@ -174,6 +178,9 @@ pub trait Sink {
     fn note_input(&mut self, _label: &'static str) {}
     /// Publish the input-tester window drag state (`active`, velocity px/s).
     fn tester_drag(&mut self, _active: bool, _vx: f32, _vy: f32) {}
+    /// Forward the physical controller to the virtual HID gamepad for legacy
+    /// games (driver ABI 2). `state = None` / `enabled = false` centers it.
+    fn virtual_gamepad(&mut self, _state: Option<&ControllerState>, _enabled: bool) {}
 }
 
 #[derive(Clone, Debug, Default)]
@@ -341,6 +348,11 @@ pub struct Engine {
     // profile processing
     profile_live: bool,
     profile_id: Option<String>,
+    /// True while Mode::Mismatch is active: cursor movement and mouse-button
+    /// actions stay live so the pointer can never freeze over another window
+    /// (keyboard/macros/scroll/launch are still blocked by the foreign-input
+    /// guard until the foreground window matches the cursor target).
+    profile_mismatch: bool,
     active: bool,
     synced: bool,
     prev: ControllerState,
@@ -427,6 +439,7 @@ impl Engine {
         Self {
             profile_live: false,
             profile_id: None,
+            profile_mismatch: false,
             active: false,
             synced: false,
             prev: ControllerState::default(),
@@ -497,6 +510,7 @@ impl Engine {
     }
 
     fn clear_profile_state(&mut self) {
+        self.profile_mismatch = false;
         self.active = false;
         self.synced = false;
         self.prev = ControllerState::default();
@@ -696,6 +710,27 @@ impl Engine {
         flags: TickFlags,
         sink: &mut dyn Sink,
     ) {
+        // ---- Legacy gamepad bridge (driver ABI 2) ----
+        // Independent of the mouse/profile layers: while enabled and in a
+        // mode that accepts game input, the physical controller state is
+        // mirrored to the driver's HID Game Pad collection. Handoff disables
+        // only the mouse/keyboard emulation (the game owns input), so the
+        // legacy gamepad keeps feeding old fullscreen/Steam games — the main
+        // target of this bridge. Every other mode (Doom, pause/passive,
+        // extension capture, tester move, guard) sends a neutral report so
+        // axes/buttons cannot stick in a legacy game.
+        let pad_enabled = cfg.app.legacy_gamepad;
+        let pad_state = if pad_enabled
+            && matches!(mode, Mode::Normal | Mode::Mismatch | Mode::Handoff)
+            && !flags.capture_input
+            && !flags.tester_move
+        {
+            state
+        } else {
+            None
+        };
+        sink.virtual_gamepad(pad_state, pad_enabled);
+
         // ---- DOOM secret code (Mode::Doom): gamepad → DOOM direct channel ----
         // Profile bindings, cursor, wheel, gestures, tester and system shortcuts
         // are all off; the gamepad only drives DOOM actions (movement, fire,
@@ -802,14 +837,22 @@ impl Engine {
 
         // ---- profile transitions ----
         // During the tester move session the profile layer is paused entirely.
-        let profile_live = mode == Mode::Normal && profile.is_some() && !flags.tester_move;
+        // Mode::Mismatch keeps a restricted profile pass (cursor + mouse
+        // buttons only) so the pointer never freezes when it leaves the
+        // foreground window; entering/leaving Mismatch resets held actions.
+        let mismatch_mode = mode == Mode::Mismatch;
+        let profile_live = matches!(mode, Mode::Normal | Mode::Mismatch)
+            && profile.is_some()
+            && !flags.tester_move;
         let pid = profile.map(|p| p.id.as_str());
         let changed = profile_live != self.profile_live
-            || (profile_live && self.profile_id.as_deref() != pid);
+            || (profile_live && self.profile_id.as_deref() != pid)
+            || (profile_live && mismatch_mode != self.profile_mismatch);
         if changed {
             self.deactivate_profile(sink);
             self.profile_live = profile_live;
             self.profile_id = if profile_live { pid.map(str::to_string) } else { None };
+            self.profile_mismatch = profile_live && mismatch_mode;
             self.last_tick = Some(now);
         }
 
@@ -833,13 +876,23 @@ impl Engine {
                 if !self.synced {
                     self.synced = true;
                     self.prev = st;
-                } else if !matches!(mode, Mode::Normal) {
-                    // unreachable (profile_live implies Normal)
+                } else if !matches!(mode, Mode::Normal | Mode::Mismatch) {
+                    // unreachable (profile_live implies Normal or Mismatch)
                 } else {
                     self.active = true;
                     self.flush_queue(now, sink);
-                    self.process_motion(now, dt, &st, &cfg.base, &cfg.app, p, ui_focused, sink);
-                    self.process_buttons(now, &st, p, sink);
+                    self.process_motion(
+                        now,
+                        dt,
+                        &st,
+                        &cfg.base,
+                        &cfg.app,
+                        p,
+                        ui_focused,
+                        sink,
+                        mismatch_mode,
+                    );
+                    self.process_buttons(now, &st, p, sink, mismatch_mode);
                     self.prev = st;
                     self.flush_queue(now, sink);
                 }
@@ -871,6 +924,7 @@ impl Engine {
         p: &Profile,
         ui_focused: bool,
         sink: &mut dyn Sink,
+        mismatch: bool,
     ) {
         // ---- cursor stick / scroll stick (app.mouse_stick) ----
         let (cx_raw, cy_raw, sx_raw, sy_raw) = match app.mouse_stick {
@@ -886,7 +940,10 @@ impl Engine {
         // □, in both cursor layouts): freeze cursor, touchpad and wheel, feed
         // the detector. Never while the settings UI itself is focused
         // (gestures would hit the browser tab).
-        let gestures_on = p.kind == ProfileKind::Browser && app.browser_gestures && !ui_focused;
+        let gestures_on = p.kind == ProfileKind::Browser
+            && app.browser_gestures
+            && !ui_focused
+            && !mismatch;
         if !gestures_on {
             self.gesture.reset();
         } else if self.square_held && !self.square_used_chord {
@@ -1010,8 +1067,13 @@ impl Engine {
         // Runs after stick/touchpad so all cursor sources share the sub-pixel
         // accumulator and a single move_cursor emission per tick. A profile may
         // override the global gyro settings without touching stick/touchpad.
-        let gyro_base = p.effective_gyro(base);
-        self.process_gyro_aim(dt, &st, &gyro_base, p);
+        // Gyro aiming stays muted in Mismatch (and all non-Normal modes).
+        if mismatch {
+            self.reset_gyro_runtime();
+        } else {
+            let gyro_base = p.effective_gyro(base);
+            self.process_gyro_aim(dt, &st, &gyro_base, p);
+        }
 
         // Emit accumulated cursor pixels once per tick.
         let dx = self.fx.trunc();
@@ -1035,10 +1097,20 @@ impl Engine {
         if sc.invert_h {
             target_h = -target_h;
         }
-        let target_v = match sc.mode {
+        let mut target_v = match sc.mode {
             ScrollMode::Vertical | ScrollMode::Both => axis_shape(-ry, dz, exp) * sc.v_speed as f64,
             ScrollMode::Horizontal => 0.0,
         };
+        if mismatch {
+            // Wheel/focus semantics need the foreground window to match;
+            // foreign-input guard keeps scrolling silent in Mismatch.
+            target_h = 0.0;
+            target_v = 0.0;
+            self.scroll_vx = 0.0;
+            self.scroll_vy = 0.0;
+            self.acc_h = 0.0;
+            self.acc_v = 0.0;
+        }
         if target_h != 0.0 && self.scroll_vx != 0.0 && self.scroll_vx.signum() != target_h.signum() {
             self.scroll_vx = 0.0;
             self.acc_h = 0.0;
@@ -1076,9 +1148,10 @@ impl Engine {
             self.acc_h = accumulate_wheel(self.acc_h, self.scroll_vx, dt);
             self.acc_v = accumulate_wheel(self.acc_v, self.scroll_vy, dt);
         }
-        let can_emit = self
-            .last_wheel_emit
-            .map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_millis(WHEEL_EMIT_INTERVAL_MS));
+        let can_emit = !mismatch
+            && self
+                .last_wheel_emit
+                .map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_millis(WHEEL_EMIT_INTERVAL_MS));
         if can_emit {
             let chunk = if sc.smooth { SMOOTH_WHEEL_CHUNK } else { FULL_WHEEL_CHUNK };
             let mut emitted = false;
@@ -1256,27 +1329,39 @@ impl Engine {
     // Buttons / triggers / chords
     // ------------------------------------------------------------------
 
-    fn process_buttons(&mut self, now: Instant, st: &ControllerState, p: &Profile, sink: &mut dyn Sink) {
+    fn process_buttons(
+        &mut self,
+        now: Instant,
+        st: &ControllerState,
+        p: &Profile,
+        sink: &mut dyn Sink,
+        mismatch: bool,
+    ) {
         let prev = self.prev;
 
         // Repeating taps (R2 Enter by default, any Key action with repeat=true).
-        let due: Vec<String> = self
-            .repeats
-            .iter()
-            .filter(|(_, t)| **t <= now)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in due {
-            let action = self.binding_for_key(p, &key);
-            match action {
-                Action::Key { vk, mods, repeat } if repeat => {
-                    self.queue_combo(now, vk, &mods);
-                    if let Some(t) = self.repeats.get_mut(&key) {
-                        *t = now + Duration::from_millis(REPEAT_INTERVAL_MS);
+        // In Mismatch keyboard actions are blocked, so no repeats are queued.
+        if mismatch {
+            self.repeats.clear();
+        } else {
+            let due: Vec<String> = self
+                .repeats
+                .iter()
+                .filter(|(_, t)| **t <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in due {
+                let action = self.binding_for_key(p, &key);
+                match action {
+                    Action::Key { vk, mods, repeat } if repeat => {
+                        self.queue_combo(now, vk, &mods);
+                        if let Some(t) = self.repeats.get_mut(&key) {
+                            *t = now + Duration::from_millis(REPEAT_INTERVAL_MS);
+                        }
                     }
-                }
-                _ => {
-                    self.repeats.remove(&key);
+                    _ => {
+                        self.repeats.remove(&key);
+                    }
                 }
             }
         }
@@ -1351,14 +1436,14 @@ impl Engine {
                                 action: chord_action.clone(),
                             },
                         );
-                        self.apply_press(now, &chord_src, &chord_action, sink);
+                        self.apply_press(now, &chord_src, &chord_action, sink, mismatch);
                     } else {
                         self.held_partners.insert(key, HeldMode::Bare);
-                        self.apply_press(now, key, &plain, sink);
+                        self.apply_press(now, key, &plain, sink, mismatch);
                     }
                 } else {
                     self.held_partners.insert(key, HeldMode::Bare);
-                    self.apply_press(now, key, &plain, sink);
+                    self.apply_press(now, key, &plain, sink, mismatch);
                 }
             } else if !cur && pr {
                 match self.held_partners.remove(key) {
@@ -1391,7 +1476,7 @@ impl Engine {
                     }
                 } else if !self.square_used_chord {
                     let a = p.binding("square");
-                    self.apply_press(now, "square", &a, sink);
+                    self.apply_press(now, "square", &a, sink, mismatch);
                     self.apply_release(now, "square", &a, sink);
                 }
             }
@@ -1471,11 +1556,24 @@ impl Engine {
         self.apply_release(now, &ch.source, &ch.action, sink);
     }
 
-    fn apply_press(&mut self, now: Instant, key: &str, action: &Action, sink: &mut dyn Sink) {
+    fn apply_press(
+        &mut self,
+        now: Instant,
+        key: &str,
+        action: &Action,
+        sink: &mut dyn Sink,
+        mismatch: bool,
+    ) {
         // Input-tester overlay: every press front is shown, including buttons
         // whose binding is "Ничего" — that is what makes it an input test.
         if let Some(label) = source_input_label(key) {
             sink.note_input(label);
+        }
+        // Foreign-input guard: in Mismatch only mouse-button actions are safe
+        // to deliver (clicks go to the window under the cursor and activate
+        // it); keys/macros/launchers/profile system actions stay blocked.
+        if mismatch && !matches!(action, Action::Disabled | Action::Mouse { .. }) {
+            return;
         }
         match action {
             Action::Disabled => {}
@@ -2614,6 +2712,8 @@ mod tests {
         /// existing action-sequence tests stay unchanged).
         inputs: Vec<&'static str>,
         drag: Vec<(bool, f32, f32)>,
+        /// Legacy gamepad bridge calls: (enabled, mapped payload).
+        pads: Vec<(bool, Option<crate::driver::DsmGamepadInput>)>,
     }
 
     impl Sink for MockSink {
@@ -2658,6 +2758,10 @@ mod tests {
         }
         fn tester_drag(&mut self, active: bool, vx: f32, vy: f32) {
             self.drag.push((active, vx, vy));
+        }
+        fn virtual_gamepad(&mut self, state: Option<&ControllerState>, enabled: bool) {
+            self.pads
+                .push((enabled, state.map(crate::driver::gamepad_from_state)));
         }
     }
 
@@ -5098,6 +5202,143 @@ mod tests {
         // Digital L2 flag also activates without an analog threshold.
         st.l2_digital = true;
         assert!(gyro_activation_held(&st, GyroActivation::L2, &p));
+    }
+
+    #[test]
+    fn legacy_gamepad_bridge_lives_in_normal_mismatch_and_handoff_only() {
+        // Regression: the bridge used to send neutral in Handoff, so any
+        // fullscreen/Steam legacy game (auto Game profile → handoff) never
+        // received virtual gamepad input. Handoff only disables mouse/keyboard
+        // emulation; Paused/Passive/Doom/capture/tester still center the pad.
+        let mut r = Rig::new("desktop");
+        let mut st = neutral();
+        st.cross = true;
+        st.lx = 255;
+        st.l2 = 200;
+        st.l2_digital = true;
+        let expected = crate::driver::gamepad_from_state(&st);
+        for (ms, mode, live) in [
+            (4u64, Mode::Normal, true),
+            (8, Mode::Mismatch, true),
+            (12, Mode::Handoff, true),
+            (16, Mode::Paused, false),
+            (20, Mode::Passive, false),
+            (24, Mode::Doom, false),
+        ] {
+            r.sink.pads.clear();
+            r.tick_mode(ms, &st, mode);
+            let last = *r.sink.pads.last().expect("virtual_gamepad must be called every tick");
+            assert!(last.0, "legacy_gamepad enabled flag lost in {mode:?}");
+            if live {
+                assert_eq!(last.1, Some(expected), "gamepad must stay live in {mode:?}");
+            } else {
+                assert_eq!(last.1, None, "gamepad must be neutral in {mode:?}");
+            }
+        }
+
+        // Extension capture and tester-move suppress the bridge in Normal.
+        for flags in [
+            TickFlags { tester_move: false, capture_input: true },
+            TickFlags { tester_move: true, capture_input: false },
+        ] {
+            r.sink.pads.clear();
+            r.tick_flags(28, &st, flags);
+            let last = *r.sink.pads.last().unwrap();
+            assert!(last.0);
+            assert_eq!(last.1, None, "bridge must be neutral for flags {flags:?}");
+        }
+
+        // Option disabled: neutral with enabled=false.
+        let mut r2 = Rig::new("desktop");
+        r2.cfg.app.legacy_gamepad = false;
+        r2.sink.pads.clear();
+        r2.tick_mode(4, &st, Mode::Normal);
+        let last = *r2.sink.pads.last().unwrap();
+        assert!(!last.0);
+        assert_eq!(last.1, None);
+    }
+
+    #[test]
+    fn mismatch_keeps_cursor_and_mouse_clicks_but_blocks_keys_launch_and_scroll() {
+        // Regression: cursor used to freeze permanently when it left the
+        // foreground window (Mode::Mismatch blocked the whole profile layer).
+        let mut r = Rig::new("desktop");
+        r.tick_mode(4, &neutral(), Mode::Mismatch);
+        r.tick_mode(8, &neutral(), Mode::Mismatch);
+        let _ = r.take();
+
+        // Cursor stick still moves the pointer.
+        let mut st = neutral();
+        st.lx = 255;
+        for ms in (12..=100).step_by(4) {
+            r.tick_mode(ms, &st, Mode::Mismatch);
+        }
+        let ev = r.take();
+        assert!(
+            ev.iter().any(|e| matches!(e, Ev::Move(dx, _, _) if *dx > 0)),
+            "cursor must move in Mismatch: {ev:?}"
+        );
+
+        // Mouse buttons still work (clicking activates the window under cursor).
+        let mut st = neutral();
+        st.cross = true;
+        r.tick_mode(104, &st, Mode::Mismatch);
+        let ev = r.take();
+        assert!(
+            ev.iter().any(|e| matches!(e, Ev::Mouse(MouseButtonName::Left, true))),
+            "LMB press must work in Mismatch: {ev:?}"
+        );
+        st.cross = false;
+        r.tick_mode(108, &st, Mode::Mismatch);
+        let ev = r.take();
+        assert!(
+            ev.iter().any(|e| matches!(e, Ev::Mouse(MouseButtonName::Left, false))),
+            "LMB release must work in Mismatch: {ev:?}"
+        );
+
+        // Keyboard (triangle = Esc), launcher (L2 = Telegram) are blocked.
+        let mut st = neutral();
+        st.triangle = true;
+        st.l2 = 255;
+        st.l2_digital = true;
+        for ms in (112..=200).step_by(4) {
+            r.tick_mode(ms, &st, Mode::Mismatch);
+        }
+        let ev = r.take();
+        assert!(
+            !ev.iter().any(|e| matches!(e, Ev::Key(_, _) | Ev::Launch(_))),
+            "keyboard/launcher must stay blocked in Mismatch: {ev:?}"
+        );
+
+        // Scroll stick (desktop profile horizontal scroll) is also blocked.
+        let mut st = neutral();
+        st.rx = 255;
+        for ms in (204..=320).step_by(4) {
+            r.tick_mode(ms, &st, Mode::Mismatch);
+        }
+        let ev = r.take();
+        assert!(
+            !ev.iter().any(|e| matches!(e, Ev::Wheel(_, _) | Ev::WheelMod(_, _))),
+            "scroll must stay blocked in Mismatch: {ev:?}"
+        );
+
+        // After the window is activated (Normal) keyboard bindings work again.
+        let mut r2 = Rig::new("desktop");
+        r2.tick_mode(4, &neutral(), Mode::Mismatch);
+        r2.tick_mode(8, &neutral(), Mode::Mismatch);
+        let _ = r2.take();
+        r2.tick_mode(12, &neutral(), Mode::Normal);
+        r2.tick_mode(16, &neutral(), Mode::Normal);
+        let mut st = neutral();
+        st.triangle = true;
+        for ms in (20..=80).step_by(4) {
+            r2.tick_mode(ms, &st, Mode::Normal);
+        }
+        let ev = r2.take();
+        assert!(
+            ev.iter().any(|e| matches!(e, Ev::Key(vk, _) if *vk == 0x1B)),
+            "Esc binding must work again in Normal: {ev:?}"
+        );
     }
 
     #[test]

@@ -223,7 +223,7 @@
   const KIND_HINTS = {
     normal: 'Обычный профиль: выбирается автоматически, когда окно под курсором совпадает с его правилами.',
     browser: 'Браузер: вкладки переключаются на слое □ — □ + D-pad ←/→ (Ctrl+Shift+Tab / Ctrl+Tab); голые D-pad ←/→ отключены, чтобы случайно не менять вкладки. Остальные готовые сочетания применяются по кнопке в «Рекомендациях».',
-    game: 'Игра (handoff): в игре эмуляция полностью выключается, DualSense остаётся доступен игре. Работают только системные слоты: L3+R3 и стрелки + свайпы.',
+    game: 'Игра (handoff): в игре эмуляция мыши и клавиатуры полностью выключается, DualSense остаётся доступен игре. Работают только системные слоты (L3+R3, стрелки + свайпы) и виртуальный HID-геймпад, если он включён.',
   };
 
   const ICON = {
@@ -1121,14 +1121,14 @@
       });
     }
     if (mode === 'handoff') {
-      list.push({ id: 'handoff', kind: 'violet', title: 'Игра: управление у игры (handoff)', text: 'Эмуляция выключена, ' + controllerName() + ' остаётся доступен игре. Работают только системные слоты: L3+R3 и стрелки + свайпы.' });
+      list.push({ id: 'handoff', kind: 'violet', title: 'Игра: управление у игры (handoff)', text: 'Эмуляция мыши и клавиатуры выключена, ' + controllerName() + ' остаётся доступен игре; виртуальный HID-геймпад (если включён) продолжает работать. Работают только системные слоты: L3+R3 и стрелки + свайпы.' });
     }
     if (mode === 'mismatch') {
       const cur = d.cursor && d.cursor.exe ? d.cursor.exe : 'окно под курсором';
       const fg = d.foreground && d.foreground.exe ? d.foreground.exe : 'другое окно';
       list.push({
         id: 'mismatch', kind: 'warn', title: 'Курсор над ' + cur + ', фокус в ' + fg,
-        text: 'Профильные бинды ждут активации окна. Работают только глобальные системные слоты (L3+R3, стрелки + свайпы).',
+        text: 'Движение курсора, клики мыши и системные слоты работают. Клавиатурные бинды, макросы, запуск и прокрутка ждут активации окна под курсором (клик мышью или Alt+Tab).',
       });
     }
     if (mode === 'doom') {
@@ -2954,6 +2954,7 @@
   function onServerConfigAdopted() {
     clearTimeout(state.saveTimer); state.saveTimer = null;
     applyUiMode();
+    applyUiLang();
     ensureScreenAllowed();
     applyTheme();
     applyPadShape();
@@ -2991,6 +2992,7 @@
 
   function refreshUiFromState() {
     applyUiMode();
+    applyUiLang();
     ensureScreenAllowed();
     applyTheme();
     applyPadShape(false);
@@ -3093,6 +3095,7 @@
 
     if (initial) {
       applyUiMode();
+      applyUiLang();
       applyTheme();
       updateHeader();
       updateBackendUi();
@@ -3137,6 +3140,19 @@
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+  }
+  function uiLang() {
+    return (state.config && state.config.app && state.config.app.ui_lang === 'en') ? 'en' : 'ru';
+  }
+  function applyUiLang() {
+    const lang = uiLang();
+    document.documentElement.lang = lang;
+    $$('#hdr-lang-seg [data-lang]').forEach(function (b) {
+      const on = b.dataset.lang === lang;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (window.DSM_I18N) window.DSM_I18N.setLang(lang);
   }
   function ensureScreenAllowed() {
     const mode = uiMode();
@@ -3214,6 +3230,10 @@
     const ac = d.anti_cheat || {};
     const app = (state.config && state.config.app) || {};
     const pref = app.mouse_driver !== false;
+    const gpPref = app.legacy_gamepad !== false;
+    const gpSupported = !!md.gamepad_supported || (md.version && Number(md.version) >= 2);
+    const gpSends = Number(md.gamepad_sends || 0);
+    const gpText = !gpPref ? 'выключен' : (!gpSupported ? 'нужен драйвер 1.1+ (ABI 2)' : (gpSends > 0 ? 'активен · отчётов ' + gpSends : 'готов'));
     const action = app.anticheat_action === 'sendinput' ? 'sendinput' : 'passive';
     const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
     const stateText = ({ active: 'активен', ready: 'готов', not_installed: 'не установлен', error: 'ошибка', disabled: 'отключён в настройках', unknown: 'проверка…' })[md.state] || md.state || '—';
@@ -3231,10 +3251,13 @@
       '</div></details>' +
       '<div class="stat-grid driver-stats">' +
         '<div class="stat"><span class="stat-label">Драйвер</span><span class="stat-val">' + esc(stateText) + (md.version ? ' · ABI ' + esc(String(md.version)) : '') + esc(pkgText) + (md.mock ? ' · QA-симуляция' : '') + '</span></div>' +
+        '<div class="stat"><span class="stat-label">Виртуальный геймпад</span><span class="stat-val">' + esc(gpText) + '</span></div>' +
         '<div class="stat"><span class="stat-label">Античит</span><span class="stat-val">' + esc(acText) + '</span></div>' +
       '</div>' +
       '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-mouse-driver"' + (pref ? ' checked' : '') + '><span class="switch-track"></span></span>' +
         '<span class="switch-copy"><b>Использовать драйвер мыши (если установлен)</b><small>Курсор, кнопки и колесо идут через виртуальный HID-драйвер DSM; без драйвера, при его сбое, в guard-режиме и при античите автоматически используется SendInput. Клавиатура и колесо с модификатором всегда идут через SendInput.</small></span></label>' +
+      '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-legacy-gamepad"' + (gpPref ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Виртуальный геймпад для старых игр (DirectInput / joyGetPosEx)</b><small>Драйвер 1.1+ (ABI 2) показывает стандартный HID-геймпад: 6 осей, 16 кнопок, POV-крестовина. Старые игры вроде NFS Underground 2 видят совместимый геймпад без поддержки DualSense. Настройка безопасно игнорируется, если установлен только драйвер мыши 1.0 (ABI 1); если современная игра видит два контроллера — выключите.</small></span></label>' +
       '<div class="driver-policy"><span class="simple-label">Если обнаружен античит</span><div class="seg" role="group" aria-label="Политика при античите">' +
         '<button type="button" class="seg-btn' + (action === 'passive' ? ' is-active' : '') + '" data-ac-action="passive" aria-pressed="' + (action === 'passive' ? 'true' : 'false') + '" title="Как раньше: ввод полностью приостанавливается">Пауза ввода (по умолчанию)</button>' +
         '<button type="button" class="seg-btn' + (action === 'sendinput' ? ' is-active' : '') + '" data-ac-action="sendinput" aria-pressed="' + (action === 'sendinput' ? 'true' : 'false') + '" title="Драйвер отключается, обычная работа продолжается через SendInput">Работать через SendInput</button>' +
@@ -3643,7 +3666,7 @@
     const info = driverStatusInfo(d);
     const foldHint = $('#sys-driver-fold-hint');
     if (foldHint) foldHint.textContent = info.title + '. ' + info.text;
-    const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.anticheat_action || 'passive', drvMod.installed_version, drvMod.latest_version]);
+    const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.legacy_gamepad !== false, app.anticheat_action || 'passive', drvMod.installed_version, drvMod.latest_version]);
     if (host.dataset.sig === sig) return;
     host.dataset.sig = sig;
     host.innerHTML = driverCardBodyHtml(info);
@@ -5003,7 +5026,10 @@
       ? { aria: 'Схема Xbox-геймпада: кнопки A/B/X/Y, стики и триггеры', l2: 'LT', r2: 'RT', l1: 'LB', r1: 'RB', touch: '', triangle: 'Y', circle: 'B', cross: 'A', square: 'X' }
       : { aria: 'Схема DualSense: кнопки, стики и триггеры', l2: 'L2', r2: 'R2', l1: 'L1', r1: 'R1', touch: 'тачпад', triangle: '△', circle: '○', cross: '×', square: '□' };
     return '<svg class="ds-pad" viewBox="0 0 420 240" role="img" aria-label="' + t.aria + '">' +
-      '<path class="ds-shell" d="M112 38 C80 34 52 46 34 76 C13 112 14 166 36 196 C52 220 86 220 106 196 L138 150 H282 L314 196 C334 220 368 220 384 196 C406 166 407 112 386 76 C368 46 340 34 308 38 C262 44 158 44 112 38 Z"/>' +
+      /* Full symmetric DualSense silhouette: the center body continues below
+         the sticks (no cutout/notch), so the sticks and PS/mute row sit inside
+         the shell and the left/right grips are mirror images. */
+      '<path class="ds-shell" d="M118 38 C86 34 56 46 38 74 C16 108 12 160 34 198 C48 221 82 224 106 204 C122 196 138 194 154 194 L266 194 C282 194 298 196 314 204 C338 224 372 221 386 198 C408 160 404 108 382 74 C364 46 334 34 302 38 C262 43 158 43 118 38 Z"/>' +
       '<g class="ds-btn ds-trigger" data-pad-trigger="l2"><rect class="ds-trigger-bg" x="42" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="l2" x="42" y="8" width="42" height="22" rx="9"/><text x="63" y="23">' + t.l2 + '</text></g>' +
       '<g class="ds-btn ds-trigger" data-pad-trigger="r2"><rect class="ds-trigger-bg" x="336" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="r2" x="336" y="8" width="42" height="22" rx="9"/><text x="357" y="23">' + t.r2 + '</text></g>' +
       '<g class="ds-btn" data-pad-btn="l1"><rect x="84" y="27" width="52" height="17" rx="8"/><text x="110" y="39">' + t.l1 + '</text></g>' +
@@ -5011,20 +5037,21 @@
       '<g class="ds-btn ds-touch" data-pad-btn="touch_click"><rect x="148" y="42" width="124" height="54" rx="11"/><text x="210" y="73">' + t.touch + '</text></g>' +
       '<g class="ds-btn ds-small" data-pad-btn="create"><rect x="118" y="50" width="18" height="9" rx="4"/><text x="127" y="72">⋯</text></g>' +
       '<g class="ds-btn ds-small" data-pad-btn="options"><rect x="284" y="50" width="18" height="9" rx="4"/><text x="293" y="72">≡</text></g>' +
-      '<g class="ds-btn ds-small" data-pad-btn="mute"><rect x="198" y="101" width="24" height="8" rx="4"/><text x="210" y="121">mute</text></g>' +
-      '<g class="ds-btn ds-small" data-pad-btn="ps"><circle cx="210" cy="132" r="8"/><text x="210" y="154">PS</text></g>' +
+      '<g class="ds-btn ds-small" data-pad-btn="mute"><rect x="198" y="98" width="24" height="8" rx="4"/><text x="210" y="117">mute</text></g>' +
+      '<g class="ds-btn ds-small" data-pad-btn="ps"><circle cx="210" cy="134" r="8"/><text x="210" y="154">PS</text></g>' +
       '<g class="ds-dpad">' +
-        '<g class="ds-btn" data-pad-btn="dpad_up"><rect x="116" y="96" width="18" height="20" rx="4"/></g>' +
-        '<g class="ds-btn" data-pad-btn="dpad_down"><rect x="116" y="136" width="18" height="20" rx="4"/></g>' +
-        '<g class="ds-btn" data-pad-btn="dpad_left"><rect x="96" y="116" width="20" height="18" rx="4"/></g>' +
-        '<g class="ds-btn" data-pad-btn="dpad_right"><rect x="134" y="116" width="20" height="18" rx="4"/></g>' +
+        '<g class="ds-btn" data-pad-btn="dpad_up"><rect x="107" y="84" width="18" height="28" rx="4"/></g>' +
+        '<g class="ds-btn" data-pad-btn="dpad_down"><rect x="107" y="112" width="18" height="28" rx="4"/></g>' +
+        '<g class="ds-btn" data-pad-btn="dpad_left"><rect x="88" y="103" width="28" height="18" rx="4"/></g>' +
+        '<g class="ds-btn" data-pad-btn="dpad_right"><rect x="116" y="103" width="28" height="18" rx="4"/></g>' +
+        '<circle class="ds-dpad-hub" cx="116" cy="112" r="8" aria-hidden="true"/>' +
       '</g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="triangle"><circle cx="306" cy="82" r="13"/><text x="306" y="88">' + t.triangle + '</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="circle"><circle cx="332" cy="106" r="13"/><text x="332" y="112">' + t.circle + '</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="cross"><circle cx="306" cy="130" r="13"/><text x="306" y="137">' + t.cross + '</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="square"><circle cx="280" cy="106" r="13"/><text x="280" y="112">' + t.square + '</text></g>' +
-      '<g class="ds-stick" data-pad-stick="l"><circle cx="164" cy="152" r="27"/><circle class="ds-stick-dot" data-stick-dot="l" cx="164" cy="152" r="13"/></g>' +
-      '<g class="ds-stick" data-pad-stick="r"><circle cx="256" cy="178" r="27"/><circle class="ds-stick-dot" data-stick-dot="r" cx="256" cy="178" r="13"/></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="triangle"><circle cx="304" cy="88" r="13"/><text x="304" y="94">' + t.triangle + '</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="circle"><circle cx="330" cy="112" r="13"/><text x="330" y="118">' + t.circle + '</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="cross"><circle cx="304" cy="136" r="13"/><text x="304" y="143">' + t.cross + '</text></g>' +
+      '<g class="ds-btn ds-face" data-pad-btn="square"><circle cx="278" cy="112" r="13"/><text x="278" y="118">' + t.square + '</text></g>' +
+      '<g class="ds-stick" data-pad-stick="l"><circle cx="158" cy="162" r="26"/><circle class="ds-stick-dot" data-stick-dot="l" cx="158" cy="162" r="12"/></g>' +
+      '<g class="ds-stick" data-pad-stick="r"><circle cx="262" cy="162" r="26"/><circle class="ds-stick-dot" data-stick-dot="r" cx="262" cy="162" r="12"/></g>' +
       '</svg>';
   }
   function refreshGamepadDiagram() {
@@ -8030,6 +8057,14 @@
       scheduleSave();
       return;
     }
+    if (el.id === 'sys-legacy-gamepad') {
+      if (!state.config) return;
+      const a = appCfgMut();
+      a.legacy_gamepad = !!el.checked;
+      refreshDriverCard();
+      scheduleSave();
+      return;
+    }
     if (el.matches && el.matches('[data-ext-toggle]')) {
       toggleExtension(el.dataset.extToggle, !!el.checked);
       return;
@@ -8396,6 +8431,19 @@
     if (modeSwitch) modeSwitch.addEventListener('click', function (e) {
       const b = e.target.closest('[data-ui-mode]');
       if (b) switchUiMode(b.dataset.uiMode);
+    });
+    // RU / EN interface language switch (i18n.js runtime dictionary)
+    const langSeg = $('#hdr-lang-seg');
+    if (langSeg) langSeg.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-lang]');
+      if (!b || !state.config) return;
+      const next = b.dataset.lang === 'en' ? 'en' : 'ru';
+      const a = appCfgMut();
+      if ((a.ui_lang || 'ru') === next) return;
+      a.ui_lang = next;
+      applyUiLang();
+      updateHeader();
+      scheduleSave();
     });
     const simpleHost = $('#screen-simple');
     if (simpleHost) {

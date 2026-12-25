@@ -247,6 +247,10 @@ pub struct Shared {
     pub dev_driver: Mutex<Option<DevDriverOverride>>,
     /// Number of mouse events delivered through the simulated driver (QA).
     pub driver_mock_sends: AtomicU64,
+    /// Number of HID gamepad reports accepted by the driver (real or simulated).
+    pub driver_gamepad_sends: AtomicU64,
+    /// Last HID gamepad report accepted by the driver (diagnostics / QA).
+    pub driver_gamepad_last: Mutex<Option<crate::driver::DsmGamepadInput>>,
     /// Set by the updater while the HID driver package is being replaced:
     /// the engine closes its device handle so `pnputil` can rebind the device
     /// and the post-install health check cannot pass against a stale handle.
@@ -363,6 +367,8 @@ impl Shared {
             input_backend: Mutex::new(crate::driver::InputBackendStatus::default()),
             dev_driver: Mutex::new(None),
             driver_mock_sends: AtomicU64::new(0),
+            driver_gamepad_sends: AtomicU64::new(0),
+            driver_gamepad_last: Mutex::new(None),
             driver_update: AtomicBool::new(false),
             driver_handle_open: AtomicBool::new(false),
             sendinput_mouse_calls: AtomicU64::new(0),

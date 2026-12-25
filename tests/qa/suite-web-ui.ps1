@@ -41,6 +41,10 @@ try {
             Assert-Qa -Name 'ui_effects_default_auto' -Condition ([string]$boot.config.app.ui_effects -eq 'auto') -Detail ("value=" + $boot.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'ui_effect_theme_default_auto' -Condition ([string]$boot.config.app.ui_effect_theme -eq 'auto') -Detail ("value=" + $boot.config.app.ui_effect_theme) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'ui_steam_wallpaper_default_off' -Condition ($boot.config.app.ui_steam_wallpaper -eq $false) -Detail ("value=" + $boot.config.app.ui_steam_wallpaper) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'legacy_gamepad_default_on' -Condition ($boot.config.app.legacy_gamepad -eq $true) -Detail ("value=" + $boot.config.app.legacy_gamepad) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'ui_lang_default_ru' -Condition ([string]$boot.config.app.ui_lang -eq 'ru') -Detail ("value=" + $boot.config.app.ui_lang) -Severity 'severe' -Category 'ui'
+            $mdBoot = $boot.display.mouse_driver
+            Assert-Qa -Name 'mouse_driver_gamepad_status_fields' -Condition ($null -ne $mdBoot -and ($mdBoot.PSObject.Properties.Name -contains 'gamepad_supported') -and ($mdBoot.PSObject.Properties.Name -contains 'gamepad_sends') -and ($mdBoot.PSObject.Properties.Name -contains 'gamepad_last')) -Detail ("fields=" + (($mdBoot.PSObject.Properties.Name) -join ',')) -Severity 'severe' -Category 'ui'
             $steamOff = Invoke-QaApi -App $app -Path '/api/steam/recent'
             $steamOffOk = ($steamOff.ok -eq $true) -and ($steamOff.steam.enabled -eq $false) -and ($null -eq $steamOff.steam.wallpaper) -and (@($steamOff.steam.games).Count -eq 0)
             Assert-Qa -Name 'steam_recent_disabled_by_default' -Condition $steamOffOk -Detail ("enabled=" + $steamOff.steam.enabled) -Severity 'moderate' -Category 'ui'
@@ -215,6 +219,16 @@ try {
         Assert-Qa -Name 'rc9_electronika_assets_served' -Condition $hasRc9Assets -Detail ("js=" + $elJs.Content.Length + " games=" + $elGames.Content.Length + " css=" + $elCss.Content.Length) -Severity 'severe' -Category 'ui'
         $hasRc9Ui = ($page.Content -match 'data-nav="electronika"') -and ($page.Content -match 'id="screen-electronika"') -and ($page.Content -match 'src="electronika\.js"') -and ($page.Content -match 'src="electronika-games\.js"') -and ($page.Content -match 'href="electronika\.css"') -and ($js.Content -match 'renderElectronikaScreen') -and ($js.Content -match "screen === 'electronika'") -and ($css.Content -match ':not\(\[data-nav="electronika"\]\)') -and ([string]$aboutApi.about.copyright -match 'Just4KL brand') -and ($aboutSvg.Content -match 'Just4KL brand')
         Assert-Qa -Name 'rc9_electronika_screen_and_copyright_static' -Condition $hasRc9Ui -Detail ("nav=" + ($page.Content -match 'data-nav="electronika"') + " copyright=" + ([string]$aboutApi.about.copyright -match 'Just4KL brand')) -Severity 'severe' -Category 'ui'
+        # 0.2.10-beta-rc9.1: legacy gamepad driver ABI 2 + RU/EN localization assets.
+        $i18nJs = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/i18n.js') -TimeoutSec 15
+        $i18nEn = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/i18n-en.js') -TimeoutSec 15
+        $driverC = Get-Content (Join-Path $repo 'driver\vmouse\dsmvmouse.c') -Raw -Encoding UTF8
+        $driverH = Get-Content (Join-Path $repo 'driver\dsm_vmouse_ioctl.h') -Raw -Encoding UTF8
+        $driverInf = Get-Content (Join-Path $repo 'driver\vmouse\dsmvmouse.inf') -Raw -Encoding UTF8
+        $hasRc91Assets = ($i18nJs.StatusCode -eq 200) -and ($i18nEn.StatusCode -eq 200) -and ($i18nJs.Content -match 'MutationObserver') -and ($i18nJs.Content -match 'window\.DSM_I18N') -and ($i18nEn.Content -match 'DSM_I18N_EN') -and ($i18nEn.Content -match 'Виртуальный геймпад') -and ($page.Content -match 'id="hdr-lang-seg"') -and ($page.Content -match 'src="i18n\.js"') -and ($js.Content -match 'applyUiLang') -and ($js.Content -match 'sys-legacy-gamepad') -and ($js.Content -match 'M118 38 C86 34') -and ($js.Content -match 'ds-dpad-hub') -and ($js.Content -match 'data-pad-stick="r"><circle cx="262" cy="162"') -and ($css.Content -match '\.lang-toggle') -and ($css.Content -match '\.ds-pad \.ds-dpad-hub')
+        Assert-Qa -Name 'rc91_i18n_and_legacy_gamepad_ui_assets' -Condition $hasRc91Assets -Detail ("i18n=" + $i18nJs.Content.Length + " en=" + $i18nEn.Content.Length + " lang=" + ($page.Content -match 'hdr-lang-seg') + " toggle=" + ($js.Content -match 'sys-legacy-gamepad')) -Severity 'severe' -Category 'ui'
+        $hasRc91Driver = ($driverH -match 'DSM_VMOUSE_ABI_VERSION 2u') -and ($driverH -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverH -match 'DSM_HAT_CENTERED') -and ($driverC -match 'DSM_VMOUSE_GAMEPAD_REPORT_ID 2u') -and ($driverC -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverC -match 'DsmBuildGamepadReport') -and ($driverC -match 'Game Pad') -and ($driverInf -match '12/25/2026,1\.1\.0\.0')
+        Assert-Qa -Name 'rc91_driver_abi2_gamepad_sources' -Condition $hasRc91Driver -Detail ("abi2=" + ($driverH -match 'ABI_VERSION 2u') + " ioctl=" + ($driverC -match 'GAMEPAD') + " inf=" + ($driverInf -match '1\.1\.0\.0')) -Severity 'severe' -Category 'driver'
         # STT 0.2.3 host integration: package discovery + corrupt config backup warning.
         $sttExtHost = @($boot.extensions | Where-Object { $_.id -eq 'stt' -and $_.valid -eq $true })
         Assert-Qa -Name 'extension_stt_discovered_host' -Condition ($sttExtHost.Count -eq 1 -and [string]$sttExtHost[0].version -eq $sttVersion) -Detail ("stt=" + $sttVersion) -Severity 'severe' -Category 'ui'
@@ -697,6 +711,44 @@ JSON.stringify((function(){
                 $el2Ok = ($el2.activeCard -eq 'tainy-okeana') -and ($el2.title -eq 'Тайны океана') -and ($el2.mode -eq 'playing') -and ($null -ne $el2.px) -and ([double]$el2.px -gt 1.5) -and ([int]$el2.dark -gt 100) -and ([string]$el2.parsed -match 'tainy-okeana')
                 Assert-Qa -Name 'rc9_electronika_cartridge_switch_keyboard_input' -Condition $el2Ok -Detail ("card=" + $el2.activeCard + " title=" + $el2.title + " px=" + $el2.px + " dark=" + $el2.dark) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc9_electronika_cartridge_switch_keyboard_input' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # RC9.1: RU/EN switch translates the live UI (runtime DOM + MutationObserver).
+            $langPre = @'
+new Promise(res => {
+  const b = document.querySelector('#hdr-lang-seg [data-lang="en"]');
+  if (b) b.click();
+  setTimeout(() => { const n = document.querySelector('.nav-item[data-nav="system"]'); if (n) n.click(); setTimeout(res, 1500); }, 750);
+})
+'@
+            $langExpr = @'
+JSON.stringify((function(){
+  const q = s => document.querySelector(s);
+  const navText = t => { const b = q('#nav [data-nav="' + t + '"]'); return b ? (b.textContent || '').trim() : ''; };
+  const sys = q('#screen-system');
+  const sysText = sys ? (sys.textContent || '') : '';
+  const block = q('#sys-driver-body');
+  const blockText = block ? (block.textContent || '') : '';
+  return { lang: document.documentElement.lang, engine: window.DSM_I18N ? window.DSM_I18N.getLang() : null,
+    dict: window.DSM_I18N ? window.DSM_I18N.dictionarySize() : 0,
+    navMain: navText('simple'), navGamepad: navText('gamepad'), navSystem: navText('system'),
+    enPressed: q('#hdr-lang-seg [data-lang="en"]') ? q('#hdr-lang-seg [data-lang="en"]').getAttribute('aria-pressed') : null,
+    hasDriverCard: !!block, blockLen: blockText.length, blockSample: blockText.slice(0, 220),
+    titleText: (q('#hdr-title') || {}).textContent || '', activeScreen: (q('.screen.is-active') || {}).id || '',
+    driverText: blockText.slice(0, 500), hasEnglishDriver: /Driver|Mouse driver/.test(blockText),
+    hasEnglishTitle: /Driver|System/.test((q('#hdr-title') || {}).textContent || ''),
+    body: (sysText.match(/Gamepad|Driver|Input|System/g) || []).slice(0, 8) };
+})())
+'@
+            try {
+                $langUi = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3600 -PreExpression $langPre -Expression $langExpr).Value | ConvertFrom-Json
+                $langOk = ($langUi.lang -eq 'en') -and ($langUi.engine -eq 'en') -and ([int]$langUi.dict -gt 400) -and ($langUi.navMain -eq 'Home') -and ($langUi.navGamepad -eq 'Gamepad') -and ($langUi.navSystem -eq 'System') -and ($langUi.enPressed -eq 'true') -and $langUi.hasDriverCard -and $langUi.hasEnglishDriver -and $langUi.hasEnglishTitle
+                Assert-Qa -Name 'rc91_english_ui_switch_translates_live_dom' -Condition $langOk -Detail ("lang=" + $langUi.lang + " nav=" + $langUi.navMain + "/" + $langUi.navGamepad + "/" + $langUi.navSystem + " dict=" + $langUi.dict + " driver=" + $langUi.hasEnglishDriver + " title=" + $langUi.hasEnglishTitle + " titleText=" + $langUi.titleText + " screen=" + $langUi.activeScreen + " block=" + $langUi.hasDriverCard + " len=" + $langUi.blockLen + " sample=" + $langUi.blockSample) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc91_english_ui_switch_translates_live_dom' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            try {
+                $bLang = Invoke-QaApi -App $app -Path '/api/bootstrap'
+                $cfgLang = $bLang.config
+                $cfgLang.app.ui_lang = 'ru'
+                [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgLang)
+            } catch {}
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })

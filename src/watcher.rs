@@ -693,14 +693,14 @@ pub fn run(shared: Arc<Shared>) {
             (
                 Mode::Mismatch,
                 Some(resolved_id.clone()),
-                format!("Курсор над {c}, фокус в {f}: профильные бинды ждут активации окна; работают только системные слоты"),
+                format!("Курсор над {c}, фокус в {f}: работают движение курсора, клики мыши и системные слоты; клавиатурные бинды ждут активации окна"),
             )
         } else if is_game_profile {
             let name = profile.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Игра".into());
             (
                 Mode::Handoff,
                 Some(resolved_id.clone()),
-                format!("Игровой режим: управление у игры/Steam ({name}); работают только системные слоты (L3+R3, стрелки+свайпы)"),
+                format!("Игровой режим: мышь и клавиатура у игры/Steam ({name}); работают системные слоты (L3+R3, стрелки+свайпы) и виртуальный HID-геймпад, если он включён"),
             )
         } else {
             let name = profile.as_ref().map(|p| p.name.as_str()).unwrap_or("—");
