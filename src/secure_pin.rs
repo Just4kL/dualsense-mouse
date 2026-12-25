@@ -798,9 +798,9 @@ thread_local! {
 thread_local! {
     static PROMPT_UI_HWND: RefCell<HWND> = RefCell::new(std::ptr::null_mut());
 }
-/// Re-entrancy guard (depth counter): SetWindowTextW on a PIN box sends
-/// EN_CHANGE synchronously to this same window procedure, so programmatic
-/// edits must be ignored by the input handler.
+// Re-entrancy guard (depth counter): SetWindowTextW on a PIN box sends
+// EN_CHANGE synchronously to this same window procedure, so programmatic
+// edits must be ignored by the input handler.
 thread_local! {
     static PROMPT_MUTATING: Cell<u32> = Cell::new(0);
 }

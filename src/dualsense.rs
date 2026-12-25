@@ -209,7 +209,9 @@ impl ControllerState {
 }
 
 /// Parse one HID input report (including report ID in `buf[0]`).
-/// Returns `None` for unknown, truncated or corrupt reports.
+/// Returns `None` for unknown, truncated or corrupt reports. Test-only helper;
+/// production code calls `parse_report_for` with the detected model/transport.
+#[cfg(test)]
 pub fn parse_report(buf: &[u8]) -> Option<ControllerState> {
     parse_report_for(ControllerKind::DualSense, false, buf)
 }

@@ -26,6 +26,7 @@ struct Logger {
     level: u8, // 0 error, 1 warn, 2 info, 3 debug
     stderr: bool,
     ring: VecDeque<LogEntry>,
+    emits: u64,
 }
 
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
@@ -77,6 +78,7 @@ pub fn init(dir: &Path, stderr: bool) {
         level: 2,
         stderr,
         ring: VecDeque::with_capacity(RING_CAP),
+        emits: 0,
     };
     let _ = LOGGER.set(Mutex::new(logger));
 }
@@ -119,6 +121,17 @@ fn emit(level: u8, msg: &str) {
     if let Some(f) = g.file.as_mut() {
         let _ = writeln!(f, "{line}");
         let _ = f.flush();
+    }
+    g.emits = g.emits.wrapping_add(1);
+    // Long-running tray instances must rotate app.log while it is open, not
+    // only on the next startup. Check every 256 records (cheap stat call).
+    if g.emits % 256 == 0 {
+        let path = g.dir.join("app.log");
+        if fs::metadata(&path).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {
+            g.file.take(); // close before rename on Windows
+            rotate_if_needed(&g.dir, &path);
+            g.file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        }
     }
     if g.stderr {
         eprintln!("{line}");

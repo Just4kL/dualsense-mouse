@@ -78,6 +78,16 @@
             <button type="button" class="ui-mode-btn" data-ui-mode="simple" aria-pressed="false" title="Упрощённый режим: только основное и готовые преднастройки">Простой</button>
             <button type="button" class="ui-mode-btn is-active" data-ui-mode="advanced" aria-pressed="true" title="Продвинутый режим: все разделы и тонкие настройки">Продвинутый</button>
           </div>
+          <div class="seg theme-toggle" id="hdr-theme-seg" role="group" aria-label="Тема оформления: авто, день или ночь" title="Тема оформления">
+            <button type="button" class="seg-btn theme-toggle-btn theme-toggle-auto is-active" data-hdr-theme="auto" aria-pressed="true" aria-label="Авто — как в системе" title="Авто — как в системе">Авто</button>
+            <button type="button" class="seg-btn theme-toggle-btn" data-hdr-theme="light" aria-pressed="false" aria-label="Дневной режим (светлая тема)" title="Дневной режим">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/><path d="M12 2.8v2.1M12 19.1v2.1M2.8 12h2.1M19.1 12h2.1M5.5 5.5l1.5 1.5M17 17l1.5 1.5M18.5 5.5 17 7M7 17l-1.5 1.5"/></svg>
+            </button>
+            <button type="button" class="seg-btn theme-toggle-btn" data-hdr-theme="dark" aria-pressed="false" aria-label="Ночной режим (тёмная тема)" title="Ночной режим">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20.2 14.6A8.6 8.6 0 0 1 9.4 3.8 8.6 8.6 0 1 0 20.2 14.6Z" fill="currentColor" stroke="none"/><path d="M17.2 4.2l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5.5-1.3Z" fill="currentColor" stroke="none" opacity=".65"/></svg>
+            </button>
+          </div>
+          <span class="sr-only" id="theme-live" role="status" aria-live="polite"></span>
           <button type="button" class="save-pill" id="save-pill" data-state="saving" title="Статус сохранения настроек">
             <span class="save-dot" aria-hidden="true"></span>
             <span id="save-text">Загрузка…</span>
@@ -873,6 +883,15 @@
                 <button type="button" class="seg-btn is-active" data-log-filter="all" aria-pressed="true">Все</button>
                 <button type="button" class="seg-btn" data-log-filter="important" aria-pressed="false">Важные</button>
               </div>
+              <label class="logs-level" title="Уровень журнала (сколько событий записывать в файл)">
+                <span class="sr-only">Уровень журнала</span>
+                <select class="select" id="logs-log-level" data-app-select="log_level" aria-label="Уровень журнала">
+                  <option value="error">Ошибки</option>
+                  <option value="warn">Предупреждения</option>
+                  <option value="info">Информация</option>
+                  <option value="debug">Отладка</option>
+                </select>
+              </label>
               <button type="button" class="btn btn-soft btn-sm" id="btn-logs-refresh">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.6L4 8M4 5v3h3M4 13a8 8 0 0 0 14.6 4.6L20 16M20 19v-3h-3"/></svg>
                 <span>Обновить</span>

@@ -20,7 +20,7 @@
   --border-strong: rgba(160, 185, 225, 0.21);
   --text: #E8EEF8;
   --text-2: #C6D0E0;
-  --muted: #8A97AD;
+  --muted: #A3B0C5;
   --faint: #8794AC;
 
   --blue: #60A5FA;
@@ -124,8 +124,8 @@
   --border-strong: rgba(15, 23, 42, 0.17);
   --text: #101827;
   --text-2: #2C3A52;
-  --muted: #526075;
-  --faint: #556277;
+  --muted: #4B5B70;
+  --faint: #586579;
 
   --blue-ink: #1D4ED8;
   --violet-ink: #6D28D9;
@@ -2916,4 +2916,184 @@ html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 10
 @media (prefers-reduced-motion: reduce) {
   .dp-star { animation: none; }
   .fx-wallpaper { transition: none; }
+}
+
+/* ==========================================================================
+   0.2.10-beta-rc5: global Авто / Солнце / Полумесяц switch in the sticky header
+   Sun = warm amber glow, Moon = cool silver-blue night
+   ========================================================================== */
+.theme-toggle {
+  padding: 2px; gap: 2px; border-radius: 999px; flex: none;
+  background: var(--bg-soft);
+}
+.theme-toggle .seg-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; min-height: 30px; padding: 0; border-radius: 999px;
+  color: var(--muted);
+  transition: background var(--t-med) ease, color var(--t-med) ease, box-shadow var(--t-med) ease;
+}
+.theme-toggle .seg-btn.theme-toggle-auto {
+  width: auto; padding: 0 9px; font-size: 11.5px; font-weight: 650; letter-spacing: .01em;
+}
+.theme-toggle .seg-btn svg { width: 17px; height: 17px; display: block; }
+.theme-toggle .seg-btn:not(.is-active):hover { color: var(--text); background: var(--surface-2); }
+.theme-toggle .seg-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.theme-toggle .seg-btn.is-active[data-hdr-theme="auto"] {
+  background: var(--surface-3); color: var(--text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 1px 4px rgba(0, 0, 0, .18);
+}
+:root[data-theme="light"] .theme-toggle .seg-btn.is-active[data-hdr-theme="auto"] {
+  background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .14);
+}
+/* When "Авто" is active, softly mark which theme Windows currently resolves to. */
+.theme-toggle .seg-btn.is-resolved:not(.is-active)[data-hdr-theme="light"] {
+  color: #F3B24C; background: rgba(245, 158, 11, .12);
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, .28);
+}
+.theme-toggle .seg-btn.is-resolved:not(.is-active)[data-hdr-theme="dark"] {
+  color: #B9C6E6; background: rgba(96, 116, 170, .16);
+  box-shadow: inset 0 0 0 1px rgba(150, 170, 220, .25);
+}
+:root[data-theme="light"] .theme-toggle .seg-btn.is-resolved:not(.is-active)[data-hdr-theme="light"] {
+  color: #92400E; background: rgba(245, 158, 11, .14);
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, .24);
+}
+:root[data-theme="light"] .theme-toggle .seg-btn.is-resolved:not(.is-active)[data-hdr-theme="dark"] {
+  color: #3F4E6E; background: rgba(51, 65, 105, .10);
+  box-shadow: inset 0 0 0 1px rgba(51, 65, 105, .20);
+}
+.theme-toggle .seg-btn.is-active[data-hdr-theme="light"] {
+  color: #FFF1D4;
+  background: linear-gradient(135deg, #6F3C08 0%, #9A5310 55%, #AD6413 100%);
+  box-shadow: 0 0 0 1px rgba(255, 196, 92, .35), 0 0 13px rgba(251, 191, 36, .38), inset 0 1px 0 rgba(255, 244, 214, .30);
+}
+.theme-toggle .seg-btn.is-active[data-hdr-theme="dark"] {
+  color: #EAF0FF;
+  background: linear-gradient(135deg, #10182E 0%, #263352 55%, #475775 100%);
+  box-shadow: 0 0 0 1px rgba(163, 179, 214, .32), 0 0 12px rgba(78, 102, 176, .42), inset 0 1px 0 rgba(255, 255, 255, .16);
+}
+:root[data-theme="light"] .theme-toggle .seg-btn.is-active[data-hdr-theme="light"] {
+  color: #6B3204;
+  background: linear-gradient(135deg, #FFD56B 0%, #FFE4A0 70%, #FFF0C4 100%);
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, .30), 0 3px 12px rgba(245, 158, 11, .38), inset 0 1px 0 rgba(255, 255, 255, .72);
+}
+:root[data-theme="light"] .theme-toggle .seg-btn.is-active[data-hdr-theme="dark"] {
+  color: #F4F7FF;
+  background: linear-gradient(135deg, #1D2742 0%, #3A4969 58%, #5A6782 100%);
+  box-shadow: 0 0 0 1px rgba(51, 65, 105, .34), 0 3px 10px rgba(30, 41, 59, .28), inset 0 1px 0 rgba(255, 255, 255, .20);
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle .seg-btn { transition: none; }
+}
+
+/* ==========================================================================
+   0.2.10-beta-rc5: UX polish (mobile header, system sub-folds, wallpaper, snow)
+   ========================================================================== */
+.topbar-actions { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.topbar-status-row { align-items: center; }
+.topbar-status-row .daypart-chip { min-height: 34px; padding-top: 2px; padding-bottom: 2px; }
+.daypart-chip .daypart-icon, .daypart-chip .daypart-icon svg { width: 52px; height: 26px; }
+.mode-chip[data-mode="paused"], .mode-chip[data-mode="mismatch"] {
+  background: var(--amber-bg); color: var(--amber-ink); border-color: var(--amber-bd);
+}
+.mode-chip[data-mode="passive"] { background: var(--red-bg); color: var(--red-ink); border-color: var(--red-bd); }
+.mode-chip[data-mode="handoff"] { background: var(--violet-bg); color: var(--violet-ink); border-color: var(--violet-bd); }
+
+/* Wallpaper visible through the chrome; cards stay opaque for contrast. */
+.sidebar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-soft) 82%, transparent), color-mix(in srgb, var(--bg) 86%, transparent) 70%);
+  backdrop-filter: blur(18px) saturate(1.05);
+}
+.topbar { background: color-mix(in srgb, var(--bg) 76%, transparent); }
+:root[data-theme="light"] .sidebar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-soft) 86%, transparent), color-mix(in srgb, var(--bg) 88%, transparent) 70%);
+}
+:root[data-theme="light"] .topbar { background: color-mix(in srgb, var(--bg) 80%, transparent); }
+
+.fx-wallpaper { filter: blur(24px) saturate(1.02) brightness(0.60); }
+.fx-wallpaper.is-on { opacity: 0.86; }
+.fx-under::after {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg) 46%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 58%, transparent) 52%,
+    color-mix(in srgb, var(--bg) 94%, transparent) 100%);
+}
+:root[data-theme="light"] .fx-wallpaper { filter: blur(26px) saturate(0.95) brightness(0.95); }
+:root[data-theme="light"] .fx-wallpaper.is-on { opacity: 0.50; }
+:root[data-theme="light"] .fx-under::after {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg) 52%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 66%, transparent) 52%,
+    color-mix(in srgb, var(--bg) 94%, transparent) 100%);
+}
+
+/* Effects canvas lives between the background layers and app content:
+   flakes never draw over card text/controls. */
+.fx-over { z-index: 0; }
+
+/* System tabs: compact sub-folds and nested security/license blocks. */
+.sys-subfold {
+  margin-top: 12px; padding: 0 12px; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--bg-soft);
+}
+.sys-subfold > summary {
+  cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+  padding: 10px 24px 10px 2px; list-style: none; position: relative;
+}
+.sys-subfold > summary::-webkit-details-marker { display: none; }
+.sys-subfold > summary::after {
+  content: "+"; position: absolute; right: 4px; top: 10px;
+  color: var(--muted); font-weight: 700;
+}
+.sys-subfold[open] > summary::after { content: "−"; }
+.sys-subfold[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+.sys-subfold-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 0 12px; }
+.sys-subfold-body .switch-row:first-child { padding-top: 0; }
+.sys-nested-block { padding: 0; min-width: 0; }
+.sys-fold-body .sys-nested-block .card-head { margin-top: 4px; }
+.sys-fold-body > .sys-nested-block .card-title { font-size: 16px; }
+#sys-about-fold .sys-fold-body { padding-top: 4px; }
+
+/* Log level select lives with the log filters. */
+.logs-level .select { width: auto; min-width: 150px; }
+
+/* Disabled buttons must not look like a bright primary action. */
+.btn:disabled { opacity: 1; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); box-shadow: none; filter: none; }
+.btn-primary:disabled { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+
+/* Light theme OFF switches: visible track + white knob. */
+:root[data-theme="light"] .switch input:not(:checked) + .switch-track { background: #CBD5E1; border-color: rgba(15, 23, 42, .24); }
+:root[data-theme="light"] .switch input:not(:checked) + .switch-track::after { background: #FFFFFF; box-shadow: 0 1px 3px rgba(15, 23, 42, .28); }
+
+/* Simple hero/extra polish. */
+.simple-hero-actions { align-items: flex-start; }
+.simple-find { margin-top: 2px; }
+.simple-effects-row { align-items: center; }
+.simple-theme-effects { flex-wrap: wrap; }
+.simple-effects-select { min-width: 170px; max-width: 220px; width: auto; flex: 1 1 180px; }
+.simple-theme-effects .simple-effects-note { flex-basis: 100%; }
+.simple-about { margin-top: 8px; }
+.simple-about > summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
+.simple-extra .card-desc { margin-bottom: 4px; }
+
+@media (forced-colors: active) {
+  .theme-toggle .seg-btn.is-active { border: 1px solid Highlight; color: Highlight; background: Canvas; }
+}
+
+@media (max-width: 900px) {
+  .topbar-actions { width: 100%; margin-left: 0; justify-content: flex-start; }
+  .sidebar-foot { display: none; }
+  .sys-tabs { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+  .sys-tab { flex: 0 0 auto; }
+}
+@media (max-width: 560px) {
+  .topbar { padding: 12px 16px 10px; }
+  .content { padding: 16px 16px 44px; }
+  .page-heading p { display: none; }
+  .ui-mode-btn { padding: 0 9px; font-size: 12px; min-height: 28px; }
+  .theme-toggle .seg-btn { width: 32px; min-height: 30px; }
+  .theme-toggle .seg-btn.theme-toggle-auto { padding: 0 7px; }
+  .save-pill { padding: 0 10px; font-size: 12px; }
+  .simple-effects-select { max-width: none; }
+  .simple-find .hint { flex-basis: 100%; }
 }

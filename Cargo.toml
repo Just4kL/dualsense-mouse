@@ -1,6 +1,6 @@
 [package]
 name = "dualsense-mouse"
-version = "0.2.10-beta-rc4"
+version = "0.2.10-beta-rc5"
 edition = "2021"
 description = "DualSense Mouse v2: background DualSense mouse/keyboard profiles, watcher, battery overlay and NuPhy-style browser UI."
 publish = false
@@ -18,7 +18,7 @@ default = []
 # Keeps the console attached in release builds (diagnostics: cargo run --release --features console).
 console = []
 # Skeleton flag for the future Steamworks build (Steam ownership provider).
-# rc2 does not link steam_api64.dll; real integration is planned for rc3.
+# No steam_api64.dll is linked yet; real integration is planned for 0.2.11+.
 steam = []
 
 [dependencies]

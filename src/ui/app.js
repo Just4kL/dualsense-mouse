@@ -179,7 +179,7 @@
     profiles: { title: 'Профили', subtitle: 'Автопереключение по окну под курсором' },
     recommendations: { title: 'Рекомендации', subtitle: 'Готовые раскладки и системные слоты' },
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
-    system: { title: 'Система', subtitle: 'Файл настроек, ввод и безопасность' },
+    system: { title: 'Система', subtitle: 'Файл настроек, автозапуск, память и о программе' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
   };
 
@@ -868,6 +868,36 @@
   /* ---------------------------------------------------------------------- *
    *  Theme
    * ---------------------------------------------------------------------- */
+  function syncThemeControlsUi(pref, resolved) {
+    const p = pref || ((state.config && state.config.app && state.config.app.ui_theme) || 'auto');
+    const r = resolved || ((p === 'dark' || p === 'light') ? p : (darkMq.matches ? 'dark' : 'light'));
+    $$('#ob-theme-seg [data-ob-theme]').forEach(function (b) {
+      const on = b.dataset.obTheme === p;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    $$('#hdr-theme-seg [data-hdr-theme]').forEach(function (b) {
+      const mode = b.dataset.hdrTheme;
+      const on = mode === p;
+      const resolvedMark = mode === r && mode !== 'auto';
+      b.classList.toggle('is-active', on);
+      b.classList.toggle('is-resolved', resolvedMark);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (mode === 'auto') {
+        const rtxt = r === 'light' ? 'светлая' : 'тёмная';
+        b.title = 'Авто — как в системе (сейчас ' + rtxt + ' тема)';
+        b.setAttribute('aria-label', 'Авто — как в системе, сейчас ' + rtxt + ' тема');
+      }
+    });
+    const seg = $('#hdr-theme-seg');
+    if (seg) {
+      seg.dataset.themePref = p;
+      seg.dataset.themeResolved = r;
+      seg.title = p === 'auto'
+        ? ('Авто — как в системе: сейчас ' + (r === 'light' ? 'день' : 'ночь'))
+        : (r === 'light' ? 'Дневной режим включён' : 'Ночной режим включён');
+    }
+  }
   function applyTheme() {
     const pref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
     const resolved = (pref === 'dark' || pref === 'light') ? pref : (darkMq.matches ? 'dark' : 'light');
@@ -875,6 +905,7 @@
       document.documentElement.dataset.theme = resolved;
       // force SVG gradients using CSS variables to re-resolve is automatic; nothing else needed
     }
+    syncThemeControlsUi(pref, resolved);
     renderDaypartChip();
     applyEffectsSettings();
     applySteamWallpaperDom();
@@ -1045,21 +1076,20 @@
     if (upd.any_available && !onUpdatesView) {
       const mods = (upd.modules || []).filter(function (m) { return m && m.available && m.installable; });
       const labels = mods.map(function (m) { return updateModuleTitle(m) + (m.latest_version ? ' v' + m.latest_version : ''); }).join(', ');
-      list.push({ id: 'update-available', kind: 'info', title: 'Доступно обновление', text: labels ? (labels + ' — откройте раздел «Обновления».') : 'Откройте раздел «Обновления».', action: 'open-updates' });
+      const where = uiMode() === 'simple' ? 'карточка обновлений на этом экране' : 'раздел «Обновления»';
+      list.push({ id: 'update-available', kind: 'info', title: 'Доступно обновление', text: labels ? (labels + ' — откройте ' + where + '.') : 'Откройте ' + where + '.', action: 'open-updates' });
     }
     const d = state.display;
     if (!d) return list;
     const mode = d.mode || 'normal';
-    const reason = displayReasonText(d);
     if (d.dry_run) {
-      list.push({ id: 'dryrun', kind: 'warn', title: 'Проверка (dry-run)', text: 'Ввод не отправляется в Windows: не работают SendInput, запуск Telegram и запуск DOOM. Профили, индикация и оверлей доступны.' });
+      list.push({ id: 'dryrun', kind: 'info', title: 'Проверка (dry-run)', text: 'Ввод не отправляется в Windows. Профили, индикация и оверлей доступны.' });
     }
     if (d.connected === false) {
       list.push({ id: 'noconn', kind: 'warn', title: controllerName() + ' не найден', text: 'Подключите геймпад по USB или Bluetooth. Настройки доступны, ввод ждёт контроллер.' });
     }
-    if (mode === 'paused') {
-      list.push({ id: 'paused', kind: 'warn', title: 'Ввод на паузе', text: 'Эмуляция мыши и клавиатуры приостановлена. Нажмите «Продолжить», чтобы вернуть управление.', action: 'resume' });
-    }
+    // Paused is shown once by the amber "Продолжить" button and the hero toggle/badge;
+    // a second banner only duplicates the same action and eats the first screen.
     const ac = d.anti_cheat || {};
     const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
     if (mode === 'passive' || ac.passive) {
@@ -1087,7 +1117,7 @@
     if (mode === 'doom') {
       list.push({
         id: 'doom', kind: 'info', title: 'DOOM: геймпад и мышь управляют игрой',
-        text: 'Левый стик / D-pad — идти, поворачивать и выбирать пункты меню; правый стик ←→ — стрейф; × — принять / огонь (в меню Enter и Y); ○ или Options — отмена / меню (Esc); □ или L2 — использовать; △ — карта; R2 — огонь; R1 — бег; удержание PS (1 с) — закрыть DOOM. Мышь: обзор, ЛКМ — огонь, ПКМ — использовать, колесо — смена оружия. Геймпад передаёт ввод в DOOM напрямую и работает, даже если окно игры не в фокусе; раскладка настраивается в «Система → DOOM».',
+        text: 'Левый стик / D-pad — идти, поворачивать и выбирать пункты меню; правый стик ←→ — стрейф; × — принять / огонь (в меню Enter и Y); ○ или Options — отмена / меню (Esc); □ или L2 — использовать; △ — карта; R2 — огонь; R1 — бег; удержание PS (1 с) — закрыть DOOM. Мышь: обзор, ЛКМ — огонь, ПКМ — использовать, колесо — смена оружия. Геймпад передаёт ввод в DOOM напрямую и работает, даже если окно игры не в фокусе; раскладка настраивается в «Система → Задачи» (карточка DOOM).',
       });
     }
     if (d.connected && d.has_state && d.transport === 'bluetooth' && d.full_mode === false) {
@@ -1209,7 +1239,7 @@
         '<span class="doom-emblem" aria-hidden="true">' + DOOM_ICON + '</span>' +
         '<div class="doom-main">' +
           '<div class="doom-title">' + esc(title) + '</div>' +
-          '<div class="doom-text">Левый стик / D-pad — идти и выбирать; × — принять и огонь; ○ — отмена или меню (Esc); □ — использовать; R2 — огонь; мышь — обзор и ЛКМ/ПКМ. Полная раскладка настраивается в «Система → DOOM: управление».' + (info.suspended ? ' Разверните окно DOOM, чтобы продолжить игру.' : '') + '</div>' +
+          '<div class="doom-text">Левый стик / D-pad — идти и выбирать; × — принять и огонь; ○ — отмена или меню (Esc); □ — использовать; R2 — огонь; мышь — обзор и ЛКМ/ПКМ. Полная раскладка настраивается в «Система → Задачи» (карточка DOOM).' + (info.suspended ? ' Разверните окно DOOM, чтобы продолжить игру.' : '') + '</div>' +
           savesLine + actErr +
         '</div>' +
         '<div class="doom-actions">' + doomBtn('close', 'Закрыть DOOM', 'btn-danger-soft', true) + '</div>' +
@@ -3040,7 +3070,7 @@
         text: 'Драйвер UMDF 2 + VHF активен' + (md.version ? ' (ABI ' + md.version + ')' : '') + '. При сбое драйвера или запуске античита ввод сам переключится на SendInput.',
       };
     }
-    if (md.state === 'disabled') return { cls: 'neutral', title: 'Драйвер мыши отключён в настройках — используется SendInput', text: 'Это необязательно: всё работает через SendInput. Включить можно в «Система → Драйвер мыши» продвинутого режима (кнопка «Подробнее»).' };
+    if (md.state === 'disabled') return { cls: 'neutral', title: 'Драйвер мыши отключён в настройках — используется SendInput', text: 'Это необязательно: всё работает через SendInput. Включить можно в «Система → Ввод → Драйвер мыши и безопасность» продвинутого режима.' };
     if (md.state === 'error') return { cls: 'danger', title: 'Ошибка драйвера мыши — используется SendInput', text: (md.error || 'Драйвер не ответил.') + ' Ввод продолжает работать через SendInput; драйвер будет перепроверен автоматически.' };
     if (md.state === 'ready') return { cls: 'neutral', title: 'Драйвер готов, но сейчас не используется', text: 'Причина: ' + backendReasonLabel(reason) + '. Ввод идёт через SendInput.' };
     if (md.state === 'not_installed' || reason === 'driver_not_installed') {
@@ -3913,29 +3943,27 @@
               '<button type="button" class="seg-btn' + (u.channel !== 'stable' ? ' is-active' : '') + '" data-update-channel="prerelease" aria-pressed="' + (u.channel !== 'stable' ? 'true' : 'false') + '"' + (checking || busy ? ' disabled' : '') + '>Пре-релизы</button>' +
             '</div></div>'
           : '') +
-        '<button type="button" class="btn btn-primary btn-sm" data-update-install-all' + (installAllDisabled ? ' disabled' : '') + '>' + (state.updInstallAllBusy ? 'Запуск…' : 'Обновить всё') + '</button>' +
+        ((variant === 'advanced' || availableInstallable.length > 0)
+          ? '<button type="button" class="btn btn-primary btn-sm" data-update-install-all' + (installAllDisabled ? ' disabled' : '') + '>' + (state.updInstallAllBusy ? 'Запуск…' : 'Обновить всё') + '</button>'
+          : '') +
         '<button type="button" class="btn btn-soft btn-sm" data-update-check' + (checking || busy ? ' disabled' : '') + '>' + (checking ? 'Проверяем…' : 'Проверить обновления') + '</button>' +
       '</div>' +
     '</div>';
-    html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
-      (variant === 'simple' ? 'data-simple-app-toggle="auto_update"' : 'data-app-toggle="auto_update"') +
-      (u.auto_update ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-      '<span class="switch-copy"><b>Автоматически устанавливать обновления</b><small>По умолчанию выключено. Проверка новых версий идёт при запуске и раз в 6 часов, а при наличии обновлений появляется уведомление. Если включить этот тумблер, приложение само установит обновления уже установленных компонентов (с подтверждением PIN, если оно включено ниже). Подпись, SHA-256 и Windows Defender проверяются автоматически.</small></span></label>';
     const sec = (u.security && typeof u.security === 'object') ? u.security : {};
     const pinReq = sec.pin_required === true;
-    html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
-      (variant === 'simple' ? 'data-simple-app-toggle="update_pin_required"' : 'data-app-toggle="update_pin_required"') +
-      (pinReq ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-      '<span class="switch-copy"><b>Требовать PIN перед установкой обновлений</b><small>По умолчанию выключено — выбор за пользователем. Если включить, перед скачиванием обновления откроется отдельное подписанное окно с 4 окошками для PIN-кода (при успехе они подсвечиваются зелёным). Механизм подтверждения остаётся доступным; проверка через Windows Hello (PIN Windows) — в планах.</small></span></label>';
-    html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" ' +
-      (variant === 'simple' ? 'data-simple-app-toggle="hide_pin_from_capture"' : 'data-app-toggle="hide_pin_from_capture"') +
-      (u.hide_pin_from_capture ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-      '<span class="switch-copy"><b>Скрывать окно PIN от записи экрана</b><small>По умолчанию выключено: окно PIN видно в скриншотах, записи и экранной лупе. В удалённом сеансе (RDP, трансляция) скрытие отключается автоматически, чтобы окно не стало невидимым и не блокировало управление.</small></span></label>';
-    if (!pinReq) {
-      html += '<div class="callout callout-muted upd-pin-warning" role="note">' + ICON.info + '<div><b>Подтверждение PIN отключено (по умолчанию).</b> Установка идёт после проверки подписи RSA-3072, SHA-256 и Windows Defender. При желании включите тумблер выше: окно попросит PIN из 4 цифр; механизм подтверждения остаётся доступным, проверка через Windows Hello (PIN Windows) запланирована.</div></div>';
+    if (variant !== 'simple') {
+      html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" data-app-toggle="auto_update"' +
+        (u.auto_update ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Автоматически устанавливать обновления</b><small>По умолчанию выключено. Проверка новых версий идёт при запуске и раз в 6 часов, а при наличии обновлений появляется уведомление. Если включить, приложение само установит обновления установленных компонентов (с подтверждением PIN, если он включён). Подпись, SHA-256 и Windows Defender проверяются автоматически.</small></span></label>';
+      html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" data-app-toggle="update_pin_required"' +
+        (pinReq ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Требовать PIN перед установкой обновлений</b><small>По умолчанию выключено — выбор за пользователем. Если включить, перед скачиванием обновления откроется отдельное подписанное окно с 4 окошками для PIN-кода (при успехе они подсвечиваются зелёным). Проверка через Windows Hello (PIN Windows) — в планах.</small></span></label>';
+      html += '<label class="switch-row upd-auto"><span class="switch"><input type="checkbox" data-app-toggle="hide_pin_from_capture"' +
+        (u.hide_pin_from_capture ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>Скрывать окно PIN от записи экрана</b><small>По умолчанию выключено: окно PIN видно в скриншотах, записи и экранной лупе. В удалённом сеансе (RDP, трансляция) скрытие отключается автоматически, чтобы окно не стало невидимым и не блокировало управление.</small></span></label>';
+      html += '<div class="upd-pin-status"><span class="upd-pin-dot' + (pinReq && sec.pin_configured ? ' is-on' : '') + '" aria-hidden="true"></span>' +
+        '<span>PIN-код обновлений: <b>' + (!pinReq ? 'подтверждение PIN отключено (по умолчанию)' : (sec.pin_configured ? 'настроен' : 'ещё не задан — он будет создан в окне PIN при первом обновлении по кнопке')) + '</b></span></div>';
     }
-    html += '<div class="upd-pin-status"><span class="upd-pin-dot' + (pinReq && sec.pin_configured ? ' is-on' : '') + '" aria-hidden="true"></span>' +
-      '<span>PIN-код обновлений: <b>' + (!pinReq ? 'подтверждение PIN отключено (по умолчанию)' : (sec.pin_configured ? 'настроен' : 'ещё не задан — он будет создан в окне PIN при первом обновлении по кнопке')) + '</b></span></div>';
     const lastRes = (u.last_result && typeof u.last_result === 'object') ? u.last_result : null;
     if (lastRes && lastRes.rolled_back) {
       const fromV = String(lastRes.from_version || '');
@@ -4593,8 +4621,8 @@
     });
     const note = $('#simple-find-note');
     if (note) note.textContent = active
-      ? 'SOS-вибрация идёт (6 повторов по 5 с). Остановить — любая кнопка геймпада или эта кнопка.'
-      : 'SOS-вибрация 6×5 с; остановить — любая кнопка геймпада.';
+      ? 'SOS-вибрация идёт (6×5 с). Остановить — кнопка геймпада или эта кнопка.'
+      : 'Вибрация-сигнал, чтобы найти геймпад';
   }
   async function toggleFindGamepad() {
     if (state.findBusy || state.sessionExpired) return;
@@ -4683,12 +4711,6 @@
   }
 
   // ---- Simple screen ----
-  function simpleThemeSegHtml(cur) {
-    return [['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(function (t) {
-      const on = cur === t[0];
-      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-simple-theme="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
-    }).join('');
-  }
   function simpleScreenHtml() {
     const app = (state.config && state.config.app) || {};
     return '<div class="simple-wrap">' +
@@ -4703,11 +4725,7 @@
         '<div class="simple-hero-actions">' +
           '<label class="switch-row simple-enabled-row"><span class="switch switch-lg"><input type="checkbox" id="simple-enabled" checked><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b id="simple-enabled-title">Ввод включён</b><small id="simple-enabled-hint">Кнопки геймпада управляют мышью и клавиатурой в активном профиле.</small></span></label>' +
-          '<div class="simple-theme"><span class="simple-label">Тема</span><div class="seg" id="simple-theme-seg" role="group" aria-label="Тема оформления">' + simpleThemeSegHtml(app.ui_theme || 'auto') + '</div></div>' +
-          '<div class="simple-theme simple-theme-effects"><span class="simple-label">Эффекты</span><div class="simple-effects-row"><div class="seg" id="simple-effects-seg" role="group" aria-label="Эффекты оформления">' + simpleEffectsSegHtml(app.ui_effects || 'auto') + '</div>' +
-            '<select class="select simple-effects-select" id="simple-effect-theme" data-simple-effect-theme="1" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select></div>' +
-            '<small class="hint simple-effects-note" id="simple-effects-note"></small></div>' +
-          '<div class="simple-find"><button type="button" class="btn btn-soft btn-sm" data-find-gamepad="1" aria-pressed="false">Найти геймпад</button><small class="hint" id="simple-find-note">SOS-вибрация 6×5 с; остановить — любая кнопка геймпада.</small></div>' +
+          '<div class="simple-find"><button type="button" class="btn btn-soft btn-sm" data-find-gamepad="1" aria-pressed="false">Найти геймпад</button><small class="hint" id="simple-find-note" title="SOS-вибрация 6×5 с; остановить — любая кнопка геймпада">Вибрация-сигнал, чтобы найти геймпад</small></div>' +
         '</div>' +
       '</section>' +
       '<section class="card simple-gamepad" id="simple-gamepad-card">' +
@@ -4748,13 +4766,17 @@
       '</section>' +
       '<section class="card simple-updates simple-battery" id="simple-battery-card">' + batteryCardHtml() + '</section>' +
       '<section class="card simple-extra">' +
-        '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Оверлей и подсказка</h2></div></div>' +
+        '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Эффекты, обои и оверлей</h2>' +
+          '<p class="card-desc">Тема переключается в шапке (Авто / Солнце / Луна). Здесь — эффекты, обои Steam и оверлей заряда.</p></div></div>' +
+        '<div class="simple-theme simple-theme-effects"><span class="simple-label">Эффекты</span><div class="simple-effects-row"><div class="seg" id="simple-effects-seg" role="group" aria-label="Эффекты оформления">' + simpleEffectsSegHtml(app.ui_effects || 'auto') + '</div>' +
+          '<select class="select simple-effects-select" id="simple-effect-theme" data-simple-effect-theme="1" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select></div>' +
+          '<small class="hint simple-effects-note" id="simple-effects-note"></small></div>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-ov="visible"><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>Оверлей заряда</b><small>Вертикальный столб заряда DualSense у края экрана.</small></span></label>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-ov="hide_in_games"><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>Скрывать оверлей в играх</b><small>В полноэкранных играх столб заряда не показывается.</small></span></label>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-steam-wallpaper="1"><span class="switch-track"></span></span>' +
-          '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры, в которую вы играли за последние 2 недели. Только локальные файлы Steam, без сети; обои затемняются и размываются.</small></span></label>' +
+          '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети.</small></span></label>' +
         '<p class="hint" id="simple-steam-wallpaper-note"></p>' +
         '<details class="simple-help"><summary>Что умеют кнопки</summary><ul>' +
           '<li><b>×</b> — левая кнопка мыши, <b>○</b> — правая (в профиле «Рабочий стол»), <b>△</b> — Esc.</li>' +
@@ -4762,7 +4784,7 @@
           '<li><b>D-pad</b> — стрелки и навигация, <b>L3 + R3</b> — Alt+Tab.</li>' +
           '<li>Готовые сочетания для браузера, Telegram и других программ включаются кнопкой «Применить» выше.</li>' +
         '</ul></details>' +
-        '<p class="hint" id="simple-license-line" data-license-source="none" data-license-gating="off"></p>' +
+        '<details class="simple-about"><summary>О программе и лицензия</summary><p class="hint" id="simple-license-line" data-license-source="none" data-license-gating="off"></p></details>' +
       '</section>' +
       '</div>' +
       '<p class="simple-foot">Нужны макросы, слой □, тестер ввода и тонкие настройки? Переключитесь в <b>Продвинутый режим</b> в шапке — все данные сохранятся.</p>' +
@@ -4846,8 +4868,6 @@
         });
       }
     }
-    const more = $('#simple-scenarios-more');
-    if (more) more.hidden = all.length <= list.length;
   }
   function updateSimpleRec() {
     const host = $('#simple-rec'); if (!host) return;
@@ -4898,12 +4918,6 @@
     if (en) { en.checked = !paused; en.disabled = !!state.enabledBusy; }
     setText($('#simple-enabled-title'), paused ? 'Ввод на паузе' : 'Ввод включён');
     setText($('#simple-enabled-hint'), paused ? 'Нажмите, чтобы вернуть управление мышью и клавиатурой.' : 'Кнопки геймпада управляют мышью и клавиатурой в активном профиле.');
-    const themeCur = app.ui_theme || 'auto';
-    $$('#screen-simple [data-simple-theme]').forEach(function (b) {
-      const on = b.dataset.simpleTheme === themeCur;
-      b.classList.toggle('is-active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
     const effCur = app.ui_effects || 'auto';
     $$('#screen-simple [data-simple-effects]').forEach(function (b) {
       const on = b.dataset.simpleEffects === effCur;
@@ -4943,7 +4957,6 @@
       host.innerHTML = simpleScreenHtml();
       state._simpleBuilt = true;
       syncRanges(host);
-      $$('#simple-scenarios-more', host);
     }
     updateSimpleDom();
   }
@@ -4969,16 +4982,6 @@
     const apply = e.target.closest('[data-simple-apply-rec]');
     if (apply) { if (!apply.disabled) applyRecommendation(apply.dataset.simpleApplyRec); return; }
     if (e.target.closest('[data-simple-undo]')) { undoLastRecommendation(); return; }
-    const theme = e.target.closest('[data-simple-theme]');
-    if (theme) {
-      const a = appCfgMut();
-      const t = theme.dataset.simpleTheme;
-      a.ui_theme = (t === 'dark' || t === 'light') ? t : 'auto';
-      applyTheme();
-      updateSimpleDom();
-      scheduleSave();
-      return;
-    }
     const eff = e.target.closest('[data-simple-effects]');
     if (eff) {
       const a = appCfgMut();
@@ -7053,16 +7056,9 @@
     const mem = state.memory;
     const relocPath = state.relocatePath != null ? state.relocatePath : (sv.path || '');
     const busyReloc = state.relocateBusy || state.browseBusy;
-    const themeSeg = [['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(function (t) {
-      const on = (app.ui_theme || 'auto') === t[0];
-      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-app-theme="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
-    }).join('');
     const effectsSeg = [['auto', 'Авто'], ['on', 'Вкл'], ['off', 'Выкл']].map(function (t) {
       const on = (app.ui_effects || 'auto') === t[0];
       return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-app-effects="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
-    }).join('');
-    const logOpts = [['error', 'Ошибки'], ['warn', 'Предупреждения'], ['info', 'Информация'], ['debug', 'Отладка']].map(function (o) {
-      return '<option value="' + o[0] + '"' + (app.log_level === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
     }).join('');
     const memHint = state.memoryAt
       ? ('Замер после выгрузки в ' + state.memoryAt + '. Working Set и Private — память процесса сервиса после трима.')
@@ -7081,6 +7077,7 @@
               '<button type="button" class="btn btn-soft btn-sm" data-sys="copy-path"' + (sv.path ? '' : ' disabled') + '>' + ICON.copy + 'Копировать путь</button>' +
               '<button type="button" class="btn btn-soft btn-sm" data-sys="default-path"' + (sv.default_path ? '' : ' disabled') + ' title="Подставить путь по умолчанию в поле нового пути">По умолчанию</button>' +
             '</div></div>' +
+          '<details class="sys-subfold" id="sys-relocate-fold"' + ((state.relocateConfirm || state.relocateError || busyReloc) ? ' open' : '') + '><summary><span class="sys-fold-title">Перенести файл настроек</span><span class="sys-fold-hint">Новый путь, обзор папки и подтверждение переноса</span></summary><div class="sys-subfold-body">' +
           '<div class="relocate"><label class="mini-field" for="sys-relocate-input"><span>Новый путь</span>' +
             '<div class="relocate-row">' +
               '<input type="text" class="input" id="sys-relocate-input" data-sys="relocate-input" value="' + escAttr(relocPath) + '" placeholder="C:\\Папка\\для\\настроек" spellcheck="false" autocomplete="off"' + (busyReloc ? ' disabled' : '') + '>' +
@@ -7093,11 +7090,11 @@
                 '<span class="confirm-actions"><button type="button" class="btn btn-primary btn-sm" data-sys="relocate-confirm">Да, перенести</button><button type="button" class="btn btn-ghost btn-sm" data-sys="relocate-cancel">Отмена</button></span></div>'
               : '') +
             '<p class="hint">По умолчанию: <code class="inline-code">' + esc(sv.default_path || '—') + '</code>. «Обзор…» открывает системный диалог выбора папки (окно сервиса может появиться поверх браузера). Если папка недоступна для записи, путь не изменится.</p>' +
-          '</div>' +
+          '</div></div></details>' +
         '</div>' +
 
         '<div class="card sys-card" id="sys-input-card">' +
-          '<div class="card-head"><div><h2 class="card-title">Ввод</h2><p class="card-desc">Что эмулирует сервис, как выбирается профиль и как ведётся журнал.</p></div></div>' +
+          '<div class="card-head"><div><h2 class="card-title">Ввод</h2><p class="card-desc">Что эмулирует сервис, как выбирается профиль и стик курсора.</p></div></div>' +
           '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-enabled"' + (!isPaused() ? ' checked' : '') + (state.enabledBusy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b>Ввод включён</b><small id="sys-enabled-hint">' + esc(enabledHintText()) + '</small></span></label>' +
           '<div class="form-grid">' +
@@ -7105,8 +7102,6 @@
               '<option value="cursor"' + (app.selection_source === 'cursor' ? ' selected' : '') + '>Окно под курсором</option>' +
               '<option value="foreground"' + (app.selection_source === 'foreground' ? ' selected' : '') + '>Активное окно</option></select>' +
               '<span class="hint">По умолчанию — окно под курсором; если под курсором рабочий стол или панель задач, берётся активное окно.</span></label>' +
-            '<label class="mini-field"><span>Уровень журнала</span><select class="select" data-app-select="log_level">' + logOpts + '</select>' +
-              '<span class="hint">Debug полезен для диагностики, но пишет больше событий в файл.</span></label>' +
             '<label class="mini-field sys-stick-field"><span>Стик курсора</span><select class="select" data-app-select="mouse_stick" id="sys-mouse-stick">' +
               '<option value="left"' + (stickMode === 'left' ? ' selected' : '') + '>Левый стик (по умолчанию)</option>' +
               '<option value="right"' + (stickMode === 'right' ? ' selected' : '') + '>Правый стик</option></select>' +
@@ -7119,12 +7114,13 @@
               '<span class="switch-copy"><b>Жесты в браузере: □ + левый стик</b><small>В браузерных профилях: ← назад, → вперёд, →← вернуть вкладку, ↓→ закрыть, ↓↑ обновить, ↑ новая вкладка (как в Яндекс Браузере). Пока □ удерживается, курсор и прокрутка заморожены; жест срабатывает при отпускании □.</small></span></label>' +
           '</div>' +
           '<p class="hint">USB-кабель всегда в приоритете: он даёт полный отчёт (тачпад, заряд) и мгновенное переключение. Bluetooth используется, когда кабель не подключён.</p>' +
-          '<div class="mini-field sys-theme-field"><span>Тема интерфейса</span><div class="seg" role="group" aria-label="Тема интерфейса">' + themeSeg + '</div></div>' +
+          '<details class="sys-subfold" id="sys-look-fold"><summary><span class="sys-fold-title">Оформление</span><span class="sys-fold-hint">Сезонные эффекты, набор и локальные обои Steam</span></summary><div class="sys-subfold-body">' +
           '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
           '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
           '<div class="mini-field sys-steam-field"><label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="ui_steam_wallpaper"' + (app.ui_steam_wallpaper ? ' checked' : '') + '><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.</small></span></label>' +
             '<span class="hint" id="sys-steam-wallpaper-note"></span></div>' +
+          '</div></details>' +
         '</div>' +
 
         '<div class="card sys-card" id="sys-autostart-card">' +
@@ -7230,11 +7226,11 @@
 
   const SYSTEM_TABS = [
     { id: 'input', label: 'Ввод' },
-    { id: 'gamepad', label: 'Геймпад' },
+    { id: 'gamepad', label: 'Устройство' },
     { id: 'gyro', label: 'Гироскоп' },
     { id: 'extensions', label: 'Расширения' },
     { id: 'updates', label: 'Обновления' },
-    { id: 'system', label: 'Система' },
+    { id: 'system', label: 'Задачи' },
   ];
 
   function layoutSystemTabs(host) {
@@ -7261,52 +7257,58 @@
       const el = take(id);
       if (el) panels[panel].appendChild(el);
     };
-    // Ввод и питание: главные тумблеры первыми, карточка ввода на всю ширину.
+    // Ввод: включение, выбор профиля, стик, BT/жесты; драйвер и безопасность — в сворачиваемой карточке.
     const inputCard = take('sys-input-card');
     if (inputCard) { inputCard.classList.add('sys-span2'); panels.input.appendChild(inputCard); }
-    const energy = document.createElement('div');
-    energy.className = 'card sys-card sys-span2 energy-card';
-    energy.id = 'sys-energy-card';
-    energy.innerHTML = systemEnergyCardHtml();
-    panels.input.appendChild(energy);
-    // Драйвер мыши — необязательный: сворачиваемая карточка, чтобы не раздувать первый экран.
     const drvFold = document.createElement('details');
     drvFold.className = 'card sys-card sys-span2 sys-fold driver-fold';
     drvFold.id = 'sys-driver-fold';
     drvFold.open = !!state.driverFoldOpen;
     drvFold.addEventListener('toggle', function () { state.driverFoldOpen = drvFold.open; });
-    drvFold.innerHTML = '<summary><span class="sys-fold-title">Драйвер мыши (необязательно)</span>' +
-      '<span class="sys-fold-hint" id="sys-driver-fold-hint">Виртуальный HID-драйвер для Raw Input: состояние, статистика, тумблер и политика при античите.</span></summary>' +
+    drvFold.innerHTML = '<summary><span class="sys-fold-title">Драйвер мыши и безопасность</span>' +
+      '<span class="sys-fold-hint" id="sys-driver-fold-hint">Необязательный HID-драйвер, политика при античите, UIPI и ограничения метода.</span></summary>' +
       '<div class="sys-fold-body" id="sys-driver-fold-body"></div>';
     const drvCard = take('sys-driver-card');
     const drvBody = take('sys-driver-body');
     if (drvBody) drvFold.querySelector('#sys-driver-fold-body').appendChild(drvBody);
     if (drvCard) drvCard.remove();
+    const secCard = take('sys-security-card');
+    if (secCard) {
+      secCard.classList.remove('card', 'sys-card', 'sys-span2');
+      secCard.classList.add('sys-nested-block');
+      drvFold.querySelector('#sys-driver-fold-body').appendChild(secCard);
+    }
     panels.input.appendChild(drvFold);
-    // Геймпад: обратная связь (включая Forza) и батарея; гироскоп — отдельная вкладка.
+    // Устройство: подключение, эффекты и Forza, энергосбережение, батарея.
+    move('gamepad', 'sys-conn-card');
     move('gamepad', 'sys-feedback-card');
+    const energy = document.createElement('div');
+    energy.className = 'card sys-card sys-span2 energy-card';
+    energy.id = 'sys-energy-card';
+    energy.innerHTML = systemEnergyCardHtml();
+    panels.gamepad.appendChild(energy);
     move('gamepad', 'sys-battery-card');
     move('gyro', 'sys-gyro-card');
     move('extensions', 'sys-ext-card');
     move('extensions', 'sys-stt-card');
     move('updates', 'sys-updates-card');
-    // Система: автозапуск и подключение сразу; технические карточки — в сворачиваемом блоке.
+    // Задачи: файл настроек + автозапуск + память, «О программе и лицензия» в details, DOOM внизу.
+    move('system', 'sys-file-card');
     move('system', 'sys-autostart-card');
-    move('system', 'sys-conn-card');
-    const fold = document.createElement('details');
-    fold.className = 'card sys-card sys-span2 sys-fold';
-    fold.id = 'sys-extra-fold';
-    fold.open = !!state.sysExtraOpen;
-    fold.addEventListener('toggle', function () { state.sysExtraOpen = fold.open; });
-    fold.innerHTML = '<summary><span class="sys-fold-title">Файл настроек, лицензия, безопасность и память</span>' +
-      '<span class="sys-fold-hint">Путь к config.json, перенос, лицензия, защита и выгрузка UI — откройте при необходимости</span></summary>' +
-      '<div class="sys-fold-body"></div>';
-    const fbody = fold.querySelector('.sys-fold-body');
-    ['sys-file-card', 'sys-license-card', 'sys-security-card', 'sys-memory-card'].forEach(function (id) {
-      const el = take(id);
-      if (el) { el.classList.remove('sys-span2'); fbody.appendChild(el); }
-    });
-    panels.system.appendChild(fold);
+    move('system', 'sys-memory-card');
+    const about = document.createElement('details');
+    about.className = 'card sys-card sys-span2 sys-fold';
+    about.id = 'sys-about-fold';
+    about.innerHTML = '<summary><span class="sys-fold-title">О программе и лицензия</span>' +
+      '<span class="sys-fold-hint">Статус офлайн-токена и будущего Steam-провайдера; гейтинг функций не включён.</span></summary>' +
+      '<div class="sys-fold-body" id="sys-about-body"></div>';
+    const lic = take('sys-license-card');
+    if (lic) {
+      lic.classList.remove('card', 'sys-card', 'sys-span2');
+      lic.classList.add('sys-nested-block');
+      about.querySelector('#sys-about-body').appendChild(lic);
+    }
+    panels.system.appendChild(about);
     move('system', 'sys-doom-card');
     Object.keys(panels).forEach(function (k) { grid.appendChild(panels[k]); });
     grid.parentNode.insertBefore(nav, grid);
@@ -7354,12 +7356,6 @@
     if (en) { en.checked = !isPaused(); en.disabled = !!state.enabledBusy; }
     const hint = $('#sys-enabled-hint'); if (hint) hint.textContent = enabledHintText();
     const u = $('#sys-uipi'); if (u) u.outerHTML = uipiHtml();
-    $$('#screen-system [data-app-theme]').forEach(function (b) {
-      const pref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
-      const on = b.dataset.appTheme === pref;
-      b.classList.toggle('is-active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
     const appNow = (state.config && state.config.app) || {};
     $$('#screen-system [data-app-effects]').forEach(function (b) {
       const on = b.dataset.appEffects === (appNow.ui_effects || 'auto');
@@ -7529,21 +7525,6 @@
       d.layout = base;
       d.bindings = doomLayoutBindings(base);
       refreshDoomControlsDom();
-      scheduleSave();
-      return;
-    }
-    const themeBtn = e.target.closest('[data-app-theme]');
-    if (themeBtn) {
-      if (!state.config) return;
-      if (!state.config.app) state.config.app = {};
-      const t = themeBtn.dataset.appTheme;
-      state.config.app.ui_theme = (t === 'dark' || t === 'light') ? t : 'auto';
-      $$('#screen-system [data-app-theme]').forEach(function (b) {
-        const on = b.dataset.appTheme === state.config.app.ui_theme;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      });
-      applyTheme();
       scheduleSave();
       return;
     }
@@ -7776,6 +7757,11 @@
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    const lvlSel = $('#logs-log-level');
+    if (lvlSel) {
+      const curLvl = (state.config && state.config.app && state.config.app.log_level) || 'info';
+      if (lvlSel.value !== curLvl) lvlSel.value = curLvl;
+    }
     if (status) {
       status.classList.toggle('is-error', !!state.logsError);
       if (state.logsError) status.textContent = 'Не удалось обновить журнал: ' + state.logsError + '. Повторяем каждые 2 секунды.';
@@ -7942,6 +7928,23 @@
     if (nav) nav.addEventListener('click', function (e) {
       const b = e.target.closest('[data-nav]');
       if (b) go(b.dataset.nav);
+    });
+    // Global day/night switch in the sticky header (available on every screen).
+    const hdrThemeSeg = $('#hdr-theme-seg');
+    if (hdrThemeSeg) hdrThemeSeg.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-hdr-theme]');
+      if (!b || !state.config) return;
+      const a = appCfgMut();
+      const mode = b.dataset.hdrTheme;
+      const next = (mode === 'light' || mode === 'dark') ? mode : 'auto';
+      if ((a.ui_theme || 'auto') === next) return;
+      a.ui_theme = next;
+      applyTheme();
+      scheduleSave();
+      const resolved = document.documentElement.dataset.theme;
+      setText($('#theme-live'), next === 'auto'
+        ? ('Тема: авто, как в системе — сейчас ' + (resolved === 'light' ? 'светлая' : 'тёмная'))
+        : (next === 'light' ? 'Тема: светлая (день)' : 'Тема: тёмная (ночь)'));
     });
 
     // Simple / Advanced mode switch + simple screen
@@ -8115,12 +8118,23 @@
     const logsRefresh = $('#btn-logs-refresh');
     if (logsRefresh) logsRefresh.addEventListener('click', function () { fetchLogs(true); });
     const logsHost = $('#screen-logs');
-    if (logsHost) logsHost.addEventListener('click', function (e) {
-      const b = e.target.closest('[data-log-filter]');
-      if (!b) return;
-      state.logFilter = b.dataset.logFilter === 'important' ? 'important' : 'all';
-      renderLogs();
-    });
+    if (logsHost) {
+      logsHost.addEventListener('click', function (e) {
+        const b = e.target.closest('[data-log-filter]');
+        if (!b) return;
+        state.logFilter = b.dataset.logFilter === 'important' ? 'important' : 'all';
+        renderLogs();
+      });
+      logsHost.addEventListener('change', function (e) {
+        const el = e.target;
+        if (!el || !el.matches || !el.matches('[data-app-select="log_level"]') || !state.config) return;
+        if (!state.config.app) state.config.app = {};
+        const v = el.value;
+        state.config.app.log_level = (v === 'error' || v === 'warn' || v === 'debug') ? v : 'info';
+        el.value = state.config.app.log_level;
+        scheduleSave();
+      });
+    }
 
     // Boot retry
     const bootRetry = $('#boot-retry');
@@ -8159,7 +8173,7 @@
     window.addEventListener('resize', function () {
       if (FX.active) {
         const c = $('#fx-over');
-        if (c) sizeSnow(c);
+        if (c) sizeFx(c);
       }
     });
     updateDaypart();

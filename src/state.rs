@@ -562,11 +562,6 @@ impl Shared {
         self.running.load(Ordering::Relaxed)
     }
 
-    pub fn http_begin(&self) {
-        self.http_clients.fetch_add(1, Ordering::Relaxed);
-        self.touch_http();
-    }
-
     /// Reserve a connection slot up to `max`; returns false when saturated.
     pub fn try_http_begin(&self, max: usize) -> bool {
         let mut cur = self.http_clients.load(Ordering::Relaxed);

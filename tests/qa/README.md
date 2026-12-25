@@ -4,11 +4,12 @@
 
 | Слой | Скрипт | Что проверяет |
 | --- | --- | --- |
-| `unit` | `suite-unit.ps1` | `cargo test` ядра/helper, `dsm-reporter`, Swipe-KeyPad (release) |
+| `unit` | `suite-unit.ps1` | `cargo test` ядра/helper, STT, `dsm-reporter`, Swipe-KeyPad (release) |
 | `artifacts` | `suite-artifacts.ps1` | наличие файлов `dist`, версии/размеры/SHA-256 манифеста, `SHA256SUMS.txt`, подписи релизных exe |
 | `web-ui` | `suite-web-ui.ps1` | запуск dist-exe в dry-run, `/api/bootstrap`, статика, конфиг, headless Edge DOM |
 | `buttons-smoke` | `suite-buttons-smoke.ps1` | пауза/возобновление ввода, профиль, античит-предохранитель, watchdog потоков |
 | `reporter-smoke` | `suite-reporter-smoke.ps1` | отправка отчёта в mock GitHub endpoint, заголовок/тело/редакция, дедупликация, очередь без токена |
+| `stt-smoke` | `suite-stt-smoke.ps1` | STT 0.2.2: `--check-config`, smoke-запуск и базовые проверки расширения |
 | `windows-vm` | `tests/vm/stage2.ps1` + `stages/` | чистая Windows 11: установка MSI, безопасность, PIN, обновления, reporter |
 
 ```powershell

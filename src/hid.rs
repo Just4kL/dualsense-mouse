@@ -469,7 +469,12 @@ pub fn run(shared: Arc<Shared>) {
                 }
             }
         }
-        let opened = find_and_open(api.as_mut().expect("hidapi initialized"));
+        let Some(api_ref) = api.as_mut() else {
+            set_disconnected(&shared, None);
+            sleep_interruptible(&shared, RETRY_DELAY);
+            continue;
+        };
+        let opened = find_and_open(api_ref);
         match opened {
             Ok((dev, label, bt, kind)) => {
                 ever_opened = true;

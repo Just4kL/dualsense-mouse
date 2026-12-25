@@ -25,7 +25,7 @@ if (Test-Path -LiteralPath $script:mockReqFile) {
     if ($issue) {
         $title = [string]$issue.title; $body = [string]$issue.body
         $today = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
-        Assert 'issue_title_has_module_version_date' ($title -match '\[auto-report\]' -and $title -match 'app' -and $title.Contains('0.2.10-beta-rc4') -and $title.Contains($today)) $title 'moderate'
+        Assert 'issue_title_has_module_version_date' ($title -match '\[auto-report\]' -and $title -match 'app' -and $title.Contains('0.2.10-beta-rc5') -and $title.Contains($today)) $title 'moderate'
         Assert 'issue_body_has_description_and_snapshot' ([bool]($body -match 'Синтетическая ошибка QA') -and [bool]($body -match 'Последний слепок') -and [bool]($body -match 'dsm-reporter')) ("body_len=" + $body.Length) 'moderate'
         $privacyOk = ($body -match '<path>') -and ($body -match '<redacted>') -and (-not ($body -match 'secret\.txt')) -and (-not ($body -match 'ghp_')) -and (-not ($body -match 'qa-secret-token'))
         Assert 'report_redacts_paths_and_tokens' $privacyOk '' 'severe'

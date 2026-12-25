@@ -3,8 +3,7 @@
     [switch]$Vm,
     [switch]$SkipUnit,
     [switch]$SkipArtifacts,
-    [switch]$SkipHostSmoke,
-    [switch]$SkipExtensionTests
+    [switch]$SkipHostSmoke
 )
 $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -31,9 +30,7 @@ if (-not $SkipHostSmoke) {
     $suiteOutputs += (Invoke-QaSuiteScript 'suite-web-ui.ps1' 'web-ui')
     $suiteOutputs += (Invoke-QaSuiteScript 'suite-buttons-smoke.ps1' 'buttons-smoke')
     $suiteOutputs += (Invoke-QaSuiteScript 'suite-reporter-smoke.ps1' 'reporter-smoke')
-    if (Test-Path -LiteralPath (Join-Path $repo 'tests\qa\suite-stt-smoke.ps1')) {
-        $suiteOutputs += (Invoke-QaSuiteScript 'suite-stt-smoke.ps1' 'stt-smoke')
-    }
+    $suiteOutputs += (Invoke-QaSuiteScript 'suite-stt-smoke.ps1' 'stt-smoke')
 }
 
 $vmResults = @()

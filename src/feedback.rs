@@ -130,7 +130,9 @@ fn apply_rumble(c: &mut [u8], left: u8, right: u8, mode: RumbleMode, force_valid
 }
 
 /// Encode effects into one ready-to-write HID output report for `transport`
-/// using the legacy DualSense rumble encoding (kept for older firmware/tests).
+/// using the legacy DualSense rumble encoding (test helper; production code
+/// uses `encode_with_mode`/`encode_for_mode`).
+#[cfg(test)]
 pub fn encode(transport: Transport, fx: &Effects) -> Vec<u8> {
     encode_with_mode(transport, fx, RumbleMode::Legacy)
 }
@@ -227,7 +229,8 @@ pub fn encode_ds4(transport: Transport, fx: &Effects) -> Vec<u8> {
 }
 
 /// Encode one output report for the given controller family (legacy DualSense
-/// rumble encoding; DualShock 4 ignores the mode).
+/// rumble encoding; DualShock 4 ignores the mode; test helper).
+#[cfg(test)]
 pub fn encode_for(kind: ControllerKind, transport: Transport, fx: &Effects) -> Vec<u8> {
     encode_for_mode(kind, transport, fx, RumbleMode::Legacy)
 }

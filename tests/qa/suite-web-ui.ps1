@@ -99,7 +99,8 @@ try {
         Assert-Qa -Name 'rc3_theme_daypart_fx_gamepad_css_present' -Condition $hasRc3Css -Detail '' -Severity 'severe' -Category 'ui'
         # 0.2.10-rc4: 12 mini-scenes, seasonal effects, local Steam wallpapers,
         # battery history/trend/reminder, WCAG AA token contrast.
-        $sceneCount = ([regex]::Matches($js.Content, "\{ key: '")).Count
+        $scenesBlock = [regex]::Match($js.Content, '(?s)const DAYPART_SCENES = \[(.*?)\];').Groups[1].Value
+        $sceneCount = ([regex]::Matches($scenesBlock, "\{ key: '")).Count
         $hasRc4Ui = ($sceneCount -eq 12) -and ($js.Content -match 'DAYPART_SCENES') -and ($js.Content -match 'daypart-scene') -and ($js.Content -match 'data-scene=') -and ($js.Content -match 'seasonEffectsKind') -and ($js.Content -match 'makeFxParticle') -and ($js.Content -match 'fx-wallpaper') -and ($js.Content -match '/api/steam/recent') -and ($js.Content -match '/api/battery/history') -and ($js.Content -match 'batteryTrendHtml') -and ($js.Content -match 'data-simple-effect-theme') -and ($js.Content -match 'data-simple-steam-wallpaper')
         Assert-Qa -Name 'rc4_scenes_seasonal_steam_battery_js_present' -Condition $hasRc4Ui -Detail ("scenes=" + $sceneCount) -Severity 'severe' -Category 'ui'
         $hasRc4Css = ($css.Content -match '\.fx-wallpaper') -and ($css.Content -match 'dpTwinkle') -and ($css.Content -match '\.battery-history') -and ($css.Content -match '\.simple-effects-row')
@@ -135,6 +136,12 @@ try {
         }
         $contrastOk = ($tokenMin -ge 4.5) -and $darkM.Success -and $lightM.Success
         Assert-Qa -Name 'rc4_theme_contrast_tokens_aa' -Condition $contrastOk -Detail ("min=" + [Math]::Round($tokenMin, 2) + " (" + $tokenWorst + ")") -Severity 'severe' -Category 'ui'
+        # 0.2.10-rc5: global Auto/Sun/Moon switch, renamed inner tabs, reorganized System.
+        $hasThemeSeg = ($page.Content -match 'id="hdr-theme-seg"') -and ($page.Content -match 'data-hdr-theme="auto"') -and ($page.Content -match 'data-hdr-theme="light"') -and ($page.Content -match 'data-hdr-theme="dark"') -and ($page.Content -match 'id="theme-live"') -and ($page.Content -match 'id="logs-log-level"')
+        $hasRc5Ui = ($js.Content -match 'syncThemeControlsUi') -and ($js.Content -match 'is-resolved') -and ($js.Content -match "id: 'gamepad', label: 'Устройство'") -and ($js.Content -match "id: 'system', label: 'Задачи'") -and ($js.Content -match 'sys-about-fold') -and ($js.Content -match 'sys-look-fold') -and ($js.Content -match 'sys-relocate-fold') -and ($js.Content -match 'sizeFx\(c\)') -and ($js.Content -notmatch 'data-simple-theme') -and ($js.Content -notmatch 'data-app-theme')
+        Assert-Qa -Name 'rc5_theme_toggle_tabs_and_reorg_present' -Condition ($hasThemeSeg -and $hasRc5Ui) -Detail ("seg=" + $hasThemeSeg + " js=" + $hasRc5Ui) -Severity 'severe' -Category 'ui'
+        $hasRc5Css = ($css.Content -match '\.theme-toggle') -and ($css.Content -match 'is-resolved') -and ($css.Content -match '\.sys-subfold') -and ($css.Content -match 'forced-colors') -and ($css.Content -match 'max-width: 900px')
+        Assert-Qa -Name 'rc5_theme_toggle_mobile_and_subfold_css' -Condition $hasRc5Css -Detail '' -Severity 'moderate' -Category 'ui'
         $findGet = Invoke-QaApi -App $app -Path '/api/gamepad/find'
         $findIdle = ($findGet.ok -eq $true) -and ($findGet.locator.active -eq $false) -and ([int]$findGet.locator.period_ms -eq 5000) -and ([int]$findGet.locator.repeats -eq 6) -and ([string]$findGet.locator.pattern -eq 'SOS')
         Assert-Qa -Name 'gamepad_find_idle_contract' -Condition $findIdle -Detail ("loc=" + ($findGet.locator | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
@@ -304,6 +311,7 @@ try {
             $cfg4.app.ui_effects = 'on'
             $cfg4.app.ui_effect_theme = 'auto'
             $cfg4.app.ui_steam_wallpaper = $true
+            $cfg4.app.ui_theme = 'light'
             [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' $cfg4)
         }
 
@@ -337,10 +345,12 @@ try {
             Assert-Qa -Name 'edge_battery_card_renders_external_measurement' -Condition $hasBattCard -Detail ("card=" + ($dom -match 'simple-battery-card') + " rec=" + ($dom -match 'data-battery-recommendation="replace"')) -Severity 'severe' -Category 'ui'
             $hasLicLine = ($dom -match 'simple-license-line') -and ($dom -match 'data-license-source="none"') -and ($dom -match 'data-license-gating="off"') -and ($dom -match 'data-battery-residual-status="external"') -and ($dom -match 'data-battery-export="1"')
             Assert-Qa -Name 'edge_license_and_battery_rc2_markers' -Condition $hasLicLine -Detail ("lic=" + ($dom -match 'simple-license-line') + " exp=" + ($dom -match 'data-battery-export="1"')) -Severity 'severe' -Category 'ui'
-            $hasRc3Simple = ($dom -match 'id="hdr-daypart"') -and ($dom -match 'data-daypart="(morning|day|evening|night)"') -and ($dom -match 'data-slot="([0-9]|1[01])"') -and ($dom -match 'fx-under') -and ($dom -match 'fx-over') -and ($dom -match 'data-fx="snow"') -and ($dom -match 'simple-gamepad-card') -and ($dom -match 'data-pad-btn="cross"') -and ($dom -match 'data-pad-btn="touch_click"') -and ($dom -match 'data-pad-stick="l"') -and ($dom -match 'data-find-gamepad="1"') -and ($dom -match 'data-simple-effects="on"')
-            Assert-Qa -Name 'edge_rc3_daypart_snow_gamepad_rendered' -Condition $hasRc3Simple -Detail ("daypart=" + ($dom -match 'data-daypart="') + " fx=" + ($dom -match 'data-fx="snow"') + " pad=" + ($dom -match 'simple-gamepad-card') + " find=" + ($dom -match 'data-find-gamepad="1"')) -Severity 'severe' -Category 'ui'
+            $hasRc3Simple = ($dom -match 'id="hdr-daypart"') -and ($dom -match 'data-daypart="(morning|day|evening|night)"') -and ($dom -match 'data-slot="([0-9]|1[01])"') -and ($dom -match 'fx-under') -and ($dom -match 'fx-over') -and ($dom -match 'data-fx="(snow|none)"') -and ($dom -match 'simple-gamepad-card') -and ($dom -match 'data-pad-btn="cross"') -and ($dom -match 'data-pad-btn="touch_click"') -and ($dom -match 'data-pad-stick="l"') -and ($dom -match 'data-find-gamepad="1"') -and ($dom -match 'data-simple-effects="on"')
+            Assert-Qa -Name 'edge_rc3_daypart_snow_gamepad_rendered' -Condition $hasRc3Simple -Detail ("daypart=" + ($dom -match 'data-daypart="') + " fx=" + ($dom -match 'data-fx="') + " pad=" + ($dom -match 'simple-gamepad-card') + " find=" + ($dom -match 'data-find-gamepad="1"')) -Severity 'severe' -Category 'ui'
             $hasRc4Simple = ($dom -match 'class="daypart-scene"') -and ($dom -match 'data-scene="[a-z-]+"') -and ($dom -match 'data-scene-index="([0-9]|1[01])"') -and ($dom -match 'data-fx-theme="auto"') -and ($dom -match 'id="simple-effect-theme"') -and ($dom -match 'data-simple-steam-wallpaper') -and ($dom -match 'data-steam-wallpaper="(on|empty)"') -and ($dom -match 'data-battery-reminder="(ok|due)"') -and ($dom -match 'data-battery-history="1"')
             Assert-Qa -Name 'edge_rc4_scenes_steam_battery_rendered' -Condition $hasRc4Simple -Detail ("scene=" + ($dom -match 'daypart-scene') + " steam=" + ($dom -match 'data-steam-wallpaper=') + " hist=" + ($dom -match 'data-battery-history=')) -Severity 'severe' -Category 'ui'
+            $hasRc5Simple = ($dom -match 'id="hdr-theme-seg"') -and ($dom -match 'data-theme-pref="light"') -and ($dom -match 'data-hdr-theme="light"[^>]*aria-pressed="true"') -and ($dom -match 'data-theme="light"') -and ($dom -match 'simple-effects-seg') -and ($dom -match 'simple-extra') -and ($dom -match 'data-simple-steam-wallpaper')
+            Assert-Qa -Name 'edge_rc5_theme_toggle_and_simple_reorg_rendered' -Condition $hasRc5Simple -Detail ("pref=" + ($dom -match 'data-theme-pref="') + " lightActive=" + ($dom -match 'data-hdr-theme="light"[^>]*aria-pressed="true"')) -Severity 'severe' -Category 'ui'
             # Deep link (#t=...&go=updates) in Advanced mode opens System -> Updates.
             $bAdv = Invoke-QaApi -App $app -Path '/api/bootstrap'
             $cfgAdv = $bAdv.config
@@ -366,7 +376,7 @@ try {
             $drained = Wait-QaUntil -TimeoutSec 25 -Condition { $u = (Invoke-QaApi -App $app -Path '/api/updates').updates; if ($null -eq $u.busy -and [int]$u.queued -eq 0) { $u } else { $null } }
             Assert-Qa -Name 'updates_install_all_queue_drained_without_pin' -Condition ($null -ne $drained -and ($drained.security.pin_required -eq $false)) -Detail ("busy=" + $(if ($drained) { $drained.busy } else { 'timeout' }) + " queued=" + $(if ($drained) { $drained.queued } else { 'n/a' })) -Severity 'severe' -Category 'ui'
         } else {
-            Add-QaResult -Name 'edge_headless_ui_rendered' -Ok $true -Severity 'low' -Detail 'Edge not installed; skipped browser DOM check' -Category 'ui' | Out-Null
+            Assert-Qa -Name 'edge_headless_ui_rendered' -Condition $false -Detail 'Microsoft Edge не найден — браузерные проверки QA не выполнены' -Severity 'severe' -Category 'ui'
         }
         # 0.2.10-rc1: DELETE the external measurement; stats stay, recommendation returns to "insufficient".
         try {

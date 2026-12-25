@@ -422,6 +422,9 @@ pub fn api_json_for(enabled: bool, steam_root: Option<&Path>, now: i64) -> Value
         let Some(art) = &g.art else {
             continue;
         };
+        if art.bytes == 0 || art.bytes > MAX_ART_BYTES {
+            continue;
+        }
         let Ok(bytes) = fs::read(&art.path) else {
             continue;
         };
@@ -435,7 +438,7 @@ pub fn api_json_for(enabled: bool, steam_root: Option<&Path>, now: i64) -> Value
             "age_days": g.age_days,
             "art_kind": art.kind,
             "mime": art.mime,
-            "bytes": bytes.len(),
+            "bytes": art.bytes,
             "data_url": format!("data:{};base64,{}", art.mime, base64_encode(&bytes)),
         });
         chosen = true;

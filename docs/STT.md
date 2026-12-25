@@ -1,9 +1,9 @@
 # Голосовой ввод и оператор Jarvis (STT)
 
 Офлайн-расширение DualSense Mouse: распознавание речи (tinyasr) + безопасная
-вставка текста + голосовые команды. В версии **0.2.1** (DualSense Mouse 0.2.8 / 0.2.9 / 0.2.10-beta-rc1 / 0.2.10-beta-rc2; оператор появился в 0.2.0)
+вставка текста + голосовые команды. В версии **0.2.2** (DualSense Mouse 0.2.10-beta-rc2+; оператор появился в 0.2.0)
 расширение стало локальным голосовым оператором **Jarvis / Джарвис**
-(в 0.2.1 — безопасные исправления аудита 0.2.0):
+(безопасные исправления аудита 0.2.0 и доработки 0.2.1/0.2.2):
 диктовка сохранена, команды проходят через отдельный allowlist-маршрутизатор.
 
 Подробности по командам, словарю, PowerShell/cmd и будильникам —
@@ -29,7 +29,7 @@
 - Распознавание: **tinyasr** (Telegram, `dkaraush/tinyasr`, чистый Rust,
   GPL-3.0-or-later; `vendor/tinyasr`). Модели: `stt.tzf` (en-ru-uk, 38.3 МБ,
   INT4 + end-of-turn), `silero_vad.onnx` (2.2 МБ), `tinypar.tpar` (0.8 МБ).
-- Пакет `stt-0.2.1.zip` ~36.7 МБ; `stt.exe` ~1.4 МБ. Модели не входят в git
+- Пакет `stt-0.2.2.zip` ~36.7 МБ; `stt.exe` ~1.4 МБ. Модели не входят в git
   и скачиваются `extensions/stt/fetch-models.ps1` с проверкой SHA-256.
 - Запись 0.15–0.32 с, распознавание ~5–6 с речи за ~0.13–0.16 с (CPU 4 ядра);
   модель в памяти ~40–46 МБ.
@@ -89,8 +89,8 @@
 ## Диагностика
 
 ```powershell
-dist\extensions\stt\stt.exe --version          # Voice Input (STT) 0.2.1 ...
-dist\extensions\stt\stt.exe --selftest         # STT SELFTEST PASS version=0.2.1 ...
+dist\extensions\stt\stt.exe --version          # Voice Input (STT) 0.2.2 ...
+dist\extensions\stt\stt.exe --selftest         # STT SELFTEST PASS version=0.2.2 ...
 dist\extensions\stt\stt.exe --route-command "Jarvis, volume up" --data-dir <dir>
 dist\extensions\stt\stt.exe --route-command "Jarvis, прибавь звук" --lang ru --data-dir <dir>
 ```
@@ -101,7 +101,7 @@ dist\extensions\stt\stt.exe --route-command "Jarvis, прибавь звук" --
 
 ## Проверки
 
-- Unit-тесты `extensions/stt` (`cargo test --release`, **59 тестов**): конфиг
+- Unit-тесты `extensions/stt` (`cargo test --release`, **62 теста**): конфиг
   (AUTO-язык, clamp, старые конфиги, обязательное подтверждение shell), парсер
   RU/EN (числа, время, «ночи», сленг/мат, «ебани-ка танки», guard без кодового
   слова), приложения (скоринг, неоднозначность, алиасы), будильники
@@ -114,7 +114,7 @@ dist\extensions\stt\stt.exe --route-command "Jarvis, прибавь звук" --
   target dry-run, unknown), API `/api/stt/config` (умолчания, roundtrip,
   перезапуск работающего расширения), запуск STT в хосте без capture.
 - VM QA stage 20: те же CLI/API проверки в установленной MSI 0.2.8 / 0.2.9 / 0.2.10-beta-rc1 / rc2, запуск и
-  перезапуск STT, `--selftest`/`--version` 0.2.1, отсутствие микрофона без
+  перезапуск STT, `--selftest`/`--version` 0.2.2, отсутствие микрофона без
   падения.
 
 ## Изменения STT 0.2.2 (DualSense Mouse 0.2.10-beta-rc2)

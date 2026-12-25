@@ -160,8 +160,12 @@ impl DriverMouse {
                     continue;
                 }
                 let path_ptr = std::ptr::addr_of!((*detail).DevicePath) as *const u16;
+                // Bound the scan by the actual allocation: a driver returning a
+                // non-NUL-terminated path must never cause an out-of-bounds read.
+                let off = (path_ptr as usize).saturating_sub(buf.as_ptr() as usize);
+                let max_units = (buf.len().saturating_sub(off) / 2).min(2048);
                 let mut len = 0usize;
-                while len < 2048 && *path_ptr.add(len) != 0 {
+                while len < max_units && *path_ptr.add(len) != 0 {
                     len += 1;
                 }
                 let mut path = std::slice::from_raw_parts(path_ptr, len).to_vec();

@@ -249,6 +249,16 @@ pub struct InstanceGuard {
     _handle: HANDLE,
 }
 
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        if !self._handle.is_null() {
+            unsafe {
+                CloseHandle(self._handle);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Autostart (per-user HKCU\...\Run). The MSI installer writes the initial
 // value; the web UI can toggle it later. `--tray` starts hidden in the tray.
@@ -451,8 +461,12 @@ pub fn acquire_single_instance() -> Option<InstanceGuard> {
     }
     let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     if already_exists {
-        // The app has no main window; ask the running tray instance to open the
-        // web UI in the browser instead. Retry briefly while the first instance
+        // Another instance owns the mutex: close our duplicate handle, then
+        // ask the running tray instance to open the web UI instead.
+        unsafe {
+            CloseHandle(handle);
+        }
+        // The app has no main window; retry briefly while the first instance
         // is still starting up.
         let class = to_wide(TRAY_WINDOW_CLASS);
         for _ in 0..20 {

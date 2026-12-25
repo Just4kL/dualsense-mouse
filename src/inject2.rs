@@ -1088,8 +1088,12 @@ struct IDispatch {
 /// Call a no-argument method on the Shell.Application COM object.
 pub fn com_shell_method(method: &str) -> bool {
     unsafe {
-        // S_OK / S_FALSE / RPC_E_CHANGED_MODE are all fine on this thread.
-        let _ = windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), 0x2);
+        // S_OK / S_FALSE initialize COM for this thread; RPC_E_CHANGED_MODE
+        // means COM is already initialized in another mode and must NOT be
+        // uninitialized here. Every successful init below is paired with
+        // CoUninitialize before returning (the engine thread is long-lived).
+        let init = windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), 0x2);
+        let com_owned = init >= 0;
         let mut disp: *mut c_void = std::ptr::null_mut();
         let hr = CoCreateInstance(
             &CLSID_SHELL as *const Guid as *const _,
@@ -1100,6 +1104,9 @@ pub fn com_shell_method(method: &str) -> bool {
         );
         if hr < 0 || disp.is_null() {
             log::warn(format!("COM Shell.Application недоступен (hr=0x{hr:08X})"));
+            if com_owned {
+                windows_sys::Win32::System::Com::CoUninitialize();
+            }
             return false;
         }
         let obj = &*(disp as *const IDispatch);
@@ -1142,6 +1149,9 @@ pub fn com_shell_method(method: &str) -> bool {
             false
         };
         (vtbl.release)(disp);
+        if com_owned {
+            windows_sys::Win32::System::Com::CoUninitialize();
+        }
         ok
     }
 }

@@ -884,22 +884,34 @@ fn http_open(url: &str, accept: &str) -> Result<HttpRequest, String> {
     }
     let request = WinHandle(request_raw);
     let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    unsafe {
+    let policy_set = unsafe {
         WinHttpSetOption(
             request.0,
             WINHTTP_OPTION_REDIRECT_POLICY,
             &policy as *const u32 as *const c_void,
             4,
-        );
+        )
+    };
+    if policy_set == 0 {
+        return Err(http_error(
+            "не удалось запретить понижение HTTPS→HTTP при редиректах",
+            unsafe { GetLastError() },
+        ));
     }
     let max_redirects: u32 = 5;
-    unsafe {
+    let redirects_set = unsafe {
         WinHttpSetOption(
             request.0,
             WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
             &max_redirects as *const u32 as *const c_void,
             4,
-        );
+        )
+    };
+    if redirects_set == 0 {
+        return Err(http_error(
+            "не удалось ограничить число автоматических редиректов",
+            unsafe { GetLastError() },
+        ));
     }
     let headers = wide(&format!(
         "Accept: {accept}\r\nUser-Agent: DualSenseMouse/{}\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
@@ -3973,15 +3985,14 @@ fn pnputil_delete_params(oem_inf: &str) -> Option<String> {
 /// expected ABI. Used as a post-install health check before declaring success.
 fn wait_driver_health(timeout: Duration) -> Result<(), String> {
     let started = Instant::now();
-    let mut last = String::new();
     loop {
-        match crate::driver::DriverMouse::open() {
+        let last = match crate::driver::DriverMouse::open() {
             Ok(dev) => match dev.ping() {
                 Ok(_) => return Ok(()),
-                Err(e) => last = format!("{e:?}"),
+                Err(e) => format!("{e:?}"),
             },
-            Err(e) => last = format!("{e:?}"),
-        }
+            Err(e) => format!("{e:?}"),
+        };
         if started.elapsed() >= timeout {
             return Err(format!(
                 "драйвер установлен, но устройство не ответило на PING за {} с ({last})",
@@ -4261,7 +4272,7 @@ mod tests {
     fn stt_module_is_installable_and_auto_updates_only_when_installed() {
         let mut cfg = crate::model::ConfigV2::default();
         assert!(!cfg.app.auto_update, "auto-update must be opt-in");
-        let mut shared = Shared::new(
+        let shared = Shared::new(
             cfg.clone(),
             PathBuf::from("unused_test_config.json"),
             false,
