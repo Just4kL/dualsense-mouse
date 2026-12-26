@@ -2,26 +2,26 @@
 os=Microsoft Windows 11 Enterprise Evaluation build=26100
 tpm_present=False ready=False
 --- stage: 10-install-security.ps1 ---
-PASS vm_version_file_present version=0.2.10-beta-rc9.6
-QA_RESULT|vm-install-security|pass|severe|vm_version_file_present|version=0.2.10-beta-rc9.6
+PASS vm_version_file_present version=0.2.10-beta-rc9.7
+QA_RESULT|vm-install-security|pass|severe|vm_version_file_present|version=0.2.10-beta-rc9.7
 PASS upgrade_old_install_exit0 exit=0
 QA_RESULT|vm-install-security|pass|severe|upgrade_old_install_exit0|exit=0
 PASS upgrade_exit0 exit=0
 QA_RESULT|vm-install-security|pass|severe|upgrade_exit0|exit=0
-PASS upgrade_log_shows_detected_old_version logLen=100702
-QA_RESULT|vm-install-security|pass|severe|upgrade_log_shows_detected_old_version|logLen=100702
+PASS upgrade_log_shows_detected_old_version logLen=100700
+QA_RESULT|vm-install-security|pass|severe|upgrade_log_shows_detected_old_version|logLen=100700
 PASS upgrade_log_shows_new_version
 QA_RESULT|vm-install-security|pass|severe|upgrade_log_shows_new_version|
-PASS upgrade_registry_full_version version=0.2.10-beta-rc9.6
-QA_RESULT|vm-install-security|pass|severe|upgrade_registry_full_version|version=0.2.10-beta-rc9.6
-PASS upgrade_registry_previous_version prev=0.2.10-beta-rc9.5
-QA_RESULT|vm-install-security|pass|moderate|upgrade_registry_previous_version|prev=0.2.10-beta-rc9.5
+PASS upgrade_registry_full_version version=0.2.10-beta-rc9.7
+QA_RESULT|vm-install-security|pass|severe|upgrade_registry_full_version|version=0.2.10-beta-rc9.7
+PASS upgrade_registry_previous_version prev=0.2.10-beta-rc9.6
+QA_RESULT|vm-install-security|pass|moderate|upgrade_registry_previous_version|prev=0.2.10-beta-rc9.6
 PASS upgrade_keeps_install_dir dir=C:\DsmApp\
 QA_RESULT|vm-install-security|pass|severe|upgrade_keeps_install_dir|dir=C:\DsmApp\
 PASS upgrade_autostart_preserved run="C:\DsmApp\DualSenseMouse.exe" --tray
 QA_RESULT|vm-install-security|pass|moderate|upgrade_autostart_preserved|run="C:\DsmApp\DualSenseMouse.exe" --tray
-PASS upgrade_replaced_main_exe new=52B15A82AAA6
-QA_RESULT|vm-install-security|pass|severe|upgrade_replaced_main_exe|new=52B15A82AAA6
+PASS upgrade_replaced_main_exe new=2B905AF10EB9
+QA_RESULT|vm-install-security|pass|severe|upgrade_replaced_main_exe|new=2B905AF10EB9
 PASS upgrade_replaced_all_payload_files
 QA_RESULT|vm-install-security|pass|severe|upgrade_replaced_all_payload_files|
 PASS upgrade_single_arp_entry count=1
@@ -48,7 +48,7 @@ selftest: PASS pin_enroll
 selftest: PASS pin_verify
 selftest: PASS pin_wrong_counted
 selftest: PASS pin_tamper_detected
-selftest: PASS device_key backend=software thumbprint=b5584eff1bfa7cbe1fb01a06ba284a70f043fd4bd61a26572cc74bb5e0b3e02a
+selftest: PASS device_key backend=software thumbprint=099e182d563053a5f596904204a30e9abca3b5b7fb5d4985689834c12b6b3fe9
 selftest: PASS device_challenge_sign_verify
 selftest: PASS device_challenge_wrong_rejected
 selftest: RESULT PASS
@@ -64,7 +64,7 @@ PASS device_info_exit0 exit=0
 QA_RESULT|vm-install-security|pass|severe|device_info_exit0|exit=0
 PASS device_info_parsed
 QA_RESULT|vm-install-security|pass|severe|device_info_parsed|
-device_backend=software thumbprint=b5584eff1bfa7cbe1fb01a06ba284a70f043fd4bd61a26572cc74bb5e0b3e02a
+device_backend=software thumbprint=099e182d563053a5f596904204a30e9abca3b5b7fb5d4985689834c12b6b3fe9
 PASS device_backend backend=software
 QA_RESULT|vm-install-security|pass|severe|device_backend|backend=software
 PASS device_thumbprint_64
@@ -100,8 +100,8 @@ PASS app_started_http_url url with ephemeral token captured
 QA_RESULT|vm-app-buttons|pass|severe|app_started_http_url|url with ephemeral token captured
 PASS app_bootstrap
 QA_RESULT|vm-app-buttons|pass|severe|app_bootstrap|
-PASS app_version_matches_manifest version=0.2.10-beta-rc9.6 expected=0.2.10-beta-rc9.6
-QA_RESULT|vm-app-buttons|pass|severe|app_version_matches_manifest|version=0.2.10-beta-rc9.6 expected=0.2.10-beta-rc9.6
+PASS app_version_matches_manifest version=0.2.10-beta-rc9.7 expected=0.2.10-beta-rc9.7
+QA_RESULT|vm-app-buttons|pass|severe|app_version_matches_manifest|version=0.2.10-beta-rc9.7 expected=0.2.10-beta-rc9.7
 PASS app_version_label_beta label=????
 QA_RESULT|vm-app-buttons|pass|moderate|app_version_label_beta|label=????
 PASS extension_swipe_discovered
@@ -126,6 +126,8 @@ PASS ui_effect_theme_default_auto_in_vm value=auto
 QA_RESULT|vm-app-buttons|pass|moderate|ui_effect_theme_default_auto_in_vm|value=auto
 PASS ui_steam_wallpaper_default_off_in_vm value=False
 QA_RESULT|vm-app-buttons|pass|moderate|ui_steam_wallpaper_default_off_in_vm|value=False
+PASS rc97_clock_palette_default_auto_in_vm value=auto
+QA_RESULT|vm-app-buttons|pass|moderate|rc97_clock_palette_default_auto_in_vm|value=auto
 PASS steam_recent_disabled_in_vm enabled=False
 QA_RESULT|vm-app-buttons|pass|moderate|steam_recent_disabled_in_vm|enabled=False
 PASS battery_history_endpoint_in_vm count=0
@@ -170,18 +172,18 @@ PASS live_game_haptics_fields gh={"active":false,"age_ms":null,"enabled":false,"
 QA_RESULT|vm-app-buttons|pass|severe|live_game_haptics_fields|gh={"active":false,"age_ms":null,"enabled":false,"error":null,"gear":0,"last_event":"","listening":false,"packets":0,"port":5312,"rpm":0.0,"rumble_left":0,"rumble_right":0,"speed_kmh":0.0}
 PASS game_haptics_listens_in_vm
 QA_RESULT|vm-app-buttons|pass|severe|game_haptics_listens_in_vm|
-PASS forza_udp_telemetry_drives_game_haptics gh={"active":true,"age_ms":94,"enabled":true,"error":null,"gear":3,"last_event":"","listening":true,"packets":18,"port":5392,"rpm":6000.0,"rumble_left":8,"rumble_right":8,"speed_kmh":108.0}
-QA_RESULT|vm-app-buttons|pass|severe|forza_udp_telemetry_drives_game_haptics|gh={"active":true,"age_ms":94,"enabled":true,"error":null,"gear":3,"last_event":"","listening":true,"packets":18,"port":5392,"rpm":6000.0,"rumble_left":8,"rumble_right":8,"speed_kmh":108.0}
+PASS forza_udp_telemetry_drives_game_haptics gh={"active":true,"age_ms":78,"enabled":true,"error":null,"gear":3,"last_event":"","listening":true,"packets":18,"port":5392,"rpm":6000.0,"rumble_left":8,"rumble_right":8,"speed_kmh":108.0}
+QA_RESULT|vm-app-buttons|pass|severe|forza_udp_telemetry_drives_game_haptics|gh={"active":true,"age_ms":78,"enabled":true,"error":null,"gear":3,"last_event":"","listening":true,"packets":18,"port":5392,"rpm":6000.0,"rumble_left":8,"rumble_right":8,"speed_kmh":108.0}
 PASS extension_swipe_runs_api2
 QA_RESULT|vm-app-buttons|pass|severe|extension_swipe_runs_api2|
 PASS dev_pad_gyro_motion_in_live
 QA_RESULT|vm-app-buttons|pass|moderate|dev_pad_gyro_motion_in_live|
 PASS extension_alive_with_gyro_data
 QA_RESULT|vm-app-buttons|pass|severe|extension_alive_with_gyro_data|
-PASS stt_selftest_in_vm STT SELFTEST PASS version=0.2.6 tinyasr=9 langs=en,ru,uk
-QA_RESULT|vm-app-buttons|pass|severe|stt_selftest_in_vm|STT SELFTEST PASS version=0.2.6 tinyasr=9 langs=en,ru,uk
-PASS stt_version_matches_manifest_in_vm Voice Input (STT) 0.2.6 (extension api 2, tinyasr 9)
-QA_RESULT|vm-app-buttons|pass|severe|stt_version_matches_manifest_in_vm|Voice Input (STT) 0.2.6 (extension api 2, tinyasr 9)
+PASS stt_selftest_in_vm STT SELFTEST PASS version=0.2.7 tinyasr=9 langs=en,ru,uk
+QA_RESULT|vm-app-buttons|pass|severe|stt_selftest_in_vm|STT SELFTEST PASS version=0.2.7 tinyasr=9 langs=en,ru,uk
+PASS stt_version_matches_manifest_in_vm Voice Input (STT) 0.2.7 (extension api 2, tinyasr 9)
+QA_RESULT|vm-app-buttons|pass|severe|stt_version_matches_manifest_in_vm|Voice Input (STT) 0.2.7 (extension api 2, tinyasr 9)
 PASS stt_route_volume_dry_run_in_vm {"dry_run":true,"language":"en","ok":true,"outcomes":[{"hold_ms":2300,"kind":"done","subtitle":"would run: Volume up 10%","title":"Dry run"}],"pending_after":null,"voice_mode":"auto"}
 QA_RESULT|vm-app-buttons|pass|severe|stt_route_volume_dry_run_in_vm|{"dry_run":true,"language":"en","ok":true,"outcomes":[{"hold_ms":2300,"kind":"done","subtitle":"would run: Volume up 10%","title":"Dry run"}],"pending_after":null,"voice_mode":"auto"}
 PASS stt_route_no_wake_default_in_vm {"dry_run":true,"language":"en","ok":true,"outcomes":[{"hold_ms":2300,"kind":"done","subtitle":"would run: Volume up 10%","title":"Dry run"}],"pending_after":null,"voice_mode":"auto"}
@@ -200,18 +202,18 @@ PASS stt_route_alarm_midnight_in_vm {"dry_run":true,"language":"en","ok":true,"o
 QA_RESULT|vm-app-buttons|pass|severe|stt_route_alarm_midnight_in_vm|{"dry_run":true,"language":"en","ok":true,"outcomes":[{"hold_ms":2300,"kind":"done","subtitle":"would run: Alarm at 00:00","title":"Dry run"}],"pending_after":null,"voice_mode":"auto"}
 PASS stt_route_alarm_invalid_minutes_in_vm {"dry_run":true,"language":"en","ok":true,"outcomes":[{"hold_ms":3400,"kind":"error","subtitle":"Alarm time must be between 00:00 and 23:59","title":"Invalid value"}],"pending_after":null,"voice_mode":"auto"}
 QA_RESULT|vm-app-buttons|pass|severe|stt_route_alarm_invalid_minutes_in_vm|{"dry_run":true,"language":"en","ok":true,"outcomes":[{"hold_ms":3400,"kind":"error","subtitle":"Alarm time must be between 00:00 and 23:59","title":"Invalid value"}],"pending_after":null,"voice_mode":"auto"}
-PASS stt_mic_absent_clean_error exit=5 out=stt.exe : MIC ERROR: Microphone not found / ???????????????? ???? ???????????? At C:\Test\stages\20-app-smoke.ps1:262 char:19 +         $sttMic = & $sttExe --mic-test 250 2>&1 / Out-String +                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~     + CategoryInfo          : NotSpecified: (MI...
-QA_RESULT|vm-app-buttons|pass|moderate|stt_mic_absent_clean_error|exit=5 out=stt.exe : MIC ERROR: Microphone not found / ???????????????? ???? ???????????? At C:\Test\stages\20-app-smoke.ps1:262 char:19 +         $sttMic = & $sttExe --mic-test 250 2>&1 / Out-String +                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~     + CategoryInfo          : NotSpecified: (MI...
-PASS stt_api_config_defaults_in_vm {"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"auto","mute_button":true,"shell_enabled":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
-QA_RESULT|vm-app-buttons|pass|severe|stt_api_config_defaults_in_vm|{"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"auto","mute_button":true,"shell_enabled":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
-PASS stt_api_config_roundtrip_in_vm {"app_aliases_count":0,"custom_commands_count":0,"dry_run":true,"language":"en","mute_button":true,"shell_enabled":true,"voice_mode":"commands","volume_step":25,"wake_word":"jarvis","wake_word_required":true}
-QA_RESULT|vm-app-buttons|pass|severe|stt_api_config_roundtrip_in_vm|{"app_aliases_count":0,"custom_commands_count":0,"dry_run":true,"language":"en","mute_button":true,"shell_enabled":true,"voice_mode":"commands","volume_step":25,"wake_word":"jarvis","wake_word_required":true}
+PASS stt_mic_absent_clean_error exit=5 out=stt.exe : MIC ERROR: Microphone not found / ???????????????? ???? ???????????? At C:\Test\stages\20-app-smoke.ps1:263 char:19 +         $sttMic = & $sttExe --mic-test 250 2>&1 / Out-String +                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~     + CategoryInfo          : NotSpecified: (MI...
+QA_RESULT|vm-app-buttons|pass|moderate|stt_mic_absent_clean_error|exit=5 out=stt.exe : MIC ERROR: Microphone not found / ???????????????? ???? ???????????? At C:\Test\stages\20-app-smoke.ps1:263 char:19 +         $sttMic = & $sttExe --mic-test 250 2>&1 / Out-String +                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~     + CategoryInfo          : NotSpecified: (MI...
+PASS stt_api_config_defaults_in_vm {"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"auto","max_record_secs":60,"mute_button":true,"shell_enabled":false,"toggle":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
+QA_RESULT|vm-app-buttons|pass|severe|stt_api_config_defaults_in_vm|{"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"auto","max_record_secs":60,"mute_button":true,"shell_enabled":false,"toggle":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
+PASS stt_api_config_roundtrip_in_vm {"app_aliases_count":0,"custom_commands_count":0,"dry_run":true,"language":"en","max_record_secs":60,"mute_button":true,"shell_enabled":true,"toggle":false,"voice_mode":"commands","volume_step":25,"wake_word":"jarvis","wake_word_required":true}
+QA_RESULT|vm-app-buttons|pass|severe|stt_api_config_roundtrip_in_vm|{"app_aliases_count":0,"custom_commands_count":0,"dry_run":true,"language":"en","max_record_secs":60,"mute_button":true,"shell_enabled":true,"toggle":false,"voice_mode":"commands","volume_step":25,"wake_word":"jarvis","wake_word_required":true}
 PASS extension_stt_runs_in_vm
 QA_RESULT|vm-app-buttons|pass|severe|extension_stt_runs_in_vm|
 PASS extension_stt_alive_without_mic
 QA_RESULT|vm-app-buttons|pass|severe|extension_stt_alive_without_mic|
-PASS stt_api_config_restart_in_vm restarted=True cfg={"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"ru","mute_button":true,"shell_enabled":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
-QA_RESULT|vm-app-buttons|pass|severe|stt_api_config_restart_in_vm|restarted=True cfg={"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"ru","mute_button":true,"shell_enabled":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
+PASS stt_api_config_restart_in_vm restarted=True cfg={"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"ru","max_record_secs":60,"mute_button":true,"shell_enabled":false,"toggle":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
+QA_RESULT|vm-app-buttons|pass|severe|stt_api_config_restart_in_vm|restarted=True cfg={"app_aliases_count":0,"custom_commands_count":0,"dry_run":false,"language":"ru","max_record_secs":60,"mute_button":true,"shell_enabled":false,"toggle":false,"voice_mode":"auto","volume_step":10,"wake_word":"jarvis","wake_word_required":false}
 PASS extension_stt_running_after_config_restart_in_vm
 QA_RESULT|vm-app-buttons|pass|severe|extension_stt_running_after_config_restart_in_vm|
 PASS extension_stt_observes_input_readonly caps=input.observe,overlay,uia.probe,text.inject
@@ -224,15 +226,15 @@ PASS anticheat_detected_latches
 QA_RESULT|vm-app-buttons|pass|severe|anticheat_detected_latches|
 PASS anticheat_clear_restores_input
 QA_RESULT|vm-app-buttons|pass|critical|anticheat_clear_restores_input|
-PASS watchdog_threads_responsive max_age_ms=116
-QA_RESULT|vm-app-buttons|pass|critical|watchdog_threads_responsive|max_age_ms=116
-PASS app_process_alive_after_controls pid=6892
-QA_RESULT|vm-app-buttons|pass|critical|app_process_alive_after_controls|pid=6892
+PASS watchdog_threads_responsive max_age_ms=113
+QA_RESULT|vm-app-buttons|pass|critical|watchdog_threads_responsive|max_age_ms=113
+PASS app_process_alive_after_controls pid=8180
+QA_RESULT|vm-app-buttons|pass|critical|app_process_alive_after_controls|pid=8180
 --- stage: 25-smooth-shell.ps1 ---
 PASS smooth_shell_bundled bytes=3426816
 QA_RESULT|vm-smooth-shell|pass|moderate|smooth_shell_bundled|bytes=3426816
-PASS smooth_pad_notepad_window pid=4148
-QA_RESULT|vm-smooth-shell|pass|moderate|smooth_pad_notepad_window|pid=4148
+PASS smooth_pad_notepad_window pid=4404
+QA_RESULT|vm-smooth-shell|pass|moderate|smooth_pad_notepad_window|pid=4404
 PASS smooth_baseline_notepad_profile fg=notepad.exe profile=notepad mode=normal
 QA_RESULT|vm-smooth-shell|pass|severe|smooth_baseline_notepad_profile|fg=notepad.exe profile=notepad mode=normal
 PASS smooth_shell_window_started proc=2 exited=False exit=running
@@ -330,8 +332,8 @@ PASS request_is_github_issue_post
 QA_RESULT|vm-reporter|pass|severe|request_is_github_issue_post|
 PASS issue_payload_json
 QA_RESULT|vm-reporter|pass|severe|issue_payload_json|
-PASS issue_title_has_module_version_date [auto-report][moderate] app 0.2.10-beta-rc9.6 2026-12-26 ? error: QA smoke: ???????? ??????
-QA_RESULT|vm-reporter|pass|moderate|issue_title_has_module_version_date|[auto-report][moderate] app 0.2.10-beta-rc9.6 2026-12-26 ? error: QA smoke: ???????? ??????
+PASS issue_title_has_module_version_date [auto-report][moderate] app 0.2.10-beta-rc9.7 2026-12-26 ? error: QA smoke: ???????? ??????
+QA_RESULT|vm-reporter|pass|moderate|issue_title_has_module_version_date|[auto-report][moderate] app 0.2.10-beta-rc9.7 2026-12-26 ? error: QA smoke: ???????? ??????
 PASS issue_body_has_description_and_snapshot body_len=2175
 QA_RESULT|vm-reporter|pass|moderate|issue_body_has_description_and_snapshot|body_len=2175
 PASS report_redacts_paths_and_tokens
@@ -343,8 +345,8 @@ PASS rollback_helper_exits_nonzero exited=True code=1620
 QA_RESULT|vm-rollback|pass|severe|rollback_helper_exits_nonzero|exited=True code=1620
 PASS rollback_installed_files_unchanged
 QA_RESULT|vm-rollback|pass|severe|rollback_installed_files_unchanged|
-PASS rollback_result_written ok=False rolled_back=True from=0.2.10-beta-rc9.6 to=9.9.9
-QA_RESULT|vm-rollback|pass|severe|rollback_result_written|ok=False rolled_back=True from=0.2.10-beta-rc9.6 to=9.9.9
+PASS rollback_result_written ok=False rolled_back=True from=0.2.10-beta-rc9.7 to=9.9.9
+QA_RESULT|vm-rollback|pass|severe|rollback_result_written|ok=False rolled_back=True from=0.2.10-beta-rc9.7 to=9.9.9
 PASS rollback_transaction_cleared
 QA_RESULT|vm-rollback|pass|severe|rollback_transaction_cleared|
 PASS rollback_helper_log_has_reason
@@ -353,27 +355,27 @@ PASS rollback_backup_cleaned dirs=0
 QA_RESULT|vm-rollback|pass|moderate|rollback_backup_cleaned|dirs=0
 PASS rollback_old_app_relaunched
 QA_RESULT|vm-rollback|pass|moderate|rollback_old_app_relaunched|
-QA_SUMMARY suite=windows-vm pass=168 fail=0 critical=0
+QA_SUMMARY suite=windows-vm pass=169 fail=0 critical=0
 --- app.log tail ---
-applog: [06:11:09] INFO  ?????????? swipe-keypad: ???????? ????????????? PIN ? ?????????? ????
-applog: [06:11:09] WARN  ?????????? ?????? swipe-keypad ?? ???????????: ?????? ???????????? dsm-security.exe ?? ?????? ? ?????????? ?????????????, ?????????????? ??????????
-applog: [06:11:12] INFO  ?????????? ?????? swipe-keypad: ??????
-applog: [06:11:12] WARN  ?????????? swipe-keypad: ????????????? PIN ????????? ?????????? app.update_pin_required=false ? ????????? ??? ???? PIN (???????, SHA-256 ? Defender ???????????)
-applog: [06:11:12] INFO  ?????????? swipe-keypad: ???????? swipe-keypad-0.3.99.zip (1320000 ????)
-applog: [06:11:12] WARN  ?????????? ?????? swipe-keypad ?? ???????????: ?? ??????? ????????? ??????: ?? ??????? ????????? ??? ??????? (WinHTTP 12007)
-applog: [06:11:12] INFO  ?????????? ?????? stt: ??????
-applog: [06:11:12] WARN  ?????????? stt: ????????????? PIN ????????? ?????????? app.update_pin_required=false ? ????????? ??? ???? PIN (???????, SHA-256 ? Defender ???????????)
-applog: [06:11:12] INFO  ?????????? stt: ???????? stt-0.2.99.zip (36593711 ????)
-applog: [06:11:12] WARN  ?????????? ?????? stt ?? ???????????: ?? ??????? ????????? ??????: ?? ??????? ????????? ??? ??????? (WinHTTP 12007)
-applog: [06:11:12] INFO  ?????????? ?????? app: ??????
-applog: [06:11:12] WARN  ?????????? app: ????????????? PIN ????????? ?????????? app.update_pin_required=false ? ????????? ??? ???? PIN (???????, SHA-256 ? Defender ???????????)
-applog: [06:11:12] INFO  ?????????? app: ???????? DualSenseMouse-0.2.99-x64.msi (3010560 ????)
-applog: [06:11:12] WARN  ?????????? ?????? app ?? ???????????: ?? ??????? ????????? ??????: ?? ??????? ????????? ??? ??????? (WinHTTP 12007)
-applog: [06:11:13] INFO  ????? ?? ?????? ????????? ? GitHub Issues: http://127.0.0.1/mock/issues/1
-applog: [06:11:20] WARN  ?????????? ?????????? app 0.2.10-beta-rc9.6 ? 9.9.9 ?? ???????: ?????????? MSI ?????????? ? ????? 1620; ????????????? ????????????? ?????????? ?????? 0.2.10-beta-rc9.6.
-applog: [06:11:20] INFO  DualSense Mouse 0.2.10-beta-rc9.6 ??????????? (dry_run=false, paused=false, ????????=22), ?????????: C:\Test\appdata\config.json
-applog: [06:11:20] INFO  DualSense/DualShock 4/Xbox Wireless Controller ?? ?????? ? ???????? ??????????? (USB ??? Bluetooth)
-applog: [06:11:20] INFO  ??????? ??????????? ???? ?? ?????????? ? ???????????? SendInput
-applog: [06:11:20] INFO  ?????? ? ???? ?????????
+applog: [07:54:09] INFO  ?????????? swipe-keypad: ???????? ????????????? PIN ? ?????????? ????
+applog: [07:54:09] WARN  ?????????? ?????? swipe-keypad ?? ???????????: ?????? ???????????? dsm-security.exe ?? ?????? ? ?????????? ?????????????, ?????????????? ??????????
+applog: [07:54:12] INFO  ?????????? ?????? swipe-keypad: ??????
+applog: [07:54:12] WARN  ?????????? swipe-keypad: ????????????? PIN ????????? ?????????? app.update_pin_required=false ? ????????? ??? ???? PIN (???????, SHA-256 ? Defender ???????????)
+applog: [07:54:12] INFO  ?????????? swipe-keypad: ???????? swipe-keypad-0.3.99.zip (1320000 ????)
+applog: [07:54:12] WARN  ?????????? ?????? swipe-keypad ?? ???????????: ?? ??????? ????????? ??????: ?? ??????? ????????? ??? ??????? (WinHTTP 12007)
+applog: [07:54:12] INFO  ?????????? ?????? stt: ??????
+applog: [07:54:12] WARN  ?????????? stt: ????????????? PIN ????????? ?????????? app.update_pin_required=false ? ????????? ??? ???? PIN (???????, SHA-256 ? Defender ???????????)
+applog: [07:54:12] INFO  ?????????? stt: ???????? stt-0.2.99.zip (36593711 ????)
+applog: [07:54:12] WARN  ?????????? ?????? stt ?? ???????????: ?? ??????? ????????? ??????: ?? ??????? ????????? ??? ??????? (WinHTTP 12007)
+applog: [07:54:12] INFO  ?????????? ?????? app: ??????
+applog: [07:54:12] WARN  ?????????? app: ????????????? PIN ????????? ?????????? app.update_pin_required=false ? ????????? ??? ???? PIN (???????, SHA-256 ? Defender ???????????)
+applog: [07:54:12] INFO  ?????????? app: ???????? DualSenseMouse-0.2.99-x64.msi (3010560 ????)
+applog: [07:54:12] WARN  ?????????? ?????? app ?? ???????????: ?? ??????? ????????? ??????: ?? ??????? ????????? ??? ??????? (WinHTTP 12007)
+applog: [07:54:13] INFO  ????? ?? ?????? ????????? ? GitHub Issues: http://127.0.0.1/mock/issues/1
+applog: [07:54:20] WARN  ?????????? ?????????? app 0.2.10-beta-rc9.7 ? 9.9.9 ?? ???????: ?????????? MSI ?????????? ? ????? 1620; ????????????? ????????????? ?????????? ?????? 0.2.10-beta-rc9.7.
+applog: [07:54:20] INFO  DualSense Mouse 0.2.10-beta-rc9.7 ??????????? (dry_run=false, paused=false, ????????=22), ?????????: C:\Test\appdata\config.json
+applog: [07:54:20] INFO  DualSense/DualShock 4/Xbox Wireless Controller ?? ?????? ? ???????? ??????????? (USB ??? Bluetooth)
+applog: [07:54:20] INFO  ??????? ??????????? ???? ?? ?????????? ? ???????????? SendInput
+applog: [07:54:20] INFO  ?????? ? ???? ?????????
 FINAL RESULT: PASS
 === DSM_APPTEST_END ===

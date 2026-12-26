@@ -9,7 +9,7 @@
 | `web-ui` | `suite-web-ui.ps1` | запуск dist-exe в dry-run, `/api/bootstrap`, статика, конфиг, headless Edge DOM, CDP 390×844 (`cdp-eval.ps1`: overflow, hit-test слоёв, скриншоты), синтетический локальный Steam-фикстур (обои + превью) |
 | `buttons-smoke` | `suite-buttons-smoke.ps1` | пауза/возобновление ввода, профиль, античит-предохранитель, watchdog потоков |
 | `reporter-smoke` | `suite-reporter-smoke.ps1` | отправка отчёта в mock GitHub endpoint, заголовок/тело/редакция, дедупликация, очередь без токена |
-| `stt-smoke` | `suite-stt-smoke.ps1` | STT 0.2.3: `--check-config` (в т.ч. сырой JSON: неизвестный type/пустой target/битый JSON), smoke-запуск и базовые проверки расширения |
+| `stt-smoke` | `suite-stt-smoke.ps1` | STT 0.2.7: `--check-config` (в т.ч. `toggle` и `max_record_secs` 1–300, сырой JSON: неизвестный type/пустой target/битый JSON), smoke-запуск и базовые проверки расширения |
 | `windows-vm` | `tests/vm/stage2.ps1` + `stages/` | чистая Windows 11: установка MSI, безопасность, PIN, обновления, reporter |
 
 ```powershell
@@ -51,8 +51,25 @@ RC9.6 проверяет драйвер 1.2.0/ABI 3 (RumblePad 2, HID PID, `OEMF
 INF), лексикон Swipe-KeyPad 0.3.2 (75 000 RU + 65 000 EN слов, `lexicon.bin`
 2 418 095 Б), новые настройки/эмуляцию/макросы/курсор, полный аудит английского
 UI (headless Edge обходит все экраны, вкладки и «Электронику» — кириллицы вне
-документов, changelog и логов быть не должно) и STT 0.2.6 (hotwords до 128,
-встроенные команды, `MAX_PHRASES` 64).
+документов, changelog и логов быть не должно) и STT 0.2.7 (hotwords до 128,
+встроенные команды, запись «ВКЛ / ВЫКЛ» и до 300 с, `MAX_PHRASES` 64).
+RC9.7 проверяет STT 0.2.7: сегменты «Режим записи» (`Удержание` / `ВКЛ / ВЫКЛ`) и
+«Максимальная длина записи» (`30 / 60 / 120 / 300 с`) в карточке Jarvis,
+roundtrip `/api/stt/config` (`toggle`, `max_record_secs` 1–300), `--check-config`
+(`toggle`, `max_record_secs` 300 ok / 301 отклоняется), предел `MAX_RECORD_SECS=300`
+при дефолте 60, а также доступность темы `rc97_theme_a11y_focus_motion`
+(`:focus-visible`, `prefers-reduced-motion`, `forced-colors`, клавиатурная
+навигация вкладок, локализация).
+Цифровые часы RC9.7 (7 сегментов, RETRO CHRONO): `rc97_clock_palette_default_auto`
+(`app.clock_palette=auto`), `rc97_clock_palette_config_roundtrip` (`silver`/`red`/`auto`
+через `/api/config`), `rc97_clock_ui_css_i18n_static` (чип `#hdr-clock` в шапке,
+карточка `#simple-clock-card` на Главной, селектор в «Система → Оформление», CSS
+6 гамм/`forced-colors`/`prefers-reduced-motion`, EN-строки),
+`edge_rc97_clock_header_and_home_card_rendered` (headless DOM: 6 цифр, `ck-seg is-on`,
+`data-clock-palette="green"` для «Авто» в светлой теме, выбран `auto`) и
+`edge_cdp_rc97_clock_digits_auto_theme_and_palette_switch` (CDP 1440×900: цифры и
+секунды горят, «Авто» = зелёный днём / серебро с золотом ночью, выбор `amber`
+сразу применяется к шапке и карточке и возвращается к `auto`).
 `run-qa.ps1` хранит последние 12 отчётов (`-KeepReports N`), старые папки
 `reports/qa-*` удаляются автоматически; текущий прогон не удаляется.
 Временные данные приложений создаются в `%TEMP%\dsm-qa-*` и удаляются в `finally`.

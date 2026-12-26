@@ -3297,3 +3297,154 @@ html { scroll-padding-top: 132px; }
 .simple-about-open { margin-top: 8px; }
 @media (max-width: 980px) { .about-hero { grid-template-columns: 1fr; gap: 16px; } .about-hero-copy { padding: 0 2px 2px; } }
 @media (max-width: 560px) { .about-hero { padding: 12px; } .about-doc > summary { padding: 12px 14px; } .about-doc-body { padding: 2px 14px 14px; } .about-doc-hint { flex-basis: 100%; margin-left: 0; text-align: left; } .about-license-card { padding: 12px 14px 14px; } .about-meta > div { grid-template-columns: 84px minmax(0, 1fr); } }
+
+/* ==========================================================================
+   0.2.10-beta-rc9.7: RETRO CHRONO-style 7-segment digital clock
+   Header chip (near «Время суток») + Home card. Pure CSS segments, no
+   external assets/fonts/network. Palette via html[data-clock-palette]:
+   auto = silver + gold rim in the dark theme, greenish tint in the light one.
+   ========================================================================== */
+.dsm-clock {
+  --ck-h: 17px;
+  --ck-bg: #090c13;
+  --ck-bezel: #182032;
+  --ck-digit: #e9eef7;
+  --ck-rim: #d6a84c;
+  --ck-second: #f4ca70;
+  --ck-soft: #333d50;
+  --ck-glow: rgba(226, 183, 82, 0.42);
+  --ck-ink: #ecd9a8;
+  --ck-ink-soft: #94a1b8;
+  position: relative;
+  display: inline-flex; align-items: center; gap: 9px;
+  padding: 5px 11px 5px 10px;
+  border-radius: 12px;
+  background:
+    radial-gradient(120% 160% at 50% -10%, color-mix(in srgb, var(--ck-bezel) 84%, #ffffff 16%) 0%, transparent 58%),
+    var(--ck-bg);
+  border: 1px solid color-mix(in srgb, var(--ck-rim) 62%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -10px 20px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.22);
+  color: var(--ck-ink);
+}
+html[data-clock-palette="silver"] .dsm-clock {
+  --ck-bg: #090c13; --ck-bezel: #182032;
+  --ck-digit: #e9eef7; --ck-rim: #d6a84c; --ck-second: #f4ca70; --ck-soft: #333d50;
+  --ck-glow: rgba(226, 183, 82, 0.42); --ck-ink: #ecd9a8; --ck-ink-soft: #94a1b8;
+}
+html[data-clock-palette="green"] .dsm-clock {
+  --ck-bg: #06120d; --ck-bezel: #0e2018;
+  --ck-digit: #8dffae; --ck-rim: #55b87b; --ck-second: #ffb47a; --ck-soft: #1d4330;
+  --ck-glow: rgba(85, 184, 123, 0.45); --ck-ink: #c4ffda; --ck-ink-soft: #6fbf92;
+}
+html[data-clock-palette="amber"] .dsm-clock {
+  --ck-bg: #140d05; --ck-bezel: #2a1c0c;
+  --ck-digit: #ffc66d; --ck-rim: #b98945; --ck-second: #ff7547; --ck-soft: #46321a;
+  --ck-glow: rgba(255, 180, 88, 0.42); --ck-ink: #ffe1a4; --ck-ink-soft: #c79a5f;
+}
+html[data-clock-palette="ice"] .dsm-clock {
+  --ck-bg: #061018; --ck-bezel: #10222e;
+  --ck-digit: #85eaff; --ck-rim: #579db5; --ck-second: #ffffff; --ck-soft: #1c3a46;
+  --ck-glow: rgba(120, 220, 255, 0.42); --ck-ink: #d5faff; --ck-ink-soft: #7eb8c9;
+}
+html[data-clock-palette="red"] .dsm-clock {
+  --ck-bg: #140606; --ck-bezel: #2a1010;
+  --ck-digit: #ff6666; --ck-rim: #b84d4d; --ck-second: #ffdd77; --ck-soft: #451b1b;
+  --ck-glow: rgba(255, 102, 102, 0.4); --ck-ink: #ffaaaa; --ck-ink-soft: #c77878;
+}
+
+.dsm-clock-digits { display: inline-flex; align-items: center; gap: calc(var(--ck-h) * 0.07); flex: none; line-height: 0; }
+.ck-digit { position: relative; display: block; flex: none; width: calc(var(--ck-h) * 0.56); height: var(--ck-h); }
+.ck-seg { position: absolute; display: block; pointer-events: none; }
+.ck-seg::before, .ck-seg::after { content: ''; position: absolute; }
+.ck-seg::before { inset: -14%; background: transparent; }
+.ck-seg::after { inset: 0; background: var(--ck-soft); opacity: 0.55; }
+.ck-seg[data-seg="a"], .ck-seg[data-seg="g"], .ck-seg[data-seg="d"] { left: 18%; right: 18%; height: 15%; }
+.ck-seg[data-seg="a"] { top: 0; }
+.ck-seg[data-seg="g"] { top: 42.5%; }
+.ck-seg[data-seg="d"] { bottom: 0; }
+.ck-seg[data-seg="b"], .ck-seg[data-seg="c"], .ck-seg[data-seg="e"], .ck-seg[data-seg="f"] { width: 15%; height: 36%; }
+.ck-seg[data-seg="f"] { left: 0; top: 9%; }
+.ck-seg[data-seg="b"] { right: 0; top: 9%; }
+.ck-seg[data-seg="e"] { left: 0; bottom: 9%; }
+.ck-seg[data-seg="c"] { right: 0; bottom: 9%; }
+.ck-seg[data-seg="a"]::before, .ck-seg[data-seg="a"]::after,
+.ck-seg[data-seg="g"]::before, .ck-seg[data-seg="g"]::after,
+.ck-seg[data-seg="d"]::before, .ck-seg[data-seg="d"]::after {
+  clip-path: polygon(12% 0, 88% 0, 100% 50%, 88% 100%, 12% 100%, 0 50%);
+}
+.ck-seg[data-seg="b"]::before, .ck-seg[data-seg="b"]::after,
+.ck-seg[data-seg="c"]::before, .ck-seg[data-seg="c"]::after,
+.ck-seg[data-seg="e"]::before, .ck-seg[data-seg="e"]::after,
+.ck-seg[data-seg="f"]::before, .ck-seg[data-seg="f"]::after {
+  clip-path: polygon(50% 0, 100% 12%, 100% 88%, 50% 100%, 0 88%, 0 12%);
+}
+.ck-seg.is-on { filter: drop-shadow(0 0 calc(var(--ck-h) * 0.09) var(--ck-glow)); }
+.ck-seg.is-on::before { background: var(--ck-rim); }
+.ck-seg.is-on::after { background: var(--ck-digit); opacity: 1; }
+.ck-digit.is-seconds .ck-seg.is-on::after { background: var(--ck-second); }
+.ck-colon {
+  display: inline-flex; flex-direction: column; justify-content: center; align-items: center;
+  gap: calc(var(--ck-h) * 0.2); width: calc(var(--ck-h) * 0.2); height: var(--ck-h); flex: none;
+}
+.ck-colon i {
+  display: block; width: calc(var(--ck-h) * 0.12); height: calc(var(--ck-h) * 0.12); border-radius: 50%;
+  background: var(--ck-second);
+  box-shadow: 0 0 0 max(1px, calc(var(--ck-h) * 0.022)) var(--ck-rim), 0 0 calc(var(--ck-h) * 0.12) var(--ck-glow);
+}
+.dsm-clock-extra { display: flex; flex-direction: column; gap: 3px; min-width: 0; line-height: 1; }
+.dsm-clock-day {
+  font: 700 10px/1 var(--font); letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--ck-ink); white-space: nowrap;
+}
+.dsm-clock-date { font: 600 10px/1 var(--mono); letter-spacing: 0.01em; color: var(--ck-ink-soft); white-space: nowrap; }
+
+/* Header chip: compact pill in .topbar-status-row next to the daypart chip. */
+.dsm-clock--chip { --ck-h: 17px; min-height: 34px; padding: 4px 10px; gap: 9px; border-radius: 999px; flex: none; }
+
+/* Home card: large instrument-panel clock. */
+.dsm-clock--card {
+  --ck-h: clamp(46px, 7.4vw, 70px);
+  flex-direction: column; gap: calc(var(--ck-h) * 0.18);
+  width: 100%; max-width: 560px; margin: 4px auto 0;
+  padding: clamp(16px, 2.4vw, 26px) clamp(10px, 2vw, 24px);
+  border-radius: 16px; border-width: 1.5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), inset 0 -16px 34px rgba(0, 0, 0, 0.4), 0 10px 26px rgba(0, 0, 0, 0.24);
+}
+.dsm-clock--card .dsm-clock-digits { gap: calc(var(--ck-h) * 0.075); }
+.dsm-clock--card .ck-colon { width: calc(var(--ck-h) * 0.24); gap: calc(var(--ck-h) * 0.24); }
+.dsm-clock--card .dsm-clock-extra { flex-direction: row; justify-content: center; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.dsm-clock--card .dsm-clock-day { font: 700 clamp(13px, 1.5vw, 16px)/1.1 var(--font); letter-spacing: 0.12em; }
+.dsm-clock--card .dsm-clock-date { font: 600 clamp(12px, 1.3vw, 14px)/1.1 var(--mono); color: var(--ck-ink-soft); }
+
+.simple-clock { padding: 18px 20px; }
+.simple-clock .card-head { margin-bottom: 8px; }
+.simple-clock-palette { display: flex; flex-direction: column; gap: 6px; max-width: 560px; margin: 14px auto 0; }
+.simple-clock-palette .mini-field { max-width: 380px; }
+.sys-clock-palette-field { margin-top: 12px; }
+.sys-clock-palette-field .select { max-width: 380px; }
+
+@media (max-width: 860px) {
+  .dsm-clock--chip .dsm-clock-extra { display: none; }
+  .dsm-clock--chip { padding: 4px 8px; }
+}
+@media (max-width: 560px) {
+  /* Keep the header status row at two lines on phones: shrink the clock chip
+     so profile + clock + daypart fit on one row (no extra wrapped row). */
+  .dsm-clock--chip { --ck-h: 14px; padding: 4px 7px; gap: 5px; min-height: 32px; }
+  .simple-clock { padding: 14px; }
+  .dsm-clock--card { padding: 14px 10px; border-radius: 14px; }
+  .simple-clock-palette { margin-top: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsm-clock, .dsm-clock * { transition: none !important; animation: none !important; }
+}
+@media (forced-colors: active) {
+  .dsm-clock { background: Canvas; border-color: CanvasText; box-shadow: none; color: CanvasText; }
+  .dsm-clock .ck-seg { filter: none; }
+  .dsm-clock .ck-seg::before { display: none; }
+  .dsm-clock .ck-seg::after { background: GrayText; opacity: 1; }
+  .dsm-clock .ck-seg.is-on::after,
+  .dsm-clock .ck-digit.is-seconds .ck-seg.is-on::after { background: CanvasText; }
+  .dsm-clock .ck-colon i { background: CanvasText; box-shadow: none; }
+  .dsm-clock .dsm-clock-day, .dsm-clock .dsm-clock-date { color: CanvasText; }
+}

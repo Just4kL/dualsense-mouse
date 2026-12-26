@@ -409,6 +409,8 @@ fn main() {
             "shell_enabled": cfg.shell_enabled,
             "dry_run": cfg.dry_run,
             "mute_button": cfg.mute_button,
+            "toggle": cfg.toggle,
+            "max_record_secs": cfg.max_record_secs,
             "min_record_ms": cfg.min_record_ms,
             "custom_commands": cfg.custom_commands.len(),
             "errors": errors,

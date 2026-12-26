@@ -699,6 +699,41 @@ impl Default for UiEffectTheme {
     }
 }
 
+/// Palette of the digital 7-segment clock block (header chip + Home card,
+/// 0.2.10-beta-rc9.7). `auto` resolves by the active UI theme: silver digits
+/// with a gold rim in the dark (night) theme and the greenish RETRO CHRONO
+/// tint in the light (day) theme. Additive field (schema v11, no migration).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockPalette {
+    Auto,
+    Silver,
+    Green,
+    Amber,
+    Ice,
+    Red,
+}
+
+impl Default for ClockPalette {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl ClockPalette {
+    #[allow(dead_code)] // used by tests / future server-side strings
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Silver => "silver",
+            Self::Green => "green",
+            Self::Amber => "amber",
+            Self::Ice => "ice",
+            Self::Red => "red",
+        }
+    }
+}
+
 /// Presentation mode of the web UI. Existing configs are migrated to
 /// `Advanced` (the full set of screens), brand-new configs start in `Simple`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1043,6 +1078,9 @@ pub struct AppSettings {
     /// Opt-in local Steam wallpaper in the lower layer: top games of the last
     /// 2 weeks from local Steam files only (no network). Default off.
     pub ui_steam_wallpaper: bool,
+    /// Digital clock palette (header chip + Home card): `auto` = silver with
+    /// a gold rim in the dark theme, greenish tint in the light theme.
+    pub clock_palette: ClockPalette,
     pub pad_shape: PadShape,
     pub onboarding: OnboardingStage,
     /// Cursor stick: left (default) or right.
@@ -1108,6 +1146,7 @@ impl Default for AppSettings {
             ui_effects: UiEffectsMode::Auto,
             ui_effect_theme: UiEffectTheme::Auto,
             ui_steam_wallpaper: false,
+            clock_palette: ClockPalette::Auto,
             pad_shape: PadShape::Neutral,
             onboarding: OnboardingStage::NotStarted,
             mouse_stick: MouseStick::Left,

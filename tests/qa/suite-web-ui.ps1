@@ -41,6 +41,7 @@ try {
             Assert-Qa -Name 'ui_effects_default_auto' -Condition ([string]$boot.config.app.ui_effects -eq 'auto') -Detail ("value=" + $boot.config.app.ui_effects) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'ui_effect_theme_default_auto' -Condition ([string]$boot.config.app.ui_effect_theme -eq 'auto') -Detail ("value=" + $boot.config.app.ui_effect_theme) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'ui_steam_wallpaper_default_off' -Condition ($boot.config.app.ui_steam_wallpaper -eq $false) -Detail ("value=" + $boot.config.app.ui_steam_wallpaper) -Severity 'moderate' -Category 'ui'
+            Assert-Qa -Name 'rc97_clock_palette_default_auto' -Condition ([string]$boot.config.app.clock_palette -eq 'auto') -Detail ("value=" + $boot.config.app.clock_palette) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'legacy_gamepad_default_on' -Condition ($boot.config.app.legacy_gamepad -eq $true) -Detail ("value=" + $boot.config.app.legacy_gamepad) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'ui_lang_default_ru' -Condition ([string]$boot.config.app.ui_lang -eq 'ru') -Detail ("value=" + $boot.config.app.ui_lang) -Severity 'severe' -Category 'ui'
             $mdBoot = $boot.display.mouse_driver
@@ -82,7 +83,7 @@ try {
         Assert-Qa -Name 'recommendations_guide_folded' -Condition ($page.Content -match '<details class="rec-fold" id="rec-guide"') -Detail '' -Severity 'moderate' -Category 'ui'
 
         # 0.2.7 voice operator (STT 0.2.0): Jarvis card, language/mode/permits.
-        $hasSttUi = ($js.Content -match 'sttCardHtml') -and ($js.Content -match 'data-stt-lang') -and ($js.Content -match 'data-stt-mode') -and ($js.Content -match 'data-stt-toggle') -and ($js.Content -match 'wake_word_required') -and ($js.Content -match '/api/stt/config') -and ($css.Content -match '\.stt-grid') -and ($css.Content -match '\.stt-examples')
+        $hasSttUi = ($js.Content -match 'sttCardHtml') -and ($js.Content -match 'data-stt-lang') -and ($js.Content -match 'data-stt-mode') -and ($js.Content -match 'data-stt-record') -and ($js.Content -match 'data-stt-max') -and ($js.Content -match 'data-stt-toggle') -and ($js.Content -match 'wake_word_required') -and ($js.Content -match '/api/stt/config') -and ($css.Content -match '\.stt-grid') -and ($css.Content -match '\.stt-examples')
         Assert-Qa -Name 'stt_voice_operator_ui_present' -Condition $hasSttUi -Detail '' -Severity 'severe' -Category 'ui'
         # 0.2.8/0.2.9 updater safety toggles: auto-install and PIN are opt-in, capture exclusion opt-in.
         $hasUpdSafetyUi = ($js.Content -match 'auto_update: app\.auto_update === true') -and ($js.Content -match 'pin_required: app\.update_pin_required === true') -and ($js.Content -match 'data-app-toggle="update_pin_required"|data-simple-app-toggle="update_pin_required"') -and ($js.Content -match 'data-app-toggle="hide_pin_from_capture"|data-simple-app-toggle="hide_pin_from_capture"') -and ($js.Content -match "auto_update: false")
@@ -91,8 +92,39 @@ try {
         $hasUpdNewUi = ($js.Content -match 'data-update-install-all') -and ($js.Content -match 'installAllUpdates') -and ($js.Content -match '/api/updates/install-all') -and ($js.Content -match 'openUpdatesSection') -and ($js.Content -match 'focusUpdatesCard') -and ($js.Content -match 'data-banner-action="open-updates"') -and ($js.Content -match "k === 'go'") -and ($js.Content -match 'state\.deepLink')
         Assert-Qa -Name 'updates_install_all_banner_deeplink_ui_present' -Condition $hasUpdNewUi -Detail '' -Severity 'severe' -Category 'ui'
         $sttUi = Invoke-QaApi -App $app -Path '/api/stt/config'
-        $sttUiOk = ($sttUi.ok -eq $true) -and ($null -ne $sttUi.config) -and ([string]$sttUi.config.language -eq 'auto') -and ([string]$sttUi.config.voice_mode -eq 'auto') -and ([string]$sttUi.config.wake_word -eq 'jarvis') -and ($sttUi.config.wake_word_required -eq $false) -and ($sttUi.config.shell_enabled -eq $false) -and ($sttUi.config.dry_run -eq $false)
+        $sttUiOk = ($sttUi.ok -eq $true) -and ($null -ne $sttUi.config) -and ([string]$sttUi.config.language -eq 'auto') -and ([string]$sttUi.config.voice_mode -eq 'auto') -and ([string]$sttUi.config.wake_word -eq 'jarvis') -and ($sttUi.config.wake_word_required -eq $false) -and ($sttUi.config.shell_enabled -eq $false) -and ($sttUi.config.dry_run -eq $false) -and ($sttUi.config.toggle -eq $false) -and ([int]$sttUi.config.max_record_secs -eq 60)
         Assert-Qa -Name 'stt_config_api_defaults' -Condition $sttUiOk -Detail ("config=" + ($sttUi.config | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
+        # RC9.7: STT 0.2.7 recording toggle (press ON / press OFF) and 1..=300 s cap.
+        try {
+            $stTog1 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ toggle = $true; max_record_secs = 999 }
+            $stTogOk1 = ($stTog1.ok -eq $true) -and ($stTog1.config.toggle -eq $true) -and ([int]$stTog1.config.max_record_secs -eq 300)
+            $stTog2 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ toggle = $false; max_record_secs = 0 }
+            $stTogOk2 = ($stTog2.ok -eq $true) -and ($stTog2.config.toggle -eq $false) -and ([int]$stTog2.config.max_record_secs -eq 1)
+            $stTog3 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/stt/config' -Body @{ toggle = $false; max_record_secs = 60 }
+            $stTogOk3 = ($stTog3.ok -eq $true) -and ($stTog3.config.toggle -eq $false) -and ([int]$stTog3.config.max_record_secs -eq 60)
+            Assert-Qa -Name 'rc97_stt_toggle_recording_config_roundtrip' -Condition ($stTogOk1 -and $stTogOk2 -and $stTogOk3) -Detail ("on=" + $stTog1.config.toggle + "/" + $stTog1.config.max_record_secs + " low=" + $stTog2.config.max_record_secs + " reset=" + $stTog3.config.toggle + "/" + $stTog3.config.max_record_secs) -Severity 'severe' -Category 'stt'
+        } catch { Assert-Qa -Name 'rc97_stt_toggle_recording_config_roundtrip' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'stt' }
+        # RC9.7: digital 7-segment clock (header chip + Home card): config field
+        # round-trips through /api/config and old configs default to `auto`.
+        try {
+            $bClk = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cfgClk1 = $bClk.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $cfgClk1.app.clock_palette = 'silver'
+            $putClk1 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgClk1
+            $bClk2 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $clkSilver = ($putClk1.ok -eq $true) -and ([string]$bClk2.config.app.clock_palette -eq 'silver')
+            $cfgClk2 = $bClk2.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $cfgClk2.app.clock_palette = 'red'
+            $putClk2 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgClk2
+            $bClk3 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $clkRed = ($putClk2.ok -eq $true) -and ([string]$bClk3.config.app.clock_palette -eq 'red')
+            $cfgClk3 = $bClk3.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $cfgClk3.app.clock_palette = 'auto'
+            $putClk3 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgClk3
+            $bClk4 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $clkAuto = ($putClk3.ok -eq $true) -and ([string]$bClk4.config.app.clock_palette -eq 'auto')
+            Assert-Qa -Name 'rc97_clock_palette_config_roundtrip' -Condition ($clkSilver -and $clkRed -and $clkAuto) -Detail ("silver=" + $clkSilver + " red=" + $clkRed + " auto=" + $clkAuto) -Severity 'severe' -Category 'ui'
+        } catch { Assert-Qa -Name 'rc97_clock_palette_config_roundtrip' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
         $live = Invoke-QaApi -App $app -Path '/api/live'
         Assert-Qa -Name 'live_payload_has_motion_field' -Condition ($live.live.PSObject.Properties.Name -contains 'motion') -Detail '' -Severity 'moderate' -Category 'ui'
@@ -276,6 +308,16 @@ try {
         Assert-Qa -Name 'rc96_swipe_lexicon_75k_ru_65k_en' -Condition $rc96LexOk -Detail $rc96LexDetail -Severity 'severe' -Category 'ui'
         $hasRc96Ui = ($js.Content -match 'sys-legacy-gamepad-emulation') -and ($js.Content -match 'legacy_gamepad_emulation') -and ($js.Content -match 'MAX_MACRO_STEPS = 64') -and ($js.Content -match 'MACRO_HOLD_MAX = 2000') -and ($js.Content -match 'MACRO_PAUSE_MAX = 5000') -and ($js.Content -match 'MACRO_TOTAL_MAX = 30000') -and ($js.Content -match 'macro-up') -and ($js.Content -match 'macro-down') -and ($js.Content -match 'Записать заново') -and ($elJs.Content -match 'function uiEn') -and ($elJs.Content -match 'THE END · GAME OVER') -and ($i18nEn.Content -match 'Logitech RumblePad 2 \(FFB, for legacy games\)') -and ($i18nEn.Content -match 'Gamepad emulation mode') -and ($i18nEn.Content -match 'Macro editor') -and ($i18nJs.Content -match 'up to 3 passes')
         Assert-Qa -Name 'rc96_ui_driver_emulation_macros_cursor_i18n_static' -Condition $hasRc96Ui -Detail ("driverSelect=" + ($js.Content -match 'sys-legacy-gamepad-emulation') + " macro64=" + ($js.Content -match 'MAX_MACRO_STEPS = 64') + " macroMove=" + ($js.Content -match 'macro-up') + " electronikaEn=" + ($elJs.Content -match 'THE END · GAME OVER') + " i18nExtra=" + ($i18nEn.Content -match 'Gamepad emulation mode')) -Severity 'severe' -Category 'ui'
+        # RC9.7: STT 0.2.7 recording mode UI + theme accessibility (focus ring, reduced motion, localization).
+        $hasRc97SttUi = ($js.Content -match 'data-stt-record') -and ($js.Content -match 'data-stt-max') -and ($js.Content -match "'stt-record'") -and ($js.Content -match "'stt-max'") -and ($js.Content -match 'max_record_secs') -and ($i18nEn.Content -match 'Recording mode') -and ($i18nEn.Content -match 'ON / OFF') -and ($i18nEn.Content -match 'Maximum recording length')
+        Assert-Qa -Name 'rc97_stt_recording_mode_ui_static' -Condition $hasRc97SttUi -Detail ("record=" + ($js.Content -match 'data-stt-record') + " max=" + ($js.Content -match 'data-stt-max') + " en=" + ($i18nEn.Content -match 'Recording mode')) -Severity 'severe' -Category 'ui'
+        # RC9.7: digital 7-segment clock static UI/CSS/i18n (header chip + Home card, 6 palettes).
+        $hasRc97ClockUi = ($page.Content -match 'id="hdr-clock"') -and ($page.Content -match 'dsm-clock--chip') -and ($js.Content -match 'simple-clock-card') -and ($js.Content -match 'simple-clock-palette') -and ($js.Content -match 'data-simple-clock-palette') -and ($js.Content -match 'data-app-select="clock_palette"') -and ($js.Content -match 'CLOCK_SEGMENTS') -and ($js.Content -match 'startClock') -and ($js.Content -match 'updateClock') -and ($js.Content -match 'applyClockPalette') -and ($js.Content -match 'clock_palette') -and ($css.Content -match '\.dsm-clock') -and ($css.Content -match '\.ck-seg') -and ($css.Content -match 'dsm-clock--card') -and ($css.Content -match 'data-clock-palette="silver"') -and ($css.Content -match 'data-clock-palette="green"') -and ($css.Content -match 'data-clock-palette="amber"') -and ($css.Content -match 'data-clock-palette="ice"') -and ($css.Content -match 'data-clock-palette="red"') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors') -and ($i18nEn.Content -match 'Clock colour palette') -and ($i18nEn.Content -match 'Retro clock') -and ($i18nEn.Content -match 'Digital clock') -and ($i18nEn.Content -match 'Silver and gold') -and ($i18nEn.Content -match 'Green \(retro\)')
+        Assert-Qa -Name 'rc97_clock_ui_css_i18n_static' -Condition $hasRc97ClockUi -Detail ("hdr=" + ($page.Content -match 'id="hdr-clock"') + " card=" + ($js.Content -match 'simple-clock-card') + " css=" + ($css.Content -match '\.dsm-clock') + " en=" + ($i18nEn.Content -match 'Clock colour palette')) -Severity 'severe' -Category 'ui'
+        $a11yCssOk = ($css.Content -match ':focus-visible') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors')
+        $a11yJsOk = ($js.Content -match 'ArrowRight') -and ($js.Content -match 'ArrowLeft') -and ($js.Content -match "key === 'Home'") -and ($js.Content -match "key === 'End'")
+        $a11yL10nOk = ($i18nEn.Content -match 'DSM_I18N_EN') -and ($i18nJs.Content -match 'MutationObserver')
+        Assert-Qa -Name 'rc97_theme_a11y_focus_motion' -Condition ($a11yCssOk -and $a11yJsOk -and $a11yL10nOk) -Detail ("css=" + $a11yCssOk + " keys=" + $a11yJsOk + " l10n=" + $a11yL10nOk) -Severity 'moderate' -Category 'ui'
         $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
         $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
         $rc96Defaults = ([string]$rc96Boot.config.app.legacy_gamepad_emulation -eq 'rumblepad2') -and ([string]$rc96Boot.display.legacy_gamepad_emulation -eq 'rumblepad2') -and ($rc96Live.display.PSObject.Properties.Name -contains 'ffb_rumble') -and (@($rc96Live.display.ffb_rumble).Count -eq 2) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_strength - 0.5) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_max - 2.0) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_exp - 1.6) -lt 0.001)
@@ -502,6 +544,8 @@ try {
             $hasDriverCard = ($dom -match 'Проверка драйвера мыши') -or ($dom -match 'simple-driver-title')
             $hasOnboarding = ($dom -match 'onboarding') -or ($dom -match 'screen-gamepad')
             Assert-Qa -Name 'edge_headless_js_booted' -Condition ($hasDriverCard -or $hasOnboarding) -Detail '' -Severity 'severe' -Category 'ui'
+            $hasRc97ClockDom = ($dom -match 'id="hdr-clock"') -and ($dom -match 'id="simple-clock-card"') -and ($dom -match 'id="simple-clock-palette"') -and ($dom -match 'data-clock-palette="green"') -and ($dom -match 'data-clock-pref="auto"') -and ($dom -match 'class="ck-digit') -and ($dom -match 'ck-seg is-on') -and ($dom -match '<option value="auto"[^>]*selected') -and ($dom -match 'data-clock-ready="1"')
+            Assert-Qa -Name 'edge_rc97_clock_header_and_home_card_rendered' -Condition $hasRc97ClockDom -Detail ("hdr=" + ($dom -match 'id="hdr-clock"') + " card=" + ($dom -match 'id="simple-clock-card"') + " green=" + ($dom -match 'data-clock-palette="green"') + " digits=" + ($dom -match 'ck-digit') + " lit=" + ($dom -match 'ck-seg is-on') + " autoSel=" + ($dom -match '<option value="auto"[^>]*selected')) -Severity 'severe' -Category 'ui'
             $hasGyroCard = ($dom -match 'simple-gyro-card') -and ($dom -match 'gyro-verify') -and ($dom -match 'data-gyro-arrow') -and ($dom -match 'data-gyro-verify-hint')
             $gyroSafeSel = ($dom -match 'value="l3" selected') -or ($dom -match '<option value="l3"[^>]*selected')
             Assert-Qa -Name 'edge_simple_gyro_card_rendered' -Condition $hasGyroCard -Detail ("simple-gyro-card=" + ($dom -match 'simple-gyro-card') + " gyro-verify=" + ($dom -match 'gyro-verify') + " arrow=" + ($dom -match 'data-gyro-arrow')) -Severity 'severe' -Category 'ui'
@@ -528,6 +572,52 @@ try {
             Assert-Qa -Name 'edge_rc5_theme_toggle_and_simple_reorg_rendered' -Condition $hasRc5Simple -Detail ("pref=" + ($dom -match 'data-theme-pref="') + " lightActive=" + ($dom -match 'data-hdr-theme="light"[^>]*aria-pressed="true"')) -Severity 'severe' -Category 'ui'
             $hasRc6Simple = ($dom -match 'data-steam-wallpaper="on"') -and ($dom -match 'data-steam-appid="4162040"') -and ($dom -match 'class="fx-wallpaper is-on"') -and ($dom -match 'id="simple-steam-preview"(?![^>]*\bhidden\b)') -and ($dom -match 'data-appid="4162040"') -and ($dom -match 'steam-preview-name')
             Assert-Qa -Name 'edge_rc6_steam_wallpaper_and_preview_rendered' -Condition $hasRc6Simple -Detail ("state=" + ($dom -match 'data-steam-wallpaper="[a-z]+"') + " wpOn=" + ($dom -match 'fx-wallpaper is-on') + " preview=" + ($dom -match 'steam-preview')) -Severity 'severe' -Category 'ui'
+            # RC9.7: real-browser check of the 7-segment clock: digits lit, auto palette
+            # resolves silver in the dark theme and green in the light theme, and the
+            # Home card palette select applies amber immediately (then restores auto).
+            try {
+                $clockExpr = @'
+(async function(){
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const de = document.documentElement;
+  const hdr = document.getElementById('hdr-clock');
+  const card = document.getElementById('simple-clock');
+  const sel = document.getElementById('simple-clock-palette');
+  const out = {};
+  out.theme = de.dataset.theme || '';
+  out.prefAuto = de.dataset.clockPref || '';
+  out.resolvedAuto = de.dataset.clockPalette || '';
+  out.hdrDigits = hdr ? hdr.querySelectorAll('.ck-digit').length : 0;
+  out.hdrOn = hdr ? hdr.querySelectorAll('.ck-seg.is-on').length : 0;
+  out.cardDigits = card ? card.querySelectorAll('.ck-digit').length : 0;
+  out.cardOn = card ? card.querySelectorAll('.ck-seg.is-on').length : 0;
+  out.clockText = hdr ? (hdr.dataset.clockText || '') : '';
+  out.hdrAria = hdr ? (hdr.getAttribute('aria-label') || '') : '';
+  out.hdrDay = hdr && hdr.querySelector('[data-clock-day]') ? hdr.querySelector('[data-clock-day]').textContent : '';
+  out.cardDay = card && card.querySelector('[data-clock-day]') ? card.querySelector('[data-clock-day]').textContent : '';
+  out.hdrRect = hdr ? [Math.round(hdr.getBoundingClientRect().width), Math.round(hdr.getBoundingClientRect().height)] : [0, 0];
+  out.cardRect = card ? [Math.round(card.getBoundingClientRect().width), Math.round(card.getBoundingClientRect().height)] : [0, 0];
+  out.selValue = sel ? sel.value : '';
+  out.hint = (document.getElementById('simple-clock-palette-note') || {}).textContent || '';
+  const darkBtn = document.querySelector('#hdr-theme-seg [data-hdr-theme="dark"]');
+  if (darkBtn) { darkBtn.click(); await sleep(450); }
+  out.dark = { theme: de.dataset.theme || '', resolved: de.dataset.clockPalette || '', hdr: hdr ? hdr.dataset.clockPalette : '', card: card ? card.dataset.clockPalette : '' };
+  const lightBtn = document.querySelector('#hdr-theme-seg [data-hdr-theme="light"]');
+  if (lightBtn) { lightBtn.click(); await sleep(450); }
+  out.light = { theme: de.dataset.theme || '', resolved: de.dataset.clockPalette || '' };
+  if (sel) { sel.value = 'amber'; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(350); }
+  out.amber = { pref: de.dataset.clockPref || '', resolved: de.dataset.clockPalette || '', hdr: hdr ? hdr.dataset.clockPalette : '', card: card ? card.dataset.clockPalette : '' };
+  if (sel) { sel.value = 'auto'; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(350); }
+  out.restored = { pref: de.dataset.clockPref || '', resolved: de.dataset.clockPalette || '', sel: sel ? sel.value : '' };
+  return JSON.stringify(out);
+})()
+'@
+                $clk = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3500 -Expression $clockExpr).Value | ConvertFrom-Json
+                $clkDigitsOk = ([int]$clk.hdrDigits -eq 6) -and ([int]$clk.cardDigits -eq 6) -and ([int]$clk.hdrOn -ge 8) -and ([int]$clk.cardOn -ge 8) -and ([string]$clk.clockText -match '^\d{6}$') -and ([string]$clk.hdrAria -match '\d\d:\d\d:\d\d') -and (-not [string]::IsNullOrWhiteSpace([string]$clk.hdrDay)) -and (-not [string]::IsNullOrWhiteSpace([string]$clk.cardDay)) -and ([int]$clk.hdrRect[0] -gt 40) -and ([int]$clk.cardRect[0] -gt 120) -and ([string]$clk.selValue -eq 'auto') -and (-not [string]::IsNullOrWhiteSpace([string]$clk.hint))
+                $clkAutoOk = ([string]$clk.theme -eq 'light') -and ([string]$clk.prefAuto -eq 'auto') -and ([string]$clk.resolvedAuto -eq 'green') -and ([string]$clk.dark.theme -eq 'dark') -and ([string]$clk.dark.resolved -eq 'silver') -and ([string]$clk.dark.hdr -eq 'silver') -and ([string]$clk.dark.card -eq 'silver') -and ([string]$clk.light.theme -eq 'light') -and ([string]$clk.light.resolved -eq 'green')
+                $clkManualOk = ([string]$clk.amber.pref -eq 'amber') -and ([string]$clk.amber.resolved -eq 'amber') -and ([string]$clk.amber.hdr -eq 'amber') -and ([string]$clk.amber.card -eq 'amber') -and ([string]$clk.restored.pref -eq 'auto') -and ([string]$clk.restored.resolved -eq 'green') -and ([string]$clk.restored.sel -eq 'auto')
+                Assert-Qa -Name 'edge_cdp_rc97_clock_digits_auto_theme_and_palette_switch' -Condition ($clkDigitsOk -and $clkAutoOk -and $clkManualOk) -Detail ("digits=" + $clk.hdrDigits + "/" + $clk.cardDigits + " on=" + $clk.hdrOn + "/" + $clk.cardOn + " text=" + $clk.clockText + " aria=" + ([string]$clk.hdrAria).Length + " rect=" + ($clk.hdrRect -join 'x') + "/" + ($clk.cardRect -join 'x') + " lightAuto=" + $clk.resolvedAuto + " darkAuto=" + $clk.dark.resolved + " amber=" + $clk.amber.hdr + "/" + $clk.amber.card + " restored=" + $clk.restored.pref + "/" + $clk.restored.resolved) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_rc97_clock_digits_auto_theme_and_palette_switch' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # 0.2.10-beta-rc6: exact 390x844 viewport via CDP (no horizontal
             # overflow, theme switch inside viewport, wallpaper/effects layers
             # never intercept clicks on card text, live preview visible).

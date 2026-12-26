@@ -101,6 +101,7 @@ if ($boot) {
     Assert 'ui_effects_default_auto_in_vm' ([string]$boot.config.app.ui_effects -eq 'auto') ("value=" + $boot.config.app.ui_effects) 'moderate'
     Assert 'ui_effect_theme_default_auto_in_vm' ([string]$boot.config.app.ui_effect_theme -eq 'auto') ("value=" + $boot.config.app.ui_effect_theme) 'moderate'
     Assert 'ui_steam_wallpaper_default_off_in_vm' ($boot.config.app.ui_steam_wallpaper -eq $false) ("value=" + $boot.config.app.ui_steam_wallpaper) 'moderate'
+    Assert 'rc97_clock_palette_default_auto_in_vm' ([string]$boot.config.app.clock_palette -eq 'auto') ("value=" + $boot.config.app.clock_palette) 'moderate'
     try {
         $steamOffVm = Invoke-Api 'GET' '/api/steam/recent'
         Assert 'steam_recent_disabled_in_vm' ($steamOffVm.ok -eq $true -and $steamOffVm.steam.enabled -eq $false -and $null -eq $steamOffVm.steam.wallpaper) ("enabled=" + $steamOffVm.steam.enabled) 'moderate'

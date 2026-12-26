@@ -4,8 +4,9 @@
 //! The web UI edits a small, validated subset of fields through
 //! `/api/stt/config`: language (auto/ru/en), voice_mode
 //! (auto/dictation/commands), wake_word, wake_word_required, dry_run,
-//! shell_enabled, mute_button and volume_step. All other fields (hotkeys,
-//! aliases, PowerShell/cmd `custom_commands`) are preserved untouched.
+//! shell_enabled, mute_button, toggle (press-ON / press-OFF recording),
+//! max_record_secs (1..=300, default 60) and volume_step. All other fields
+//! (hotkeys, aliases, PowerShell/cmd `custom_commands`) are preserved untouched.
 
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ pub const UI_KEYS: &[&str] = &[
     "dry_run",
     "shell_enabled",
     "mute_button",
+    "toggle",
+    "max_record_secs",
     "volume_step",
 ];
 
@@ -34,6 +37,8 @@ fn defaults() -> Map<String, Value> {
     m.insert("dry_run".into(), json!(false));
     m.insert("shell_enabled".into(), json!(false));
     m.insert("mute_button".into(), json!(true));
+    m.insert("toggle".into(), json!(false));
+    m.insert("max_record_secs".into(), json!(60));
     m.insert("volume_step".into(), json!(10));
     m
 }
@@ -98,8 +103,14 @@ fn sanitize_field(key: &str, value: &Value) -> Option<Value> {
                 .collect();
             Some(json!(if cleaned.is_empty() { "jarvis".to_string() } else { cleaned }))
         }
-        "dry_run" | "shell_enabled" | "mute_button" | "wake_word_required" => {
+        "dry_run" | "shell_enabled" | "mute_button" | "wake_word_required" | "toggle" => {
             Some(json!(value.as_bool().unwrap_or_else(|| defaults().get(key).and_then(Value::as_bool).unwrap_or(false))))
+        }
+        // STT 0.2.7: 1..=300 s (default 60); the toggle mode uses the longer
+        // values for press-ON / press-OFF dictation.
+        "max_record_secs" => {
+            let n = value.as_u64().or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+            Some(json!(n.unwrap_or(60).clamp(1, 300)))
         }
         "volume_step" => {
             let n = value.as_u64().or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
@@ -218,6 +229,8 @@ mod tests {
         assert_eq!(v["dry_run"], false);
         assert_eq!(v["shell_enabled"], false);
         assert_eq!(v["mute_button"], true);
+        assert_eq!(v["toggle"], false, "hold/tap-latch recording stays the default");
+        assert_eq!(v["max_record_secs"], 60, "default recording cap is 60 s");
         assert_eq!(v["volume_step"], 10);
         assert_eq!(v["custom_commands_count"], 0);
     }
@@ -245,6 +258,8 @@ mod tests {
                 "dry_run": true,
                 "shell_enabled": true,
                 "mute_button": false,
+                "toggle": true,
+                "max_record_secs": 999,
                 "volume_step": 200,
                 "wake_word": " Jarvis! ",
                 "hotkey_vk": 1,
@@ -258,6 +273,8 @@ mod tests {
         assert_eq!(saved["dry_run"], true);
         assert_eq!(saved["shell_enabled"], true);
         assert_eq!(saved["mute_button"], false);
+        assert_eq!(saved["toggle"], true, "press-ON / press-OFF recording roundtrips");
+        assert_eq!(saved["max_record_secs"], 300, "clamped to 1..=300 for long dictation");
         assert_eq!(saved["volume_step"], 50, "clamped to 1..=50");
         assert_eq!(saved["wake_word"], "jarvis");
         assert_eq!(saved["custom_commands_count"], 1);
@@ -271,7 +288,7 @@ mod tests {
         // Invalid values fall back to safe defaults.
         let saved2 = save_patch_at(
             &p,
-            &json!({ "language": "de", "voice_mode": "hack", "volume_step": 0, "dry_run": "yes", "wake_word_required": "yes" }),
+            &json!({ "language": "de", "voice_mode": "hack", "volume_step": 0, "dry_run": "yes", "wake_word_required": "yes", "toggle": "yes", "max_record_secs": 0 }),
         )
         .unwrap();
         assert_eq!(saved2["language"], "auto");
@@ -279,6 +296,8 @@ mod tests {
         assert_eq!(saved2["volume_step"], 1);
         assert_eq!(saved2["dry_run"], false);
         assert_eq!(saved2["wake_word_required"], false);
+        assert_eq!(saved2["toggle"], false);
+        assert_eq!(saved2["max_record_secs"], 1);
         assert!(save_patch_at(&p, &json!(["not", "an", "object"])).is_err());
         let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
     }

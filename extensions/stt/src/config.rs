@@ -7,14 +7,18 @@
 //! `custom_commands`. 0.2.4 adds `wake_word_required` (default false: commands
 //! work without «Jarvis»). 0.2.5 adds `min_record_ms` (minimum listen window
 //! before a short press/tap can stop recording; default 1500 ms).
-//! Old configs load unchanged with safe defaults.
+//! 0.2.7 raises the hard recording cap ceiling to 300 s (default stays 60 s)
+//! so the UI can offer a true press-on / press-off toggle mode for long
+//! dictation; old configs load unchanged with safe defaults.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const VK_PAUSE: u16 = 0x13;
-pub const MAX_RECORD_SECS: u32 = 60;
+pub const MAX_RECORD_SECS: u32 = 300;
+/// Default hard recording cap (toggle mode raises it explicitly in the UI).
+pub const DEFAULT_RECORD_SECS: u32 = 60;
 pub const MAX_CUSTOM_COMMANDS: usize = 128;
 pub const MAX_COMMAND_PHRASES: usize = 12;
 pub const MAX_PHRASE_CHARS: usize = 160;
@@ -68,10 +72,12 @@ pub struct Config {
     /// `auto` (system UI language: ru when Russian, English otherwise; the
     /// table is ready for future pairs such as Kaz/Eng, Esp/Rus), `ru`, `en`.
     pub language: String,
-    /// Toggle mode: first press starts, second press stops/inserts. Default:
-    /// hold-to-talk (release stops, transcribes and inserts).
+    /// Toggle mode (press ON / press OFF): first press starts, second press
+    /// stops/inserts. Default: hold-to-talk (release stops, transcribes and
+    /// inserts; a short tap uses the 1.5 s tap-latch window).
     pub toggle: bool,
-    /// Hard recording cap in seconds (1..=60); the mic is closed at the cap.
+    /// Hard recording cap in seconds (1..=300, default 60); the mic is closed
+    /// at the cap. In toggle mode raise it in the UI for long dictation.
     pub max_record_secs: u32,
     /// Minimum command window in milliseconds (500..=5000, default 1500):
     /// releasing the trigger earlier does NOT drop the recording. Recording
@@ -113,7 +119,7 @@ impl Default for Config {
             hotkey_shift: false,
             language: "auto".into(),
             toggle: false,
-            max_record_secs: MAX_RECORD_SECS,
+            max_record_secs: DEFAULT_RECORD_SECS,
             min_record_ms: 1500,
             mute_button: true,
             voice_mode: "auto".into(),
@@ -639,7 +645,7 @@ mod tests {
         let k = c.clamped();
         assert_eq!(k.hotkey_vk, VK_PAUSE);
         assert_eq!(k.language, "en");
-        assert_eq!(k.max_record_secs, 60);
+        assert_eq!(k.max_record_secs, 300, "hard cap ceiling raised to 300 s in 0.2.7");
         assert_eq!(k.voice_mode, "commands");
         assert_eq!(k.wake_word, "jarvis");
         assert_eq!(k.volume_step, 1);
@@ -652,6 +658,8 @@ mod tests {
         assert_eq!(k.voice_mode, "dictation");
         assert_eq!(k.volume_step, 50);
         assert_eq!(k.max_record_secs, 1);
+        c.max_record_secs = 240;
+        assert_eq!(c.clamped().max_record_secs, 240, "long toggle dictation accepted up to 300 s");
         c.min_record_ms = 10;
         assert_eq!(c.clamped().min_record_ms, 500);
         c.min_record_ms = 99_000;

@@ -848,6 +848,47 @@ mod tests {
     }
 
     #[test]
+    fn clock_palette_defaults_to_auto_and_roundtrips_additively() {
+        // rc9.7: additive `app.clock_palette` field (schema stays v11).
+        let fresh = ConfigV2::default();
+        assert_eq!(fresh.app.clock_palette, ClockPalette::Auto);
+        assert_eq!(serde_json::to_value(ClockPalette::Auto).unwrap(), "auto");
+        assert_eq!(ClockPalette::Silver.as_str(), "silver");
+        assert_eq!(ClockPalette::Green.as_str(), "green");
+        assert_eq!(ClockPalette::Amber.as_str(), "amber");
+        assert_eq!(ClockPalette::Ice.as_str(), "ice");
+        assert_eq!(ClockPalette::Red.as_str(), "red");
+
+        let d = temp_dir("clockpal");
+        let p = d.join("config.json");
+        // Old config without the key loads as `auto` and saves with it.
+        let mut legacy = ConfigV2::default();
+        legacy.overlay.width = 77;
+        let mut value = serde_json::to_value(&legacy).unwrap();
+        value["app"].as_object_mut().unwrap().remove("clock_palette");
+        fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
+        let (loaded, notice) = load_from_path(&p);
+        assert!(notice.is_none());
+        assert_eq!(loaded.schema_version, 11);
+        assert_eq!(loaded.app.clock_palette, ClockPalette::Auto);
+        assert_eq!(loaded.overlay.width, 77);
+        save_settings_at(&p, &loaded).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 11);
+        assert_eq!(saved["app"]["clock_palette"], "auto");
+
+        // Explicit palette survives a save/load round trip.
+        legacy.app.clock_palette = ClockPalette::Amber;
+        save_settings_at(&p, &legacy).unwrap();
+        let (reloaded, _) = load_from_path(&p);
+        assert_eq!(reloaded.app.clock_palette, ClockPalette::Amber);
+        assert_eq!(reloaded.overlay.width, 77);
+        let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(raw["app"]["clock_palette"], "amber");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn v7_config_migrates_to_v8_with_gyro_defaults_off() {
         let d = temp_dir("v7v8");
         let p = d.join("config.json");

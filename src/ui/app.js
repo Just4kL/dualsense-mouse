@@ -924,6 +924,8 @@
     } catch (_) { /* storage unavailable: theme-early.js falls back to OS */ }
     syncThemeControlsUi(pref, resolved);
     renderDaypartChip();
+    applyClockPalette();
+    updateClock(true);
     applyEffectsSettings();
     applySteamWallpaperDom();
   }
@@ -1663,6 +1665,12 @@
         '<div class="stt-block"><span class="stt-block-title">Язык распознавания и команд</span>' +
           seg('stt-lang', cfg.language, [['auto', 'AUTO'], ['ru', 'РУС'], ['en', 'ENG']]) +
           '<p class="hint"><b>AUTO</b> берёт язык системы (сейчас поддерживаются русский и английский; для других стран — английский). Кодовое слово <b>Jarvis / Джарвис</b> принимается всегда, но по умолчанию не требуется.</p></div>' +
+        '<div class="stt-block"><span class="stt-block-title">Режим записи</span>' +
+          seg('stt-record', cfg.toggle ? 'toggle' : 'hold', [['hold', 'Удержание'], ['toggle', 'ВКЛ / ВЫКЛ']]) +
+          '<p class="hint"><b>Удержание</b> — push-to-talk: отпустите кнопку после фразы; короткое нажатие не прервёт запись (мин. окно 1.5 с, авто-стоп по паузе или предел 12 с). <b>ВКЛ / ВЫКЛ</b> — первое нажатие включает запись, второе выключает и распознаёт: удобно для команд и длинной диктовки без авто-останова.</p></div>' +
+        '<div class="stt-block"><span class="stt-block-title">Максимальная длина записи</span>' +
+          seg('stt-max', String(Number(cfg.max_record_secs) || 60), [['30', '30 с'], ['60', '60 с'], ['120', '120 с'], ['300', '300 с']]) +
+          '<p class="hint">Жёсткий предел одной записи (1–300 с, по умолчанию 60 с): по достижении микрофон закрывается. В режиме <b>ВКЛ / ВЫКЛ</b> для длинной диктовки выберите 120 или 300 с.</p></div>' +
       '</div>' +
       '<div class="stt-examples" aria-label="Примеры команд">' +
         '<span class="stt-example">«прибавь звук»</span>' +
@@ -1672,7 +1680,7 @@
       '</div>' +
       '<div class="toggle-list stt-toggles">' +
         sw('wake_word_required', 'Требовать кодовое слово «Jarvis»', 'По умолчанию выключено: команды выполняются без «Jarvis» (само слово тоже принимается). Включите для защиты от случайных срабатываний — тогда команда без кодового слова не выполняется.') +
-        sw('mute_button', 'Mute запускает запись', 'Кнопка Mute геймпада запускает голосовой ввод: короткое нажатие — запись идёт минимум 1.5 с и останавливается после паузы (говорите сразу); удержание — push-to-talk; в режиме переключателя второе нажатие останавливает. В «Авто» и «Команды» запись разрешена и без текстового поля.') +
+        sw('mute_button', 'Mute запускает запись', 'Кнопка Mute геймпада запускает голосовой ввод: в режиме «Удержание» короткое нажатие — запись идёт минимум 1.5 с и останавливается после паузы (говорите сразу), удержание — push-to-talk; в режиме «ВКЛ / ВЫКЛ» первое нажатие включает запись, второе — выключает. В «Авто» и «Команды» запись разрешена и без текстового поля.') +
         sw('dry_run', 'Пробный режим (dry-run)', 'Команды только разбираются и показываются в оверлее — громкость, окна, приложения, будильники и shell-команды не выполняются.') +
         sw('shell_enabled', 'Разрешить PowerShell/cmd команды', 'Выполняются только явно описанные вами фразы из custom_commands в stt/config.json и только после голосового подтверждения «подтверди» (или «Jarvis, подтверди»).') +
       '</div>' +
@@ -3158,6 +3166,8 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     if (window.DSM_I18N) window.DSM_I18N.setLang(lang);
+    applyClockPalette();
+    updateClock(true);
   }
   function ensureScreenAllowed() {
     const mode = uiMode();
@@ -4771,6 +4781,169 @@
     if (!state._daypartTimer) state._daypartTimer = setInterval(renderDaypartChip, 60000);
   }
 
+  // ---- 0.2.10-rc9.7: RETRO CHRONO-style 7-segment digital clock ----
+  // Shown as a compact chip in the header and as a card on the Home screen.
+  // Digits are real CSS 7-segment cells (no external assets, no fonts, no
+  // network); the palette is configurable via `app.clock_palette`.
+  const CLOCK_SEGMENTS = {
+    '0': 'abcdef', '1': 'bc', '2': 'abdeg', '3': 'abcdg', '4': 'bcfg',
+    '5': 'acdfg', '6': 'acdefg', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg'
+  };
+  const CLOCK_PALETTES = ['auto', 'silver', 'green', 'amber', 'ice', 'red'];
+  const CLOCK_PALETTE_OPTIONS = [
+    ['auto', 'Авто: серебро ночью, зелёный днём'],
+    ['silver', 'Серебро и золото'],
+    ['green', 'Зелёный (ретро)'],
+    ['amber', 'Янтарный'],
+    ['ice', 'Ледяной'],
+    ['red', 'Красный']
+  ];
+  const CLOCK_WEEKDAYS = {
+    ru: {
+      short: ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'],
+      long: ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота']
+    },
+    en: {
+      short: ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'],
+      long: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+    }
+  };
+  const CLOCK_MONTHS = {
+    ru: ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'],
+    en: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  };
+  const CLOCK_PALETTE_NOTES = {
+    ru: {
+      'auto:dark': 'Сейчас: серебро и золото — ночная тема.',
+      'auto:light': 'Сейчас: зелёный отлив — дневная тема.',
+      silver: 'Сейчас: серебро и золото.',
+      green: 'Сейчас: зелёный (ретро).',
+      amber: 'Сейчас: янтарный.',
+      ice: 'Сейчас: ледяной.',
+      red: 'Сейчас: красный.'
+    },
+    en: {
+      'auto:dark': 'Now: silver and gold — night theme.',
+      'auto:light': 'Now: green tint — day theme.',
+      silver: 'Now: silver and gold.',
+      green: 'Now: green (retro).',
+      amber: 'Now: amber.',
+      ice: 'Now: ice.',
+      red: 'Now: red.'
+    }
+  };
+  function normalizeClockPalette(v) {
+    return (v === 'silver' || v === 'green' || v === 'amber' || v === 'ice' || v === 'red') ? v : 'auto';
+  }
+  function clockPaletteSetting() {
+    return normalizeClockPalette(state.config && state.config.app && state.config.app.clock_palette);
+  }
+  function resolvedClockPalette(setting, theme) {
+    const pref = normalizeClockPalette(setting);
+    if (pref !== 'auto') return pref;
+    return theme === 'light' ? 'green' : 'silver';
+  }
+  function clockPaletteOptionsHtml(cur) {
+    const sel = normalizeClockPalette(cur);
+    return CLOCK_PALETTE_OPTIONS.map(function (o) {
+      return '<option value="' + o[0] + '"' + (sel === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+    }).join('');
+  }
+  function clockPaletteNoteText(setting, resolved, theme) {
+    const table = CLOCK_PALETTE_NOTES[uiLang() === 'en' ? 'en' : 'ru'];
+    if (setting === 'auto') return table['auto:' + (theme === 'light' ? 'light' : 'dark')];
+    return table[resolved] || table.silver;
+  }
+  function updateClockPaletteNote(setting, resolved, theme) {
+    const text = clockPaletteNoteText(setting, resolved, theme);
+    const a = $('#simple-clock-palette-note');
+    if (a && a.textContent !== text) a.textContent = text;
+    const b = $('#sys-clock-palette-note');
+    if (b && b.textContent !== text) b.textContent = text;
+  }
+  function applyClockPalette() {
+    const pref = clockPaletteSetting();
+    const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    const resolved = resolvedClockPalette(pref, theme);
+    const root = document.documentElement;
+    if (root.dataset.clockPref !== pref) root.dataset.clockPref = pref;
+    if (root.dataset.clockPalette !== resolved) root.dataset.clockPalette = resolved;
+    $$('.dsm-clock').forEach(function (el) {
+      if (el.dataset.clockPalette !== resolved) el.dataset.clockPalette = resolved;
+      if (el.dataset.clockPref !== pref) el.dataset.clockPref = pref;
+    });
+    updateClockPaletteNote(pref, resolved, theme);
+    return resolved;
+  }
+  function clockEnsureDigits(root) {
+    const host = root.querySelector('[data-clock-digits]');
+    if (!host || host.dataset.clockReady === '1') return host;
+    const segNames = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    let html = '';
+    for (let i = 0; i < 6; i++) {
+      if (i === 2 || i === 4) html += '<span class="ck-colon" aria-hidden="true"><i></i><i></i></span>';
+      html += '<span class="ck-digit' + (i >= 4 ? ' is-seconds' : '') + '" data-ck-digit="' + i + '">' +
+        segNames.map(function (s) { return '<i class="ck-seg" data-seg="' + s + '"></i>'; }).join('') + '</span>';
+    }
+    host.innerHTML = html;
+    host.dataset.clockReady = '1';
+    host.setAttribute('aria-hidden', 'true');
+    return host;
+  }
+  function clockSetElText(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+  function clockPad2(n) { return n < 10 ? '0' + n : String(n); }
+  function updateClock(force) {
+    if (!force && document.hidden) return;
+    const now = new Date();
+    const hh = clockPad2(now.getHours()), mm = clockPad2(now.getMinutes()), ss = clockPad2(now.getSeconds());
+    const digits = hh + mm + ss;
+    const lang = uiLang() === 'en' ? 'en' : 'ru';
+    const wd = CLOCK_WEEKDAYS[lang], mo = CLOCK_MONTHS[lang];
+    const dayShort = wd.short[now.getDay()];
+    const dayLong = wd.long[now.getDay()];
+    const dateShort = clockPad2(now.getDate()) + '.' + clockPad2(now.getMonth() + 1);
+    const dateLong = now.getDate() + ' ' + mo[now.getMonth()] + ' ' + now.getFullYear();
+    const full = hh + ':' + mm + ':' + ss;
+    const aria = lang === 'en'
+      ? ('Clock: ' + full + ', ' + dayLong + ', ' + dateLong)
+      : ('Часы: ' + full + ', ' + dayLong + ', ' + dateLong);
+    $$('.dsm-clock').forEach(function (root) {
+      const host = clockEnsureDigits(root);
+      if (!host) return;
+      if (root.dataset.clockText !== digits) {
+        root.dataset.clockText = digits;
+        const cells = host.querySelectorAll('.ck-digit');
+        for (let i = 0; i < cells.length && i < 6; i++) {
+          const on = CLOCK_SEGMENTS[digits.charAt(i)] || '';
+          const segs = cells[i].children;
+          for (let s = 0; s < segs.length; s++) {
+            const lit = on.indexOf(segs[s].dataset.seg) >= 0;
+            if (segs[s].classList.contains('is-on') !== lit) segs[s].classList.toggle('is-on', lit);
+          }
+        }
+      }
+      const isCard = root.classList.contains('dsm-clock--card');
+      clockSetElText(root.querySelector('[data-clock-day]'), isCard ? dayLong : dayShort);
+      clockSetElText(root.querySelector('[data-clock-date]'), isCard ? dateLong : dateShort);
+      const prevAria = root.dataset.clockAria;
+      if (prevAria !== aria) {
+        root.dataset.clockAria = aria;
+        root.setAttribute('aria-label', aria);
+      }
+    });
+  }
+  function startClock() {
+    applyClockPalette();
+    updateClock(true);
+    if (!state._clockTimer) state._clockTimer = setInterval(function () { updateClock(false); }, 1000);
+    if (!state._clockVisHooked && typeof document.addEventListener === 'function') {
+      state._clockVisHooked = true;
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) { applyClockPalette(); updateClock(true); } });
+    }
+  }
+
   // ---- 0.2.10-rc4: seasonal canvas layer (snow / rain / leaves / pollen) ----
   const FX = { active: false, raf: 0, kind: 'none', parts: [], w: 0, h: 0 };
   const LEAF_COLORS_DARK = ['245,158,11', '234,88,12', '217,119,6', '250,204,21'];
@@ -5153,6 +5326,19 @@
     const app = (state.config && state.config.app) || {};
     return '<div class="simple-wrap">' +
       '<div class="simple-col simple-col-main">' +
+      '<section class="card simple-clock" id="simple-clock-card">' +
+        '<div class="card-head"><div><div class="eyebrow">Часы</div><h2 class="card-title">Ретро-часы</h2>' +
+          '<p class="card-desc">Семисегментный циферблат: часы, минуты, секунды, день недели и дата. Цветовая гамма настраивается и сразу применяется в шапке и на этой карточке.</p></div></div>' +
+        '<div class="dsm-clock dsm-clock--card" id="simple-clock" role="timer" aria-label="Часы">' +
+          '<div class="dsm-clock-digits" data-clock-digits aria-hidden="true"></div>' +
+          '<div class="dsm-clock-extra" aria-hidden="true"><span class="dsm-clock-day" data-clock-day>—</span><span class="dsm-clock-date" data-clock-date></span></div>' +
+        '</div>' +
+        '<div class="simple-clock-palette">' +
+          '<label class="mini-field" for="simple-clock-palette"><span>Цветовая гамма часов</span>' +
+            '<select class="select" id="simple-clock-palette" data-simple-clock-palette="1" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select></label>' +
+          '<span class="hint" id="simple-clock-palette-note"></span>' +
+        '</div>' +
+      '</section>' +
       '<section class="card simple-hero">' +
         '<div class="simple-hero-top">' +
           '<div class="simple-conn"><span class="status-dot" id="simple-conn-dot" data-state="idle" aria-hidden="true"></span>' +
@@ -5337,6 +5523,8 @@
       host.innerHTML = simpleScreenHtml();
       state._simpleBuilt = true;
       syncRanges(host);
+      applyClockPalette();
+      updateClock(true);
     }
     const d = state.display || {};
     const cfg = state.config || {};
@@ -5380,6 +5568,9 @@
     });
     const themeSel = $('#simple-effect-theme');
     if (themeSel) themeSel.value = normalizeEffectTheme(app.ui_effect_theme);
+    const clockSel = $('#simple-clock-palette');
+    if (clockSel) clockSel.value = normalizeClockPalette(app.clock_palette);
+    applyClockPalette();
     const steamCb = $('#screen-simple [data-simple-steam-wallpaper]');
     if (steamCb) steamCb.checked = !!app.ui_steam_wallpaper;
     updateEffectsNotes();
@@ -5411,6 +5602,8 @@
       host.innerHTML = simpleScreenHtml();
       state._simpleBuilt = true;
       syncRanges(host);
+      applyClockPalette();
+      updateClock(true);
     }
     updateSimpleDom();
   }
@@ -5462,6 +5655,15 @@
     const el = e.target;
     if (!el || !el.matches || !state.config) return;
     if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
+    if (el.matches('[data-simple-clock-palette]')) {
+      const a = appCfgMut();
+      a.clock_palette = normalizeClockPalette(el.value);
+      el.value = a.clock_palette;
+      applyClockPalette();
+      updateSimpleDom();
+      scheduleSave();
+      return;
+    }
     if (el.matches('[data-simple-effect-theme]')) {
       const a = appCfgMut();
       a.ui_effect_theme = normalizeEffectTheme(el.value);
@@ -7600,6 +7802,7 @@
             '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
             '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
           '</div>' +
+          '<div class="mini-field sys-clock-palette-field"><span>Цифровые часы</span><select class="select" data-app-select="clock_palette" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select><span class="hint" id="sys-clock-palette-note"></span><span class="hint">Гамма 7-сегментных часов в шапке и на Главной. «Авто»: серебро с золотым кантом в ночной теме, зелёный отлив в дневной. Время берётся из системных часов, сеть не используется.</span></div>' +
           '<div class="mini-field sys-steam-field"><label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="ui_steam_wallpaper"' + (app.ui_steam_wallpaper ? ' checked' : '') + '><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.</small></span></label>' +
             '<span class="hint" id="sys-steam-wallpaper-note"></span><div class="steam-preview" id="sys-steam-preview" hidden><span class="steam-preview-name"></span></div></div>' +
@@ -7856,6 +8059,9 @@
     });
     const etSel = $('#screen-system [data-app-select="ui_effect_theme"]');
     if (etSel) etSel.value = normalizeEffectTheme(appNow.ui_effect_theme);
+    const cpSel = $('#screen-system [data-app-select="clock_palette"]');
+    if (cpSel) cpSel.value = normalizeClockPalette(appNow.clock_palette);
+    applyClockPalette();
     const steamCb = $('#screen-system [data-app-toggle="ui_steam_wallpaper"]');
     if (steamCb) steamCb.checked = !!appNow.ui_steam_wallpaper;
     updateEffectsNotes();
@@ -7993,6 +8199,10 @@
     if (sttModeBtn) { if (!state.sttBusy) saveSttPatch({ voice_mode: sttModeBtn.dataset.sttMode }); return; }
     const sttLangBtn = e.target.closest('[data-stt-lang]');
     if (sttLangBtn) { if (!state.sttBusy) saveSttPatch({ language: sttLangBtn.dataset.sttLang }); return; }
+    const sttRecordBtn = e.target.closest('[data-stt-record]');
+    if (sttRecordBtn) { if (!state.sttBusy) saveSttPatch({ toggle: sttRecordBtn.dataset.sttRecord === 'toggle' }); return; }
+    const sttMaxBtn = e.target.closest('[data-stt-max]');
+    if (sttMaxBtn) { if (!state.sttBusy) saveSttPatch({ max_record_secs: parseInt(sttMaxBtn.dataset.sttMax, 10) || 60 }); return; }
     const swipeLangBtn = e.target.closest('[data-swipe-lang]');
     if (swipeLangBtn) { if (!state.swipeBusy) saveSwipePatch({ language: swipeLangBtn.dataset.swipeLang }); return; }
     if (e.target.closest('[data-swipe-save-replies]')) {
@@ -8241,6 +8451,13 @@
         state.config.app.ui_effect_theme = normalizeEffectTheme(el.value);
         el.value = state.config.app.ui_effect_theme;
         applyTheme();
+        scheduleSave();
+        return;
+      }
+      if (el.dataset.appSelect === 'clock_palette') {
+        state.config.app.clock_palette = normalizeClockPalette(el.value);
+        el.value = state.config.app.clock_palette;
+        applyClockPalette();
         scheduleSave();
         return;
       }
@@ -8773,6 +8990,7 @@
       }
     });
     updateDaypart();
+    startClock();
     if (state.config) applyEffectsSettings();
   }
 

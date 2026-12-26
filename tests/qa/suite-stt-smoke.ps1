@@ -68,6 +68,10 @@ try {
         $tinyCtxSrc = Get-Content (Join-Path $repo 'extensions\stt\vendor\tinyasr\src\context.rs') -Raw -Encoding UTF8
         $hotOk = ($sttCfgSrc -match 'out\.len\(\) >= 128') -and ($sttCfgSrc -match 'Built-in command phrases') -and ($tinyCtxSrc -match 'const MAX_PHRASES: usize = 64;')
         Assert-Qa -Name 'stt_0_2_6_hotwords_cap_128_and_tinyasr_phrases_64' -Condition $hotOk -Detail ("hotwords128=" + ($sttCfgSrc -match 'out\.len\(\) >= 128') + " builtin=" + ($sttCfgSrc -match 'Built-in command phrases') + " maxphrases64=" + ($tinyCtxSrc -match 'MAX_PHRASES: usize = 64')) -Severity 'severe' -Category 'stt'
+        # STT 0.2.7: recording cap ceiling 300 s (default stays 60 s) for the
+        # press-ON / press-OFF recording mode.
+        $recCapOk = ($sttCfgSrc -match 'MAX_RECORD_SECS: u32 = 300') -and ($sttCfgSrc -match 'DEFAULT_RECORD_SECS: u32 = 60') -and ($sttCfgSrc -match 'max_record_secs: DEFAULT_RECORD_SECS')
+        Assert-Qa -Name 'stt_0_2_7_record_cap_300_default_60' -Condition $recCapOk -Detail ("max300=" + ($sttCfgSrc -match 'MAX_RECORD_SECS: u32 = 300') + " def60=" + ($sttCfgSrc -match 'DEFAULT_RECORD_SECS: u32 = 60')) -Severity 'severe' -Category 'stt'
 
         # Voice operator CLI (STT 0.2.1): dry-run routing without microphone or side effects.
         $routeDir = Join-Path $env:TEMP ("dsm-stt-route-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -113,6 +117,19 @@ try {
             [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgOn | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
             $chk1 = (& $sttExe --check-config --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             Assert-Qa -Name 'stt_check_config_ok_with_shell_enabled' -Condition ($chk1.ok -eq $true -and $chk1.shell_enabled -eq $true -and $chk1.wake_word_required -eq $false -and [int]$chk1.min_record_ms -eq 1500 -and @($chk1.errors).Count -eq 0 -and [string]$chk1.voice_mode -eq 'auto') ($chk1 | ConvertTo-Json -Compress -Depth 6) -Severity 'moderate' -Category 'stt'
+            # STT 0.2.7: toggle recording + 300 s cap accepted; 301 rejected by raw --check-config.
+            $cfgTog = Get-Content (Join-Path $routeDir 'stt\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $cfgTog | Add-Member -NotePropertyName toggle -NotePropertyValue $true -Force
+            $cfgTog | Add-Member -NotePropertyName max_record_secs -NotePropertyValue 300 -Force
+            [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgTog | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+            $chkTog = (& $sttExe --check-config --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_0_2_7_check_config_toggle_300_ok' -Condition ($chkTog.ok -eq $true -and $chkTog.toggle -eq $true -and [int]$chkTog.max_record_secs -eq 300 -and @($chkTog.errors).Count -eq 0) ($chkTog | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            $cfgTog.max_record_secs = 301
+            [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgTog | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+            $chkBadCap = (& $sttExe --check-config --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
+            Assert-Qa -Name 'stt_0_2_7_check_config_rejects_cap_301' -Condition ($chkBadCap.ok -eq $false -and ((@($chkBadCap.errors) -join ' ') -match 'max_record_secs')) ($chkBadCap | ConvertTo-Json -Compress -Depth 6) -Severity 'severe' -Category 'stt'
+            $cfgTog.max_record_secs = 60; $cfgTog.toggle = $false
+            [IO.File]::WriteAllText((Join-Path $routeDir 'stt\config.json'), ($cfgTog | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
             $rShellOn = (& $sttExe --route-command 'Jarvis, run cleanup' --route-confirm --data-dir $routeDir 2>&1 | Out-String) | ConvertFrom-Json
             $promptOk = (@($rShellOn.outcomes)[0].kind -eq 'prompt')
             $doneOk = (@($rShellOn.outcomes)[1].kind -eq 'done' -and [string]@($rShellOn.outcomes)[1].subtitle -match 'PowerShell')

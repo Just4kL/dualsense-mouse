@@ -1564,6 +1564,47 @@
       "Для Steam и Big Picture: ×, клик тачпада и R3 — короткий клик ЛКМ (тап, а не удержание), ○ — короткий ПКМ, R2 — Enter без повтора, L2 освобождена (чтобы случайно не запустить Telegram), Options — скриншот. D-pad и левый стик остаются нативными для навигации Steam, курсор двигается стиком курсора (по умолчанию левым) или тачпадом. Если в Big Picture кнопка «Выйти» не срабатывает от ×, наведите курсор и нажмите клик тачпада или R3.": "For Steam and Big Picture: ×, touchpad click and R3 — short LMB click (tap, not hold), ○ — short RMB click, R2 — Enter without repeat, L2 is freed (so Telegram is not launched by accident), Options — screenshot. D-pad and left stick stay native for Steam navigation, the cursor moves with the cursor stick (left by default) or touchpad. If the “Exit” button in Big Picture does not respond to ×, hover it and press touchpad click or R3."
     });
 
+    /* RC9.7: STT recording mode (hold vs press ON / press OFF) and max length. */
+    Object.assign(window.DSM_I18N_EN, {
+      "Режим записи": "Recording mode",
+      "Удержание": "Hold",
+      "ВКЛ / ВЫКЛ": "ON / OFF",
+      "— push-to-talk: отпустите кнопку после фразы; короткое нажатие не прервёт запись (мин. окно 1.5 с, авто-стоп по паузе или предел 12 с).": "— push-to-talk: release the button after the phrase; a short press keeps recording (1.5 s minimum window, auto-stop on pause or a 12 s cap).",
+      "— первое нажатие включает запись, второе выключает и распознаёт: удобно для команд и длинной диктовки без авто-останова.": "— the first press starts recording, the second press stops and recognizes: convenient for commands and long dictation without auto-stop.",
+      "Максимальная длина записи": "Maximum recording length",
+      "Жёсткий предел одной записи (1–300 с, по умолчанию 60 с): по достижении микрофон закрывается. В режиме": "Hard limit of one recording (1–300 s, default 60 s): the microphone closes when it is reached. In",
+      "для длинной диктовки выберите 120 или 300 с.": "mode choose 120 or 300 s for long dictation.",
+      "30 с": "30 s",
+      "120 с": "120 s",
+      "300 с": "300 s",
+      "Кнопка Mute геймпада запускает голосовой ввод: в режиме «Удержание» короткое нажатие — запись идёт минимум 1.5 с и останавливается после паузы (говорите сразу), удержание — push-to-talk; в режиме «ВКЛ / ВЫКЛ» первое нажатие включает запись, второе — выключает. В «Авто» и «Команды» запись разрешена и без текстового поля.": "The gamepad Mute button starts voice input: in “Hold” mode a short press records for at least 1.5 s and stops after a pause (speak right away), holding is push-to-talk; in “ON / OFF” mode the first press starts recording and the second press stops it. In “Auto” and “Commands” modes recording is allowed even without a text field."
+    });
+
+    /* RC9.7: digital 7-segment clock block (header chip + Home card). */
+    Object.assign(window.DSM_I18N_EN, {
+      "Часы": "Clock",
+      "Ретро-часы": "Retro clock",
+      "Семисегментный циферблат: часы, минуты, секунды, день недели и дата. Цветовая гамма настраивается и сразу применяется в шапке и на этой карточке.": "Seven-segment dial: hours, minutes, seconds, weekday and date. The colour palette is configurable and applies immediately in the header and on this card.",
+      "Цветовая гамма часов": "Clock colour palette",
+      "Авто: серебро ночью, зелёный днём": "Auto: silver at night, green by day",
+      "Серебро и золото": "Silver and gold",
+      "Зелёный (ретро)": "Green (retro)",
+      "Янтарный": "Amber",
+      "Ледяной": "Ice",
+      "Красный": "Red",
+      "Цифровые часы": "Digital clock",
+      "Гамма 7-сегментных часов в шапке и на Главной. «Авто»: серебро с золотым кантом в ночной теме, зелёный отлив в дневной. Время берётся из системных часов, сеть не используется.": "Palette of the 7-segment clock in the header and on Home. “Auto”: silver with a gold rim in the night theme, greenish tint in the day theme. Time comes from the system clock; no network is used.",
+      "Сейчас: серебро и золото — ночная тема.": "Now: silver and gold — night theme.",
+      "Сейчас: зелёный отлив — дневная тема.": "Now: green tint — day theme.",
+      "Сейчас: серебро и золото.": "Now: silver and gold.",
+      "Сейчас: зелёный (ретро).": "Now: green (retro).",
+      "Сейчас: янтарный.": "Now: amber.",
+      "Сейчас: ледяной.": "Now: ice.",
+      "Сейчас: красный.": "Now: red.",
+      "Браузер: вкладки переключаются на слое □ — □ + D-pad ←/→ (Ctrl+Shift+Tab / Ctrl+Tab); голые D-pad ←/→ отключены, чтобы случайно не менять вкладки. Остальные готовые сочетания применяются по кнопке в «Рекомендациях».": "Browser: tabs are switched on the □ layer — □ + D-pad ←/→ (Ctrl+Shift+Tab / Ctrl+Tab); bare D-pad ←/→ are disabled so you do not accidentally switch tabs. Other ready-made combinations are applied with the button in “Recommendations”.",
+      "применено": "applied"
+    });
+
     function trWhereText(w) {
       if (w === 'раздел «Обновления»') return 'the “Updates” section';
       if (w === 'карточку обновлений на этом экране') return 'the updates card on this screen';

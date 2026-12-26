@@ -24,18 +24,18 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   экземпляр не получит single-instance mutex и просто откроет браузер первого).
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
   совпадает с `version.txt`/Cargo.toml, метка «Бета», версии Swipe-KeyPad/STT читаются
-  из `C:\Test\extensions\*\extension.json` (0.3.2 / 0.2.6) — API 2, STT в
+  из `C:\Test\extensions\*\extension.json` (0.3.2 / 0.2.7) — API 2, STT в
   расширениях и в модулях обновлений, capability `input.observe` без
   `input.capture`, `gamepad_feedback`, энергосбережение `energy_saver=true` по
   умолчанию, игровая отдача Forza `game_haptics.enabled=false` по умолчанию,
-  `auto_update=false`, `update_pin_required=false`, `hide_pin_from_capture=false`
+  `auto_update=false`, `update_pin_required=false`, `hide_pin_from_capture=false`, `clock_palette=auto` (цифровые часы: «Авто» = серебро ночью / зелёный днём)
   по умолчанию, `updates.queued=0`, `battery_health` (supported=true, residual_status=not_measured, рекомендация `insufficient`, циклы 0), `license` (gating_enabled=false, source=none), гироскоп выключен и безопасная активация `l3` по умолчанию, roundtrip
   настроек гироскопа, `energy_saver`/`game_haptics` и профильного
   переопределения `profiles[].gyro`, `reports`,
   `display.controller_name/controller_kind`, `live.motion`/`live.aim` с
   `vx_dps`/`vy_dps`, `live.energy` с порогами 60/300/1800 с и
   `live.game_haptics`, приём синтетического 324-байтного UDP-пакета Forza
-  Horizon Data Out и активная отдача в live, голосовой оператор (STT 0.2.6):
+  Horizon Data Out и активная отдача в live, голосовой оператор (STT 0.2.7):
   `--version`/`--selftest`, CLI `--route-command` dry-run (громкость без
   кодового слова по умолчанию, строгий guard при `wake_word_required=true`,
   алиас `танки → tanki.exe`, shell off, подтверждение dry-run, обязательность
