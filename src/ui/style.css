@@ -2022,6 +2022,8 @@ body.is-onboarding { overflow: hidden; }
 .macro-num { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .input-num-xs { width: 56px; padding: 4px 4px; min-height: 28px; font-size: 11px; }
 .macro-del { min-height: 28px; padding: 0 8px; font-size: 15px; line-height: 1; }
+.macro-move { min-height: 28px; padding: 0 7px; font-size: 13px; line-height: 1; }
+.macro-move:disabled { opacity: 0.35; }
 .macro-empty { padding: 10px; border-radius: 10px; border: 1px dashed var(--border-strong); color: var(--muted); font-size: 12px; text-align: center; }
 .macro-manual summary { cursor: pointer; font: 600 12px/1.4 var(--font); color: var(--text-2); }
 .macro-add-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 4px; }

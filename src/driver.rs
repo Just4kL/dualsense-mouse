@@ -5,12 +5,17 @@
 //! Protocol (shared with `driver/dsm_vmouse_ioctl.h`):
 //! * device interface `GUID_DEVINTERFACE_DSM_VMOUSE`;
 //! * `IOCTL_DSM_VMOUSE_PING` (returns ABI version u32; 1 = mouse only,
-//!   2 = mouse + legacy HID gamepad);
+//!   2 = mouse + legacy HID gamepad, 3 = gamepad emulation modes + FFB);
 //! * `IOCTL_DSM_VMOUSE_INPUT` (12-byte `DsmMouseInput`: relative dx/dy,
 //!   button bitmask, wheel/hwheel notches in WHEEL_DELTA=120 units);
 //! * `IOCTL_DSM_VMOUSE_GAMEPAD` (16-byte `DsmGamepadInput`: 16 buttons, POV
 //!   hat, six 16-bit absolute axes; available when ABI >= 2);
-//! * `IOCTL_DSM_VMOUSE_RESET` (release every mouse button + center gamepad).
+//! * `IOCTL_DSM_VMOUSE_RESET` (release every mouse button + center gamepad);
+//! * `IOCTL_DSM_VMOUSE_SET_MODE` / `GET_MODE` (ABI 3: gamepad emulation mode —
+//!   0 = generic 6-axis/16-button HID gamepad, 1 = Logitech RumblePad 2
+//!   compatible gamepad with HID PID force feedback);
+//! * `IOCTL_DSM_VMOUSE_GET_FEEDBACK` (ABI 3: 8-byte `DsmFeedback` with the
+//!   rumble strengths decoded from legacy games' force-feedback reports).
 //!
 //! When the driver is not installed, its device cannot be opened or an IOCTL
 //! fails, the caller falls back to `SendInput` — the app never requires the
@@ -38,11 +43,13 @@ pub const GUID_DEVINTERFACE_DSM_VMOUSE: GUID =
     GUID::from_u128(0x6b1f9c2e_3d4a_4c8b_9f61_2a7d5e0c8a41);
 
 /// Newest ABI version supported by the application (`IOCTL_DSM_VMOUSE_PING`).
-pub const DRIVER_ABI_VERSION: u32 = 2;
+pub const DRIVER_ABI_VERSION: u32 = 3;
 /// Oldest driver ABI still accepted: ABI 1 is a mouse-only 1.0.x driver.
 pub const DRIVER_ABI_MIN_VERSION: u32 = 1;
 /// First ABI with the HID Game Pad collection and GAMEPAD IOCTL.
 pub const DRIVER_ABI_GAMEPAD_VERSION: u32 = 2;
+/// First ABI with gamepad emulation modes and force-feedback readback.
+pub const DRIVER_ABI_FEEDBACK_VERSION: u32 = 3;
 
 const FILE_DEVICE_DSM_VMOUSE: u32 = 0x22; // FILE_DEVICE_UNKNOWN
 
@@ -55,6 +62,31 @@ pub const IOCTL_DSM_VMOUSE_PING: u32 = ctl_code(0x800);
 pub const IOCTL_DSM_VMOUSE_INPUT: u32 = ctl_code(0x801);
 pub const IOCTL_DSM_VMOUSE_RESET: u32 = ctl_code(0x802);
 pub const IOCTL_DSM_VMOUSE_GAMEPAD: u32 = ctl_code(0x803);
+pub const IOCTL_DSM_VMOUSE_SET_MODE: u32 = ctl_code(0x804);
+#[allow(dead_code)]
+pub const IOCTL_DSM_VMOUSE_GET_MODE: u32 = ctl_code(0x805);
+pub const IOCTL_DSM_VMOUSE_GET_FEEDBACK: u32 = ctl_code(0x806);
+
+/// Gamepad emulation modes for `IOCTL_DSM_VMOUSE_SET_MODE` / `GET_MODE`.
+pub const GAMEPAD_MODE_GENERIC: u32 = 0;
+pub const GAMEPAD_MODE_RUMBLEPAD2: u32 = 1;
+
+/// `struct dsm_vmouse_feedback` from `driver/dsm_vmouse_ioctl.h` (8 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DsmFeedback {
+    /// 0..255 heavy/low-frequency motor (left), from Constant/Ramp effects.
+    pub strong: u8,
+    /// 0..255 light/high-frequency motor (right), from Periodic effects.
+    pub weak: u8,
+    /// 1 when at least one effect is running.
+    pub active: u8,
+    pub flags: u8,
+    /// Increments whenever strong/weak/active change.
+    pub sequence: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<DsmFeedback>() == 8);
 
 pub const BTN_LEFT: u8 = 1 << 0;
 pub const BTN_RIGHT: u8 = 1 << 1;
@@ -347,6 +379,106 @@ impl DriverMouse {
     /// `IOCTL_DSM_VMOUSE_GAMEPAD` (ABI 2 = driver 1.1.x).
     pub fn supports_gamepad(&self) -> bool {
         self.version >= DRIVER_ABI_GAMEPAD_VERSION
+    }
+
+    /// True when the driver supports emulation modes and force-feedback
+    /// readback (ABI 3 = driver 1.2.x).
+    pub fn supports_feedback(&self) -> bool {
+        self.version >= DRIVER_ABI_FEEDBACK_VERSION
+    }
+
+    fn ioctl_u32_in(&self, code: u32, value: u32) -> Result<(), DriverError> {
+        let mut ret: u32 = 0;
+        let v = value;
+        let ok = unsafe {
+            DeviceIoControl(
+                self.handle,
+                code,
+                &v as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut ret,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            Err(DriverError::Send(unsafe { GetLastError() }))
+        } else {
+            Ok(())
+        }
+    }
+
+    #[allow(dead_code)]
+    fn ioctl_u32_out(&self, code: u32) -> Result<u32, DriverError> {
+        let mut value: u32 = 0;
+        let mut ret: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                self.handle,
+                code,
+                std::ptr::null(),
+                0,
+                &mut value as *mut u32 as *mut c_void,
+                std::mem::size_of::<u32>() as u32,
+                &mut ret,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || ret < 4 {
+            Err(DriverError::Send(unsafe { GetLastError() }))
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Select the virtual gamepad emulation mode (ABI 3+): generic HID or
+    /// Logitech RumblePad 2 with force feedback. The driver recreates its VHF
+    /// child device, so the next report re-enumerates the new layout.
+    pub fn set_gamepad_mode(&self, mode: u32) -> Result<(), DriverError> {
+        if !self.supports_feedback() {
+            return Err(DriverError::GamepadUnsupported);
+        }
+        if mode != GAMEPAD_MODE_GENERIC && mode != GAMEPAD_MODE_RUMBLEPAD2 {
+            return Ok(());
+        }
+        self.ioctl_u32_in(IOCTL_DSM_VMOUSE_SET_MODE, mode)
+    }
+
+    /// Read the current gamepad emulation mode (ABI 3+).
+    #[allow(dead_code)]
+    pub fn gamepad_mode(&self) -> Result<u32, DriverError> {
+        if !self.supports_feedback() {
+            return Err(DriverError::GamepadUnsupported);
+        }
+        self.ioctl_u32_out(IOCTL_DSM_VMOUSE_GET_MODE)
+    }
+
+    /// Read the rumble strengths requested by legacy games via HID PID force
+    /// feedback (ABI 3+). Generic mode reports zeroes.
+    pub fn feedback(&self) -> Result<DsmFeedback, DriverError> {
+        if !self.supports_feedback() {
+            return Err(DriverError::GamepadUnsupported);
+        }
+        let mut fb = DsmFeedback::default();
+        let mut ret: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                self.handle,
+                IOCTL_DSM_VMOUSE_GET_FEEDBACK,
+                std::ptr::null(),
+                0,
+                &mut fb as *mut DsmFeedback as *mut c_void,
+                std::mem::size_of::<DsmFeedback>() as u32,
+                &mut ret,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || ret < std::mem::size_of::<DsmFeedback>() as u32 {
+            Err(DriverError::Send(unsafe { GetLastError() }))
+        } else {
+            Ok(fb)
+        }
     }
 
     /// Send one 12-byte input report to the driver.
@@ -728,31 +860,45 @@ mod tests {
         assert_eq!(IOCTL_DSM_VMOUSE_INPUT, 0x0022_2004);
         assert_eq!(IOCTL_DSM_VMOUSE_RESET, 0x0022_2008);
         assert_eq!(IOCTL_DSM_VMOUSE_GAMEPAD, 0x0022_200C);
+        assert_eq!(IOCTL_DSM_VMOUSE_SET_MODE, 0x0022_2010);
+        assert_eq!(IOCTL_DSM_VMOUSE_GET_MODE, 0x0022_2014);
+        assert_eq!(IOCTL_DSM_VMOUSE_GET_FEEDBACK, 0x0022_2018);
         assert_eq!(std::mem::size_of::<DsmMouseInput>(), 12);
         assert_eq!(std::mem::size_of::<DsmGamepadInput>(), 16);
+        assert_eq!(std::mem::size_of::<DsmFeedback>(), 8);
         assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data1, 0x6b1f9c2e);
         assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data2, 0x3d4a);
         assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data3, 0x4c8b);
         assert_eq!(GUID_DEVINTERFACE_DSM_VMOUSE.data4, [0x9f, 0x61, 0x2a, 0x7d, 0x5e, 0x0c, 0x8a, 0x41]);
-        assert_eq!(DRIVER_ABI_VERSION, 2);
+        assert_eq!(DRIVER_ABI_VERSION, 3);
         assert_eq!(DRIVER_ABI_MIN_VERSION, 1);
         assert_eq!(DRIVER_ABI_GAMEPAD_VERSION, 2);
+        assert_eq!(DRIVER_ABI_FEEDBACK_VERSION, 3);
+        assert_eq!((GAMEPAD_MODE_GENERIC, GAMEPAD_MODE_RUMBLEPAD2), (0, 1));
         assert!(abi_supported(1));
         assert!(abi_supported(2));
+        assert!(abi_supported(3));
         assert!(!abi_supported(0));
-        assert!(!abi_supported(3));
+        assert!(!abi_supported(4));
 
         let header = include_str!("../driver/dsm_vmouse_ioctl.h");
         let flat = header.replace("\\\r\n", " ").replace("\\\n", " ");
         let norm: String = flat.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(norm.contains("0x6b1f9c2e, 0x3d4a, 0x4c8b, 0x9f, 0x61, 0x2a, 0x7d, 0x5e, 0x0c, 0x8a, 0x41"), "header GUID differs");
-        assert!(norm.contains("#define DSM_VMOUSE_ABI_VERSION 2u"));
+        assert!(norm.contains("#define DSM_VMOUSE_ABI_VERSION 3u"));
         assert!(norm.contains("#define DSM_VMOUSE_ABI_MIN_VERSION 1u"));
+        assert!(norm.contains("#define DSM_VMOUSE_ABI_GAMEPAD_VERSION 2u"));
+        assert!(norm.contains("#define DSM_VMOUSE_ABI_FEEDBACK_VERSION 3u"));
         assert!(norm.contains("#define DSM_VMOUSE_CTL_CODE(function) (((0x22u) << 16) | (((function) & 0x0FFFu) << 2))"));
         assert!(norm.contains("#define IOCTL_DSM_VMOUSE_PING DSM_VMOUSE_CTL_CODE(0x800)"));
         assert!(norm.contains("#define IOCTL_DSM_VMOUSE_INPUT DSM_VMOUSE_CTL_CODE(0x801)"));
         assert!(norm.contains("#define IOCTL_DSM_VMOUSE_RESET DSM_VMOUSE_CTL_CODE(0x802)"));
         assert!(norm.contains("#define IOCTL_DSM_VMOUSE_GAMEPAD DSM_VMOUSE_CTL_CODE(0x803)"));
+        assert!(norm.contains("#define IOCTL_DSM_VMOUSE_SET_MODE DSM_VMOUSE_CTL_CODE(0x804)"));
+        assert!(norm.contains("#define IOCTL_DSM_VMOUSE_GET_MODE DSM_VMOUSE_CTL_CODE(0x805)"));
+        assert!(norm.contains("#define IOCTL_DSM_VMOUSE_GET_FEEDBACK DSM_VMOUSE_CTL_CODE(0x806)"));
+        assert!(norm.contains("#define DSM_GAMEPAD_MODE_GENERIC 0u"));
+        assert!(norm.contains("#define DSM_GAMEPAD_MODE_RUMBLEPAD2 1u"));
         assert!(norm.contains("#define DSM_HAT_CENTERED 8u"));
         assert!(norm.contains("#define DSM_GAMEPAD_AXIS_MID 32768u"));
         for (name, bit) in [
@@ -794,14 +940,57 @@ mod tests {
             "IOCTL_DSM_VMOUSE_INPUT",
             "IOCTL_DSM_VMOUSE_RESET",
             "IOCTL_DSM_VMOUSE_GAMEPAD",
+            "IOCTL_DSM_VMOUSE_SET_MODE",
+            "IOCTL_DSM_VMOUSE_GET_MODE",
+            "IOCTL_DSM_VMOUSE_GET_FEEDBACK",
         ] {
             assert!(drv.contains(io), "driver does not handle {io}");
         }
+        // ABI 3: RumblePad 2 emulation with canonical HID PID 1.0 FFB block.
+        assert!(drv.contains("dsm_pid_descriptor.h"));
+        assert!(drv.contains("DsmBuildRumblepadReport"));
+        assert!(drv.contains("DsmEvtVhfWriteReport"));
+        assert!(drv.contains("DsmEvtVhfGetFeature"));
+        assert!(drv.contains("DsmEvtVhfSetFeature"));
+        assert!(drv.contains("DSM_PID_SET_CONSTANT"));
+        assert!(drv.contains("DSM_PID_SET_PERIODIC"));
+        assert!(drv.contains("DSM_PID_SET_RAMP"));
+        assert!(drv.contains("DSM_PID_EFFECT_OPERATION"));
+        assert!(drv.contains("DSM_PID_BLOCK_FREE"));
+        assert!(drv.contains("DSM_PID_STATE"));
+        assert!(drv.contains("DsmSwitchMode"));
+        let descr = include_str!("../driver/vmouse/dsm_pid_descriptor.h");
+        // Joystick TLC (Usage 0x04 - required by DirectInput's PID mapper) +
+        // HIDMaestro PID block (outputs 0x11..0x1E, feature Create New Effect
+        // 0x11) + the canonical PID feature reports 0x12 Block Load, 0x13 Pool,
+        // 0x14 PID State, all on Usage Page 0x0F.
+        // Flatten the C initializer across line breaks so byte sequences can
+        // be checked regardless of the 12-bytes-per-line wrapping.
+        let descr_flat = descr.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(descr.contains("g_DsmRumblepadDescriptor"));
+        assert!(descr_flat.contains("0x05, 0x01, 0x09, 0x04, 0xA1, 0x01, 0x85, 0x02")); // Joystick TLC
+        assert!(descr_flat.contains("0x05, 0x0F, 0x09, 0x21, 0xA1, 0x02, 0x85, 0x11")); // Set Effect
+        assert!(descr_flat.contains("0x85, 0x14, 0x09, 0x22")); // Set Periodic
+        assert!(descr_flat.contains("0x85, 0x16, 0x09, 0x22")); // Set Ramp
+        assert!(descr_flat.contains("0x85, 0x1A, 0x09, 0x22")); // Effect Operation
+        assert!(descr_flat.contains("0x85, 0x1B, 0x09, 0x22")); // Block Free
+        assert!(descr_flat.contains("0x85, 0x1C, 0x09, 0x97")); // Device Control
+        assert!(descr_flat.contains("0x85, 0x1D, 0x09, 0x7E")); // Device Gain
+        assert!(descr_flat.contains("0x05, 0x0F, 0x09, 0x89, 0xA1, 0x02, 0x85, 0x12")); // Block Load
+        assert!(descr_flat.contains("0x05, 0x0F, 0x09, 0x7F, 0xA1, 0x02, 0x85, 0x13")); // Pool
+        assert!(descr_flat.contains("0x05, 0x0F, 0x09, 0x92, 0xA1, 0x02, 0x85, 0x14")); // State
         let inf = include_str!("../driver/vmouse/dsmvmouse.inf");
         assert!(inf.contains("ROOT\\DSMVMOUSE"));
         assert!(inf.contains("dsmvmouse.dll"));
         assert!(inf.contains("LowerFilters"));
-        assert!(inf.contains("DriverVer   = 12/25/2026,1.1.0.0"));
+        assert!(inf.contains("DriverVer   = 12/25/2026,1.2.0.0"));
+        // DirectInput8 -> pid.dll only enables FFB when the OEM force-feedback
+        // database has the pid.dll CLSID, DIFFDEVICEATTRIBUTES and effect GUIDs.
+        assert!(inf.contains("OEMForceFeedback"));
+        assert!(inf.contains("{EEC6993A-B3FD-11D2-A916-00C04FB98638}"));
+        assert!(inf.contains("13541C20-8E33-11D0-9AD0-00A0C9A06E35"));
+        assert!(inf.contains("13541C23-8E33-11D0-9AD0-00A0C9A06E35"));
+        assert!(inf.contains("VID_046D&PID_C218"));
         assert!(inf.contains("UmdfKernelModeClientPolicy = RejectKernelModeClients"));
         assert!(inf.contains("HKR,,\"Security\",0x00000000,\"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-4)\""));
         assert!(inf.contains("UmdfLibraryVersion = 2.15.0"));

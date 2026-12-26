@@ -317,6 +317,10 @@ pub struct Shared {
     /// screen owns the gamepad (built-in profile/system bindings muted, raw
     /// input still delivered through the existing live stream). 0 = inactive.
     pub electronika_capture_until: AtomicU64,
+    /// RC9.6: force-feedback rumble requested by legacy games through the
+    /// virtual gamepad (HID PID -> driver -> GET_FEEDBACK). Packed as
+    /// `left | (right << 8)` (0..255 each), read by the HID feedback runtime.
+    pub ffb_rumble: AtomicU32,
     pub extension_overlay: AtomicBool,
     /// Set by the engine when the extension is allowed to capture input
     /// (enabled + Normal/Mismatch + no guard + no DOOM/tester move).
@@ -406,6 +410,7 @@ impl Shared {
             ext_crashes: Mutex::new(BTreeMap::new()),
             extension_capture: AtomicBool::new(false),
             electronika_capture_until: AtomicU64::new(0),
+            ffb_rumble: AtomicU32::new(0),
             extension_overlay: AtomicBool::new(false),
             extension_capture_granted: AtomicBool::new(false),
             update: Mutex::new(crate::updater::UpdateState::default()),

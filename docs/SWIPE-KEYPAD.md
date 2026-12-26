@@ -7,6 +7,20 @@ Swipe-KeyPad — опциональное встроенное расширен�
 умолчанию** и включается в «Система → Расширения» (или
 `POST /api/extensions/toggle`). В MSI и portable-zip расширение не входит.
 
+## Что нового в 0.3.2 (DualSense Mouse 0.2.10-beta-rc9.6)
+
+- **Словарь расширен до 75 000 RU + 65 000 EN слов** (было 60 000 + 50 000):
+  `data/lexicon.bin` v2 пересобран из MIT-списков FrequencyWords
+  (`ru_full.txt` / `en_full.txt`) с биграммами Leipzig Corpora
+  (`ru_bigrams_50k.txt` / `en_bigrams_50k.txt`): **2 418 095 байт**,
+  19 523 RU-биграммы и 19 099 EN-биграмм. Формат v2 не менялся, память
+  декодера остаётся ограниченной (квантованные пути `i16`); `gen_lexicon` и
+  `build.ps1` по умолчанию используют 75 000/65 000. Редкие слова с `ё`,
+  длинные слова до 18 букв и контекстные подсказки работают как раньше.
+- **Тесты:** 65 тестов приложения + 2 теста `gen_lexicon`; тест пустого
+  префикса использует `ъъ` (в словаре на 75k у `ъ` появились редкие
+  продолжения). `SOURCES.md` и `docs/SWIPE-KEYPAD.md` синхронизированы.
+
 ## Что нового в 0.3.1 (DualSense Mouse 0.2.10-beta-rc7)
 
 - **Атрибуция в пакете (P0):** в `dist/extensions/swipe-keypad` и zip входят
@@ -73,7 +87,7 @@ extensions/swipe-keypad/
   README.md             краткое описание, управление, сборка
   data/
     model.json          раскладки RU/EN/символы, параметры декодера, подсказки, быстрые ответы
-    lexicon.bin         частотный словарь v2 (1 967 438 байт: 60 000 RU + 50 000 EN + словесные биграммы)
+    lexicon.bin         частотный словарь v2 (2 418 095 байт: 75 000 RU + 65 000 EN + словесные биграммы)
     SOURCES.md          лицензии и источники данных
   src/
     main.rs             CLI хоста, загрузка ресурсов (лимиты размера), цикл по дедлайну 125–250 Гц (timeBeginPeriod(1)), watchdog родителя, --probe-focus
@@ -90,9 +104,9 @@ dist/extensions/swipe-keypad/
   swipe-keypad.exe  extension.json  model.json  lexicon.bin  SOURCES.md  THIRD_PARTY_NOTICES.md   (готовая сборка)
 ```
 
-Готовая сборка 0.3.1 в `dist/extensions/swipe-keypad/`: `swipe-keypad.exe` (~0,72 МБ),
-`lexicon.bin` (1 967 438 байт), `model.json` (~4,1 КБ), `extension.json`,
-`SOURCES.md`, `THIRD_PARTY_NOTICES.md`; пакет ~2,6 МиБ, zip ~1,26 МБ.
+Готовая сборка 0.3.2 в `dist/extensions/swipe-keypad/`: `swipe-keypad.exe` (~0,72 МБ),
+`lexicon.bin` (2 418 095 байт), `model.json` (~4,1 КБ), `extension.json`,
+`SOURCES.md`, `THIRD_PARTY_NOTICES.md`; пакет ~3,1 МиБ, zip ~1,5 МБ.
 Актуальные размеры печатает `build.ps1`; оценка RSS ~50–60 МБ (точный замер — в QA).
 При запуске из `dist\` хост находит
 расширение рядом с `DualSenseMouse.exe`; обновление (по кнопке или

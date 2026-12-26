@@ -1,7 +1,8 @@
 # Драйвер виртуальной мыши и HID-геймпада DSM (UMDF 2 + Virtual HID Framework)
 
-**Статус: версия 1.1.0 (ABI 2) — виртуальная мышь + виртуальный HID-геймпад
-для старых игр.** Исходник собирается в реальный UMDF 2 + VHF драйвер;
+**Статус: версия 1.2.0 (ABI 3) — виртуальная мышь + виртуальный HID-геймпад
+для старых игр (Generic / Logitech RumblePad 2 + HID PID 1.0 Force Feedback).**
+Исходник собирается в реальный UMDF 2 + VHF драйвер;
 подписанный пакет лежит в `vmouse\x64\Release\`** (`dsmvmouse.inf`,
 `dsmvmouse.dll`, `dsmvmouse.cat`). Подпись — Authenticode SHA-256 с
 RFC3161-таймстемпом, тем же самоподписанным сертификатом разработчика из
@@ -13,6 +14,20 @@ DualSense Mouse полностью работает через `SendInput`, ка
 > **Зачем геймпад и почему не SendInput:** `docs/LEGACY-GAMEPAD.md`.
 > Аудит 1.0.0, остаточные риски и чек-лист коммерческой
 > подписи/attestation для Steam-релиза — `docs/HID-DRIVER.md`.
+
+**Что нового в 1.2.0 (RC9.6, ABI 3):** режим эмуляции **Logitech RumblePad 2**
+(VID `046D` / PID `C218`, Joystick TLC Usage `0x04`, 12 кнопок, POV hat, 4 оси;
+дескриптор в `vmouse/dsm_pid_descriptor.h`, 1375 байт) с каноническим блоком
+**HID PID 1.0** (выходы `0x11..0x1E`, feature `0x11` Create New Effect, `0x12`
+Block Load, `0x13` Pool, `0x14` PID State) и обратной связью DirectInput →
+`DSM_VMOUSE_FEEDBACK`. Новые IOCTL `SET_MODE` (`0x00222010`), `GET_MODE`
+(`0x00222014`), `GET_FEEDBACK` (`0x00222018`), `PING` → ABI 3. INF добавляет
+`[DsmVmouse_FFB_AddReg]`: `OEMName` и `OEMForceFeedback` для
+`VID_046D&PID_C218` (CLSID pid.dll `{EEC6993A-B3FD-11D2-A916-00C04FB98638}`,
+`DIFFDEVICEATTRIBUTES` и 12 эффектов DirectInput) — без этой записи
+DirectInput8 не выставляет `DIDC_FORCEFEEDBACK`. Переключение режима пересоздаёт
+VHF-девайс и при ошибке возвращает предыдущий. Мышь (Report ID 1) и ACL
+сохранены.
 
 **Что нового в 1.1.0 (RC9.1):** в тот же VHF-дескриптор добавлена HID
 Game Pad TLC (Report ID 2: 16 кнопок, POV hat, 6 абсолютных осей 16 бит);
@@ -29,10 +44,11 @@ Game Pad TLC (Report ID 2: 16 кнопок, POV hat, 6 абсолютных ос
 
 | Файл | Назначение |
 | --- | --- |
-| `dsm_vmouse_ioctl.h` | Общий протокол user-mode ↔ драйвер: GUID интерфейса, IOCTL-коды (`PING`/`INPUT`/`RESET`/`GAMEPAD`), `DSM_VMOUSE_INPUT` (12 байт), `DSM_VMOUSE_GAMEPAD_INPUT` (16 байт), константы hat/осей; ABI 2. Должен совпадать с `src/driver.rs` (unit-тест `protocol_constants_match_driver_header`). |
-| `vmouse/dsmvmouse.c` | UMDF 2 драйвер + VHF: виртуальная HID-мышь (Report ID 1) и HID Game Pad (Report ID 2: 16 кнопок, POV hat, 6 осей X/Y/Z/Rx/Ry/Rz); 4 IOCTL. Жизненный цикл VHF — WDF wait-lock. |
-| `vmouse/dsmvmouse.inf` | INF root-устройства `ROOT\DSMVMOUSE` (класс System, UMDF 2.15, `LowerFilters=vhf`, `VhfMode=1`, `Security` ACL, `RejectKernelModeClients`), `DriverVer = 12/25/2026,1.1.0.0`. |
-| `vmouse/x64/Release/` | Готовый подписанный пакет 1.1.0: `dsmvmouse.inf`, `dsmvmouse.dll` (собран из `vmouse\dsmvmouse.c`, импортирует `VhfUm.DLL`, экспортирует `FxDriverEntryUm`), `dsmvmouse.cat`. |
+| `dsm_vmouse_ioctl.h` | Общий протокол user-mode ↔ драйвер: GUID интерфейса, IOCTL-коды (`PING`/`INPUT`/`RESET`/`GAMEPAD`/`SET_MODE`/`GET_MODE`/`GET_FEEDBACK`), `DSM_VMOUSE_INPUT` (12 байт), `DSM_VMOUSE_GAMEPAD_INPUT` (16 байт), `DSM_VMOUSE_FEEDBACK` (8 байт), режимы эмуляции, константы hat/осей; ABI 3. Должен совпадать с `src/driver.rs` (unit-тест `protocol_constants_match_driver_header`). |
+| `vmouse/dsmvmouse.c` | UMDF 2 драйвер + VHF: виртуальная HID-мышь (Report ID 1) и геймпад (Report ID 2: Generic 16 кнопок/6 осей или RumblePad 2 12 кнопок/4 оси + HID PID FFB); 7 IOCTL, декодирование PID-отчётов в `DSM_VMOUSE_FEEDBACK`. Жизненный цикл VHF — WDF wait-lock. |
+| `vmouse/dsm_pid_descriptor.h` | HID-дескриптор режима RumblePad 2 (1375 байт): мышь + Joystick TLC + блок HID PID 1.0. |
+| `vmouse/dsmvmouse.inf` | INF root-устройства `ROOT\DSMVMOUSE` (класс System, UMDF 2.15, `LowerFilters=vhf`, `VhfMode=1`, `Security` ACL, `RejectKernelModeClients`), `DriverVer = 12/25/2026,1.2.0.0`; `[DsmVmouse_FFB_AddReg]` — OEMForceFeedback для `VID_046D&PID_C218`. |
+| `vmouse/x64/Release/` | Готовый подписанный пакет 1.2.0: `dsmvmouse.inf`, `dsmvmouse.dll` (собран из `vmouse\dsmvmouse.c`, импортирует `VhfUm.DLL`, экспортирует `FxDriverEntryUm`), `dsmvmouse.cat`. |
 | `install.ps1` / `uninstall.ps1` | Установка/удаление из консоли администратора (через `pnputil`/`devcon`). |
 | `safe-zone/` | Сертификаты, `signtool`/`Inf2Cat`/`devcon`, скрипты сборки/подписи/проверки, VM-тест, `wdk-compat/` (MinGW-сборка). |
 
@@ -40,21 +56,30 @@ Game Pad TLC (Report ID 2: 16 кнопок, POV hat, 6 абсолютных ос
 
 - Создаёт root-перечисляемое устройство `ROOT\DSMVMOUSE` с интерфейсом
   `{6b1f9c2e-3d4a-4c8b-9f61-2a7d5e0c8a41}`.
-- Через `VhfCreate`/`VhfStart` регистрирует один VHF-дескриптор с двумя
-  top-level collections:
-  - **Mouse** (Report ID 1): 5 кнопок, относительные X/Y ±32767, колесо и
-    AC Pan; Windows загружает стандартные `mouhid`/`mouclass`.
-  - **Game Pad** (Report ID 2): 16 кнопок, POV hat, 6 абсолютных 16-битных
-    осей; Windows показывает `HID-compliant game controller`, который видят
-    DirectInput8/`joyGetPosEx` игры (NFS Underground 2 и др.).
+- Через `VhfCreate`/`VhfStart` регистрирует VHF-дескриптор по выбранному
+  режиму (`SET_MODE`, пересоздаёт девайс):
+  - **Generic (ABI 2)**: **Mouse** (Report ID 1: 5 кнопок, относительные X/Y
+    ±32767, колесо и AC Pan) + **Game Pad** (Report ID 2: 16 кнопок, POV hat,
+    6 абсолютных 16-битных осей X/Y/Z/Rx/Ry/Rz);
+  - **RumblePad 2 (ABI 3, по умолчанию в приложении)**: мышь (Report ID 1) +
+    **Joystick** (Usage `0x04`, Report ID 2: 12 кнопок, POV hat, 4 оси
+    X/Y/Z/Rz) с вложенным блоком **HID PID 1.0** (FFB). `OEMForceFeedback`
+    для `VID_046D&PID_C218` из INF позволяет DirectInput8 включить
+    `DIDC_FORCEFEEDBACK` и присылать эффекты; драйвер декодирует их в
+    `DSM_VMOUSE_FEEDBACK` (`strong`/`weak`/`active`/`sequence`).
 - IOCTL (см. `dsm_vmouse_ioctl.h`):
-  - `IOCTL_DSM_VMOUSE_PING` (`0x00222000`) — возвращает `u32` версию ABI (`2`);
+  - `IOCTL_DSM_VMOUSE_PING` (`0x00222000`) — возвращает `u32` версию ABI (`3`);
   - `IOCTL_DSM_VMOUSE_INPUT` (`0x00222004`) — 12-байтовая
     `DSM_VMOUSE_INPUT` → HID mouse report (8 байт);
   - `IOCTL_DSM_VMOUSE_GAMEPAD` (`0x0022200C`) — 16-байтовая
-    `DSM_VMOUSE_GAMEPAD_INPUT` → HID Game Pad report (16 байт);
-  - `IOCTL_DSM_VMOUSE_RESET` (`0x00222008`) — отпускает кнопки мыши и
-    центрирует геймпад (кнопки 0, hat 8, оси 32768).
+    `DSM_VMOUSE_GAMEPAD_INPUT` → HID Game Pad (16 байт, generic) или
+    RumblePad 2 (12 байт) report;
+  - `IOCTL_DSM_VMOUSE_RESET` (`0x00222008`) — отпускает кнопки мыши, центрирует
+    геймпад (кнопки 0, hat 8, оси 32768) и останавливает FFB;
+  - `IOCTL_DSM_VMOUSE_SET_MODE` (`0x00222010`) / `GET_MODE` (`0x00222014`) —
+    выбор/чтение режима эмуляции (`0` generic, `1` RumblePad 2);
+  - `IOCTL_DSM_VMOUSE_GET_FEEDBACK` (`0x00222018`) — 8-байтовая
+    `DSM_VMOUSE_FEEDBACK` (сила моторов, активность, sequence).
 - Драйвер пассивен: без открытого интерфейса и IOCTL от `DualSenseMouse.exe` он
   ничего не делает, реальную мышь/геймпад не перехватывает и хуков не ставит.
 
@@ -93,16 +118,16 @@ Game Pad TLC (Report ID 2: 16 кнопок, POV hat, 6 абсолютных ос
   `safe-zone\README-COMMERCIAL-CERT.md`. Attestation/WHQL требуют EV-сертификат
   и Partner Center; Windows Server / S mode / Windows Update — только через
   них.
-- **Проверено в VM.** Пакет 1.1.0 (ABI 2) установлен и проверен в Windows 11
+- **Проверено в VM.** Пакет 1.2.0 (ABI 3) установлен и проверен в Windows 11
   24H2 Enterprise Evaluation (QEMU + WHPX, testsigning + самоподписанный
   сертификат): устройство `DualSense Mouse Virtual HID (Mouse + Gamepad)`
-  запускается, появляются `HID-compliant mouse` и
-  `HID-compliant game controller`, все 17 проверок `dsmtest.exe` — **PASS**
-  (PING ABI=2; INPUT/RESET/негативные IOCTL; GAMEPAD негативные проверки
-  flags/hat/буфера; DirectInput8 перечисляет геймпад `vidpid=0x00011209`,
-  axes=6, buttons=16, povs=1; чтение состояния X/Y/Z/Rx/Ry/Rz, POV 9000° и
-  кнопок 1/3; после RESET оси `32767`, POV в центре, кнопки 0; движение
-  курсора). См. `safe-zone\vm-test\last-run-serial.txt`.
+  запускается, все **32/32** проверок `dsmtest.exe` — **PASS**:
+  PING ABI=3; generic (Get/SetMode негативные, GAMEPAD/INPUT/RESET, DirectInput8
+  `vidpid=0x00011209`, 6 осей/16 кнопок/1 POV, состояние, центрирование);
+  RumblePad 2 (DirectInput8 `vidpid=0xC218046D`, 4 оси/12 кнопок/1 POV,
+  `ffb=1`/`DIDC_FORCEFEEDBACK`, CreateEffect ConstantForce → `strong=204`,
+  Stop → `0`, Sine → `weak=179`, состояние/центрирование); возврат в generic;
+  движение курсора. См. `safe-zone\vm-test\last-run-serial.txt`.
 
 Проверка:
 

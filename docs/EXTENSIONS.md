@@ -46,7 +46,7 @@ Release публикуется отдельным ассетом `swipe-keypad-0
   "schema": 1,
   "id": "swipe-keypad",
   "name": "Swipe-KeyPad",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "api": 2,
   "min_app": "0.2.1",
   "entry": "swipe-keypad.exe",
@@ -135,10 +135,11 @@ UI; реальной оплаты/биллинга в проекте нет, и 
 
 - Исходники: `extensions/swipe-keypad/` (отдельный Cargo-крейт), готовая
   сборка: `dist/extensions/swipe-keypad/` (`swipe-keypad.exe`, `extension.json`,
-  `model.json`, `lexicon.bin`, `SOURCES.md`, `THIRD_PARTY_NOTICES.md`; zip ~1,26 МБ).
-- Манифест: `id = swipe-keypad`, `version = 0.3.1`, `api = 2`,
+  `model.json`, `lexicon.bin` 75 000 RU + 65 000 EN слов (2 418 095 Б),
+  `SOURCES.md`, `THIRD_PARTY_NOTICES.md`; zip ~1,26 МБ).
+- Манифест: `id = swipe-keypad`, `version = 0.3.2`, `api = 2`,
   `min_app = 0.2.1`, `premium = true`, `entry = swipe-keypad.exe`.
-- Настройки (0.3.1): `<data_dir>\swipe\config.json` (`opacity`, `language`,
+- Настройки (0.3.1+): `<data_dir>\swipe\config.json` (`opacity`, `language`,
   `auto_cap`, `quick_replies`, `reset_adaptation`), API `/api/swipe/config`,
   карточка в «Системе → Расширения → Swipe-KeyPad: настройки»; изменение
   перезапускает включённое расширение.
@@ -253,7 +254,7 @@ offset  size  поле
 
 ## Наблюдатель ввода (`input.observe`, хост 0.2.5+)
 
-Расширения с capability `input.observe` (сейчас — `stt` 0.2.0 для кнопки Mute
+Расширения с capability `input.observe` (сейчас — `stt` 0.2.6 для кнопки Mute
 голосового оператора Jarvis)
 получают **read-only** копию разрешённого потока ввода, не становясь активным
 захватчиком:

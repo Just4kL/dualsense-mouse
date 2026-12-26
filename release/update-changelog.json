@@ -3,6 +3,18 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.10-beta-rc9.6",
+        "date": "2026-12-26",
+        "notes": [
+          "ENG-локализация доведена до конца: аудит 539 непереведённых строк → 0 в английском режиме (динамические подсказки, карточка драйвера, редактор макросов, подписи Canvas «Электроники», строки лицензий); i18n.js применяет до 3 проходов шаблонов, i18n-en.js ~209 КБ; QA-проверка rc96_english_ui_no_russian_leftovers.",
+          "Драйвер 1.2.0 (ABI 3): эмуляция Logitech RumblePad 2 (VID 046D / PID C218, Joystick TLC, 12 кнопок, POV hat, 4 оси) с каноническим блоком HID PID 1.0 и регистрацией OEMForceFeedback — DirectInput8 выставляет DIDC_FORCEFEEDBACK; приложение опрашивает обратную связь 60 Гц и передаёт вибрацию игр на моторы физического контроллера в Normal/Mismatch/Handoff (и будит Eco/Deep); выбор эмуляции в «Система → Драйвер» (rumblepad2 по умолчанию / generic).",
+          "Управление курсором: boost наклона стика (stick_boost_strength=0.5, stick_boost_max=2.0, stick_boost_exp=1.6; точность на малых отклонениях и ускорение до ×2 на полном).",
+          "Макросы: до 64 шагов, удержание до 2000 мс, пауза до 5000 мс, общая длительность до 30 с; кнопки ↑/↓ для порядка шагов в редакторе; «Записать заново» очищает шаги перед новой записью.",
+          "STT 0.2.6 (hotwords до 128 фраз + встроенные команды RU/EN, tinyasr MAX_PHRASES 64; 75 тестов) и Swipe-KeyPad 0.3.2 (словарь 75 000 RU + 65 000 EN слов, lexicon.bin 2 418 095 Б).",
+          "Замеры (scripts/measure-perf.ps1, docs/PERFORMANCE.md): простой 25.99–26.14 МБ WS / 6.03–6.74 МБ private / 4.7–5.9% одного ядра; с открытым веб-UI 29.75–30.17 МБ WS / 7.90–8.36 МБ private / 4.3–7.4% одного ядра + Edge; STT selftest 0.21 с, пик 45.3 МБ WS. VM QA на переиспользуемой appbase.qcow2 (без переустановки Windows): 168/168, обновление rc9.5 → rc9.6; тест драйвера в VM 32/32 (DirectInput8 RumblePad 2, FFB Constant → strong 204, Sine → weak 179)."
+        ]
+      },
+      {
         "version": "0.2.10-beta-rc9.5",
         "date": "2026-12-26",
         "notes": [
@@ -313,6 +325,14 @@
     ],
     "swipe-keypad": [
       {
+        "version": "0.3.2",
+        "date": "2026-12-26",
+        "notes": [
+          "Словарь расширен до 75 000 русских + 65 000 английских слов (lexicon.bin 2 418 095 Б; биграммы 19 523 RU / 19 099 EN); дефолты gen_lexicon.rs/build.ps1 обновлены.",
+          "SOURCES.md обновлён; 65+2 тестов; сборка 0.3.2 в dist/extensions/swipe-keypad и swipe-keypad-0.3.2.zip."
+        ]
+      },
+      {
         "version": "0.3.1",
         "date": "2026-12-25",
         "notes": [
@@ -382,6 +402,15 @@
       }
     ],
     "stt": [
+      {
+        "version": "0.2.6",
+        "date": "2026-12-26",
+        "notes": [
+          "Hotwords: лимит 64 → 128 коротких фраз; добавлены встроенные команды RU/EN (громкость, окна, скриншот, рабочий стол, диспетчер задач, блокировка, будильник/таймер и др.).",
+          "tinyasr: MAX_PHRASES 32 → 64 (до 128 кандидатов в графе контекста) — короткие команды устойчивее к шуму ASR.",
+          "75 unit-тестов (включая hotwords_include_builtin_commands_and_cap_at_128); stt-0.2.6.zip 36 752 388 Б. Словарь 75 000 RU + 65 000 EN слов — в Swipe-KeyPad 0.3.2 (у STT фиксированного словаря нет)."
+        ]
+      },
       {
         "version": "0.2.5",
         "date": "2026-12-25",
@@ -458,6 +487,16 @@
       }
     ],
     "hid-driver": [
+      {
+        "version": "1.2.0",
+        "date": "2026-12-26",
+        "notes": [
+          "ABI 3: режим эмуляции Logitech RumblePad 2 (VID 046D / PID C218): Joystick TLC (Usage 0x04, обязателен для DirectInput PID), 12 кнопок, POV hat, 4 абсолютные 16-битные оси X/Y/Z/Rz; мышь (Report ID 1) сохранена.",
+          "Канонический блок HID PID 1.0 внутри Joystick TLC: выходные отчёты 0x11 Set Effect … 0x1E (Constant/Ramp → strong, Periodic → weak, Effect Operation, Block Free, Device Control, Device Gain), feature-отчёты 0x11 Create New Effect, 0x12 Block Load, 0x13 Pool, 0x14 PID State (Usage Page 0x0F). INF регистрирует OEMForceFeedback для VID_046D&PID_C218 (CLSID pid.dll {EEC6993A-B3FD-11D2-A916-00C04FB98638}, DIFFDEVICEATTRIBUTES, 12 эффектов DirectInput).",
+          "IOCTL SET_MODE (0x00222010) / GET_MODE (0x00222014) / GET_FEEDBACK (0x00222018): переключение режима пересоздаёт VHF-устройство; драйвер декодирует PID-отчёты в DSM_VMOUSE_FEEDBACK, приложение опрашивает 60 Гц. DriverVer 1.2.0.0 (пакет dsmvmouse-1.2.0.zip).",
+          "VM-тест dsmtest.exe: 32/32 PASS (generic ABI 3, RumblePad 2 DirectInput8 4 оси/12 кнопок/1 POV/ffb=1, ConstantForce strong=204, stop→0, Sine weak=179, RESET, курсор)."
+        ]
+      },
       {
         "version": "1.1.0",
         "date": "2026-12-25",

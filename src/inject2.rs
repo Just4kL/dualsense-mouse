@@ -7,7 +7,7 @@
 use crate::driver::{
     button_input, buttons_mask, choose_backend, gamepad_from_state, move_input, split_move,
     split_wheel, wheel_input, DsmGamepadInput, DsmMouseInput, DriverMouse, InputBackendStatus,
-    MouseBackendKind, DRIVER_ABI_VERSION,
+    MouseBackendKind, DRIVER_ABI_VERSION, GAMEPAD_MODE_GENERIC, GAMEPAD_MODE_RUMBLEPAD2,
 };
 use crate::dualsense::ControllerState;
 use crate::engine2::DoomOutput;
@@ -91,6 +91,14 @@ pub struct WinSink {
     /// was sent yet (or the driver became unavailable); `Some(DsmGamepadInput::default())`
     /// means the physical state is neutral / was centered.
     gamepad_last: Option<crate::driver::DsmGamepadInput>,
+    /// Desired ABI 3 gamepad emulation mode (generic / RumblePad 2).
+    gamepad_mode_desired: u32,
+    /// Mode successfully applied to the open driver (None = not applied yet).
+    gamepad_mode_applied: Option<u32>,
+    /// Retry throttle for failed SET_MODE calls (old/busy driver).
+    gamepad_mode_next_try: Instant,
+    /// Throttle repeated GET_FEEDBACK error logs.
+    ffb_error_logged: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +135,10 @@ impl WinSink {
             driver_next_ping: Instant::now(),
             published_status: None,
             gamepad_last: None,
+            gamepad_mode_desired: GAMEPAD_MODE_RUMBLEPAD2,
+            gamepad_mode_applied: None,
+            gamepad_mode_next_try: Instant::now(),
+            ffb_error_logged: false,
         }
     }
 
@@ -168,6 +180,11 @@ impl WinSink {
         self.driver = None;
         self.driver_mock = false;
         self.gamepad_last = None;
+        self.gamepad_mode_applied = None;
+        self.gamepad_mode_next_try = Instant::now();
+        self.shared
+            .ffb_rumble
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.driver_state = "error";
         self.driver_error = Some(msg);
         self.driver_version = None;
@@ -239,6 +256,9 @@ impl WinSink {
     /// on suspend/release/mode changes/driver drop so a held stick or button
     /// can never stay stuck in a legacy game.
     fn gamepad_neutral(&mut self) {
+        self.shared
+            .ffb_rumble
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         let neutral = DsmGamepadInput::default();
         if self.gamepad_last.is_none() || self.gamepad_last == Some(neutral) {
             return;
@@ -250,6 +270,100 @@ impl WinSink {
         }
     }
 
+    /// Set the desired virtual gamepad emulation layout (ABI 3+). The mode is
+    /// applied lazily (after the driver opens or on the next virtual_gamepad
+    /// call) so it works regardless of the order of settings/plugin init.
+    pub fn set_gamepad_emulation(&mut self, rumblepad2: bool) {
+        let want = if rumblepad2 {
+            GAMEPAD_MODE_RUMBLEPAD2
+        } else {
+            GAMEPAD_MODE_GENERIC
+        };
+        if want != self.gamepad_mode_desired {
+            self.gamepad_mode_desired = want;
+            self.gamepad_mode_next_try = Instant::now();
+        }
+    }
+
+    /// Push gamepad_mode_desired to the open driver when it differs from the
+    /// applied mode. Old ABI 2 drivers silently keep the generic layout.
+    fn apply_gamepad_mode(&mut self) {
+        if self.driver_mock {
+            self.gamepad_mode_applied = Some(self.gamepad_mode_desired);
+            return;
+        }
+        let Some(d) = &self.driver else { return };
+        if !d.supports_feedback() {
+            return;
+        }
+        if self.gamepad_mode_applied == Some(self.gamepad_mode_desired) {
+            return;
+        }
+        let now = Instant::now();
+        if now < self.gamepad_mode_next_try {
+            return;
+        }
+        match d.set_gamepad_mode(self.gamepad_mode_desired) {
+            Ok(()) => {
+                self.gamepad_mode_applied = Some(self.gamepad_mode_desired);
+                self.gamepad_mode_next_try = now;
+                // The VHF child device was recreated: resend the current
+                // physical state on the next tick.
+                self.gamepad_last = None;
+                log::info(format!(
+                    "Режим виртуального геймпада: {}",
+                    if self.gamepad_mode_desired == GAMEPAD_MODE_RUMBLEPAD2 {
+                        "Logitech RumblePad 2 (FFB)"
+                    } else {
+                        "универсальный HID (6 осей, 16 кнопок)"
+                    }
+                ));
+            }
+            Err(e) => {
+                log::warn(format!(
+                    "Не удалось переключить режим виртуального геймпада: {}",
+                    e.describe()
+                ));
+                self.gamepad_mode_applied = None;
+                self.gamepad_mode_next_try = now + Duration::from_secs(3);
+            }
+        }
+    }
+
+    /// Poll the driver's HID PID force-feedback state (ABI 3+) and publish the
+    /// motor strengths to `Shared.ffb_rumble` for the HID feedback runtime.
+    /// `allow == false` (paused/capture/guard/etc.) forces zeroes. Returns
+    /// `(strong, weak)` in 0..255.
+    pub fn poll_gamepad_feedback(&mut self, allow: bool) -> (u8, u8) {
+        let mut out = (0u8, 0u8);
+        if allow && self.inject && self.gamepad_available() && !self.driver_mock {
+            if let Some(d) = &self.driver {
+                if d.supports_feedback() {
+                    match d.feedback() {
+                        Ok(fb) => {
+                            self.ffb_error_logged = false;
+                            out = (fb.strong, fb.weak);
+                        }
+                        Err(e) => {
+                            if !self.ffb_error_logged {
+                                self.ffb_error_logged = true;
+                                log::warn(format!(
+                                    "Не удалось прочитать force feedback драйвера: {}",
+                                    e.describe()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let packed = (out.0 as u32) | ((out.1 as u32) << 8);
+        if self.shared.ffb_rumble.load(Ordering::Relaxed) != packed {
+            self.shared.ffb_rumble.store(packed, Ordering::Relaxed);
+        }
+        out
+    }
+
     /// Engine hook (called every tick, before mode branches): forward the
     /// physical controller to the virtual HID Game Pad when the legacy-gamepad
     /// option is enabled and input is in an allowed mode. Any other call sends
@@ -258,6 +372,9 @@ impl WinSink {
         if !self.inject {
             return;
         }
+        // Keep the emulation layout in sync with the config (no-op once
+        // applied; drives the VHF recreation on the first tick after a change).
+        self.apply_gamepad_mode();
         let wanted = if enabled {
             state.map(gamepad_from_state)
         } else {
@@ -362,9 +479,15 @@ impl WinSink {
     /// Engine guard-loop hook (~10 Hz): pick the effective mouse backend from
     /// the user preference, driver availability, guard, mode and anti-cheat
     /// state; switch on the fly when it changes and publish the status.
+    /// `pref_mouse_driver` = app.mouse_driver (use driver for mouse input),
+    /// `pref_legacy_gamepad` = app.legacy_gamepad (mirror the physical pad to
+    /// the virtual HID gamepad). The driver handle is kept open whenever
+    /// EITHER feature is enabled, so the legacy gamepad works even with the
+    /// mouse driver turned off (and vice versa).
     pub fn update_mouse_backend(
         &mut self,
-        pref_driver: bool,
+        pref_mouse_driver: bool,
+        pref_legacy_gamepad: bool,
         mode: Mode,
         guard_blocked: bool,
         anticheat_active: bool,
@@ -373,6 +496,7 @@ impl WinSink {
         let now = Instant::now();
         let dev = self.shared.dev_driver.lock().ok().and_then(|g| g.clone());
         let updating = self.shared.driver_update.load(Ordering::Relaxed);
+        let want_driver = pref_mouse_driver || pref_legacy_gamepad;
         if updating {
             // The updater is replacing the driver package: center the virtual
             // gamepad, release our device handle (so pnputil can rebind and
@@ -386,19 +510,22 @@ impl WinSink {
             self.driver_state = "unknown";
             self.driver_error = None;
             self.driver_version = None;
+            self.gamepad_mode_applied = None;
             self.driver_next_probe = now;
-        } else if !pref_driver {
+        } else if !want_driver {
             self.gamepad_neutral();
             self.driver = None;
             self.driver_mock = false;
             self.driver_state = "disabled";
             self.driver_error = None;
             self.driver_version = None;
+            self.gamepad_mode_applied = None;
         } else if let Some(d) = dev {
             // QA simulation replaces the real device completely.
             self.gamepad_neutral();
             self.driver = None;
             self.driver_mock = false;
+            self.gamepad_mode_applied = None;
             match d.present {
                 Some(true) if d.fail_send => {
                     self.driver_state = "error";
@@ -410,6 +537,7 @@ impl WinSink {
                     self.driver_state = "ready";
                     self.driver_error = None;
                     self.driver_version = Some(DRIVER_ABI_VERSION);
+                    self.gamepad_mode_applied = Some(self.gamepad_mode_desired);
                 }
                 _ => {
                     self.driver_state = "not_installed";
@@ -425,6 +553,7 @@ impl WinSink {
             self.driver_state = "unknown";
             self.driver_error = None;
             self.driver_version = None;
+            self.gamepad_mode_applied = None;
             self.driver_next_probe = now;
         } else if self.driver.is_none() && now >= self.driver_next_probe {
             match DriverMouse::open() {
@@ -438,6 +567,9 @@ impl WinSink {
                     self.driver_state = "ready";
                     self.driver_error = None;
                     self.driver_next_ping = now + Duration::from_secs(1);
+                    self.gamepad_mode_applied = None;
+                    self.gamepad_mode_next_try = now;
+                    self.apply_gamepad_mode();
                 }
                 Err(e) => {
                     use crate::driver::DriverError;
@@ -463,6 +595,7 @@ impl WinSink {
                         Some(e.describe())
                     };
                     self.driver_version = None;
+                    self.gamepad_mode_applied = None;
                     self.driver_next_probe = now
                         + if new_state == "not_installed" {
                             Duration::from_secs(3)
@@ -501,7 +634,7 @@ impl WinSink {
         let err = self.driver_error.clone();
         let mode_allows = matches!(mode, Mode::Normal | Mode::Mismatch);
         let (use_driver, reason) = choose_backend(
-            pref_driver,
+            pref_mouse_driver,
             !self.inject,
             driver_ready,
             err.as_deref(),
@@ -908,7 +1041,11 @@ impl WinSink {
     /// anything — SendInput is blocked anyway and would only fail/spam.
     pub fn suspend(&mut self) {
         // Center the virtual HID gamepad (if it was active): a held stick or
-        // button must not stay stuck while the guard blocks input.
+        // button must not stay stuck while the guard blocks input. Also stop
+        // any legacy-game force-feedback rumble.
+        self.shared
+            .ffb_rumble
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.gamepad_neutral();
         // The direct gamepad → DOOM channel is independent of SendInput; mark
         // it inactive so doom.exe releases every synthetic DOOM key.
@@ -1427,7 +1564,7 @@ mod tests {
             present: Some(true),
             fail_send: false,
         });
-        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        sink.update_mouse_backend(true, false, Mode::Normal, false, false, true);
         let up = shared.input_backend.lock().unwrap().clone();
         assert_eq!(up.active, "driver");
         assert_eq!(up.reason, "active");
@@ -1439,7 +1576,7 @@ mod tests {
             present: Some(true),
             fail_send: true,
         });
-        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        sink.update_mouse_backend(true, false, Mode::Normal, false, false, true);
         let down = shared.input_backend.lock().unwrap().clone();
         assert_eq!(down.active, "sendinput");
         assert_eq!(down.reason, "driver_error");
@@ -1462,7 +1599,7 @@ mod tests {
             present: Some(true),
             fail_send: false,
         });
-        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        sink.update_mouse_backend(true, false, Mode::Normal, false, false, true);
         assert!(sink.driver_mock && sink.gamepad_available());
 
         let mut st = ControllerState::default();
@@ -1509,8 +1646,49 @@ mod tests {
             present: None,
             fail_send: false,
         });
-        sink.update_mouse_backend(true, Mode::Normal, false, false, true);
+        sink.update_mouse_backend(true, false, Mode::Normal, false, false, true);
         sink.virtual_gamepad(Some(&st), true);
         assert_eq!(shared.driver_gamepad_sends.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn legacy_gamepad_keeps_driver_open_when_mouse_driver_is_off() {
+        use std::sync::atomic::Ordering;
+        let shared = Arc::new(crate::state::Shared::new(
+            crate::model::ConfigV2::default(),
+            std::path::PathBuf::from("unused_test_config.json"),
+            false,
+            None,
+        ));
+        let mut sink = WinSink::new(true, shared.clone());
+        *shared.dev_driver.lock().unwrap() = Some(crate::state::DevDriverOverride {
+            present: Some(true),
+            fail_send: false,
+        });
+        sink.set_gamepad_emulation(true);
+        // Mouse driver OFF, legacy gamepad ON: the driver stays open (ready)
+        // and the virtual gamepad works; the mouse keeps using SendInput.
+        sink.update_mouse_backend(false, true, Mode::Normal, false, false, true);
+        assert!(sink.driver_mock);
+        assert_eq!(sink.driver_state, "ready");
+        assert_eq!(sink.mouse_backend, MouseBackendKind::SendInput);
+        assert_eq!(sink.gamepad_mode_applied, Some(GAMEPAD_MODE_RUMBLEPAD2));
+        let backend = shared.input_backend.lock().unwrap().clone();
+        assert_eq!(backend.active, "sendinput");
+        assert_eq!(backend.driver_state, "ready");
+        // Both features OFF: the driver handle is released.
+        sink.update_mouse_backend(false, false, Mode::Normal, false, false, true);
+        assert!(!sink.driver_mock);
+        assert_eq!(sink.driver_state, "disabled");
+        // Switching the desired emulation layout is applied on the next open.
+        sink.set_gamepad_emulation(false);
+        sink.update_mouse_backend(true, true, Mode::Normal, false, false, true);
+        assert!(sink.driver_mock);
+        assert_eq!(sink.gamepad_mode_applied, Some(GAMEPAD_MODE_GENERIC));
+        assert_eq!(sink.mouse_backend, MouseBackendKind::Driver);
+        // Feedback poll with allow=false clears shared rumble even when stale.
+        shared.ffb_rumble.store(0x1234, Ordering::Relaxed);
+        assert_eq!(sink.poll_gamepad_feedback(false), (0, 0));
+        assert_eq!(shared.ffb_rumble.load(Ordering::Relaxed), 0);
     }
 }

@@ -615,4 +615,1025 @@
     ["^Игровой режим: мышь и клавиатура у игры/Steam \\((.+)\\); работают системные слоты \\(L3\\+R3, стрелки\\+свайпы\\) и виртуальный HID-геймпад, если он включён$", "Game mode: mouse and keyboard belong to the game/Steam ($1); system slots (L3+R3, arrows + swipes) and the virtual HID gamepad work when enabled"],
     ["^Курсор над (.+), фокус в (.+)$", "Cursor over $1, focus in $2"]
   ];
+
+  /* ===== RC9.6: missing English translations + dynamic/composite phrases ===== */
+  Object.assign(window.DSM_I18N_EN, {
+  "Ввод не отправляется в Windows. Профили, индикация и оверлей доступны.": "Input is not sent to Windows. Profiles, indicators and overlay are available.",
+  "Яндекс Браузер": "Yandex Browser",
+  "Игры / Steam": "Games / Steam",
+  "Проводник": "Explorer",
+  "Блокнот": "Notepad",
+  "Проигрыватель": "Player",
+  "Steam: лаунчер и Big Picture": "Steam: launcher and Big Picture",
+  "ПКМ удерж.": "RMB hold",
+  "ЛКМ удерж.": "LMB hold",
+  "Слой □": "□ layer",
+  "Свернуть окно (Win+↓)": "Minimize window (Win+↓)",
+  "Настроить □": "Configure □",
+  "поток · до 60 Гц": "stream · up to 60 Hz",
+  "Инспектор зоны": "Zone inspector",
+  "× Крест": "× Cross",
+  "Сбросить": "Reset",
+  "ЛКМ (удержание)": "LMB (hold)",
+  "Нажмите клавишу или сочетание клавиш": "Press a key or key combination",
+  "До трёх клавиш: например Alt+Tab, Ctrl+C, Ctrl+Shift+Tab. Нажмите, чтобы записать.": "Up to three keys: for example Alt+Tab, Ctrl+C, Ctrl+Shift+Tab. Click to record.",
+  "Другие действия и ручная настройка": "Other actions and manual setup",
+  "Тип действия": "Action type",
+  "Отключено (Ничего)": "Disabled (Nothing)",
+  "Клавиша или сочетание": "Key or combination",
+  "Макрос (запись клавиш)": "Macro (key recording)",
+  "Кнопка мыши": "Mouse button",
+  "Запуск приложения или ссылки": "Launch app or link",
+  "Системное действие": "System action",
+  "Левая (ЛКМ)": "Left (LMB)",
+  "Правая (ПКМ)": "Right (RMB)",
+  "Средняя (СКМ)": "Middle (MMB)",
+  "Режим": "Mode",
+  "Одиночный клик": "Single click",
+  "«Удержание» удобно для выделения и перетаскивания: кнопка мыши остаётся зажатой, пока зажата кнопка геймпада. «Одиночное нажатие» — короткий клик.": "“Hold” is convenient for selecting and dragging: the mouse button stays pressed while the gamepad button is held. “Single press” is a short click.",
+  "С □": "With □",
+  "Настроить": "Configure",
+  "Изменения применяются сразу и автоматически сохраняются в файл настроек.": "Changes apply immediately and are saved to the settings file automatically.",
+  "Язык интерфейса / Interface language": "Interface language",
+  "Русский язык / Russian": "Russian",
+  "English / Английский язык": "English",
+  "Приостановить эмуляцию ввода (геймпад остаётся подключён)": "Pause input emulation (gamepad stays connected)",
+  "Мышь работает через SendInput · проверка dry-run": "Mouse works via SendInput · dry-run check",
+  "Автовыбор профиля включён (по окну под курсором)": "Auto profile selection enabled (by the window under the cursor)",
+  "Настроить слой □": "Configure the □ layer",
+  "Сбросить кнопку (Ничего)": "Reset button (Nothing)",
+  "Автопереключение по окну под курсором": "Auto-switch by the window under the cursor",
+  "активный": "active",
+  "Редактор профиля": "Profile editor",
+  "Обычный": "Standard",
+  "Закрепить вручную": "Pin manually",
+  "Дублировать": "Duplicate",
+  "Основное": "General",
+  "Кнопки": "Buttons",
+  "Имя, тип и правила, по которым профиль включается автоматически.": "Name, type and the rules that activate the profile automatically.",
+  "Тип профиля": "Profile type",
+  "Игра (handoff)": "Game (handoff)",
+  "Профиль включён": "Profile enabled",
+  "Выключенный профиль не выбирается автоматически, но остаётся доступен для ручного закрепления.": "A disabled profile is not selected automatically, but remains available for manual pinning.",
+  "Правила автопереключения": "Auto-switch rules",
+  "По одному правилу в строке: имя процесса (chrome.exe), полный путь или AUMID. Регистр не важен — правила сохраняются в нижнем регистре.": "One rule per line: process name (chrome.exe), full path or AUMID. Case does not matter — rules are stored in lowercase.",
+  "Обычный профиль: выбирается автоматически, когда окно под курсором совпадает с его правилами.": "Standard profile: selected automatically when the window under the cursor matches its rules.",
+  "Прокрутка стиком (не курсором)": "Scroll with stick (not cursor)",
+  "Второй стик прокручивает содержимое окна под курсором (какой именно — зависит от «Система → Ввод → Стик курсора»). В режиме «Обе оси» диагональное отклонение стика прокручивает по обеим осям одновременно: вертикаль — обычное колесо, горизонталь — выбранным ниже способом.": "The second stick scrolls the content of the window under the cursor (which stick it is depends on “System → Input → Cursor stick”). In “Both axes” mode, a diagonal stick tilt scrolls along both axes at once: vertical — normal wheel, horizontal — the method selected below.",
+  "Режим прокрутки": "Scroll mode",
+  "Горизонтальная": "Horizontal",
+  "Вертикальная": "Vertical",
+  "Обе оси": "Both axes",
+  "Горизонтальная прокрутка": "Horizontal scroll",
+  "Системная (HWHEEL)": "System (HWHEEL)",
+  "Ctrl + колесо ↑↓": "Ctrl + wheel ↑↓",
+  "Shift + колесо ↑↓": "Shift + wheel ↑↓",
+  "Системное горизонтальное колесо (WM_MOUSEHWHEEL): работает в браузерах, Проводнике, Excel; некоторые приложения его игнорируют — тогда выберите Ctrl/Shift + колесо.": "System horizontal wheel (WM_MOUSEHWHEEL): works in browsers, Explorer, Excel; some applications ignore it — then choose Ctrl/Shift + wheel.",
+  "Горизонтальная скорость": "Horizontal speed",
+  "Вертикальная скорость": "Vertical speed",
+  "Кривая отклика": "Response curve",
+  "Инвертировать горизонталь": "Invert horizontal",
+  "Стик ←→ меняет направление горизонтальной прокрутки.": "Stick ←→ reverses the horizontal scroll direction.",
+  "Плавная прокрутка": "Smooth scrolling",
+  "Мелкие шаги колеса вместо рывков (в Telegram лучше выключить).": "Small wheel steps instead of jumps (better to turn it off in Telegram).",
+  "Гироскоп профиля": "Profile gyro",
+  "По умолчанию профиль использует глобальные настройки из карточки «Гироскоп». Включите переопределение, чтобы задать свою чувствительность, активацию или сглаживание только для этого профиля (например, отдельно для шутера и рабочего стола).": "By default the profile uses global settings from the “Gyro” card. Enable the override to set its own sensitivity, activation or smoothing for this profile only (for example, separately for a shooter and the desktop).",
+  "Переопределять гироскоп для этого профиля": "Override gyro for this profile",
+  "Без переопределения изменения глобальной карточки сразу действуют на этот профиль.": "Without an override, changes in the global card apply to this profile immediately.",
+  "Кнопки и триггеры": "Buttons and triggers",
+  "Изменить": "Change",
+  "○ Круг": "○ Circle",
+  "ПКМ (удержание)": "RMB (hold)",
+  "△ Треугольник": "△ Triangle",
+  "□ Квадрат (функция)": "□ Square (function)",
+  "L2 (курок)": "L2 (trigger)",
+  "R2 (курок)": "R2 (trigger)",
+  "L3 (нажатие левого стика)": "L3 (left stick click)",
+  "R3 (нажатие правого стика)": "R3 (right stick click)",
+  "Клик тачпада": "Touchpad click",
+  "□ + клик тачпада": "□ + touchpad click",
+  "Закрепить этот профиль вручную, чтобы автовыбор не переключал его": "Pin this profile manually so auto-selection does not switch away from it",
+  "Дублировать профиль": "Duplicate profile",
+  "Удалить профиль": "Delete profile",
+  "Разделы профиля": "Profile sections",
+  "Готовые раскладки и системные слоты": "Ready-made layouts and system slots",
+  "Для текущего окна и профиля готовых рекомендаций нет. Ниже — общие советы «Рекомендация от нас» и матрица слотов «стрелка + свайп».": "There are no ready-made recommendations for the current window and profile. Below are general tips from “Our recommendation” and the “arrow + swipe” slot matrix.",
+  "Вертикальный столб заряда во всю высоту экрана": "Vertical charge bar across the full screen height",
+  "Живое превью": "Live preview",
+  "Столб заряда": "Charge bar",
+  "Реальный размер и цвета. Столб прижат к правому краю и занимает всю высоту экрана; фон имитирует тёмные и светлые обои.": "Real size and colors. The bar is docked to the right edge and spans the full screen height; the background imitates dark and light wallpapers.",
+  "тёмные обои": "dark wallpaper",
+  "светлые обои": "light wallpaper",
+  "Столб заполняется снизу вверх, как стакан с водой: при 50% залита нижняя половина, при 100% — весь столб. Процент (1–100%) всегда показывается внутри. Толщина 10–100 px; при ≤10% включается «дыхание».": "The bar fills from bottom to top like a glass of water: at 50% the lower half is filled, at 100% — the whole bar. The percentage (1–100%) is always shown inside. Thickness 10–100 px; at ≤10% “breathing” turns on.",
+  "Прозрачность": "Opacity",
+  "Оттенок": "Hue",
+  "Голубой": "Blue",
+  "Мята": "Mint",
+  "Фиолетовый": "Violet",
+  "Насыщенность 1% делает заливку серой, 100% — полностью выбранный цвет. Прозрачность задаёт альфу всего столба. Зарядка и ≤20% подсвечиваются тёплым янтарным, ≤10% без зарядки — красным.": "Saturation 1% makes the fill gray, 100% — the fully selected color. Opacity sets the alpha of the whole bar. Charging and ≤20% are highlighted in warm amber, ≤10% without charging — in red.",
+  "Столб заряда виден поверх всех окон и не мешает кликам.": "The charge bar is visible above all windows and does not block clicks.",
+  "Медленно пульсировать, когда заряд опустился до 10% и ниже.": "Pulse slowly when the charge drops to 10% or below.",
+  "Не показывать оверлей, когда активна полноэкранная игра.": "Do not show the overlay when a fullscreen game is active.",
+  "Столб всегда идёт от верха до низа рабочей области монитора. Пустое поле X — правый край основного экрана. Кнопка ниже включает перетаскивание по горизонтали, в том числе на другой монитор.": "The bar always runs from the top to the bottom of the monitor's work area. An empty X field means the right edge of the primary screen. The button below enables horizontal dragging, including to another monitor.",
+  "Монитор: основной — столб автоматически прижат к правому краю экрана и идёт от верха до низа рабочей области.": "Monitor: primary — the bar is automatically docked to the right edge of the screen and runs from the top to the bottom of the work area.",
+  "Включит перетаскивание столба мышью на 15 секунд (по горизонтали).": "Enables mouse dragging of the bar for 15 seconds (horizontally).",
+  "Окно тестера ввода": "Input tester window",
+  "Полупрозрачная панель поверх всех окон показывает нажатия геймпада. Откройте, чтобы включить и настроить.": "A translucent panel above all windows shows gamepad presses. Open it to enable and configure.",
+  "Небольшая полупрозрачная панель поверх всех окон (клики проходят сквозь неё, фокус не забирается): показывает, что вы нажали на геймпаде. Новые события появляются сверху, каждое держится 2,5 с и плавно гаснет; старые исчезают снизу. Скрывается в handoff, пассивном режиме и при запущенном DOOM.": "A small translucent panel above all windows (clicks pass through it, focus is not taken): shows what you pressed on the gamepad. New events appear on top, each stays for 2.5 s and fades out smoothly; old ones disappear at the bottom. Hidden in handoff, passive mode and while DOOM is running.",
+  "Показывать окно тестера ввода": "Show input tester window",
+  "Кнопки, □-хорды, системные сочетания и распознанные жесты — как индикатор проверки ввода.": "Buttons, □ chords, system shortcuts and recognized gestures — as an input check indicator.",
+  "Непрозрачность": "Opacity",
+  "По умолчанию 80 %: панель читается на любом фоне, но не перекрывает содержимое под ней. Текст и события — на русском.": "80 % by default: the panel is readable on any background but does not cover the content underneath. Text and events are in Russian.",
+  "Положение окна": "Window position",
+  "Позиция: по умолчанию (левый верхний угол рабочей области).": "Position: default (top-left corner of the work area).",
+  "Кнопка включает режим перемещения на 15 секунд: удерживайте": "The button enables move mode for 15 seconds: hold",
+  "(не меньше 0,12 с) и ведите": "(at least 0.12 s) and move the",
+  "; отпустите любую из четырёх кнопок — окно зафиксируется. В это время обычные действия кнопок, курсор и жесты приостановлены, поэтому случайных Alt+Tab, Telegram или кликов нет.": "; release any of the four buttons — the window is fixed. During this time normal button actions, cursor and gestures are paused, so there are no accidental Alt+Tab, Telegram or clicks.",
+  "Толщина оверлея в пикселях": "Overlay thickness in pixels",
+  "Цвет оверлея": "Overlay color",
+  "Голубой · Lightbar Blue · #60A5FA": "Blue · Lightbar Blue · #60A5FA",
+  "Мята · Mint · #34D399": "Mint · Mint · #34D399",
+  "Фиолетовый · Violet · #A78BFA": "Violet · Violet · #A78BFA",
+  "авто (правый край)": "auto (right edge)",
+  "Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи": "Input, device, gyro, appearance, extensions, updates and tasks",
+  "Что эмулирует сервис, как выбирается профиль и стик курсора.": "What the service emulates, how the profile is selected and the cursor stick.",
+  "Профиль выбирается по": "Profile is selected by",
+  "По умолчанию — окно под курсором; если под курсором рабочий стол или панель задач, берётся активное окно.": "By default — the window under the cursor; if the desktop or taskbar is under the cursor, the active window is used.",
+  "Поддерживать соединение BT": "Keep BT connection alive",
+  "Периодически отправлять пустые отчёты, чтобы Bluetooth-соединение не засыпало.": "Periodically send empty reports so the Bluetooth connection does not go to sleep.",
+  "Жесты в браузере: □ + левый стик": "Browser gestures: □ + left stick",
+  "В браузерных профилях: ← назад, → вперёд, →← вернуть вкладку, ↓→ закрыть, ↓↑ обновить, ↑ новая вкладка (как в Яндекс Браузере). Пока □ удерживается, курсор и прокрутка заморожены; жест срабатывает при отпускании □.": "In browser profiles: ← back, → forward, →← reopen tab, ↓→ close, ↓↑ reload, ↑ new tab (like in Yandex Browser). While □ is held, cursor and scroll are frozen; the gesture fires when □ is released.",
+  "USB-кабель всегда в приоритете: он даёт полный отчёт (тачпад, заряд) и мгновенное переключение. Bluetooth используется, когда кабель не подключён.": "A USB cable always takes priority: it provides a full report (touchpad, charge) and instant switching. Bluetooth is used when no cable is connected.",
+  "Драйвер мыши и безопасность": "Mouse driver and security",
+  "Проверка (dry-run). Ввод не отправляется в Windows — драйвер и SendInput не используются.": "Check (dry-run). Input is not sent to Windows — neither the driver nor SendInput is used.",
+  "не обнаружен": "not detected",
+  "Пассивная защита от античитов, необязательный драйвер и честные ограничения метода.": "Passive anti-cheat protection, optional driver and honest limitations of the method.",
+  "Античиты не обнаружены": "No anti-cheat detected",
+  "Проверяются EAC, BattlEye, Vanguard и FACEIT. При обнаружении сервис сразу переходит в пассивный режим и отпускает ввод.": "EAC, BattlEye, Vanguard and FACEIT are checked. When detected, the service immediately switches to passive mode and releases input.",
+  "Без инъекций и хуков.": "No injection or hooks.",
+  "Только SendInput и общее чтение HID: никаких DLL-инъекций, хуков клавиатуры и чтения памяти чужих процессов. Необязательный виртуальный HID-драйвер мыши работает в пользовательском режиме, ставится отдельно, не обходит античиты и при сбое автоматически заменяется на SendInput.": "Only SendInput and shared HID reading: no DLL injection, keyboard hooks or reading other processes' memory. The optional virtual HID mouse driver runs in user mode, is installed separately, does not bypass anti-cheat and is automatically replaced by SendInput on failure.",
+  "Ограничение Windows (UIPI и UAC).": "Windows limitation (UIPI and UAC).",
+  "Windows не пропускает синтетический ввод в окна, запущенные от имени администратора, и на экран запроса UAC. Обычно это не мешает: браузеры, проводник и игры работают с обычными правами. Когда ограничение действует, над разделами появляется баннер с подсказкой, а здесь — активный статус. Сервис не обходит это ограничение.": "Windows does not pass synthetic input to windows running as administrator or to the UAC prompt. This usually is not a problem: browsers, Explorer and games run with normal privileges. When the limitation is active, a banner with a hint appears above the sections, and here — an active status. The service does not bypass this limitation.",
+  "Ограничение метода.": "Limitation of the method.",
+  "Физические L3/R3 и стрелки игра тоже видит — подавить их без драйвера нельзя. Поэтому L3+R3 и «стрелка + свайп» стоит использовать там, где стрелки не заняты.": "The game also sees physical L3/R3 and arrow keys — they cannot be suppressed without a driver. Therefore L3+R3 and “arrow + swipe” should be used where the arrows are not occupied.",
+  "Подключение": "Connection",
+  "Живое состояние геймпада, режим HID и версия сервиса.": "Live gamepad state, HID mode and service version.",
+  "DualSense подключён": "DualSense connected",
+  "полный": "full",
+  "Версия сервиса": "Service version",
+  "SOS-вибрация 6 повторов × 5 с; остановить — любая кнопка геймпада или эта кнопка.": "SOS vibration 6 repeats × 5 s; stop — any gamepad button or this button.",
+  "Подсветка, вибрация, триггеры и датчики": "Lighting, vibration, triggers and sensors",
+  "Эффекты работают только когда управление принадлежит приложению; при передаче игры/паузе/античите подсветка и триггеры возвращаются в нейтральное состояние. По Bluetooth в режиме «Авто» — реальная экономия заряда без периодических отчётов.": "Effects work only when control belongs to the app; on handoff to a game / pause / anti-cheat, lighting and triggers return to the neutral state. Over Bluetooth in “Auto” mode — real battery saving without periodic reports.",
+  "Режим эффектов": "Effects mode",
+  "Авто (рекомендуется)": "Auto (recommended)",
+  "Выключить эффекты": "Disable effects",
+  "Полные эффекты, в т.ч. Bluetooth": "Full effects, incl. Bluetooth",
+  "Сейчас": "Now",
+  "USB · Авто: USB — полные эффекты, Bluetooth — экономия заряда": "USB · Auto: USB — full effects, Bluetooth — battery saving",
+  "Датчики движения": "Motion sensors",
+  "гироскоп и акселерометр читаются · телеметрия /api/live": "gyro and accelerometer are read · telemetry /api/live",
+  "USB: цвет подсветки по режиму/античиту/низкому заряду, индикатор игрока, короткая вибрация при смене состояния и мягкое сопротивление L2/R2. Микрофон и динамик DualSense программа не записывает и не использует; аудиопотоки и голосовая катушка не затрагиваются.": "USB: backlight color by mode/anti-cheat/low charge, player indicator, short vibration on state change and soft L2/R2 resistance. The app does not record or use the DualSense microphone and speaker; audio streams and the voice coil are not affected.",
+  "Гонки": "Racing",
+  "Игровая отдача Forza Horizon (Data Out)": "Forza Horizon game haptics (Data Out)",
+  "Включить отдачу по телеметрии Forza": "Enable Forza telemetry haptics",
+  "UDP Data Out из Forza Horizon 5/6: переключения передач, обороты, полосы, скольжение, удары и сопротивление триггеров. Приём только локальный (127.0.0.1:порт), с других ПК пакеты не принимаются. Работает и в handoff, когда управление у игры.": "UDP Data Out from Forza Horizon 5/6: gear shifts, RPM, curbs, slip, impacts and trigger resistance. Reception is local only (127.0.0.1:port), packets from other PCs are not accepted. Also works in handoff when the game has control.",
+  "UDP-порт (Data Out)": "UDP port (Data Out)",
+  "В Forza укажите IP": "In Forza, set IP",
+  "и этот порт (по умолчанию 5300). Слушается только loopback этого ПК.": "and this port (default 5300). Only this PC's loopback is listened to.",
+  "Моторы: передачи, обороты, полосы, скольжение и удары.": "Motors: gear shifts, RPM, curbs, slip and impacts.",
+  "Импульс переключения": "Shift pulse",
+  "Короткий толчок при смене передачи (часть вибрации).": "A short jolt on gear change (part of the vibration).",
+  "Прогрессивное сопротивление тормоза и газа; DualSense по USB.": "Progressive brake and throttle resistance; DualSense over USB.",
+  "Игровая отдача выключена.": "Game haptics disabled.",
+  "Если у Forza включены собственные эффекты DualSense, выключите их на время теста: два источника вывода будут спорить за контроллер. В меню и паузе игра шлёт": "If Forza has its own DualSense effects enabled, turn them off during the test: two output sources will compete for the controller. In menus and pause the game sends",
+  "— отдача автоматически ждёт гонку. NFS Underground 2 на PC не имеет телеметрии и штатной вибрации геймпада, поэтому для неё такой режим не поддерживается.": "— haptics automatically waits for the race. NFS Underground 2 on PC has no telemetry and no built-in gamepad vibration, so this mode is not supported for it.",
+  "Питание": "Power",
+  "Энергосбережение геймпада": "Gamepad power saving",
+  "Если с геймпадом нет ввода, приложение постепенно снижает расход батареи, особенно по Bluetooth. Любое нажатие или активная телеметрия Forza мгновенно возвращают обычный режим.": "When there is no input from the gamepad, the app gradually reduces battery consumption, especially over Bluetooth. Any press or active Forza telemetry instantly returns to normal mode.",
+  "Экономить заряд при простое": "Save battery when idle",
+  "Три фиксированных порога: 60 секунд, 5 минут и 30 минут без ввода. При выключенном тумблере поведение прежнее.": "Three fixed thresholds: 60 seconds, 5 minutes and 30 minutes without input. When the toggle is off, behavior is unchanged.",
+  "60 с": "60 s",
+  "Подсветка, триггеры и вибрация выключаются; опрос эффектов реже, BT-поддержка и USB-проба реже, игровая отдача на паузе.": "Lighting, triggers and vibration turn off; effect polling is less frequent, BT keep-alive and USB probing are less frequent, game haptics are paused.",
+  "5 мин": "5 min",
+  "Опрос эффектов раз в 5 секунд, USB-проба раз в 10 секунд; ввод по-прежнему читается для мгновенного пробуждения.": "Effect polling once every 5 seconds, USB probing once every 10 seconds; input is still read for instant wake-up.",
+  "30 мин": "30 min",
+  "Выходные эффекты и их опрос остановлены, USB-проба раз в 30 секунд, неактивные HID-отчёты не обрабатываются.": "Output effects and their polling are stopped, USB probing once every 30 seconds, inactive HID reports are not processed.",
+  "Износ и остаточная ёмкость": "Wear and residual capacity",
+  "DualSense сообщает только уровень заряда шагом 10% и статус. Приложение копит локальную статистику разряда и заряда, а остаточную ёмкость в % от исходной берёт только из внешнего измерения: метод Chalmers требует доступа к ячейке и через HID геймпада недоступен.": "DualSense reports only the charge level in 10% steps and the status. The app accumulates local discharge and charge statistics, and takes residual capacity as a % of the original only from an external measurement: the Chalmers method requires cell access and is unavailable through gamepad HID.",
+  "Остаточная ёмкость: не измерена — нужен внешний тест (лаборатория/сервис); оценка циклов не является процентом износа": "Residual capacity: not measured — an external test is required (laboratory/service); the cycle estimate is not a wear percentage",
+  "Эквивалентных циклов (оценка)": "Equivalent cycles (estimate)",
+  "Оценка автономности": "Runtime estimate",
+  "Время разряда (наблюдение)": "Discharge time (observed)",
+  "Время заряда (наблюдение)": "Charge time (observed)",
+  "Данных для оценки износа пока мало": "Not enough data to estimate wear yet",
+  "DualSense по HID сообщает только уровень заряда шагом 10% и статус (разряд / зарядка / заряжен). Приложение копит время разряда, зарядки и эквивалентные циклы; остаточную ёмкость от исходной можно указать только по внешнему измерению.": "Over HID, DualSense reports only the charge level in 10% steps and the status (discharging / charging / charged). The app accumulates discharge time, charge time and equivalent cycles; residual capacity relative to the original can only be specified from an external measurement.",
+  "Экспорт CSV": "Export CSV",
+  "DualSense сообщает заряд шагом 10% (уровень 0–10) и состояние (разряд / зарядка / заряжен). Напряжение ячейки, ток, температура, ёмкость в мА·ч и счётчик циклов через HID недоступны.": "DualSense reports charge in 10% steps (level 0–10) and state (discharging / charging / charged). Cell voltage, current, temperature, capacity in mAh and the cycle counter are unavailable over HID.",
+  "Метод Chalmers (3-минутный тест остаточной ёмкости, Joule, декабрь 2026) требует электрического доступа к отдельной ячейке: симметричных импульсов тока и измерения отклика напряжения. Через HID-отчёты DualSense это выполнить нельзя. Остаточная ёмкость в % от исходной берётся только из внешнего измерения (лаборатория/сервис) и хранится локально.": "The Chalmers method (3-minute residual capacity test, Joule, December 2026) requires electrical access to the individual cell: symmetric current pulses and voltage response measurement. This cannot be done through DualSense HID reports. Residual capacity as a % of the original is taken only from an external measurement (laboratory/service) and stored locally.",
+  "Остаточная ёмкость, % от исходной": "Residual capacity, % of original",
+  "Метод / где измерено": "Method / where measured",
+  "Заметка": "Note",
+  "Сохранить измерение": "Save measurement",
+  "Гироскоп-прицеливание": "Gyro aiming",
+  "Наклон DualSense двигает курсор как мышь: плавное сглаживание медленных линий и динамическая скорость на быстрых разворотах. По умолчанию выключено и включается только при удержании L3; работает в обычных профилях и замолкает в handoff, паузе, античите и при захвате ввода Swipe-KeyPad. Блок «Проверка направления» показывает, куда именно пойдёт курсор, и позволяет сразу включить инверсию осей.": "Tilting DualSense moves the cursor like a mouse: smooth filtering of slow lines and dynamic speed on fast turns. Off by default and enabled only while holding L3; works in standard profiles and goes quiet in handoff, pause, anti-cheat and when input is captured by Swipe-KeyPad. The “Direction check” block shows exactly where the cursor will go and lets you enable axis inversion right away.",
+  "Включить прицеливание гироскопом": "Enable gyro aiming",
+  "Наклон контроллера двигает курсор как мышь. По умолчанию выключено и включается только при удержании L3; в handoff, паузе, пассивном режиме античита и при захвате ввода Swipe-KeyPad прицеливание автоматически замолкает.": "Tilting the controller moves the cursor like a mouse. Off by default and enabled only while holding L3; in handoff, pause, anti-cheat passive mode and when input is captured by Swipe-KeyPad, aiming automatically goes quiet.",
+  "Когда работает прицеливание": "When aiming works",
+  "Всегда (реагирует на любое движение)": "Always (reacts to any movement)",
+  "«Удержание» включает гироскоп только пока зажата выбранная кнопка (рекомендуется L3 — она не занята в профилях). Кнопка при этом продолжает выполнять своё назначение. «Всегда» двигает курсор при любом движении контроллера.": "“Hold” enables the gyro only while the selected button is held (L3 is recommended — it is not used in profiles). The button keeps performing its own action. “Always” moves the cursor on any controller movement.",
+  "Проверка направления": "Direction check",
+  "выключено": "off",
+  "Сырые оси X/Y/Z:": "Raw axes X/Y/Z:",
+  "Прицеливание:": "Aiming:",
+  "Поменять местами поворот влево/вправо.": "Swaps left/right turn.",
+  "Инвертировать вертикаль": "Invert vertical",
+  "Поменять местами наклон вверх/вниз.": "Swaps up/down tilt.",
+  "Оси: поворот вправо/влево → курсор X, наклон вверх/вниз → курсор Y. Сглаживание действует на медленных движениях (плавные линии), выше порога скорость проходит без задержки; динамическое ускорение повышает чувствительность на быстрых разворотах. Нулевой дрейф гироскопа подстраивается автоматически, пока контроллер лежит неподвижно. Значения по умолчанию: 12 px/°, мёртвая зона 0.4 °/с, сглаживание 25 мс при пороге 8 °/с, ускорение до 2× на 80 °/с, активация — удержание L3.": "Axes: turn right/left → cursor X, tilt up/down → cursor Y. Smoothing applies to slow movements (smooth lines), above the threshold speed passes without delay; dynamic acceleration boosts sensitivity on fast turns. Gyro zero drift adjusts automatically while the controller lies still. Default values: 12 px/°, dead zone 0.4 °/s, smoothing 25 ms at 8 °/s threshold, acceleration up to 2× at 80 °/s, activation — hold L3.",
+  "Эффекты и обои": "Effects and wallpapers",
+  "Тема переключается в шапке (Авто / Солнце / Луна). Здесь — сезонные эффекты и локальные обои Steam.": "The theme is switched in the header (Auto / Sun / Moon). Here — seasonal effects and local Steam wallpapers.",
+  "Эффекты оформления": "Appearance effects",
+  "Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.": "Auto — by season (snow, rain, pollen, leaves); On + Auto — snow all year round; the selected set — always. The layer does not intercept clicks.",
+  "Авто (по сезону)": "Auto (by season)",
+  "Снег": "Snow",
+  "Дождь": "Rain",
+  "Листья": "Leaves",
+  "Пыльца": "Pollen",
+  "Обои Steam (локально)": "Steam wallpapers (local)",
+  "Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.": "Background from a game cover for the last 2 weeks. Local Steam files only, no network; dimmed and blurred.",
+  "Выключено. При включении читает только локальные файлы Steam (игры за 2 недели), без сети.": "Off. When enabled, reads only local Steam files (games from the last 2 weeks), no network.",
+  "Дополнения": "Add-ons",
+  "Необязательные расширения (например, Swipe-KeyPad) лежат в папке": "Optional extensions (for example, Swipe-KeyPad) are located in the folder",
+  "и включаются здесь. Основная программа работает и без них; если папку удалить или расширение остановится, ввод вернётся к основной программе.": "and are enabled here. The main app works without them; if the folder is deleted or an extension stops, input returns to the main app.",
+  "Voice Input & Jarvis Operator / Голосовой ввод": "Voice Input & Jarvis Operator / Voice input",
+  "Включить расширение": "Enable extension",
+  "Необязательное дополнение: включается на лету; основная программа работает и без него.": "Optional add-on: enabled on the fly; the main app works without it.",
+  "Премиум-расширение": "Premium extension",
+  "Gamepad keyboard: touchpad swipe typing with RU/EN dictionary, predictions, D-pad hops, stick cursor and quick replies. / Клавиатура для геймпада: свайпы по тачпаду, словарь RU/EN, предсказания, D-pad, курсор, быстрые ответы.": "Gamepad keyboard: touchpad swipe typing with RU/EN dictionary, predictions, D-pad hops, stick cursor and quick replies.",
+  "Голосовой оператор": "Voice operator",
+  "Jarvis: диктовка и команды": "Jarvis: dictation and commands",
+  "Режим, язык и разрешения для STT 0.2.6. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.": "Mode, language and permissions for STT 0.2.6. Commands start with the word “Jarvis” (or “Jarvis”); in “Auto” mode, ordinary speech without the code word remains dictation.",
+  "Расширение «Голосовой ввод» выключено. Включите его выше, чтобы Jarvis слушал микрофон; настройки уже можно подготовить.": "The “Voice input” extension is disabled. Enable it above so Jarvis can listen to the microphone; settings can already be prepared.",
+  "Диктовка": "Dictation",
+  "Команды": "Commands",
+  "— команда выполняется сразу (можно и с «Jarvis, …»), обычная речь — текст.": "— the command runs immediately (also possible with “Jarvis, …”), ordinary speech — text.",
+  "— только текст.": "— text only.",
+  "— только команды.": "— commands only.",
+  "Язык распознавания и команд": "Recognition and command language",
+  "РУС": "RUS",
+  "берёт язык системы (сейчас поддерживаются русский и английский; для других стран — английский). Кодовое слово": "uses the system language (Russian and English are currently supported; other regions fall back to English). The code word",
+  "Jarvis / Джарвис": "Jarvis / Джарвис",
+  "принимается всегда, но по умолчанию не требуется.": "is always accepted, but not required by default.",
+  "«прибавь звук»": "“turn up the volume”",
+  "«открой Telegram»": "“open Telegram”",
+  "«будильник на 7:30»": "“alarm at 7:30”",
+  "«Jarvis, сверни окно»": "“Jarvis, minimize the window”",
+  "Требовать кодовое слово «Jarvis»": "Require the code word “Jarvis”",
+  "По умолчанию выключено: команды выполняются без «Jarvis» (само слово тоже принимается). Включите для защиты от случайных срабатываний — тогда команда без кодового слова не выполняется.": "Off by default: commands run without “Jarvis” (the word itself is also accepted). Enable to protect against accidental triggers — then a command without the code word will not run.",
+  "Mute запускает запись": "Mute starts recording",
+  "Кнопка Mute геймпада запускает голосовой ввод: короткое нажатие — запись идёт минимум 1.5 с и останавливается после паузы (говорите сразу); удержание — push-to-talk; в режиме переключателя второе нажатие останавливает. В «Авто» и «Команды» запись разрешена и без текстового поля.": "The gamepad Mute button starts voice input: a short press — recording runs for at least 1.5 s and stops after a pause (speak right away); holding — push-to-talk; in toggle mode a second press stops it. In “Auto” and “Commands”, recording is allowed even without a text field.",
+  "Пробный режим (dry-run)": "Dry-run mode",
+  "Команды только разбираются и показываются в оверлее — громкость, окна, приложения, будильники и shell-команды не выполняются.": "Commands are only parsed and shown in the overlay — volume, windows, apps, alarms and shell commands are not executed.",
+  "Разрешить PowerShell/cmd команды": "Allow PowerShell/cmd commands",
+  "Выполняются только явно описанные вами фразы из custom_commands в stt/config.json и только после голосового подтверждения «подтверди» (или «Jarvis, подтверди»).": "Only phrases you explicitly describe in custom_commands in stt/config.json are executed, and only after voice confirmation “confirm” (or “Jarvis, confirm”).",
+  "Адаптивный словарь:": "Adaptive dictionary:",
+  "(«танки» → tanki.exe) и": "(“tanki” → tanki.exe) and",
+  "(фраза → launch / powershell / cmd) в": "(phrase → launch / powershell / cmd) in",
+  "Клавиатура геймпада": "Gamepad keyboard",
+  "Swipe-KeyPad: настройки": "Swipe-KeyPad: settings",
+  "Прозрачность оверлея, язык подсказок, автозаглавные буквы и быстрые ответы. Изменения применяются сразу и перезапускают включённое расширение.": "Overlay opacity, hint language, auto-capitalization and quick replies. Changes apply immediately and restart the enabled extension.",
+  "Расширение Swipe-KeyPad выключено. Включите его выше, чтобы клавиатура геймпада заработала; настройки уже можно подготовить.": "The Swipe-KeyPad extension is disabled. Enable it above to make the gamepad keyboard work; settings can already be prepared.",
+  "Прозрачность оверлея:": "Overlay opacity:",
+  "10% — почти незаметный фон, 100% — полностью непрозрачный.": "10% — an almost invisible background, 100% — fully opaque.",
+  "Язык подсказок": "Hint language",
+  "следует языку интерфейса Windows; свайп-словарь работает для RU и EN в любом режиме.": "follows the Windows interface language; the swipe dictionary works for RU and EN in any mode.",
+  "Автозаглавные буквы": "Auto-capitalization",
+  "Автоматически делает первую букву предложения заглавной; ручной Shift работает всегда.": "Automatically capitalizes the first letter of a sentence; manual Shift always works.",
+  "Быстрые ответы (через запятую)": "Quick replies (comma-separated)",
+  "До 32 фраз, каждая до 120 символов. Пустое поле возвращает стандартные ответы.": "Up to 32 phrases, each up to 120 characters. An empty field restores the default replies.",
+  "Сбросить адаптацию свайпов": "Reset swipe adaptation",
+  "Очищает персональную подстройку геометрии свайпов для RU/EN.": "Clears personal swipe geometry tuning for RU/EN.",
+  "Модульные обновления из GitHub Releases: основная программа, расширения (например, Swipe-KeyPad и голосовой ввод) и драйвер HID для мыши. Для каждого модуля показаны установленная и новая версии, список изменений и кнопка установки.": "Modular updates from GitHub Releases: the main app, extensions (for example, Swipe-KeyPad and voice input) and the HID mouse driver. For each module, the installed and new versions, the changelog and an install button are shown.",
+  "Источник:": "Source:",
+  "Канал": "Channel",
+  "Стабильные": "Stable",
+  "Пре-релизы": "Pre-releases",
+  "Автоматически устанавливать обновления": "Automatically install updates",
+  "По умолчанию выключено. Проверка новых версий идёт при запуске и раз в 6 часов, а при наличии обновлений появляется уведомление. Если включить, приложение само установит обновления установленных компонентов (с подтверждением PIN, если он включён). Подпись, SHA-256 и Windows Defender проверяются автоматически.": "Off by default. New versions are checked at startup and every 6 hours, and a notification appears when updates are available. If enabled, the app installs updates for installed components itself (with PIN confirmation if enabled). Signature, SHA-256 and Windows Defender are verified automatically.",
+  "Требовать PIN перед установкой обновлений": "Require PIN before installing updates",
+  "По умолчанию выключено — выбор за пользователем. Если включить, перед скачиванием обновления откроется отдельное подписанное окно с 4 окошками для PIN-кода (при успехе они подсвечиваются зелёным). Проверка через Windows Hello (PIN Windows) — в планах.": "Off by default — the choice is yours. If enabled, a separate signed window with 4 boxes for the PIN code opens before downloading an update (on success they light up green). Windows Hello (Windows PIN) verification is planned.",
+  "Скрывать окно PIN от записи экрана": "Hide PIN window from screen recording",
+  "По умолчанию выключено: окно PIN видно в скриншотах, записи и экранной лупе. В удалённом сеансе (RDP, трансляция) скрытие отключается автоматически, чтобы окно не стало невидимым и не блокировало управление.": "Off by default: the PIN window is visible in screenshots, recordings and the screen magnifier. In a remote session (RDP, broadcasting), hiding is turned off automatically so the window does not become invisible and block control.",
+  "PIN-код обновлений:": "Update PIN:",
+  "Установленные компоненты актуальны.": "Installed components are up to date.",
+  "приложение": "app",
+  "актуально": "up to date",
+  "Модуль Swipe-KeyPad": "Swipe-KeyPad module",
+  "расширение": "extension",
+  "Модуль Voice Input & Jarvis Operator / Голосовой ввод": "Voice Input & Jarvis Operator / Voice input module",
+  "Драйвер HID для мыши": "HID mouse driver",
+  "драйвер": "driver",
+  "Драйвер не установлен. Первая установка выполняется отдельно; автоматические обновления работают для уже установленного драйвера.": "The driver is not installed. The first installation is performed separately; automatic updates work for an already installed driver.",
+  "Список изменений": "Changelog",
+  "ABI 2: добавлена HID Game Pad TLC (Report ID 2) — 16 кнопок, POV hat, 6 абсолютных 16-битных осей X/Y/Z/Rx/Ry/Rz; мышь (Report ID 1) без изменений.": "ABI 2: added HID Game Pad TLC (Report ID 2) — 16 buttons, POV hat, 6 absolute 16-bit axes X/Y/Z/Rx/Ry/Rz; mouse (Report ID 1) unchanged.",
+  "Новый IOCTL IOCTL_DSM_VMOUSE_GAMEPAD (0x0022200C, struct 16 байт); PING возвращает ABI 2; RESET отпускает кнопки мыши и центрирует геймпад.": "New IOCTL IOCTL_DSM_VMOUSE_GAMEPAD (0x0022200C, struct 16 bytes); PING returns ABI 2; RESET releases mouse buttons and centers the gamepad.",
+  "Сохранены WDFWAITLOCK-жизненный цикл VHF, ACL (SYSTEM/Administrators/Interactive), RejectKernelModeClients, PnpLockdown; сборка 02-build-driver.ps1 (MinGW + WDK NuGet UMDF 2.15), подпись 03-sign-package.ps1 (DLL → Inf2Cat → CAT).": "Preserved WDFWAITLOCK VHF lifecycle, ACL (SYSTEM/Administrators/Interactive), RejectKernelModeClients, PnpLockdown; build 02-build-driver.ps1 (MinGW + WDK NuGet UMDF 2.15), signing 03-sign-package.ps1 (DLL → Inf2Cat → CAT).",
+  "Windows показывает стандартный HID-compliant game controller; DirectInput8/joyGetPosEx игры видят совместимый геймпад; XInput-only игры не поддерживаются; живой тест на старых играх ещё впереди.": "Windows shows a standard HID-compliant game controller; DirectInput8/joyGetPosEx games see a compatible gamepad; XInput-only games are not supported; live testing on legacy games is still ahead.",
+  "Драйвер UMDF 2 + VHF переведён на WDFWAITLOCK: устранены use-after-free VhfHandle и гонка work item с остановкой устройства.": "UMDF 2 + VHF driver switched to WDFWAITLOCK: fixed VhfHandle use-after-free and a work item race with device stop.",
+  "ACL устройства ограничен SYSTEM, администраторами и интерактивными пользователями; kernel-mode клиенты отклоняются.": "Device ACL is limited to SYSTEM, administrators and interactive users; kernel-mode clients are rejected.",
+  "Пакет подписан SHA-256 Authenticode (текущая сборка — самоподписанный сертификат разработчика).": "The package is signed with SHA-256 Authenticode (the current build uses a self-signed developer certificate).",
+  "При сбое драйвера приложение автоматически переключается на SendInput и продолжает работать.": "If the driver fails, the app automatically switches to SendInput and keeps working.",
+  "Как проверяются обновления и что при ошибке": "How updates are checked and what happens on error",
+  "Обновления принимаются только с GitHub Releases по HTTPS. Проверка новых версий идёт при запуске и раз в 6 часов (при наличии обновлений появляется уведомление); скачивание и установка — только по кнопке или при включённом тумблере автоустановки. Манифест подписан RSA-3072, файлы сверяются по размеру и SHA-256 и проверяются Windows Defender; при включённом PIN без подтверждения ничего не скачивается. Кнопка «Обновить всё» ставит обновления по очереди: расширения и драйвер, основная программа — последней (MSI перезапускает приложение). Расширение ставится в папку пользователя, драйвер HID — только если он уже установлен (pnputil с запросом UAC). Авто-восстановление: расширение при ошибке запуска/проверки автоматически откатывается на прошлую версию; основная программа перед установкой сохраняет резервную копию и, если MSI завершился ошибкой или новая версия не подтвердила запуск, сама возвращает прежние файлы и перезапускается.": "Updates are accepted only from GitHub Releases over HTTPS. New versions are checked at startup and every 6 hours (a notification appears when updates are available); downloading and installing — only via the button or when the auto-install toggle is on. The manifest is signed with RSA-3072, files are verified by size and SHA-256 and checked by Windows Defender; when PIN is enabled, nothing is downloaded without confirmation. The “Update all” button installs updates one by one: extensions and driver first, the main app last (MSI restarts the app). An extension is installed to the user folder, the HID driver — only if it is already installed (pnputil with a UAC prompt). Auto-recovery: on a start/check error, an extension automatically rolls back to the previous version; before installation the main app saves a backup and, if MSI fails or the new version does not confirm startup, restores the previous files and restarts itself.",
+  "Настройки": "Settings",
+  "Файл настроек": "Settings file",
+  "Все изменения сохраняются автоматически. Здесь можно скопировать путь или перенести файл в другую папку.": "All changes are saved automatically. Here you can copy the path or move the file to another folder.",
+  "Текущий путь": "Current path",
+  "По умолчанию": "Default",
+  "Перенести файл настроек": "Move settings file",
+  "Новый путь, обзор папки и подтверждение переноса": "New path, folder browse and move confirmation",
+  "Новый путь": "New path",
+  "По умолчанию:": "Default:",
+  ". «Обзор…» открывает системный диалог выбора папки (окно сервиса может появиться поверх браузера). Если папка недоступна для записи, путь не изменится.": ". “Browse…” opens the system folder picker (the service window may appear on top of the browser). If the folder is not writable, the path will not change.",
+  "Запуск с Windows": "Launch with Windows",
+  "Автозагрузка и тихий старт в системном трее. Хранится в": "Autostart and silent start in the system tray. Stored in",
+  "текущего пользователя; установщик MSI задаёт эти параметры при установке.": "of the current user; the MSI installer sets these options during installation.",
+  "Автозапуск при входе в Windows": "Run at Windows sign-in",
+  "Запускать DualSense Mouse автоматически после входа в систему.": "Launch DualSense Mouse automatically after signing in.",
+  "Запускать в трее (не открывать браузер)": "Start in tray (do not open browser)",
+  "При автозагрузке программа остаётся в трее без вкладки настроек (аргумент": "On autostart, the app stays in the tray without the settings tab (argument",
+  "). Ручной запуск по ярлыку по-прежнему открывает настройки.": "). Manual launch from the shortcut still opens settings.",
+  "Автозапуск выключен.": "Autostart is off.",
+  "Память": "Memory",
+  "Сервис работает в фоне и освобождает ресурсы, когда вкладка закрыта или UI выгружен в трей.": "The service runs in the background and frees resources when the tab is closed or the UI is unloaded to the tray.",
+  "Значения появятся после нажатия «Выгрузить UI из памяти». Закрытие вкладки тоже запускает выгрузку UI из памяти.": "Values will appear after clicking “Unload UI from memory”. Closing the tab also triggers UI unloading from memory.",
+  "Выгрузить UI из памяти": "Unload UI from memory",
+  "Уровни энергосбережения": "Power saving levels",
+  "например, 82": "e.g., 82",
+  "лаборатория, сервис, стенд": "laboratory, service, bench",
+  "необязательно": "optional",
+  "Примеры команд": "Command examples",
+  "Прозрачность оверлея": "Overlay opacity",
+  "По умолчанию: Ок, Хорошо, Спасибо, Да": "Default: Ok, Good, Thanks, Yes",
+  "Канал обновлений": "Update channel",
+  "Доступная версия": "Available version",
+  "Подставить путь по умолчанию в поле нового пути": "Insert the default path into the new path field",
+  "C:\\Папка\\для\\настроек": "C:\\Folder\\for\\settings",
+  "События сервиса без персональных данных": "Service events without personal data",
+  "Время": "Time",
+  "Уровень": "Level",
+  "Событие": "Event",
+  "инфо": "info",
+  "Иконка в трее добавлена": "Tray icon added",
+  "Драйвер виртуальной мыши не установлен — используется SendInput": "Virtual mouse driver is not installed — using SendInput",
+  "Карманные LCD-игры: Автослалом, Ну погоди!, Весёлый повар, Тайны океана": "Handheld LCD games: Auto Slalom, Nu, Pogodi!, Merry Cook, Ocean Mysteries",
+  "D-pad / левый стик ←/→": "D-pad / left stick ←/→",
+  "движение": "move",
+  "старт · заново · действие": "start · restart · action",
+  "пауза": "pause",
+  "сменить игру": "switch game",
+  "Геймпад подключён · управление идёт через общий live-поток приложения (D-pad / стик, ×, Options, L1/R1)": "Gamepad connected · control goes through the app's shared live stream (D-pad / stick, ×, Options, L1/R1)",
+  "Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети. Управление: геймпад (D-pad / левый стик ←/→, × — старт/заново, Options — пауза, L1/R1 — выбор игры), клавиатура ←/→ и Enter/Space или кнопки под экраном. Геймпад приходит через общий live-поток приложения, а не отдельным опросом из JS.": "Original LCD interpretations of the Soviet “Elektronika”: vector segments, 20 ticks per second, offline. Controls: gamepad (D-pad / left stick ←/→, × — start/restart, Options — pause, L1/R1 — game selection), keyboard ←/→ and Enter/Space or the buttons below the screen. The gamepad arrives through the app's shared live stream, not a separate poll from JS.",
+  "Держи дорогу: ←/→ или D-pad/стик перестраивайся между полосами, объезжай машины, грузовики и конусы, продержись 45 секунд.": "Stay on the road: use ←/→ or D-pad/stick to change lanes, avoid cars, trucks and cones, and survive for 45 seconds.",
+  "← / → (A / D), D-pad или левый стик — движение · × (Cross / A) / Enter / Space — старт, заново или продолжить · Options — пауза · L1 / R1 — сменить игру.": "← / → (A / D), D-pad or left stick — move · × (Cross / A) / Enter / Space — start, restart or resume · Options — pause · L1 / R1 — switch game.",
+  "Управление с геймпада (общий ввод приложения)": "Gamepad controls (shared app input)",
+  "Credit: версия, release notes, документы и сторонние компоненты": "Credit: version, release notes, documents and third-party components",
+  "Credit · О программе": "Credit · About",
+  "DualSense Mouse v2 — геймпад, мышь, клавиатура и голосовой оператор в одном приложении.": "DualSense Mouse v2 — gamepad, mouse, keyboard and voice operator in one app.",
+  "Версия": "Version",
+  "Редакция": "Edition",
+  "Direct (напрямую)": "Direct (standalone)",
+  "Документы": "Documents",
+  "Встроены в приложение · работают офлайн": "Built into the app · work offline",
+  "Повторить загрузку": "Retry loading",
+  "Лицензионный статус": "License status",
+  "Текущее состояние редакции и модулей": "Current state of the edition and modules",
+  "Статус:": "Status:",
+  "не активирована · все функции доступны": "not activated · all features available",
+  "Все функции доступны; гейтинг не включён.": "All features are available; gating is not enabled.",
+  "Just4Sense Mouse — заставка Credit": "Just4Sense Mouse — Credit splash",
+  "Статус лицензии": "License status",
+  "Простой режим: основное и готовые преднастройки": "Simple mode: essentials and ready-made presets",
+  "Вибрация-сигнал, чтобы найти геймпад": "Vibration signal to find the gamepad",
+  "выбор браузера ниже": "browser selection below",
+  "Наклоняйте DualSense, чтобы двигать курсор. По умолчанию прицеливание работает только при удержании L3 — включите и проверьте направление по стрелке.": "Tilt DualSense to move the cursor. By default, aiming works only while holding L3 — enable it and check the direction by the arrow.",
+  "Включить прицеливание движением": "Enable motion aiming",
+  "Наклон DualSense двигает курсор как мышь. По умолчанию работает только пока зажата L3, чтобы случайное движение рук не сдвигало курсор; в handoff, паузе, античите и при захвате ввода Swipe-KeyPad прицеливание замолкает.": "Tilting DualSense moves the cursor like a mouse. By default it works only while L3 is held, so accidental hand movement does not shift the cursor; in handoff, pause, anti-cheat and when input is captured by Swipe-KeyPad, aiming goes quiet.",
+  "Тонкая настройка": "Fine tuning",
+  "Необязательный виртуальный HID-драйвер мыши (UMDF 2 + VHF, пользовательский режим). Он создаёт для Windows отдельное виртуальное устройство ввода.": "Optional virtual HID mouse driver (UMDF 2 + VHF, user mode). It creates a separate virtual input device for Windows.",
+  "Чтобы курсор, кнопки и колесо приходили в игры и приложения с Raw Input как от настоящей мыши. Без драйвера всё работает через стандартный SendInput.": "So that cursor, buttons and wheel reach games and Raw Input apps like from a real mouse. Without the driver everything works through standard SendInput.",
+  "Драйвер не обходит античиты и не используется, когда античит обнаружен. При сбое или удалении драйвера программа сама переключается на SendInput и продолжает работать.": "The driver does not bypass anti-cheat and is not used when anti-cheat is detected. If the driver fails or is removed, the app switches to SendInput itself and keeps working.",
+  "Проверка новых версий на GitHub Releases. Расширения (Swipe-KeyPad, голосовой ввод) и драйвер мыши необязательны — обновляйте только то, что используете.": "Checks for new versions on GitHub Releases. Extensions (Swipe-KeyPad, voice input) and the mouse driver are optional — update only what you use.",
+  "Эффекты": "Effects",
+  "Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети.": "Background from a game cover for the last 2 weeks. Local Steam files only, no network.",
+  "О программе и лицензия": "About and license",
+  "Простой режим": "Simple mode",
+  "SOS-вибрация 6×5 с; остановить — любая кнопка геймпада": "SOS vibration 6×5 s; stop — any gamepad button"
+});
+
+  Object.assign(window.DSM_I18N_EN, {
+    /* Electronika: cartridge titles, tags, hints, parser/state labels */
+    "Электроника СССР": "Elektronika USSR",
+
+    "ЭЛЕКТРОНИКА": "ELEKTRONIKA",
+    "СССР · LCD GAME": "USSR · LCD GAME",
+    "АВТОСЛАЛОМ": "AUTO SLALOM",
+    "НУ, ПОГОДИ!": "NU, POGODI!",
+    "ВЕСЁЛЫЙ ПОВАР": "MERRY COOK",
+    "ТАЙНЫ ОКЕАНА": "OCEAN MYSTERIES",
+    "Карманные LCD-игры": "Handheld LCD games",
+    "Автослалом": "Auto Slalom",
+    "Ну, погоди!": "Nu, Pogodi!",
+    "Весёлый повар": "Merry Cook",
+    "Тайны океана": "Ocean Mysteries",
+    "ИМ-23 · 1985": "IM-23 · 1985",
+    "ИМ-02 · оригинальная LCD-механика": "IM-02 · original LCD mechanics",
+    "Электроника · кухня": "Elektronika · kitchen",
+    "Электроника · океан": "Elektronika · ocean",
+    "Держи дорогу: ←/→ или D-pad/стик перестраивайся между полосами, объезжай машины, грузовики и конусы, продержись 45 секунд.": "Stay on the road: use ←/→ or D-pad/stick to change lanes, avoid cars, trucks and cones, and survive for 45 seconds.",
+    "Лови яйца корзиной: ←/→ или D-pad/стик двигай корзину, золотое яйцо даёт +30. Три промаха — игра окончена.": "Catch eggs in the basket: use ←/→ or D-pad/stick to move the basket; a golden egg gives +30. Three misses end the game.",
+    "Лови в сковороду булочки, помидоры и яйца, уворачивайся от угля. Три попадания угля — конец игры. ←/→ или D-pad/стик.": "Catch buns, tomatoes and eggs in the pan, dodge the coal. Three coal hits end the game. Use ←/→ or D-pad/stick.",
+    "Собирай жемчуг и сундуки, уклоняйся от медуз. Три столкновения с медузами — погружение окончено. ←/→ или D-pad/стик.": "Collect pearls and chests, avoid jellyfish. Three jellyfish collisions end the dive. Use ←/→ or D-pad/stick.",
+    "Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети. Управление: геймпад (D-pad / левый стик ←/→, × — старт/заново, Options — пауза, L1/R1 — выбор игры), клавиатура ←/→ и Enter/Space или кнопки под экраном. Геймпад приходит через общий live-поток приложения, а не отдельным опросом из JS.": "Original LCD interpretations of the Soviet “Elektronika”: vector segments, 20 ticks per second, offline. Controls: gamepad (D-pad / left stick ←/→, × — start/restart, Options — pause, L1/R1 — select game), keyboard ←/→ and Enter/Space, or the buttons below the screen. The gamepad arrives through the app's shared live stream, not a separate JS poll.",
+    "Геймпад подключён · управление идёт через общий live-поток приложения (D-pad / стик, ×, Options, L1/R1)": "Gamepad connected · control goes through the app's shared live stream (D-pad / stick, ×, Options, L1/R1)",
+    "Геймпад не подключён · работают клавиатура ←/→, Enter/Space и кнопки под экраном": "Gamepad not connected · keyboard ←/→, Enter/Space and the buttons below the screen work",
+    "Парсер картриджа и состояние": "Cartridge parser & state",
+    "Звуковые события": "Sound events",
+    "Состояние игры": "Game state",
+    "Управление игрой": "Game controls",
+    "Игровые картриджи": "Game cartridges",
+    "Влево": "Left", "Вправо": "Right", "Заново": "Restart", "Продолжить": "Resume",
+    "Счёт": "Score", "Рекорд": "Best", "Статус": "Status",
+    "Идёт игра": "Playing", "Игра окончена": "Game over", "Готово": "Done",
+    "Управление с геймпада (общий ввод приложения)": "Gamepad controls (shared app input)",
+    "Парсер: OK · картридж нормализован": "Parser: OK · cartridge normalized",
+
+    /* Common labels / actions / titles */
+    "Just4Sense Mouse — база": "Just4Sense Mouse — base",
+    "есть": "yes",
+    "Ничего": "None",
+    "Рабочий стол": "Desktop", "Браузер": "Browser", "Игры / Steam": "Games / Steam",
+    "Проводник": "Explorer", "Блокнот": "Notepad", "Проигрыватель": "Player",
+    "Яндекс Браузер": "Yandex Browser", "Обычный режим": "Normal mode",
+    "Обычный": "Normal", "Игровой режим": "Game mode", "Пассивный режим": "Passive mode",
+    "Для «□ + ×» действие не задано — при зажатом □ сработает обычное действие этой кнопки (ЛКМ удерж.).": "No action is assigned to “□ + ×” — while □ is held, the button's normal action applies (LMB hold).",
+    "△ Треугольник": "△ Triangle", "○ Круг": "○ Circle", "× Крест": "× Cross",
+    "□ Квадрат (функция)": "□ Square (function)", "Клик тачпада": "Touchpad click",
+    "L2 (курок)": "L2 (trigger)", "R2 (курок)": "R2 (trigger)",
+    "L3 (нажатие левого стика)": "L3 (left stick click)",
+    "R3 (нажатие правого стика)": "R3 (right stick click)",
+    "ЛКМ (удержание)": "LMB (hold)", "ПКМ (удержание)": "RMB (hold)", "СКМ (удержание)": "MMB (hold)",
+    "ЛКМ (нажатие)": "LMB (click)", "ПКМ (нажатие)": "RMB (click)", "СКМ (нажатие)": "MMB (click)",
+    "ЛКМ удерж.": "LMB hold", "ПКМ удерж.": "RMB hold", "СКМ удерж.": "MMB hold",
+    "Свернуть окно (Win+↓)": "Minimize window (Win+↓)",
+    "Запуск: Telegram": "Launch: Telegram",
+    "Поток · до 60 Гц": "Stream · up to 60 Hz",
+    "поток · до 60 Гц": "stream · up to 60 Hz",
+    "опрос 5 раз в секунду": "polling 5 times per second",
+    "Карточка обновлений": "Updates card",
+
+    /* RC9.6 driver card: virtual gamepad emulation select */
+    "Режим эмуляции геймпада": "Gamepad emulation mode",
+    "Logitech RumblePad 2 (FFB, для старых игр)": "Logitech RumblePad 2 (FFB, for legacy games)",
+    "Универсальный HID (6 осей, 16 кнопок)": "Generic HID (6 axes, 16 buttons)",
+    "ABI 3: Force Feedback от игры (DirectInput) передаётся на моторы физического геймпада; RumblePad 2 — рекомендуемый режим для старых игр.": "ABI 3: Force Feedback from games (DirectInput) is forwarded to the physical gamepad motors; RumblePad 2 is the recommended mode for legacy games.",
+    "Режим RumblePad 2 и вибрация требуют драйвер 1.2+ (ABI 3); на драйвере 1.1 используется универсальный HID (6 осей, 16 кнопок).": "RumblePad 2 mode and rumble require driver 1.2+ (ABI 3); driver 1.1 falls back to generic HID (6 axes, 16 buttons).",
+    "Расширения не установлены. Чтобы добавить, поместите папку расширения (например,": "No extensions installed. To add one, place an extension folder (for example,",
+    "Jarvis / Джарвис": "Jarvis",
+    ") в": ") in",
+    "рядом с программой или в": "next to the app or in",
+    ". Без расширений основная программа работает как обычно.": ". The main app works as usual without extensions.",
+    "Расширение STT не установлено: настройки сохранятся в": "STT extension is not installed: settings will be saved to",
+    "и применятся после его установки.": "and applied once it is installed.",
+    "Расширение Swipe-KeyPad не установлено: настройки сохранятся в": "Swipe-KeyPad extension is not installed: settings will be saved to",
+    "берёт язык системы (сейчас поддерживаются русский и английский; для других стран — английский). Кодовое слово": "follows the system language (currently Russian and English are supported; other regions fall back to English). The wake word",
+    "принимается всегда, но по умолчанию не требуется.": "is always accepted, but not required by default.",
+    "Установлена версия новее доступной в выбранном канале": "A version newer than the selected channel is installed",
+    "До 64 шагов; удержание шага ≤ 2000 мс, пауза ≤ 5000 мс, весь макрос ≤ 30 с. Шаги можно менять местами (↑/↓) и удалять; «Записать заново» начинает новую запись с чистого листа. В Windows шаги проигрываются по очереди по кнопке геймпада; клики и курсор остаются обычными действиями.": "Up to 64 steps; step hold ≤ 2000 ms, pause ≤ 5000 ms, whole macro ≤ 30 s. Steps can be reordered (↑/↓) and deleted; “Record again” starts a clean new recording. In Windows the steps play back in order on the gamepad button; clicks and cursor stay ordinary actions.",
+    "Выше": "Up", "Ниже": "Down", "Удерж.": "Hold", "Удержание": "Hold",
+    "Редактор макроса": "Macro editor",
+    "Шаг": "Step",
+    "Атрибуция и лицензии: в пакет и zip входят SOURCES.md и THIRD_PARTY_NOTICES.md (FrequencyWords MIT, Leipzig/synth-inc CC BY 4.0 с полным текстом лицензии).": "Attribution and licenses: the package and zip include SOURCES.md and THIRD_PARTY_NOTICES.md (FrequencyWords MIT, Leipzig/synth-inc CC BY 4.0 with the full license text).",
+    "Виртуальный геймпад для старых игр (DirectInput / joyGetPosEx)": "Virtual gamepad for legacy games (DirectInput / joyGetPosEx)",
+    "Драйвер 1.1+ (ABI 2) показывает HID-геймпад, а драйвер 1.2+ (ABI 3) умеет эмулировать Logitech RumblePad 2 (VID 046D / PID C218, 12 кнопок, 4 оси, крестовина, Force Feedback) — старые игры видят привычный геймпад и могут вибрировать через моторы DualSense. Драйвер открывается даже при выключенном драйвере мыши; настройка безопасно игнорируется на драйвере мыши 1.0 (ABI 1). Если современная игра видит два контроллера — выключите.": "Driver 1.1+ (ABI 2) exposes a HID gamepad, and driver 1.2+ (ABI 3) can emulate a Logitech RumblePad 2 (VID 046D / PID C218, 12 buttons, 4 axes, D-pad, Force Feedback) — legacy games see a familiar gamepad and can vibrate the DualSense motors. The driver stays open even when the mouse driver is disabled; safely ignored on a 1.0 mouse-only driver (ABI 1). If a modern game sees two controllers, turn it off."
+  });
+
+  (function () {
+    var D = window.DSM_I18N_EN;
+    var PROFILES = {
+      'Рабочий стол': 'Desktop', 'Браузер': 'Browser', 'Игры / Steam': 'Games / Steam',
+      'Проводник': 'Explorer', 'Блокнот': 'Notepad', 'Проигрыватель': 'Player',
+      'Яндекс Браузер': 'Yandex Browser', 'Telegram': 'Telegram', 'Discord': 'Discord',
+      'Steam: лаунчер и Big Picture': 'Steam: launcher and Big Picture'
+    };
+    var APPS = {
+      'Блокнот': 'Notepad', 'Проводник': 'Explorer', 'Яндекс Браузер': 'Yandex Browser',
+      'Браузер': 'Browser', 'Рабочий стол': 'Desktop', 'Проигрыватель': 'Player'
+    };
+    var MODES = {
+      'Обычный режим': 'Normal mode', 'Обычный': 'Normal', 'Игровой режим': 'Game mode',
+      'Пауза': 'Paused', 'Пассивный режим': 'Passive mode', 'Mismatch': 'Mismatch',
+      'Handoff': 'Handoff', 'Doom': 'DOOM', 'Авто': 'Auto'
+    };
+    var SCENES = {
+      'Глубокая ночь': 'Deep night', 'Звёздная ночь': 'Starry night',
+      'Предрассветные сумерки': 'Predawn twilight', 'Рассвет': 'Sunrise', 'Утро': 'Morning',
+      'Перед полуднем': 'Late morning', 'Полдень': 'Noon', 'После полудня': 'Afternoon',
+      'Золотой час': 'Golden hour', 'Закат': 'Sunset', 'Сумерки': 'Dusk', 'Ночь': 'Night'
+    };
+    var DAYPART = { 'утро': 'morning', 'день': 'day', 'вечер': 'evening', 'ночь': 'night' };
+    var BAT = { 'заряжен': 'charged', 'заряжается': 'charging', 'разряжается': 'discharging', 'неизвестно': 'unknown' };
+    var ENERGY = { 'Активен': 'Active', 'Эко': 'Eco', 'Глубокий сон': 'Deep sleep', 'Сон': 'Sleep', 'Пауза': 'Paused' };
+    var STICK = { 'левый': 'left', 'правый': 'right' };
+    var GYRO_ACT = { 'всегда': 'always', 'удерживая L3': 'hold L3', 'удерживая L1': 'hold L1', 'удерживая R3': 'hold R3', 'удерживая R1': 'hold R1', 'L3': 'L3', 'R3': 'R3', 'L1': 'L1', 'R1': 'R1', 'касание тачпада': 'touchpad click', 'клик тачпадом': 'touchpad click' };
+    var EFFECTS = {
+      'снег (по сезону)': 'snow (seasonal)', 'дождь (по сезону)': 'rain (seasonal)',
+      'листья (по сезону)': 'leaves (seasonal)', 'пыльца (по сезону)': 'pollen (seasonal)',
+      'снег': 'snow', 'дождь': 'rain', 'листья': 'leaves', 'пыльца': 'pollen',
+      'выключены': 'off', 'выключено': 'off'
+    };
+    var GAMES = {
+      'Автослалом': 'Auto Slalom', 'Ну, погоди!': 'Nu, Pogodi!',
+      'Весёлый повар': 'Merry Cook', 'Тайны океана': 'Ocean Mysteries'
+    };
+    var E_MODES = { 'Идёт игра': 'Playing', 'Пауза': 'Paused', 'Игра окончена': 'Game over', 'Готово': 'Ready' };
+    var BUTTONS = {
+      '△ Треугольник': '△ Triangle', '○ Круг': '○ Circle', '× Крест': '× Cross',
+      '□ Квадрат (функция)': '□ Square (function)', 'Клик тачпада': 'Touchpad click',
+      'L2 (курок)': 'L2 (trigger)', 'R2 (курок)': 'R2 (trigger)',
+      'L3 (нажатие левого стика)': 'L3 (left stick click)',
+      'R3 (нажатие правого стика)': 'R3 (right stick click)'
+    };
+    function lookup(map, s) {
+      s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+      if (Object.prototype.hasOwnProperty.call(map, s)) return map[s];
+      if (Object.prototype.hasOwnProperty.call(D, s)) return D[s];
+      return s;
+    }
+    function trProfile(s) { return lookup(PROFILES, s); }
+    function trMode(s) { return lookup(MODES, s); }
+    function trScene(s) { return lookup(SCENES, s); }
+    function trGame(s) { return lookup(GAMES, s); }
+    function trButton(s) {
+      s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+      if (Object.prototype.hasOwnProperty.call(BUTTONS, s)) return BUTTONS[s];
+      if (Object.prototype.hasOwnProperty.call(D, s)) return D[s];
+      if (/^□ \+ /.test(s)) return '□ + ' + trButton(s.slice(4));
+      return s;
+    }
+    function trAction(s) {
+      s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+      if (Object.prototype.hasOwnProperty.call(D, s)) return D[s];
+      var m = /^Запуск: (.+)$/.exec(s);
+      if (m) return 'Launch: ' + lookup(APPS, m[1]);
+      m = /^Открыть ссылку: (.+)$/.exec(s);
+      if (m) return 'Open link: ' + m[1];
+      if (/^(ЛКМ|ПКМ|СКМ)( \(| удерж|$)/.test(s)) {
+        return s.replace(/ЛКМ/g, 'LMB').replace(/ПКМ/g, 'RMB').replace(/СКМ/g, 'MMB')
+          .replace(/\(удержание\)/g, '(hold)').replace(/\(нажатие\)/g, '(click)')
+          .replace(/ удерж\./g, ' hold').replace(/Ничего/g, 'None');
+      }
+      if (s === 'Ничего') return 'None';
+      return s;
+    }
+    function trBattery(s) {
+      return String(s || '').replace(/^(.*?)(\d+)\s*% · (заряжен|заряжается|разряжается|неизвестно)(?: · (USB|BT|Bluetooth))?$/, function (_, pre, n, st, trn) {
+        return pre + n + '% · ' + (BAT[st] || st) + (trn ? ' · ' + trn : '');
+      });
+    }
+    function trGyroInner(s) {
+      var m = /^(выключен|включён), активация «(.+)», чувствительность (.+)$/.exec(String(s || '').trim());
+      if (!m) return s;
+      return (m[1] === 'включён' ? 'enabled' : 'disabled') + ', activation “' + lookup(GYRO_ACT, m[2]) + '”, sensitivity ' + m[3];
+    }
+    function trEffectLine(s) {
+      var m = /^(.+?)\. Слой не перехватывает клики и не влияет на раскладку\.$/.exec(String(s || '').trim());
+      if (!m) return null;
+      var inner = String(m[1]).replace(/^снег \(по сезону\)$/, 'snow (seasonal)')
+        .replace(/^дождь \(по сезону\)$/, 'rain (seasonal)')
+        .replace(/^листья \(по сезону\)$/, 'leaves (seasonal)')
+        .replace(/^пыльца \(по сезону\)$/, 'pollen (seasonal)')
+        .replace(/^выключено$/, 'off').replace(/^выключены$/, 'off');
+      if (Object.prototype.hasOwnProperty.call(D, inner)) inner = D[inner];
+      return 'Now: ' + inner + '. The layer does not intercept clicks or affect layout.';
+    }
+    function trBindingTitle(s) {
+      s = String(s || '').trim();
+      var m = /^(.+?): (.+)$/.exec(s);
+      if (!m) return null;
+      var left = trButton(m[1]);
+      var right = trAction(m[2]);
+      if (left === m[1] && right === m[2]) return null;
+      return left + ': ' + right;
+    }
+    var newPats = [
+      ['^Сохранено (\\d{1,2}:\\d{2})$', 'Saved $1'],
+      ['^Сохранение настроек: Сохранено (\\d{1,2}:\\d{2})$', 'Saving settings: Saved $1'],
+      ['^Проверено в (\\d{1,2}:\\d{2})$', 'Checked at $1'],
+      ['^(\\d+)\\s*% · (заряжен|заряжается|разряжается|неизвестно)(?: · (USB|BT|Bluetooth))?$', function (m) { return trBattery(m); }],
+      ['^Батарея: (.+)$', function (m, s) { return 'Battery: ' + trBattery(s); }],
+      ['^Столб заряда: (\\d+) %, толщина (\\d+) px, во всю высоту экрана$', 'Charge bar: $1%, thickness $2 px, full screen height'],
+      ['^([v0-9][A-Za-z0-9.\\-]*) · Бета$', '$1 · Beta'],
+      ['^([v0-9][A-Za-z0-9.\\-]*) \\(Бета\\)$', '$1 (Beta)'],
+      ['^Курсор: (.+) · Фокус: (.+)$', 'Cursor: $1 · Focus: $2'],
+      ['^Активный профиль: (.+?) · курсор над (.+?) · фокус в (.+?) · (.+?)\\.$', function (m, p, c, f, md) { return 'Active profile: ' + trProfile(p) + ' · cursor over ' + c + ' · focus in ' + f + ' · ' + trMode(md) + '.'; }],
+      ['^Active profile: (.+?) · курсор над (.+?) · фокус в (.+?) · (.+?)\\.$', function (m, p, c, f, md) { return 'Active profile: ' + trProfile(p) + ' · cursor over ' + c + ' · focus in ' + f + ' · ' + trMode(md) + '.'; }],
+      ['^Active profile: (.+?)\\.$', function (m, p) { return 'Active profile: ' + trProfile(p) + '.'; }],
+      ['^Активный профиль: (.+?) · курсор над (.+?) · (.+?)\\.$', function (m, p, c, md) { return 'Active profile: ' + trProfile(p) + ' · cursor over ' + c + ' · ' + trMode(md) + '.'; }],
+      ['^Активный профиль: (.+?) · фокус в (.+?) · (.+?)\\.$', function (m, p, f, md) { return 'Active profile: ' + trProfile(p) + ' · focus in ' + f + ' · ' + trMode(md) + '.'; }],
+      ['^Активный профиль: (.+?) · (.+?)\\.$', function (m, p, md) { return 'Active profile: ' + trProfile(p) + ' · ' + trMode(md) + '.'; }],
+      ['^(.+) — (есть|нет)$', function (m, name, s) { return lookup(D, name) + ' — ' + (s === 'есть' ? 'yes' : 'no'); }],
+      ['^Активный профиль: (.+)$', function (m, p) { return 'Active profile: ' + trProfile(p); }],
+      ['^Profile: (.+?) \\(авто по окну под курсором\\)$', function (m, p) { return 'Profile: ' + trProfile(p) + ' (auto by window under cursor)'; }],
+      ['^Profile: (.+?) \\(авто по окну\\)$', function (m, p) { return 'Profile: ' + trProfile(p) + ' (auto by window)'; }],
+      ['^Profile: (.+?) \\(авто\\)$', function (m, p) { return 'Profile: ' + trProfile(p) + ' (auto)'; }],
+      ['^Profile: (.+?) · авто$', function (m, p) { return 'Profile: ' + trProfile(p) + ' · auto'; }],
+      ['^Profile: (.+?)\\.$', function (m, p) { return 'Profile: ' + trProfile(p) + '.'; }],
+      ['^Active profile: (.+?) \\(авто по окну под курсором\\)$', function (m, p) { return 'Active profile: ' + trProfile(p) + ' (auto by window under cursor)'; }],
+      ['^Active profile: (.+?) \\(авто по окну\\)$', function (m, p) { return 'Active profile: ' + trProfile(p) + ' (auto by window)'; }],
+      ['^Active profile: (.+?) \\(авто\\)$', function (m, p) { return 'Active profile: ' + trProfile(p) + ' (auto)'; }],
+      ['^(.+) · авто$', function (m, p) { return trProfile(p) + ' · auto'; }],
+      ['^Рабочий стол$', 'Desktop'],
+      ['^За окном: (.+?) · (\\d{1,2}:\\d{2}) · (.+)$', function (m, dp, tm, sc) { return 'Time of day: ' + lookup(DAYPART, dp) + ' · ' + tm + ' · ' + trScene(sc); }],
+      ['^Файл настроек: (.+)$', 'Settings file: $1'],
+      ['^(.+) Нажмите, чтобы скопировать путь$', '$1 Click to copy the path'],
+      ['^Сейчас: «(.+)»$', function (m, p) { return 'Now: “' + lookup(PROFILES, p) + '”'; }],
+      ['^Запуск: (.+)$', function (m, a) { return 'Launch: ' + lookup(APPS, a); }],
+      ['^Открыть ссылку: (.+)$', 'Open link: $1'],
+      ['^(\\d+) (правило|правила|правил)(?: · (.+))?$', function (m, n, w, rest) { return n + ' ' + (Number(n) === 1 ? 'rule' : 'rules') + (rest ? ' · ' + rest : ''); }],
+      ['^(\\d+) из (\\d+) профилей$', '$1 of $2 profiles'],
+      ['^Все компоненты \\((\\d+)\\)$', 'All components ($1)'],
+      ['^Без ввода: (\\d+) с$', 'No input: $1 s'],
+      ['^(\\d+) мин$', '$1 min'],
+      ['^(\\d+) ч$', '$1 h'],
+      ['^(\\d+) с$', '$1 s'],
+      ['^(\\d+[.,]\\d+) зн/с$', function (m, v) { return v.replace(',', '.') + ' ch/s'; }],
+      ['^(\\d+[.,]\\d+) °/с$', function (m, v) { return v.replace(',', '.') + ' °/s'; }],
+      ['^(\\d+) °/с$', '$1 °/s'],
+      ['^(\\d+) мс$', '$1 ms'],
+      ['^(\\d+[.,]\\d+) (МБ|КБ|ГБ|Б)$', function (m, v, u) { return v.replace(',', '.') + ' ' + ({ 'МБ': 'MB', 'КБ': 'KB', 'ГБ': 'GB', 'Б': 'B' })[u]; }],
+      ['^Действуют общие настройки гироскопа: (.+)$', function (m, s) { return 'Global gyro settings apply: ' + trGyroInner(s) + '.'; }],
+      ['^Now: курсор — (левый|правый) стик · прокрутка — (левый|правый) стик\\. Жесты в браузере: удерживайте □ и ведите (левый|правый) стик\\.$', function (m, a, b, c) { return 'Now: cursor — ' + STICK[a] + ' stick · scroll — ' + STICK[b] + ' stick. Browser gestures: hold □ and move the ' + STICK[c] + ' stick.'; }],
+      ['^Now: (Активен|Эко|Глубокий сон|Сон|Пауза)$', function (m, s) { return 'Now: ' + (ENERGY[s] || s); }],
+      ['^Now: (.+)$', function (m, s) {
+        var eff = trEffectLine(s);
+        if (eff) return eff;
+        if (Object.prototype.hasOwnProperty.call(EFFECTS, s)) return 'Now: ' + EFFECTS[s];
+        if (Object.prototype.hasOwnProperty.call(D, s)) return 'Now: ' + D[s];
+        return 'Now: ' + s;
+      }],
+      ['^\\. Сейчас: команд — (\\d+), псевдонимов — (\\d+)\\. Shell-команды никогда не собираются из распознанной речи\\.$', '. Now: commands — $1, aliases — $2. Shell commands are never assembled from recognized speech.'],
+      ['^Сейчас: команд — (\\d+), псевдонимов — (\\d+)\\. Shell-команды никогда не собираются из распознанной речи\\.$', 'Now: commands — $1, aliases — $2. Shell commands are never assembled from recognized speech.'],
+      ['^Нажмите «Изменить», чтобы открыть источник в инспекторе на вкладке «Геймпад»\\. Порог L2/R2 и комбинации с □ настраиваются там же\\. Источников в каталоге: (\\d+)\\.$', 'Click “Edit” to open the source in the inspector on the “Gamepad” tab. The L2/R2 threshold and □ combos are configured there too. Sources in catalog: $1.'],
+      ['^Лицензия: (.+?) · все функции доступны · доступно: (.+)$', function (m, st, av) {
+        var s2 = ({ 'не активирована': 'not activated', 'активна': 'active' })[st] || st;
+        var a2 = ({ 'да': 'yes', 'нет': 'no' })[av] || av;
+        return 'License: ' + s2 + ' · all features available · available: ' + a2;
+      }],
+      ['^Записей: (\\d+) · новые сверху · обновление каждые (\\d+) с$', 'Entries: $1 · newest first · refresh every $2 s'],
+      ['^Обновления: последний релиз (.+?) \\(модулей: (\\d+)\\)$', 'Updates: latest release $1 (modules: $2)'],
+      ['^Обновления: подпись манифеста релиза (.+?) проверена \\(RSA-3072 PSS/SHA-256\\)$', 'Updates: release manifest signature $1 verified (RSA-3072 PSS/SHA-256)'],
+      ['^Проверка обновлений: GitHub Releases, канал (.+)$', function (m, ch) { return 'Update check: GitHub Releases, channel ' + ({ 'включая пре-релизы': 'including pre-releases', 'только стабильные': 'stable only' })[ch] || ch; }],
+      ['^DualSense: прошивка (0x[0-9A-Fa-f]+), вибрация — (.+)$', function (m, fw, rb) { return 'DualSense: firmware ' + fw + ', rumble — ' + ({ 'улучшенная (improved rumble)': 'improved rumble', 'совместимая (legacy)': 'compatible (legacy)' })[rb] || rb; }],
+      ['^Контроллер открыт: (.+)$', function (m, s) { return 'Controller opened: ' + s.replace(/интерфейс/g, 'interface'); }],
+      ['^Steam: найдено игровых папок: (\\d+)$', 'Steam: game folders found: $1'],
+      ['^DualSense Mouse (.+) запускается \\((.+)\\), настройки: (.+)$', function (m, v, st, path) { return 'DualSense Mouse ' + v + ' starting (' + st.replace(/профилей=/g, 'profiles=') + '), settings: ' + path; }],
+      ['^(.+?) · (Идёт игра|Пауза|Игра окончена|Готово) · счёт (\\d+) · рекорд (\\d+)$', function (m, g, md, s, b) { return trGame(g) + ' · ' + (E_MODES[md] || md) + ' · score ' + s + ' · best ' + b; }],
+      ['^(.+?): (.+)$', function (m) { var r = trBindingTitle(m); return r == null ? m : r; }]
+    ];
+    var extraPats = [
+      // Recommendations context line (app.js rec-context-desc): profile + optional
+      // cursor window and/or focused window + mode. Must precede the generic
+      // "Активный профиль: ...." rule below, otherwise the whole tail is kept.
+      ['^Активный профиль: (.+?) · курсор над (.+?) · фокус в (.+?) · (.+?)\\.$', function (m, p, c, f, md) { return 'Active profile: ' + trProfile(p) + ' · cursor over ' + c + ' · focus in ' + f + ' · ' + trMode(md) + '.'; }],
+      ['^Активный профиль: (.+?) · курсор над (.+?) · (.+?)\\.$', function (m, p, c, md) { return 'Active profile: ' + trProfile(p) + ' · cursor over ' + c + ' · ' + trMode(md) + '.'; }],
+      ['^Активный профиль: (.+?) · фокус в (.+?) · (.+?)\\.$', function (m, p, f, md) { return 'Active profile: ' + trProfile(p) + ' · focus in ' + f + ' · ' + trMode(md) + '.'; }],
+      ['^Активный профиль: (.+?) · (.+?)\\.$', function (m, p, md) { return 'Active profile: ' + trProfile(p) + ' · ' + trMode(md) + '.'; }],
+      ['^Авто — как в системе: сейчас (день|ночь)$', function (m, v) { return 'Auto — follow system: currently ' + (v === 'день' ? 'day' : 'night'); }],
+      ['^Авто — как в системе \\(сейчас (светлая|тёмная) тема\\)$', function (m, v) { return 'Auto — follow system (currently ' + (v === 'светлая' ? 'light' : 'dark') + ' theme)'; }],
+      ['^Авто — как в системе, сейчас (светлая|тёмная) тема$', function (m, v) { return 'Auto — follow system, currently ' + (v === 'светлая' ? 'light' : 'dark') + ' theme'; }],
+      ['^Auto — follow system: сейчас (день|ночь)$', function (m, v) { return 'Auto — follow system: currently ' + (v === 'день' ? 'day' : 'night'); }],
+      ['^Auto — follow system \\(currently (светлая|тёмная) тема\\)$', function (m, v) { return 'Auto — follow system (currently ' + (v === 'светлая' ? 'light' : 'dark') + ' theme)'; }],
+      ['^Активный профиль: (.+?) \\(авто по окну под курсором\\)$', function (m, p) { return 'Active profile: ' + trProfile(p) + ' (auto by window under cursor)'; }],
+      ['^Активный профиль: (.+?) \\(авто по окну\\)$', function (m, p) { return 'Active profile: ' + trProfile(p) + ' (auto by window)'; }],
+      ['^Активный профиль: (.+?) \\(выбран вручную\\)$', function (m, p) { return 'Active profile: ' + trProfile(p) + ' (manual)'; }],
+      ['^Активный профиль: (.+?)\\.$', function (m, p) { return 'Active profile: ' + trProfile(p) + '.'; }],
+      ['^Профиль: (.+?) \\(авто по окну под курсором\\)$', function (m, p) { return 'Profile: ' + trProfile(p) + ' (auto by window under cursor)'; }],
+      ['^Профиль: (.+?) \\(авто по окну\\)$', function (m, p) { return 'Profile: ' + trProfile(p) + ' (auto by window)'; }],
+      ['^Профиль: (.+?) \\(авто\\)$', function (m, p) { return 'Profile: ' + trProfile(p) + ' (auto)'; }],
+      ['^Профиль: (.+?) · (авто|auto)$', function (m, p) { return 'Profile: ' + trProfile(p) + ' · auto'; }],
+      ['^Профиль: (.+?) · выбран вручную$', function (m, p) { return 'Profile: ' + trProfile(p) + ' · manual'; }],
+      ['^Профиль: (\\d+) · (.+)$', function (m) { return m; }],
+      ['^Профиль: (.+)$', function (m, p) { return 'Profile: ' + trProfile(p); }],
+      ['^([\\s\\S]+?)\\s+Нажмите, чтобы скопировать путь$', '$1 Click to copy the path'],
+      ['^Сейчас: курсор — (левый|правый) стик · прокрутка — (левый|правый) стик\\. Жесты в браузере: удерживайте □ и ведите (левый|правый) стик\\.$', function (m, a, b, c) { return 'Now: cursor — ' + STICK[a] + ' stick · scroll — ' + STICK[b] + ' stick. Browser gestures: hold □ and move the ' + STICK[c] + ' stick.'; }],
+      ['^Сейчас: (Активен|Эко|Глубокий сон|Сон|Пауза)$', function (m, s) { return 'Now: ' + (ENERGY[s] || s); }],
+      ['^Сейчас: (.+?)\\. Слой не перехватывает клики и не влияет на раскладку\\.$', function (m, s) {
+        var eff = trEffectLine(s);
+        if (eff) return eff;
+        if (Object.prototype.hasOwnProperty.call(EFFECTS, s)) return 'Now: ' + EFFECTS[s];
+        if (Object.prototype.hasOwnProperty.call(D, s)) return 'Now: ' + D[s];
+        return 'Now: ' + s;
+      }],
+      ['^Сейчас: (.+)$', function (m, s) {
+        var eff = trEffectLine(s);
+        if (eff) return eff;
+        if (Object.prototype.hasOwnProperty.call(EFFECTS, s)) return 'Now: ' + EFFECTS[s];
+        if (Object.prototype.hasOwnProperty.call(ENERGY, s)) return 'Now: ' + ENERGY[s];
+        if (Object.prototype.hasOwnProperty.call(D, s)) return 'Now: ' + D[s];
+        return 'Now: ' + s;
+      }],
+      ['^(\\d+(?:[.,]\\d+)?) (МБ|КБ|ГБ|Б)$', function (m, v, u) { return v.replace(',', '.') + ' ' + ({ 'МБ': 'MB', 'КБ': 'KB', 'ГБ': 'GB', 'Б': 'B' })[u]; }]
+    ];
+    /* ===== RC9.6 (2): remaining dynamic UI — updates banner/panel, battery
+       health, no-input timer, theme title, Steam wallpaper, DOOM card and
+       DOOM controls table. ===== */
+    Object.assign(window.DSM_I18N_EN, {
+      /* Theme button tooltip */
+      "Дневной режим включён": "Day mode is on",
+      "Ночной режим включён": "Night mode is on",
+
+      /* Updates banner + updates panel */
+      "Открыть обновления": "Open updates",
+      "Доступно обновление": "Update available",
+      "доступно обновление": "update available",
+      "Доступны обновления — нажмите «Обновить всё» или установите по одному.": "Updates are available — click “Update all” or install them one by one.",
+      "Есть обновления — они устанавливаются автоматически после подтверждения PIN.": "Updates are available — they install automatically after PIN confirmation.",
+      "Установленные компоненты актуальны.": "Installed components are up to date.",
+      "Нет данных о релизе — проверка не удалась, подробности выше.": "No release data — the check failed, see details above.",
+      "Данные о версиях появятся после проверки.": "Version info will appear after the check.",
+      "Проверяем релизы…": "Checking releases…",
+      "Проверяем версии… Если список не появился, нажмите «Проверить обновления».": "Checking versions… If the list does not appear, click “Check for updates”.",
+      "Идёт установка…": "Installing…",
+      "Установленная версия": "Installed version",
+      "Обновить до": "Update to",
+      "Доступная версия": "Available version",
+      "версия неизвестна": "version unknown",
+      "Основная программа": "Main app",
+      "Драйвер HID для мыши": "HID mouse driver",
+      "Драйвер HID": "HID driver",
+      "приложение": "app",
+      "драйвер": "driver",
+      "расширение": "extension",
+      "актуально": "up to date",
+      "не установлен": "not installed",
+      "установка…": "installing…",
+      "готово": "done",
+      "ошибка": "error",
+      "проверка…": "checking…",
+      "нет данных": "no data",
+      "ожидает проверки": "waiting for check",
+      "неизвестно": "unknown",
+      "Голосовой ввод": "Voice input",
+      "Обновить всё": "Update all",
+      "Проверить обновления": "Check for updates",
+      "Проверяем обновления…": "Checking for updates…",
+      "Проверяем…": "Checking…",
+      "Установка…": "Installing…",
+      "Запуск…": "Starting…",
+      "Установить": "Install",
+      "Обновить": "Update",
+      "Предыдущее обновление отменено.": "Previous update was rolled back.",
+      "Проверка не удалась.": "Check failed.",
+      "Автоматически восстановлена версия": "Automatically restored version",
+
+      /* Battery health (Rust backend recommendation / reminder / trend) */
+      "Тренд:": "Trend:",
+      "Остаточная ёмкость в норме": "Residual capacity is normal",
+      "Умеренный износ": "Moderate wear",
+      "Пора планировать замену": "Time to plan a replacement",
+      "Ресурс близок к типичному (оценка)": "Lifespan is close to typical (estimate)",
+      "Данных для оценки износа пока мало": "Not enough data to estimate wear yet",
+      "DualSense по HID сообщает только уровень заряда шагом 10% и статус (разряд / зарядка / заряжен). Приложение копит время разряда, зарядки и эквивалентные циклы; остаточную ёмкость от исходной можно указать только по внешнему измерению.": "Over HID, DualSense reports only the charge level in 10% steps and the status (discharging / charging / charged). The app accumulates discharge time, charge time and equivalent cycles; the residual capacity relative to the original can only be entered from an external measurement.",
+      "Пора повторить внешнее измерение": "Time to repeat the external measurement",
+      "Внешнее измерение актуально": "External measurement is up to date",
+      "Удалить последнее измерение": "Delete last measurement",
+      "История измерений загружается…": "Loading measurement history…",
+      "Остаточная ёмкость, % от исходной": "Residual capacity, % of original",
+      "Метод / где измерено": "Method / where measured",
+      "Заметка": "Note",
+      "Сохранить измерение": "Save measurement",
+      "Экспорт CSV": "Export CSV",
+      "Загрузка статистики батареи…": "Loading battery statistics…",
+      "Геймпад не подключён или уровень заряда не передаётся (в простом режиме Bluetooth заряд не приходит)": "Gamepad is not connected or the charge level is not reported (simple Bluetooth mode does not report charge)",
+      "внешнее измерение": "external measurement",
+      "например, 82": "e.g. 82",
+      "лаборатория, сервис, стенд": "laboratory, service center, bench",
+      "необязательно": "optional",
+      "Остаточная ёмкость должна быть числом от 0,1 до 100%": "Residual capacity must be a number from 0.1 to 100%",
+      "Не удалось сохранить измерение.": "Could not save the measurement.",
+      "Таймеры не действуют": "Timers are inactive",
+      "Выключено": "Off",
+
+      /* Local Steam wallpaper note */
+      "Только локальные файлы Steam, без сети; обои затемняются и размываются, чтобы не мешать интерфейсу.": "Local Steam files only, offline; the wallpaper is dimmed and blurred so it does not interfere with the interface.",
+      "Выключено. При включении читает только локальные файлы Steam (игры за 2 недели), без сети.": "Off. When enabled, it reads only local Steam files (games from the last 2 weeks), offline.",
+      "Обои включены, но подходящая обложка не найдена. Откройте библиотеку Steam, чтобы Steam загрузил обложки.": "Wallpaper is on, but no suitable cover was found. Open the Steam library so Steam downloads covers.",
+      "Не удалось прочитать локальные файлы Steam.": "Could not read local Steam files.",
+      "Steam не найден: локальные файлы Steam недоступны.": "Steam not found: local Steam files are unavailable.",
+      "Недавние игры найдены, но в локальном кэше Steam нет обложек — откройте библиотеку Steam, чтобы Steam загрузил обложки.": "Recent games were found, but the local Steam cache has no covers — open the Steam library so Steam downloads covers.",
+      "Обложка из локальных файлов Steam, без сети.": "Cover from local Steam files, offline.",
+      "Источник: локальные файлы Steam (localconfig.vdf и librarycache), без сети. Показана игра за последние 2 недели.": "Source: local Steam files (localconfig.vdf and librarycache), offline. Shows a game played in the last 2 weeks.",
+      "Источник: локальные файлы Steam (localconfig.vdf и librarycache), без сети. Показан топ недавних игр за 2 недели.": "Source: local Steam files (localconfig.vdf and librarycache), offline. Shows the top recent games from the last 2 weeks.",
+
+      /* DOOM card, status, banners */
+      "Секрет раскрыт": "Secret unlocked",
+      "Игра работает отдельным процессом; сохранения лежат в %APPDATA%\\DualSenseMouse\\doom\\saves.": "The game runs as a separate process; saves are stored in %APPDATA%\\DualSenseMouse\\doom\\saves.",
+      "не активирован": "not activated",
+      "запускается": "starting",
+      "запущен": "running",
+      "приостановлен": "suspended",
+      "ошибка запуска": "launch error",
+      "DOOM сейчас не запущен. Можно продолжить с сохранения или начать новую игру.": "DOOM is not running. You can continue from a save or start a new game.",
+      "DOOM сейчас не запущен. Нажмите «Запустить DOOM», чтобы начать новую игру.": "DOOM is not running. Click “Launch DOOM” to start a new game.",
+      "Запустить DOOM": "Launch DOOM",
+      "Запустить новую игру": "Start new game",
+      "Продолжить с сохранения": "Continue from save",
+      "Новая игра": "New game",
+      "Запускаем…": "Launching…",
+      "Закрываем…": "Closing…",
+      "Закрыть DOOM": "Close DOOM",
+      "DOOM запускается…": "DOOM is launching…",
+      "DOOM запущен: геймпад и мышь управляют игрой": "DOOM is running: gamepad and mouse control the game",
+      "DOOM свёрнут — отрисовка приостановлена": "DOOM is minimized — rendering paused",
+      "DOOM свёрнут — отрисовка приостановлена.": "DOOM is minimized — rendering paused.",
+      "DOOM запущен; геймпад и мышь работают напрямую.": "DOOM is running; gamepad and mouse work directly.",
+      "Не удалось запустить DOOM": "Could not launch DOOM",
+      "Не удалось запустить DOOM.": "Could not launch DOOM.",
+      "Неизвестная ошибка запуска.": "Unknown launch error.",
+      "Неизвестная ошибка запуска. Попробуйте ещё раз.": "Unknown launch error. Try again.",
+      "Сохранения не удалены.": "Saves were not deleted.",
+      "Сохранения:": "Saves:",
+      "пока нет — первый запуск начнёт новую игру": "none yet — the first launch will start a new game",
+      "Найдено сохранение:": "Save found:",
+      "Сохранений нет — начнётся новая игра.": "No saves — a new game will start.",
+      "— DOOM продолжит с последнего.": "— DOOM will continue from the latest save.",
+      "DOOM откроется автоматически через": "DOOM will open automatically in",
+      "(продолжит с последнего сохранения).": "(will continue from the latest save).",
+      "(новая игра).": "(new game).",
+      "Звучит ретро-заставка и 8-битная тема DOOM — окно игры откроется автоматически через": "The retro splash and 8-bit DOOM theme are playing — the game window will open automatically in",
+      "DOOM: геймпад и мышь управляют игрой": "DOOM: gamepad and mouse control the game",
+      "Левый стик / D-pad — идти, поворачивать и выбирать пункты меню; правый стик ←→ — стрейф; × — принять / огонь (в меню Enter и Y); ○ или Options — отмена / меню (Esc); □ или L2 — использовать; △ — карта; R2 — огонь; R1 — бег; удержание PS (1 с) — закрыть DOOM. Мышь: обзор, ЛКМ — огонь, ПКМ — использовать, колесо — смена оружия. Геймпад передаёт ввод в DOOM напрямую и работает, даже если окно игры не в фокусе; раскладка настраивается в «Система → Задачи» (карточка DOOM).": "Left stick / D-pad — move, turn and select menu items; right stick ←→ — strafe; × — confirm / fire (Enter and Y in menus); ○ or Options — cancel / menu (Esc); □ or L2 — use; △ — map; R2 — fire; R1 — run; hold PS (1 s) — close DOOM. Mouse: look, LMB — fire, RMB — use, wheel — change weapon. The gamepad sends input directly to DOOM and works even when the game window is not focused; the layout is configured in “System → Tasks” (DOOM card).",
+      "Левый стик / D-pad — идти и выбирать; × — принять и огонь; ○ — отмена или меню (Esc); □ — использовать; R2 — огонь; мышь — обзор и ЛКМ/ПКМ. Полная раскладка настраивается в «Система → Задачи» (карточка DOOM).": "Left stick / D-pad — move and select; × — confirm and fire; ○ — cancel or menu (Esc); □ — use; R2 — fire; mouse — look and LMB/RMB. The full layout is configured in “System → Tasks” (DOOM card).",
+      "Левый стик / D-pad — идти и выбирать; × — принять и огонь; ○ — отмена или меню (Esc); □ — использовать; R2 — огонь; мышь — обзор и ЛКМ/ПКМ. Полная раскладка настраивается в «Система → Задачи» (карточка DOOM). Разверните окно DOOM, чтобы продолжить игру.": "Left stick / D-pad — move and select; × — confirm and fire; ○ — cancel or menu (Esc); □ — use; R2 — fire; mouse — look and LMB/RMB. The full layout is configured in “System → Tasks” (DOOM card). Restore the DOOM window to continue playing.",
+      "Разверните окно DOOM, чтобы продолжить игру: геймпад и мышь снова заработают сразу. Сохранения и настройки управления остаются на месте.": "Restore the DOOM window to continue playing: the gamepad and mouse will work again right away. Saves and control settings stay intact.",
+      "Играйте с геймпада или мыши: геймпад передаёт нажатия в DOOM напрямую и работает, даже если окно игры не в фокусе. Раскладка и чувствительность мыши настраиваются ниже.": "Play with the gamepad or mouse: the gamepad sends presses directly to DOOM and works even when the game window is not focused. Mouse layout and sensitivity are configured below.",
+      "или": "or",
+      "— во весь экран.": "— fullscreen.",
+      "Пока DOOM запущен, профильные бинды, курсор и системные шорткаты DualSense Mouse отключены; геймпад и мышь управляют только DOOM. Сохранения лежат в": "While DOOM is running, profile bindings, cursor and DualSense Mouse system shortcuts are disabled; the gamepad and mouse control DOOM only. Saves are stored in",
+      "и при закрытии игры не удаляются.": "and are not deleted when the game closes.",
+
+      /* DOOM controls table */
+      "Управление геймпадом и мышью": "Gamepad and mouse controls",
+      "Настройте, что делают кнопки и стики в DOOM, и как работает мышь. Геймпад передаёт нажатия в игру напрямую и работает, даже если окно DOOM не в фокусе. Мышь обрабатывается самим DOOM:": "Configure what the buttons and sticks do in DOOM and how the mouse works. The gamepad sends presses directly to the game and works even when the DOOM window is not focused. The mouse is handled by DOOM itself:",
+      "— огонь,": "— fire,",
+      "— использовать,": "— use,",
+      "колесо": "wheel",
+      "— сменить оружие.": "— change weapon.",
+      "Раскладка геймпада": "Gamepad layout",
+      "Сбросить к пресету": "Reset to preset",
+      "Стандарт": "Standard",
+      "Стандарт:": "Standard:",
+      "левый стик и D-pad — вперёд/назад и стрейф, правый стик — поворот, □ — огонь, × — прыжок, L1/R1 — предыдущее/следующее оружие, L2 — использовать, R2 — огонь, L3 — бег. Любая правка в списке ниже переводит раскладку в «Свою».": "left stick and D-pad — forward/back and strafe, right stick — turn, □ — fire, × — jump, L1/R1 — previous/next weapon, L2 — use, R2 — fire, L3 — run. Any edit in the list below switches the layout to “Custom”.",
+      "Своя": "Custom",
+      "Раскладка изменена вручную": "Layout edited manually",
+      "Мышь в DOOM": "Mouse in DOOM",
+      "Мышь работает в DOOM": "Mouse works in DOOM",
+      "В уровне курсор скрыт и удерживается в окне: мышь поворачивает, ЛКМ стреляет, ПКМ открывает двери и нажимает переключатели. В меню курсор свободен.": "In a level the cursor is hidden and kept inside the window: the mouse turns, LMB fires, RMB opens doors and presses switches. In menus the cursor is free.",
+      "Чувствительность": "Sensitivity",
+      "Инвертировать обзор по Y": "Invert Y look",
+      "Движение мыши вверх — назад, вниз — вперёд.": "Moving the mouse up looks back, down looks forward.",
+      "Применяется сразу, в том числе во время игры. Чувствительность 1,00× — стандартная чувствительность DOOM (5).": "Applied immediately, including during gameplay. Sensitivity 1.00× is the standard DOOM sensitivity (5).",
+      "Кнопка геймпада → действие в DOOM": "Gamepad button → DOOM action",
+      "У каждой кнопки одно действие; ненужные переведите в «Ничего». «Закрыть DOOM» срабатывает при удержании 1 секунду. Настройки применяются на лету и сохраняются автоматически.": "Each button has one action; set unused ones to “None”. “Close DOOM” triggers after holding for 1 second. Settings apply on the fly and are saved automatically.",
+
+      /* DOOM control names */
+      "Левый стик ↑": "Left stick ↑", "Левый стик ↓": "Left stick ↓", "Левый стик ←": "Left stick ←", "Левый стик →": "Left stick →",
+      "Правый стик ↑": "Right stick ↑", "Правый стик ↓": "Right stick ↓", "Правый стик ←": "Right stick ←", "Правый стик →": "Right stick →",
+      "× Крест": "× Cross", "○ Круг": "○ Circle", "△ Треугольник": "△ Triangle", "□ Квадрат": "□ Square",
+      "Лицевые кнопки": "Face buttons", "Плечи и курки": "Shoulders and triggers", "Стики": "Sticks", "Служебные": "System buttons",
+      "Клик тачпада": "Touchpad click", "PS (удержание)": "PS (hold)",
+
+      /* DOOM actions */
+      "Ничего": "None",
+      "Идти вперёд": "Move forward", "Идти назад": "Move backward",
+      "Повернуть влево": "Turn left", "Повернуть вправо": "Turn right",
+      "Стрейф влево": "Strafe left", "Стрейф вправо": "Strafe right",
+      "Прыжок (×)": "Jump (×)", "Огонь (удержание)": "Fire (hold)",
+      "Использовать / открыть": "Use / open", "Бег": "Run",
+      "Предыдущее оружие (L1)": "Previous weapon (L1)", "Следующее оружие (R1)": "Next weapon (R1)",
+      "Карта (Tab)": "Map (Tab)", "Подтвердить (Enter + Y)": "Confirm (Enter + Y)",
+      "Отмена / меню (Esc)": "Cancel / menu (Esc)", "Огонь + подтвердить (×)": "Fire + confirm (×)",
+      "Закрыть DOOM (удержание 1 с)": "Close DOOM (hold 1 s)"
+    });
+
+    /* RC9.6 (3): recommendations screen — preset titles/descriptions from
+       src/presets.rs (backend JSON) and recommendation card labels. */
+    Object.assign(window.DSM_I18N_EN, {
+      "Рекомендация для текущего окна": "Recommendation for the current window",
+      "Применено": "Applied",
+      "□ + левый стик": "□ + left stick",
+      "— жесты в браузере": "— browser gestures",
+      "Жесты в браузере: □ + левый стик": "Browser gestures: □ + left stick",
+      "В браузерных профилях: ← назад, → вперёд, →← вернуть вкладку, ↓→ закрыть, ↓↑ обновить, ↑ новая вкладка (как в Яндекс Браузере). Пока □ удерживается, курсор и прокрутка заморожены; жест срабатывает при отпускании □.": "In browser profiles: ← back, → forward, →← reopen tab, ↓→ close, ↓↑ refresh, ↑ new tab (like in Yandex Browser). While □ is held, the cursor and scrolling are frozen; the gesture triggers when □ is released.",
+
+      "Браузер: вкладки, страницы и поиск": "Browser: tabs, pages and search",
+      "Готовый набор для браузера: □ + D-pad ←/→ листает вкладки, D-pad ↑/↓ — PageUp/PageDown, R1 — новая вкладка, Options — адресная строка, клик тачпада — вернуть закрытую вкладку, Create — история, стик прокрутки — вертикальная прокрутка. Жесты (как в Яндекс Браузере): удерживайте □ и ведите левый стик — ← назад, → вперёд, →← вернуть закрытую вкладку, ↓→ закрыть вкладку, ↓↑ обновить, ↑ новая вкладка (Табло). Голые D-pad ←/→ отключены, чтобы случайно не переключать вкладки; стик курсора, ЛКМ/ПКМ и системные слоты не меняются.": "Ready-made browser set: □ + D-pad ←/→ switches tabs, D-pad ↑/↓ — PageUp/PageDown, R1 — new tab, Options — address bar, touchpad click — reopen closed tab, Create — history, scroll stick — vertical scrolling. Gestures (like in Yandex Browser): hold □ and move the left stick — ← back, → forward, →← reopen closed tab, ↓→ close tab, ↓↑ refresh, ↑ new tab (Tablo). Bare D-pad ←/→ are disabled so tabs are not switched by accident; cursor stick, LMB/RMB and system slots are unchanged.",
+      "Telegram: чаты, поиск и прокрутка": "Telegram: chats, search and scrolling",
+      "D-pad ←/→ переключает чаты, D-pad ↑/↓ листает страницы, R1 открывает поиск по чату, стик прокрутки прокручивает вертикальным колесом. L2 освобождена (запуск Telegram из самого Telegram не нужен).": "D-pad ←/→ switches chats, D-pad ↑/↓ pages, R1 opens chat search, scroll stick scrolls with the vertical wheel. L2 is freed (launching Telegram from inside Telegram is not needed).",
+      "Discord: быстрый переход и микрофон": "Discord: quick switch and microphone",
+      "R1 — быстрый переход Ctrl+K, Options — микрофон Ctrl+Shift+M, Create — наушники Ctrl+Shift+D, клик тачпада — поиск Ctrl+F, D-pad ↑/↓ — PageUp/PageDown, стик прокрутки — вертикальная прокрутка.": "R1 — quick switch Ctrl+K, Options — microphone Ctrl+Shift+M, Create — headphones Ctrl+Shift+D, touchpad click — search Ctrl+F, D-pad ↑/↓ — PageUp/PageDown, scroll stick — vertical scrolling.",
+      "Проводник: навигация и файлы": "Explorer: navigation and files",
+      "D-pad ←/→ — назад/вперёд (Alt+←/→), D-pad ↑ — на уровень выше (Alt+↑), D-pad ↓ — обновить F5, R1 — новая папка Ctrl+Shift+N, клик тачпада — переименовать F2, Create — адресная строка Ctrl+L, Options — удалить, стик прокрутки — прокрутка.": "D-pad ←/→ — back/forward (Alt+←/→), D-pad ↑ — up one level (Alt+↑), D-pad ↓ — refresh F5, R1 — new folder Ctrl+Shift+N, touchpad click — rename F2, Create — address bar Ctrl+L, Options — delete, scroll stick — scrolling.",
+      "Word: страницы, поиск и сохранение": "Word: pages, search and saving",
+      "D-pad ↑/↓ — PageUp/PageDown, D-pad ←/→ — размер шрифта Ctrl+Shift+«,» / «.», R1 — сохранить Ctrl+S, Options — поиск Ctrl+F, Create — отменить Ctrl+Z, стик прокрутки — вертикальная прокрутка.": "D-pad ↑/↓ — PageUp/PageDown, D-pad ←/→ — font size Ctrl+Shift+“,” / “.”, R1 — save Ctrl+S, Options — search Ctrl+F, Create — undo Ctrl+Z, scroll stick — vertical scrolling.",
+      "Excel: ячейки, фильтр и сумма": "Excel: cells, filter and sum",
+      "D-pad — стрелки по ячейкам, R1 — сохранить Ctrl+S, Options — правка ячейки F2, Create — фильтр Ctrl+Shift+L, L2 — автосумма Alt+=, D-pad ←/→ и стик прокрутки прокручивают лист, Options/Enter работают как обычно.": "D-pad — arrow keys across cells, R1 — save Ctrl+S, Options — edit cell F2, Create — filter Ctrl+Shift+L, L2 — autosum Alt+=, D-pad ←/→ and the scroll stick scroll the sheet, Options/Enter work as usual.",
+      "PowerPoint: слайды и показ": "PowerPoint: slides and show",
+      "D-pad ←/→ — предыдущий/следующий слайд (PageUp/PageDown), R1 — показ с начала F5, Options — показ с текущего слайда Shift+F5, клик тачпада — сохранить Ctrl+S, Create — новый слайд Ctrl+M, стик прокрутки — прокрутка.": "D-pad ←/→ — previous/next slide (PageUp/PageDown), R1 — start show from beginning F5, Options — show from current slide Shift+F5, touchpad click — save Ctrl+S, Create — new slide Ctrl+M, scroll stick — scrolling.",
+      "Блокнот: поиск, замена и дата": "Notepad: search, replace and date",
+      "D-pad ↑/↓ — PageUp/PageDown, R1 — сохранить Ctrl+S, Options — поиск Ctrl+F, Create — замена Ctrl+H, клик тачпада — вставить дату и время F5, стик прокрутки — вертикальная прокрутка.": "D-pad ↑/↓ — PageUp/PageDown, R1 — save Ctrl+S, Options — search Ctrl+F, Create — replace Ctrl+H, touchpad click — insert date and time F5, scroll stick — vertical scrolling.",
+      "VS Code: команды, файлы и редакторы": "VS Code: commands, files and editors",
+      "R1 — палитра команд Ctrl+Shift+P, Options — быстрый переход к файлу Ctrl+P, Create — терминал Ctrl+`, клик тачпада — сохранить Ctrl+S, D-pad ←/→ — соседние редакторы, D-pad ↑/↓ — переместить строку Alt+↑/↓, стик прокрутки — прокрутка.": "R1 — command palette Ctrl+Shift+P, Options — quick open file Ctrl+P, Create — terminal Ctrl+`, touchpad click — save Ctrl+S, D-pad ←/→ — adjacent editors, D-pad ↑/↓ — move line Alt+↑/↓, scroll stick — scrolling.",
+      "Zoom: микрофон, камера, показ экрана": "Zoom: microphone, camera, screen share",
+      "L2 — микрофон Alt+A, R1 — камера Alt+V, Options — демонстрация экрана Alt+S (в некоторых версиях Zoom сочетание может отличаться), D-pad ↑/↓ — PageUp/PageDown, стик прокрутки — прокрутка списка участников/чата.": "L2 — microphone Alt+A, R1 — camera Alt+V, Options — screen share Alt+S (the shortcut may differ in some Zoom versions), D-pad ↑/↓ — PageUp/PageDown, scroll stick — scroll participants/chat list.",
+      "VLC: воспроизведение и перемотка": "VLC: playback and seeking",
+      "R1 — пауза/воспроизведение (Space), D-pad ←/→ — перемотка Ctrl+←/→, D-pad ↑/↓ — громкость Ctrl+↑/↓, Options — без звука (M), клик тачпада — полный экран (F), Create — следующий трек (N), стик прокрутки — прокрутка плейлиста.": "R1 — play/pause (Space), D-pad ←/→ — seek Ctrl+←/→, D-pad ↑/↓ — volume Ctrl+↑/↓, Options — mute (M), touchpad click — fullscreen (F), Create — next track (N), scroll stick — scroll playlist.",
+      "Проигрыватель: музыка и громкость": "Player: music and volume",
+      "R1 — play/pause, D-pad ←/→ — предыдущий/следующий трек, D-pad ↑/↓ — громкость, Options — без звука. Используются системные медиаклавиши, поэтому набор работает и в «Проигрывателе», и в других плеерах.": "R1 — play/pause, D-pad ←/→ — previous/next track, D-pad ↑/↓ — volume, Options — mute. System media keys are used, so the set works both in “Player” and in other players.",
+      "Steam: лаунчер и Big Picture": "Steam: launcher and Big Picture",
+      "Для Steam и Big Picture: ×, клик тачпада и R3 — короткий клик ЛКМ (тап, а не удержание), ○ — короткий ПКМ, R2 — Enter без повтора, L2 освобождена (чтобы случайно не запустить Telegram), Options — скриншот. D-pad и левый стик остаются нативными для навигации Steam, курсор двигается стиком курсора (по умолчанию левым) или тачпадом. Если в Big Picture кнопка «Выйти» не срабатывает от ×, наведите курсор и нажмите клик тачпада или R3.": "For Steam and Big Picture: ×, touchpad click and R3 — short LMB click (tap, not hold), ○ — short RMB click, R2 — Enter without repeat, L2 is freed (so Telegram is not launched by accident), Options — screenshot. D-pad and left stick stay native for Steam navigation, the cursor moves with the cursor stick (left by default) or touchpad. If the “Exit” button in Big Picture does not respond to ×, hover it and press touchpad click or R3."
+    });
+
+    function trWhereText(w) {
+      if (w === 'раздел «Обновления»') return 'the “Updates” section';
+      if (w === 'карточку обновлений на этом экране') return 'the updates card on this screen';
+      return w;
+    }
+    function trModuleName(name) {
+      var s = String(name == null ? '' : name).replace(/\s+/g, ' ').trim();
+      if (s === 'Основная программа') return 'Main app';
+      if (s === 'Драйвер HID для мыши' || s === 'Драйвер HID') return 'HID mouse driver';
+      if (s === 'Voice Input & Jarvis Operator / Голосовой ввод') return 'Voice Input & Jarvis Operator / Voice input';
+      if (s.indexOf('Модуль ') === 0) s = 'Extension ' + s.slice(7);
+      return s.replace(/Голосовой ввод/g, 'Voice input');
+    }
+    function trUpdateLabels(labels) {
+      return String(labels || '').split(/,\s*/).map(function (part) {
+        var m = /^(.*?)( v[0-9][A-Za-z0-9.\-]*)?$/.exec(part);
+        if (!m) return part;
+        return trModuleName(m[1]) + (m[2] || '');
+      }).join(', ');
+    }
+    function trSteamBgRest(rest) {
+      var s = String(rest || '').trim();
+      if (Object.prototype.hasOwnProperty.call(D, s)) return D[s];
+      return s;
+    }
+    function trBatteryTrendValue(m, delta, dir, tail) {
+      var d = ({ 'снижение': 'decrease', 'рост': 'increase', 'без изменений': 'no change' })[dir] || dir;
+      return delta + ' vs previous measurement — ' + d + (tail || '');
+    }
+    var rc96p2 = [
+      ['^Без ввода: (\\d+) мин (\\d+) с$', 'No input: $1 min $2 s'],
+      ['^Без ввода: (\\d+) ч (\\d+) мин$', 'No input: $1 h $2 min'],
+      ['^Без ввода: (\\d+) мин$', 'No input: $1 min'],
+      ['^Откройте (раздел «Обновления»|карточку обновлений на этом экране)\\.$', function (m, w) { return 'Open ' + trWhereText(w) + '.'; }],
+      ['^(.+) — откройте (раздел «Обновления»|карточку обновлений на этом экране)\\.$', function (m, labels, w) { return trUpdateLabels(labels) + ' — open ' + trWhereText(w) + '.'; }],
+      ['^Модуль (.+)$', function (m, name) { return trModuleName('Модуль ' + name); }],
+      ['^В очереди обновлений: (\\d+)$', 'Queued for update: $1'],
+      ['^Идёт установка: (.+)$', function (m, st) { return 'Installing: ' + lookup(D, st); }],
+      ['^Остаточная ёмкость: ([\\d.,]+)% \\(внешнее измерение, (.+)\\)$', 'Residual capacity: $1% (external measurement, $2)'],
+      ['^Остаточная ёмкость: ([\\d.,]+)%$', 'Residual capacity: $1%'],
+      ['^\\(внешнее измерение от (.+), (.+)\\)$', function (m, date, method) { return '(external measurement from ' + date + ', ' + lookup(D, method) + ')'; }],
+      ['^История измерений \\((\\d+)\\)$', 'Measurement history ($1)'],
+      ['^История измерений: (\\d+)$', 'Measurement history: $1'],
+      ['^([+−]?[\\d.,]+ п\\.п\\.) к предыдущему измерению — (снижение|рост|без изменений)( \\(.+\\))?$', function (m, delta, dir, tail) { return trBatteryTrendValue(m, delta, dir, tail); }],
+      ['^Следующее внешнее измерение ориентировочно через (\\d+) дн\\. \\(интервал ~(\\d+) дн\\.\\)\\.$', 'Next external measurement is due in about $1 days (interval ~$2 days).'],
+      ['^Последнему внешнему измерению (\\d+) дн\\. \\(интервал ~(\\d+) дн\\. для ([\\d.,]+)%\\)\\. Пора повторить тест остаточной ёмкости — только он показывает реальный износ\\.$', 'The last external measurement was $1 days ago (interval ~$2 days for $3%). Time to repeat the residual capacity test — only it shows real wear.'],
+      ['^Внешнее измерение: ([\\d.,]+)% от исходной ёмкости\\. Замена аккумулятора пока не требуется; повторите измерение через несколько месяцев\\.$', 'External measurement: $1% of the original capacity. Battery replacement is not needed yet; repeat the measurement in a few months.'],
+      ['^Внешнее измерение: ([\\d.,]+)% от исходной ёмкости\\. Рекомендуем повторить измерение через 2–3 месяца и следить за временем автономной работы\\.$', 'External measurement: $1% of the original capacity. We recommend repeating the measurement in 2–3 months and watching the battery runtime.'],
+      ['^Внешнее измерение: ([\\d.,]+)% от исходной ёмкости — выраженный износ\\. Рекомендуем заменить аккумулятор или заранее заказать новый\\.$', 'External measurement: $1% of the original capacity — pronounced wear. We recommend replacing the battery or ordering a new one in advance.'],
+      ['^По наблюдениям приложение насчитало ~([\\d.,]+) эквивалентных циклов разряда\\. Типичный ресурс литий-ионного аккумулятора — 500–800 полных циклов; точную остаточную ёмкость покажет только внешнее измерение\\.$', 'Based on observations, the app has counted ~$1 equivalent discharge cycles. A typical lithium-ion battery lifespan is 500–800 full cycles; only an external measurement shows the exact residual capacity.'],
+      ['^Фон: (.+)$', function (m, rest) {
+        var s = String(rest || '');
+        var i = s.indexOf('. ');
+        if (i < 0) return 'Background: ' + s;
+        return 'Background: ' + s.slice(0, i + 1) + ' ' + trSteamBgRest(s.slice(i + 2));
+      }],
+      ['^Действие в DOOM для (.+)$', function (m, name) { return 'DOOM action for ' + lookup(D, name); }],
+      ['^Сохранения \\((\\d+)\\):$', 'Saves ($1):'],
+      ['^и ещё (\\d+)$', 'and $1 more']
+    ];
+
+    var morePats = [
+      ['^Переместить шаг (\\d+) выше$', 'Move step $1 up'],
+      ['^Переместить шаг (\\d+) ниже$', 'Move step $1 down'],
+      ['^Шаг (\\d+): (.+)$', 'Step $1: $2'],
+      ['^Удержание шага (\\d+), мс$', 'Step $1 hold, ms'],
+      ['^Пауза после шага (\\d+), мс$', 'Pause after step $1, ms'],
+      ['^Удалить шаг (\\d+)$', 'Delete step $1']
+    ];
+    window.DSM_I18N_PATTERNS = rc96p2.concat(morePats, extraPats, newPats, window.DSM_I18N_PATTERNS || []);
+  })();
+
 })();

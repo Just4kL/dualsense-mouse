@@ -37,10 +37,30 @@
     var key = norm(core);
     if (!key) return core;
     if (Object.prototype.hasOwnProperty.call(dict, key)) return dict[key];
-    for (var i = 0; i < patterns.length; i++) {
-      if (patterns[i][0].test(core)) return core.replace(patterns[i][0], patterns[i][1]);
+    // RC9.6: up to 3 passes so a partially translated composite (e.g. an old
+    // generic "Активный профиль: …" pattern) is picked up by a more specific
+    // dynamic rule (profile names, counts, versions, …).
+    var cur = core;
+    for (var pass = 0; pass < 3; pass++) {
+      var changed = false;
+      for (var i = 0; i < patterns.length; i++) {
+        if (patterns[i][0].test(cur)) {
+          var next = cur.replace(patterns[i][0], patterns[i][1]);
+          if (next !== cur) {
+            cur = next;
+            changed = true;
+          }
+          break;
+        }
+      }
+      if (!changed) break;
+      var nk = norm(cur);
+      if (Object.prototype.hasOwnProperty.call(dict, nk)) {
+        cur = dict[nk];
+        break;
+      }
     }
-    return core;
+    return cur;
   }
 
   function translateTextValue(value) {

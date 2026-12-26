@@ -18,8 +18,8 @@ param(
     [string]$EnList,
     [string]$RuBigrams,
     [string]$EnBigrams,
-    [int]$RuWords = 60000,
-    [int]$EnWords = 50000
+    [int]$RuWords = 75000,
+    [int]$EnWords = 65000
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path

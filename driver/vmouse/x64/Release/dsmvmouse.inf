@@ -1,4 +1,4 @@
-; DualSense Mouse — virtual HID mouse + legacy gamepad driver package
+; DualSense Mouse ??? virtual HID mouse + legacy gamepad driver package
 ; (UMDF 2 + VHF, root device).
 ; Build dsmvmouse.dll with the WDK/MinGW build script, generate
 ; dsmvmouse.cat, sign the package, then install from an elevated prompt
@@ -10,7 +10,7 @@ Class       = System
 ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %ManufacturerName%
 CatalogFile = dsmvmouse.cat
-DriverVer   = 12/25/2026,1.1.0.0
+DriverVer   = 12/25/2026,1.2.0.0
 PnpLockdown = 1
 
 [Manufacturer]
@@ -35,6 +35,7 @@ dsmvmouse.dll
 CopyFiles = DsmVmouse_CopyFiles
 Include   = wudfrd.inf
 Needs     = WUDFRD.NT
+AddReg    = DsmVmouse_FFB_AddReg
 
 [DsmVmouse_Device.NT.HW]
 AddReg = DsmVmouse_HW_AddReg
@@ -65,7 +66,59 @@ UmdfFileObjectPolicy = AllowNullAndUnknownFileObjects
 UmdfLibraryVersion = 2.15.0
 ServiceBinary      = %12%\UMDF\dsmvmouse.dll
 
+; DirectInput8 force feedback (pid.dll "Microsoft PID") only treats a HID
+; joystick as force-feedback capable when the OEM force-feedback database has
+; an entry for its VID/PID: CLSID {EEC6993A-B3FD-11D2-A916-00C04FB98638} is
+; the inbox pid.dll effect driver, Attributes is DIFFDEVICEATTRIBUTES
+; (dwFlags=0, dwFFSamplePeriod=1000000 us, dwFFMinTimeResolution=1000000 us)
+; and every effect subkey carries DIEFFECTATTRIBUTES. The VID/PID matches the
+; Logitech RumblePad 2 emulation (046D:C218) created by the VHF descriptor in
+; dsm_pid_descriptor.h; the standard DirectInput effect GUIDs are used.
+[DsmVmouse_FFB_AddReg]
+HKLM,%OemJoystickKey%,OEMName,0,"Logitech RumblePad 2"
+HKLM,"%OemJoystickKey%\OEMForceFeedback",CLSID,0,"{EEC6993A-B3FD-11D2-A916-00C04FB98638}"
+HKLM,"%OemJoystickKey%\OEMForceFeedback",CreatedBy,1,00,08,00,00
+HKLM,"%OemJoystickKey%\OEMForceFeedback",Attributes,1,00,00,00,00,40,42,0f,00,40,42,0f,00
+HKLM,"%OemJoystickFfbEffects%\%FfConst%",,0,"Constant"
+HKLM,"%OemJoystickFfbEffects%\%FfConst%",Attributes,1,26,00,0f,00,01,86,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfRamp%",,0,"Ramp Force"
+HKLM,"%OemJoystickFfbEffects%\%FfRamp%",Attributes,1,27,00,0f,00,02,86,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfSquare%",,0,"Square Wave"
+HKLM,"%OemJoystickFfbEffects%\%FfSquare%",Attributes,1,30,00,0f,00,03,86,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfSine%",,0,"Sine Wave"
+HKLM,"%OemJoystickFfbEffects%\%FfSine%",Attributes,1,31,00,0f,00,03,86,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfTriangle%",,0,"Triangle Wave"
+HKLM,"%OemJoystickFfbEffects%\%FfTriangle%",Attributes,1,32,00,0f,00,03,86,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfSawUp%",,0,"Sawtooth Up Wave"
+HKLM,"%OemJoystickFfbEffects%\%FfSawUp%",Attributes,1,33,00,0f,00,03,86,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfSawDown%",,0,"Sawtooth Down Wave"
+HKLM,"%OemJoystickFfbEffects%\%FfSawDown%",Attributes,1,34,00,0f,00,03,86,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfSpring%",,0,"Spring"
+HKLM,"%OemJoystickFfbEffects%\%FfSpring%",Attributes,1,40,00,0f,00,04,c8,00,00,65,03,00,00,65,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfDamper%",,0,"Damper"
+HKLM,"%OemJoystickFfbEffects%\%FfDamper%",Attributes,1,41,00,0f,00,04,c8,00,00,65,03,00,00,65,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfInertia%",,0,"Inertia"
+HKLM,"%OemJoystickFfbEffects%\%FfInertia%",Attributes,1,42,00,0f,00,04,c8,00,00,65,03,00,00,65,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfFriction%",,0,"Friction"
+HKLM,"%OemJoystickFfbEffects%\%FfFriction%",Attributes,1,43,00,0f,00,04,c8,00,00,65,03,00,00,65,03,00,00,20,00,00,00
+HKLM,"%OemJoystickFfbEffects%\%FfCustom%",,0,"Custom Force"
+HKLM,"%OemJoystickFfbEffects%\%FfCustom%",Attributes,1,28,00,0f,00,05,c8,00,00,fd,03,00,00,fd,03,00,00,20,00,00,00
+
 [Strings]
 ManufacturerName = "DualSense Mouse"
 DeviceName       = "DualSense Mouse Virtual HID (Mouse + Gamepad)"
 DiskName         = "DualSense Mouse Virtual HID Installation Disk"
+OemJoystickKey = "System\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C218"
+OemJoystickFfbEffects = "System\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C218\OEMForceFeedback\Effects"
+FfConst = "{13541C20-8E33-11D0-9AD0-00A0C9A06E35}"
+FfRamp = "{13541C21-8E33-11D0-9AD0-00A0C9A06E35}"
+FfSquare = "{13541C22-8E33-11D0-9AD0-00A0C9A06E35}"
+FfSine = "{13541C23-8E33-11D0-9AD0-00A0C9A06E35}"
+FfTriangle = "{13541C24-8E33-11D0-9AD0-00A0C9A06E35}"
+FfSawUp = "{13541C25-8E33-11D0-9AD0-00A0C9A06E35}"
+FfSawDown = "{13541C26-8E33-11D0-9AD0-00A0C9A06E35}"
+FfSpring = "{13541C27-8E33-11D0-9AD0-00A0C9A06E35}"
+FfDamper = "{13541C28-8E33-11D0-9AD0-00A0C9A06E35}"
+FfInertia = "{13541C29-8E33-11D0-9AD0-00A0C9A06E35}"
+FfFriction = "{13541C2A-8E33-11D0-9AD0-00A0C9A06E35}"
+FfCustom = "{13541C2B-8E33-11D0-9AD0-00A0C9A06E35}"

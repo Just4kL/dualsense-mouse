@@ -1,9 +1,13 @@
-# Виртуальный HID-геймпад DSM для старых игр (RC9.1, драйвер 1.1.0 / ABI 2)
+# Виртуальный HID-геймпад DSM для старых игр (RC9.1 → RC9.6, драйвер 1.2.0 / ABI 3)
 
-Дата: 2026-12-25. Статус: **реализовано в RC9.1**, проверено в VM на уровне
-ОС/DirectInput8; живой тест на NFS Underground 2 и других старых играх —
-следующий шаг (нужен стенд с игрой). Документ объясняет, зачем нужен
-драйвер, почему одного `SendInput` недостаточно, как устроена эмуляция и
+Дата: 2026-12-26. Статус: базовый Game Pad реализован в RC9.1 (драйвер 1.1.0 /
+ABI 2); в **RC9.6 (драйвер 1.2.0 / ABI 3)** добавлена эмуляция **Logitech
+RumblePad 2** (VID 046D / PID C218, Joystick TLC, 12 кнопок, hat, 4 оси) с
+каноническим блоком HID PID 1.0 и обратной связью DirectInput → вибрация
+физического контроллера. Проверено в VM на уровне ОС/DirectInput8 (32/32 PASS);
+живой тест в NFS Underground 2 и других старых играх — следующий шаг (нужен
+стенд с игрой). Документ объясняет, зачем нужен драйвер, почему одного
+`SendInput` недостаточно, как устроена эмуляция (Generic и RumblePad 2), FFB и
 какие у неё границы.
 
 ## 1. Проблема старых игр
@@ -36,7 +40,7 @@ DualSense/DualShock 4 — современные HID-устройства с Son
 | POV-крестовина/кнопки геймпада | нет | да: hat 0..7 + 16 кнопок |
 | DirectInput8 / `joyGetPosEx` | устройство не перечисляется | устройство перечисляется как HID game controller |
 | Игровой контекст ввода | игра видит мышь/клавиатуру, а не контроллер | игра видит контроллер, как физический |
-| Обратная связь (FFB/вибрация) | канала нет | базовая основа HID; FFB/адаптивные триггеры — отдельный будущий слой |
+| Обратная связь (FFB/вибрация) | канала нет | RumblePad 2 (ABI 3): HID PID 1.0 → DirectInput FFB → моторы физического контроллера |
 | Независимость от фокуса/раскладки | ограничена SendInput-политикой | HID-стек доставляет ввод как от устройства |
 
 Важно: `SendInput` остаётся основным резервным путём для мыши/клавиатуры.
@@ -59,21 +63,50 @@ DualSense/DualShock 4 — современные HID-устройства с Son
 
 ## 3. Архитектура решения
 
-### Драйвер (`dsmvmouse`, 1.1.0, ABI 2)
+### Драйвер (`dsmvmouse`, 1.2.0, ABI 3)
 
 - UMDF 2.15 + Virtual HID Framework (VHF), root-устройство
   `ROOT\DSMVMOUSE`, интерфейс
   `{6b1f9c2e-3d4a-4c8b-9f61-2a7d5e0c8a41}` (без изменений).
-- Один VHF-дескриптор с **двумя top-level collections** (у каждой свой
-  Report ID):
+- **Режим эмуляции** (`IOCTL_DSM_VMOUSE_SET_MODE` `0x00222010` /
+  `GET_MODE` `0x00222014`, переключатель `app.legacy_gamepad_emulation`,
+  по умолчанию `rumblepad2`): переключение пересоздаёт VHF-устройство;
+  при ошибке восстанавливается предыдущий режим. Если драйвер открыт
+  (`mouse_driver || legacy_gamepad`), режим и FFB работают независимо от
+  `mouse_driver`/`legacy_gamepad` (мышь-бэкенд по-прежнему решает `mouse_driver`).
+- **Generic (ABI 2, `generic`)** — один VHF-дескриптор с **двумя top-level
+  collections** (у каждой свой Report ID):
   1. **Mouse (Report ID 1)** — без изменений с 1.0.0: 5 кнопок, X/Y
      16-бит относительные, колесо + AC Pan (8 байт).
-  2. **Game Pad (Report ID 2)** — новая: 16 кнопок, POV hat (0..7, null
+  2. **Game Pad (Report ID 2)**: 16 кнопок, POV hat (0..7, null
      state 8 = центр), 6 абсолютных осей 16 бит (0..65535, центр 32768):
      `X, Y, Z, Rx, Ry, Rz` (16 байт). Для диапазона 0..65535 используется
      4-байтное кодирование Logical Maximum (`0x27, 0xFF, 0xFF, 0x00, 0x00`):
      2-байтная запись `0xFFFF` читается Windows HID-парсером как знаковое −1,
      из-за чего DirectInput «квантует» оси в 0/65535 (выявлено в VM).
+- **Logitech RumblePad 2 (ABI 3, `rumblepad2`, по умолчанию):** VID `046D` /
+  PID `C218`, две TLC: мышь (Report ID 1) и **Joystick** (Usage `0x04`,
+  Report ID 2; Usage `0x05` Game Pad не подходит — PID-маппер DirectInput не
+  выставляет FFB): 12 кнопок, POV hat, 4 абсолютные 16-битные оси `X, Y, Z, Rz`.
+  Внутри Joystick TLC — канонический блок **HID PID 1.0**: выходные отчёты
+  `0x11` Set Effect, `0x12` Set Envelope, `0x13` Set Condition, `0x14` Set
+  Periodic, `0x15` Set Constant Force, `0x16` Set Ramp Force, `0x17`/`0x18`
+  Custom Force, `0x1A` Effect Operation, `0x1B` Block Free, `0x1C` Device
+  Control, `0x1D` Device Gain, `0x1E` Custom Force; feature-отчёты `0x11`
+  Create New Effect, `0x12` Block Load, `0x13` PID Pool, `0x14` PID State (все
+  на Usage Page `0x0F`). INF регистрирует `OEMName` и `OEMForceFeedback` под
+  `HKLM\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C218`
+  (`CLSID {EEC6993A-B3FD-11D2-A916-00C04FB98638}` = pid.dll,
+  `DIFFDEVICEATTRIBUTES`, 12 стандартных эффектов `DIEFFECTATTRIBUTES`) — без
+  этой записи DirectInput8 не выставляет `DIDC_FORCEFEEDBACK`.
+- **Обратная связь:** драйвер декодирует PID-отчёты в `DSM_VMOUSE_FEEDBACK`
+  (`GET_FEEDBACK` `0x00222018`: `strong`, `weak`, `active`, `sequence`;
+  Constant/Ramp Force → сильный мотор, Periodic → слабый, Device Gain,
+  Effect Operation start/solo/stop, Block Free, Device Control, Create New
+  Effect); хост опрашивает 60 Гц и передаёт значения в `feedback.rs` — моторы
+  физического контроллера (DualSense/DualShock 4/Xbox) работают в
+  Normal/Mismatch/Handoff, Eco/Deep будятся; условия (Spring/Damper/Inertia/
+  Friction) намеренно не превращаются в постоянную вибрацию.
 - Windows HID-класс сам делит TLC на два дочерних устройства:
   `HID-compliant mouse` и `HID-compliant game controller` (стандартный
   generic-геймпад, без Sony-специфики).
@@ -95,18 +128,22 @@ DualSense/DualShock 4 — современные HID-устройства с Son
 
 ### Приложение (`src/driver.rs`, `src/inject2.rs`, `src/engine2.rs`)
 
-- `DRIVER_ABI_VERSION = 2`, `DRIVER_ABI_MIN_VERSION = 1`: старый драйвер
+- `DRIVER_ABI_VERSION = 3`, `DRIVER_ABI_MIN_VERSION = 1`: старый драйвер
   1.0 (ABI 1) продолжает работать для мыши; геймпад при этом недоступен и
-  настройка безопасно игнорируется.
-- `DsmGamepadInput` (16 байт) и `DriverMouse::send_gamepad`;
-  `supports_gamepad()` проверяет ABI >= 2. Маппинг
-  `gamepad_from_state(&ControllerState)` — чистая функция с unit-тестами.
+  настройка безопасно игнорируется. `supports_gamepad()` проверяет ABI >= 2,
+  `supports_feedback()` — ABI >= 3 (режимы эмуляции + `GET_FEEDBACK`).
+- `DsmGamepadInput` (16 байт) и `DriverMouse::send_gamepad`,
+  `set_gamepad_emulation(mode)` / `poll_gamepad_feedback()`;
+  маппинг `gamepad_from_state(&ControllerState)` и `DsmBuildRumblepadReport`
+  (12 кнопок/4 оси) — чистые функции с unit-тестами.
 - Настройка `app.legacy_gamepad` (по умолчанию **включена**). В карточке
   «Система → Драйвер» есть переключатель, статус виртуального геймпада и
   пояснение. Если современная игра видит два контроллера (реальный
   DualSense + виртуальный), переключатель можно выключить.
-- Мост работает только когда драйвер открыт и включён (`mouse_driver`),
-  ABI >= 2, режим `Normal`/`Mismatch`/`Handoff`, без захвата расширением,
+- Мост геймпада работает, когда драйвер открыт (`mouse_driver || legacy_gamepad`;
+  при выключенной мыши драйвере handle всё равно открывается для геймпада/FFB,
+  а мышь-бэкенд остаётся на `mouse_driver`), ABI >= 2, режим
+  `Normal`/`Mismatch`/`Handoff`, без захвата расширением,
   без tester-move, без guard/anti-cheat/pause/Doom. **Handoff** (полноэкранная
   или Steam-игра) отключает только эмуляцию мыши/клавиатуры — виртуальный
   геймпад продолжает получать состояние физического контроллера, иначе
@@ -167,26 +204,32 @@ DirectInput8 `DIJOYSTATE`: `lX/lY/lZ/lRx/lRy/lRz` — те же оси;
   без чтения памяти чужих процессов, без обхода античитов. Драйвер — наш
   UMDF/VHF в пользовательском режиме, с теми же ACL, что и виртуальная
   мышь; при обнаружении античита не используется.
-- **Обратная связь:** HID Game Pad TLC — базовый ввод; вибрация/FFB и
-  адаптивные триггеры для старых игр потребуют отдельного канала
-  (HID PID/feedback или XInput) и не входят в RC9.1.
+- **Обратная связь:** в RC9.6 (драйвер 1.2.0 / ABI 3) старые игры получают
+  Force Feedback через стандартный HID PID 1.0 в режиме RumblePad 2; вибрация
+  эффектов передаётся на моторы физического контроллера. Адаптивные триггеры
+  для старых игр и XInput-эмуляция по-прежнему вне области (см. раздел 2).
 
 ## 5. Проверка
 
-- Unit: `protocol_constants_match_driver_header` (ABI 2, IOCTL, размеры
-  структур, синхронность C-заголовка и Rust), `gamepad_mapping_and_encoding`
-  (оси, триггеры, hat, кнопки, нейтраль).
-- VM (`driver/safe-zone/vm-test/dsmtest.c`): PING=2, негативные проверки
-  GAMEPAD IOCTL (flags, hat, короткий буфер), отправка тестового пакета,
-  перечисление **DirectInput8** (`DI8DEVCLASS_GAMECTRL`) с проверкой
-  VID/PID 1209:0001, 6 осей/16 кнопок/1 POV, чтение состояния
-  (`lX=0x1234 … lRz=0x3333`, POV=9000°, кнопки 1 и 3), RESET →
-  центрирование; плюс прежние тесты мыши/курсора.
+- Unit: `protocol_constants_match_driver_header` (ABI 3, IOCTL, размеры
+  структур, синхронность C-заголовка, Rust и дескриптора/INF),
+  `gamepad_mapping_and_encoding` (оси, триггеры, hat, кнопки, нейтраль,
+  RumblePad 2), `legacy_gamepad_keeps_driver_open_when_mouse_driver_is_off`,
+  FFB-тесты (`external_ffb_rumble_drives_motors_in_normal_and_handoff_and_stops`
+  и др.); ядро 284 passed / 4 ignored.
+- VM (`driver/safe-zone/vm-test/dsmtest.c`, **32/32 PASS**, `last-run-serial.txt`):
+  PING=3; generic ABI 3 (Get/SetMode негативные, GAMEPAD IOCTL, DirectInput8
+  VID/PID 1209:0001, 6 осей/16 кнопок/1 POV, состояние, RESET) + режим
+  RumblePad 2: DirectInput8 VID/PID `046D:C218`, 4 оси/12 кнопок/1 POV,
+  `DIDC_FORCEFEEDBACK` (`ffb=1`), чтение состояния/центрирование, FFB
+  `CreateEffect` ConstantForce → `strong=204`, `Stop` → `0`, Sine → `weak=179`,
+  возврат в generic; плюс движение курсора.
 - Живой тест на NFS Underground 2 и других старых играх — **ещё не
   выполнен** (нужен игровой стенд). До него статус: «проверено ядро
   HID/DirectInput в VM; игровая совместимость ожидает живого теста».
 - Если установлен только драйвер 1.0 (ABI 1): `dsmtest`/UI покажут
-  отсутствие поддержки геймпада; нужно обновить пакет до 1.1.0.
+  отсутствие поддержки геймпада; нужно обновить пакет до 1.2.0 (ABI 3,
+  `dsmvmouse-1.2.0.zip`), для FFB/RumblePad 2 обязателен 1.2.0.
 
 ## 6. Установка/обновление
 
@@ -202,8 +245,11 @@ powershell -ExecutionPolicy Bypass -File driver\safe-zone\scripts\04-trust-and-i
 
 После обновления драйвера перезапустите `DualSenseMouse.exe` (или
 переподключите устройство через диспетчер устройств), чтобы приложение
-открыло новый ABI 2. В карточке «Система → Драйвер» появится строка
-«Виртуальный геймпад» и переключатель.
+открыло новый ABI 3. В карточке «Система → Драйвер» появятся строка
+«Виртуальный геймпад», переключатель и выбор эмуляции
+«Logitech RumblePad 2 (FFB, для старых игр)» / «Generic (16 кнопок, 6 осей)».
+При первой установке INF создаёт ключ OEMForceFeedback для `VID_046D&PID_C218`
+(раздел реестра DirectInput); удаление драйвера ключ не удаляет.
 
 ## 7. Ограничения и риски
 
@@ -222,5 +268,8 @@ powershell -ExecutionPolicy Bypass -File driver\safe-zone\scripts\04-trust-and-i
   Windows нужна коммерческая/attestation-подпись (внешний блокер).
 - **Живой тест:** реальные старые игры могут требовать конкретный
   VID/PID, 4-осевой режим, нестандартный порядок осей или иметь баги
-  DirectInput; после проверки на NFS U2 и других играх возможна
-  корректировка раскладки/дескриптора без изменения архитектуры.
+  DirectInput; режим RumblePad 2 (`046D:C218`) выбран именно для совместимости
+  со старыми играми, но живой прогон NFS U2 и др. ещё предстоит; после него
+  возможна корректировка раскладки/дескриптора без изменения архитектуры.
+  Реальная вибрация на физическом геймпаде в VM не проверялась (нет проброса
+  HID/моторов) — проверяется владельцем на ПК.

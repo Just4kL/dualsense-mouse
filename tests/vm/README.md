@@ -24,7 +24,7 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   экземпляр не получит single-instance mutex и просто откроет браузер первого).
 - `stages/20-app-smoke.ps1` — запуск приложения, `/api/bootstrap` (версия
   совпадает с `version.txt`/Cargo.toml, метка «Бета», версии Swipe-KeyPad/STT читаются
-  из `C:\Test\extensions\*\extension.json` (0.3.1 / 0.2.4) — API 2, STT в
+  из `C:\Test\extensions\*\extension.json` (0.3.2 / 0.2.6) — API 2, STT в
   расширениях и в модулях обновлений, capability `input.observe` без
   `input.capture`, `gamepad_feedback`, энергосбережение `energy_saver=true` по
   умолчанию, игровая отдача Forza `game_haptics.enabled=false` по умолчанию,
@@ -35,7 +35,7 @@ DualSense Mouse в изолированной Windows 11 VM (без сети, `-
   `display.controller_name/controller_kind`, `live.motion`/`live.aim` с
   `vx_dps`/`vy_dps`, `live.energy` с порогами 60/300/1800 с и
   `live.game_haptics`, приём синтетического 324-байтного UDP-пакета Forza
-  Horizon Data Out и активная отдача в live, голосовой оператор (STT 0.2.4):
+  Horizon Data Out и активная отдача в live, голосовой оператор (STT 0.2.6):
   `--version`/`--selftest`, CLI `--route-command` dry-run (громкость без
   кодового слова по умолчанию, строгий guard при `wake_word_required=true`,
   алиас `танки → tanki.exe`, shell off, подтверждение dry-run, обязательность
@@ -103,8 +103,8 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```powershell
 # один раз: базовый образ для быстрых прогонов (~10-15 мин, затем не нужен)
 python tests\vm\build_app_base.py
-# Проверка обновления RC9.4 -> текущая сборка (необязательно, путь к старому MSI)
-$env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.4-x64.msi'
+# Проверка обновления RC9.5 -> текущая сборка (необязательно, путь к старому MSI)
+$env:DSM_OLD_MSI = 'dist\DualSenseMouse-0.2.10-beta-rc9.5-x64.msi'
 python tests\vm\build_app_media.py
 python tests\vm\run_app_vm.py   # быстрый overlay поверх appbase.qcow2 (2-4 мин)
 ```

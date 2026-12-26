@@ -342,6 +342,9 @@ pub struct FeedbackInput {
     pub energy_level: EnergyLevel,
     /// Live Forza telemetry haptic demand (inactive when no telemetry).
     pub game: HapticDemand,
+    /// Legacy-game force feedback read from the virtual gamepad driver
+    /// (`Shared.ffb_rumble`): (left/strong, right/weak) 0..255. Zero = off.
+    pub ffb_rumble: (u8, u8),
 }
 
 impl FeedbackInput {
@@ -374,6 +377,8 @@ impl FeedbackInput {
             .lock()
             .map(|g| *g)
             .unwrap_or_default();
+        let packed = shared.ffb_rumble.load(Ordering::Relaxed);
+        let ffb_rumble = ((packed & 0xFF) as u8, ((packed >> 8) & 0xFF) as u8);
         FeedbackInput {
             mode,
             app_enabled: shared.enabled.load(Ordering::Relaxed),
@@ -385,6 +390,7 @@ impl FeedbackInput {
             has_full_report: state.full,
             energy_level: energy::cached_level(shared),
             game,
+            ffb_rumble,
         }
     }
 }
@@ -480,6 +486,10 @@ pub struct Runtime {
     /// Last game-driven demand/effects written while telemetry was active.
     game_demand: Option<HapticDemand>,
     game_fx: Option<Effects>,
+    /// Legacy-game force feedback (virtual gamepad PID): whether it owns the
+    /// output right now and the last stable packet written for it.
+    ffb_active: bool,
+    ffb_sent: Option<Effects>,
 }
 
 impl Runtime {
@@ -495,6 +505,8 @@ impl Runtime {
             last_pulse: None,
             game_demand: None,
             game_fx: None,
+            ffb_active: false,
+            ffb_sent: None,
         }
     }
 
@@ -512,10 +524,27 @@ impl Runtime {
         if !self.due(now) {
             return Vec::new();
         }
+        let pol = policy(input.feedback_mode, self.transport);
+        let app_owned =
+            input.app_enabled && matches!(input.mode, Mode::Normal | Mode::Mismatch);
+        // Legacy-game force feedback (virtual gamepad PID) wakes the effects
+        // runtime even in Eco/Deep: a game actively requesting rumble is
+        // activity, not idle.
+        let ffb = input.ffb_rumble;
+        let ffb_on = ffb.0 != 0 || ffb.1 != 0;
+        let ffb_allowed = ffb_on
+            && input.app_enabled
+            && pol != FeedbackPolicy::Off
+            && matches!(input.mode, Mode::Normal | Mode::Mismatch | Mode::Handoff);
+        let energy_level = if ffb_allowed {
+            EnergyLevel::Active
+        } else {
+            input.energy_level
+        };
         // Energy saver slows polling in Eco/Deep and stops it completely in
         // Sleep. Sleep still lets the HID loop read input, so any real input
         // immediately wakes the controller and resumes polling.
-        let Some(interval) = energy::feedback_poll_interval(input.energy_level) else {
+        let Some(interval) = energy::feedback_poll_interval(energy_level) else {
             return Vec::new();
         };
         if let Some(last) = self.last_poll {
@@ -533,9 +562,6 @@ impl Runtime {
             // Bluetooth simple mode: no enhanced output/effects support.
             return out;
         }
-        let pol = policy(input.feedback_mode, self.transport);
-        let app_owned =
-            input.app_enabled && matches!(input.mode, Mode::Normal | Mode::Mismatch);
         let restore_for_user = |out: &mut Vec<Vec<u8>>| {
             out.push(encode_for_mode(
                 self.kind,
@@ -547,10 +573,12 @@ impl Runtime {
         // Eco/Deep/Sleep: when the app owns the pad, switch lights/player LEDs
         // and trigger resistance off once, stop rumble and game haptics. A
         // game in Handoff keeps ownership; only our game haptics are dropped.
-        if input.energy_level >= EnergyLevel::Eco {
+        if energy_level >= EnergyLevel::Eco {
             self.game_demand = None;
             self.game_fx = None;
             self.rumble_until = None;
+            self.ffb_active = false;
+            self.ffb_sent = None;
             if app_owned {
                 if !matches!(self.applied, Some(Applied::PowerSave)) {
                     out.push(encode_for_mode(
@@ -573,27 +601,35 @@ impl Runtime {
             && input.app_enabled
             && input.mode == Mode::Handoff
             && pol != FeedbackPolicy::Off;
-        if !app_owned && !game_handoff {
-            if self.applied.is_some() || self.game_demand.is_some() {
+        let ffb_handoff = ffb_allowed && input.mode == Mode::Handoff;
+        if !app_owned && !game_handoff && !ffb_handoff {
+            if self.applied.is_some() || self.game_demand.is_some() || self.ffb_active {
                 restore_for_user(&mut out);
                 self.applied = None;
                 self.game_demand = None;
                 self.game_fx = None;
                 self.rumble_until = None;
+                self.ffb_active = false;
+                self.ffb_sent = None;
             }
             return out;
         }
         if pol == FeedbackPolicy::Off {
-            if self.applied.is_some() || self.game_demand.is_some() {
+            if self.applied.is_some() || self.game_demand.is_some() || self.ffb_active {
                 restore_for_user(&mut out);
                 self.applied = None;
                 self.game_demand = None;
                 self.game_fx = None;
                 self.rumble_until = None;
+                self.ffb_active = false;
+                self.ffb_sent = None;
             }
             return out;
         }
         if input.game.active && (app_owned || game_handoff) {
+            // Forza telemetry haptics take precedence over legacy FFB.
+            self.ffb_active = false;
+            self.ffb_sent = None;
             let Some(mut fx) =
                 game_feedback::effects_for(&input.game, self.kind, self.transport, app_owned)
             else {
@@ -637,6 +673,68 @@ impl Runtime {
                 self.rumble_until = None;
             }
             return out;
+        }
+        // Legacy-game force feedback (virtual gamepad PID): app-owned modes
+        // (Normal/Mismatch) keep the scene lightbar/triggers and add the
+        // requested motor strengths; Handoff drives only the motors after a
+        // one-shot neutral lighting reset. Repeated identical strengths are
+        // deduplicated so idle polling costs nothing.
+        if ffb_allowed {
+            let setup_on = matches!(self.applied, Some(Applied::PowerSave));
+            let fx = if app_owned {
+                match pol {
+                    FeedbackPolicy::Rich { triggers } => {
+                        rich_effects(scene_for(input), triggers, Some(ffb), setup_on)
+                    }
+                    _ => Effects {
+                        rumble_left: ffb.0,
+                        rumble_right: ffb.1,
+                        ..Effects::default()
+                    },
+                }
+            } else {
+                let mut e = Effects {
+                    rumble_left: ffb.0,
+                    rumble_right: ffb.1,
+                    ..Effects::default()
+                };
+                if !self.ffb_active {
+                    // First frame after Handoff: neutral lighting once.
+                    e.lightbar_setup = Some(0x01);
+                    e.lightbar_color = Some(LED_BLUE);
+                    e.player_leds = Some(PLAYER_LEDS[0] | 0x20);
+                }
+                e
+            };
+            let mut stable = fx;
+            stable.lightbar_setup = None;
+            if !app_owned {
+                stable.lightbar_color = None;
+                stable.player_leds = None;
+            }
+            if !self.ffb_active || self.ffb_sent != Some(stable) {
+                out.push(encode_for_mode(
+                    self.kind,
+                    self.transport,
+                    &fx,
+                    self.rumble_mode,
+                ));
+                self.ffb_sent = Some(stable);
+                self.ffb_active = true;
+                self.applied = None;
+                self.game_demand = None;
+                self.game_fx = None;
+                self.rumble_until = None;
+            }
+            return out;
+        }
+        // FFB just ended while the app owns the pad: rebuild the normal scene
+        // (rumble off) below. In Handoff the early branch above restored the
+        // neutral user effects and returned.
+        if self.ffb_active {
+            self.ffb_active = false;
+            self.ffb_sent = None;
+            self.applied = None;
         }
         // No game demand: normal scene/event policy resumes. If game haptics
         // owned the output before, the next packet below rebuilds the scene.
@@ -731,6 +829,7 @@ mod tests {
             has_full_report: true,
             energy_level: EnergyLevel::Active,
             game: HapticDemand::default(),
+            ffb_rumble: (0, 0),
         }
     }
 
@@ -1263,5 +1362,59 @@ mod tests {
         assert_eq!(ds4[1], 0x01);
         assert_eq!(ds4[4], 0);
         assert_eq!(ds4[5], 170);
+    }
+
+    #[test]
+    fn external_ffb_rumble_drives_motors_in_normal_and_handoff_and_stops() {
+        let mut rt = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
+        let t0 = Instant::now();
+        let mut input = base_input();
+        input.ffb_rumble = (120, 40);
+        // Even a low energy level is woken by active game FFB.
+        input.energy_level = EnergyLevel::Deep;
+        let first = rt.poll(t0, &input);
+        assert_eq!(first.len(), 1, "first FFB frame must be written");
+        // DualSense USB output: raw[0]=report id, common struct starts at [1];
+        // rumble right at raw[3], rumble left at raw[4].
+        assert_eq!((first[0][4], first[0][3]), (120, 40));
+        // Identical sample is deduplicated (no extra USB traffic).
+        assert!(rt.poll(t0 + Duration::from_millis(50), &input).is_empty());
+        // Changed strengths are sent immediately.
+        input.ffb_rumble = (200, 10);
+        let changed = rt.poll(t0 + Duration::from_millis(100), &input);
+        assert_eq!(changed.len(), 1);
+        assert_eq!((changed[0][4], changed[0][3]), (200, 10));
+        // FFB stops in app-owned mode: the normal scene packet restores
+        // lighting/triggers with zero rumble.
+        input.ffb_rumble = (0, 0);
+        input.energy_level = EnergyLevel::Active;
+        let stopped = rt.poll(t0 + Duration::from_millis(150), &input);
+        assert_eq!(stopped.len(), 1, "scene must be rebuilt when FFB stops");
+        assert_eq!((stopped[0][4], stopped[0][3]), (0, 0));
+        assert!(rt
+            .poll(t0 + Duration::from_millis(200), &input)
+            .is_empty());
+
+        // Handoff (old fullscreen game owns input): motors work, LEDs get a
+        // one-shot neutral reset, and stopping restores the user effects.
+        let mut rt2 = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
+        let mut handoff = base_input();
+        handoff.mode = Mode::Handoff;
+        handoff.ffb_rumble = (90, 30);
+        let h1 = rt2.poll(t0, &handoff);
+        assert_eq!(h1.len(), 1);
+        assert_eq!((h1[0][4], h1[0][3]), (90, 30));
+        assert!(rt2.poll(t0 + Duration::from_millis(50), &handoff).is_empty());
+        handoff.ffb_rumble = (0, 0);
+        let h_stop = rt2.poll(t0 + Duration::from_millis(100), &handoff);
+        assert_eq!(h_stop.len(), 1, "handoff stop must restore neutral effects");
+        assert_eq!((h_stop[0][4], h_stop[0][3]), (0, 0));
+
+        // Paused mode never vibrates.
+        let mut rt3 = Runtime::new(ControllerKind::DualSense, Transport::Usb, RumbleMode::Legacy);
+        let mut paused = base_input();
+        paused.mode = Mode::Paused;
+        paused.ffb_rumble = (150, 150);
+        assert!(rt3.poll(t0, &paused).is_empty());
     }
 }

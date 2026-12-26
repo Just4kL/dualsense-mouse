@@ -17,7 +17,10 @@ use alloc::vec::Vec;
 pub const DEFAULT_CONTEXT_SCORE: f32 = 1.3;
 
 /// Maximum number of extracted phrases kept in a context graph.
-const MAX_PHRASES: usize = 32;
+/// DSM patch (STT 0.2.6): raised from 32 to 64 so up to 128 explicit
+/// hotwords (built-in command phrases + aliases + custom commands) can be
+/// evaluated; the Aho-Corasick automaton stays tiny.
+const MAX_PHRASES: usize = 64;
 
 #[derive(Clone, Debug)]
 struct Node {

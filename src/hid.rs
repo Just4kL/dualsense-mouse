@@ -535,6 +535,9 @@ fn read_loop_xinput(
     let mut last_energy_eval = Instant::now() - Duration::from_secs(1);
     let mut locator_last: Option<bool> = None;
     let mut locator_last_write = Instant::now() - Duration::from_secs(1);
+    // RC9.6: legacy-game force feedback from the virtual gamepad driver.
+    let mut ffb_last: (u8, u8) = (0, 0);
+    let mut ffb_last_write = Instant::now() - Duration::from_secs(1);
     crate::energy::note_activity(shared);
     loop {
         if !shared.is_running() {
@@ -567,7 +570,9 @@ fn read_loop_xinput(
         }
         let level = crate::energy::cached_level(shared);
         let locator_active = shared.locator.lock().map(|l| l.active).unwrap_or(false);
-        if level == crate::energy::EnergyLevel::Sleep && !active && !locator_active {
+        let packed_ffb = shared.ffb_rumble.load(std::sync::atomic::Ordering::Relaxed);
+        let ffb = ((packed_ffb & 0xFF) as u8, ((packed_ffb >> 8) & 0xFF) as u8);
+        if level == crate::energy::EnergyLevel::Sleep && !active && !locator_active && ffb == (0, 0) {
             std::thread::sleep(Duration::from_millis(8));
             continue;
         }
@@ -598,6 +603,14 @@ fn read_loop_xinput(
             let _ = api.set_rumble(slot, 0, 0);
         }
         locator_last = None;
+        // Legacy-game FFB: mirror the virtual gamepad's rumble onto XInput
+        // motors (strong -> left, weak -> right), deduplicated and refreshed
+        // at ~25 Hz so an external reset cannot leave the motors running.
+        if ffb != ffb_last || (ffb != (0, 0) && ffb_last_write.elapsed() >= Duration::from_millis(40)) {
+            let _ = api.set_rumble(slot, ffb.0, ffb.1);
+            ffb_last = ffb;
+            ffb_last_write = now;
+        }
         std::thread::sleep(Duration::from_millis(4));
     }
 }

@@ -62,6 +62,13 @@ try {
         $stOk = ($LASTEXITCODE -eq 0) -and ($stOut -match 'STT SELFTEST PASS') -and ($stOut -match ('version=' + [regex]::Escape($ver))) -and ($stOut -match 'langs=[^\r\n]*en[^\r\n]*ru')
         Assert-Qa -Name 'stt_selftest_loads_models' -Condition $stOk -Detail $stOut.Trim() -Severity 'severe' -Category 'stt'
 
+        # STT 0.2.6: hotwords cap 64 -> 128 short phrases with built-in RU/EN
+        # command phrases; tinyasr context MAX_PHRASES 32 -> 64.
+        $sttCfgSrc = Get-Content (Join-Path $repo 'extensions\stt\src\config.rs') -Raw -Encoding UTF8
+        $tinyCtxSrc = Get-Content (Join-Path $repo 'extensions\stt\vendor\tinyasr\src\context.rs') -Raw -Encoding UTF8
+        $hotOk = ($sttCfgSrc -match 'out\.len\(\) >= 128') -and ($sttCfgSrc -match 'Built-in command phrases') -and ($tinyCtxSrc -match 'const MAX_PHRASES: usize = 64;')
+        Assert-Qa -Name 'stt_0_2_6_hotwords_cap_128_and_tinyasr_phrases_64' -Condition $hotOk -Detail ("hotwords128=" + ($sttCfgSrc -match 'out\.len\(\) >= 128') + " builtin=" + ($sttCfgSrc -match 'Built-in command phrases') + " maxphrases64=" + ($tinyCtxSrc -match 'MAX_PHRASES: usize = 64')) -Severity 'severe' -Category 'stt'
+
         # Voice operator CLI (STT 0.2.1): dry-run routing without microphone or side effects.
         $routeDir = Join-Path $env:TEMP ("dsm-stt-route-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
         New-Item -ItemType Directory -Force -Path (Join-Path $routeDir 'stt') | Out-Null

@@ -3,7 +3,7 @@
 //!
 //! Usage:
 //!   gen_lexicon <ru_full.txt> <en_full.txt> <out.bin> \
-//!       [ru_words=60000] [en_words=50000] [ru_bigrams.txt] [en_bigrams.txt]
+//!       [ru_words=75000] [en_words=65000] [ru_bigrams.txt] [en_bigrams.txt]
 //!
 //! Sources:
 //! * https://github.com/hermitdave/FrequencyWords (MIT), `content/2018/ru/ru_full.txt`
@@ -145,12 +145,12 @@ fn main() {
     if args.len() < 4 {
         eprintln!(
             "usage: gen_lexicon <ru_full.txt> <en_full.txt> <out.bin> \
-             [ru_words=60000] [en_words=50000] [ru_bigrams.txt] [en_bigrams.txt]"
+             [ru_words=75000] [en_words=65000] [ru_bigrams.txt] [en_bigrams.txt]"
         );
         std::process::exit(2);
     }
-    let ru_n: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(60_000);
-    let en_n: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(50_000);
+    let ru_n: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(75_000);
+    let en_n: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(65_000);
     let ru_text = std::fs::read_to_string(&args[1]).expect("read ru list");
     let en_text = std::fs::read_to_string(&args[2]).expect("read en list");
     let mut ru = build_lang("ru", &ru_text, RU_ALPHABET, ru_n);

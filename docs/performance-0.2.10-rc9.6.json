@@ -1,0 +1,28 @@
+{
+    "measured_at":  "2026-12-26 06:12:35",
+    "exe":  "C:\\Open Code projects\\dualsense-mouse\\dist\\DualSenseMouse.exe",
+    "exe_bytes":  3636224,
+    "sampling_seconds":  8,
+    "cpu_cores":  16,
+    "idle":  {
+                 "ws_mb":  26.58,
+                 "private_mb":  6.57,
+                 "cpu_core_pct":  7.61,
+                 "cpu_system_pct":  0.48,
+                 "threads":  29
+             },
+    "ui_open":  {
+                    "service":  {
+                                    "ws_mb":  30.18,
+                                    "private_mb":  8.35,
+                                    "cpu_core_pct":  7.99,
+                                    "cpu_system_pct":  0.5,
+                                    "threads":  30
+                                },
+                    "browser":  {
+                                    "processes":  15,
+                                    "ws_mb":  814.51,
+                                    "private_mb":  360.58
+                                }
+                }
+}

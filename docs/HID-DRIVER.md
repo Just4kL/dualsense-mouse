@@ -1,10 +1,58 @@
 # HID-драйвер DSM: статус, аудит и путь к коммерческой подписи
 
-Дата: 2026-12-25. Версия драйвера: **1.1.0 (ABI 2)** в 0.2.10-beta-rc9.1;
-аудит ниже — по базе **1.0.0** (0.2.10-beta-rc1–rc7) и остаётся в силе.
+Дата: 2026-12-26. Версия драйвера: **1.2.0 (ABI 3)** в 0.2.10-beta-rc9.6
+(1.1.0 / ABI 2 — в rc9.1); аудит ниже — по базе **1.0.0**
+(0.2.10-beta-rc1–rc7) и остаётся в силе.
 Основание: цикл 0.2.10-beta-rc1–rc7 (rc1 — аудит, rc2 — откат `pnputil` +
 health-check, rc7 — fail-closed откат, валидация INF, пауза handle движка и
-проверка результата); rc9.1 — расширение Game Pad без изменения модели угроз.
+проверка результата); rc9.1 — расширение Game Pad без изменения модели угроз;
+rc9.6 — RumblePad 2 / HID PID 1.0 FFB и запись OEMForceFeedback в HKLM.
+
+## 0.1. RC9.6 — драйвер 1.2.0 (ABI 3): RumblePad 2, HID PID 1.0 FFB
+
+- **Режимы эмуляции** (`IOCTL_DSM_VMOUSE_SET_MODE` `0x00222010`,
+  `GET_MODE` `0x00222014`): `0` generic (ABI 2 Game Pad TLC), `1` Logitech
+  RumblePad 2 (по умолчанию в приложении). Переключение пересоздаёт VHF-девайс
+  (старый handle удаляется до `VhfCreate`), при ошибке восстанавливается
+  предыдущий режим; `LastStartStage` помогает диагностировать этап
+  `WdfIoTargetCreate/Open → VhfCreate → VhfStart`.
+- **RumblePad 2** (`driver/vmouse/dsm_pid_descriptor.h`, `g_DsmRumblepadDescriptor`,
+  1375 байт): VID `046D` / PID `C218`; мышь (Report ID 1) + **Joystick TLC**
+  (Usage `0x04`, Report ID 2: 12 кнопок, POV hat, 4 оси X/Y/Z/Rz по 16 бит);
+  вложенный канонический блок HID PID 1.0: выходы `0x11..0x1E`, feature
+  `0x11` Create New Effect (3 Б), `0x12` Block Load (4 Б), `0x13` PID Pool
+  (4 Б), `0x14` PID State (2 Б), все на Usage Page `0x0F` (важно: после
+  Create New Effect страница сбрасывается на Generic Desktop, поэтому перед
+  каждым feature-отчётом явно выставляется `0x05 0x0F`). Все отчёты выровнены
+  по байтам, Report ID уникальны; PID State input не объявляется, чтобы
+  DirectInput показывал ровно 4 оси/12 кнопок/1 POV.
+- **Почему INF пишет в реестр:** DirectInput8 подключает PID-маппер (pid.dll)
+  только при наличии ключа
+  `HKLM\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C218\OEMForceFeedback`
+  (`CLSID {EEC6993A-B3FD-11D2-A916-00C04FB98638}`, `CreatedBy`,
+  `DIFFDEVICEATTRIBUTES` = `0,1000000,1000000`, 12 стандартных эффектов
+  DirectInput с `DIEFFECTATTRIBUTES`) и `OEMName`. Без ключа DirectInput8
+  возвращает `DIDC_FORCEFEEDBACK = 0` даже при корректном дескрипторе.
+  Ключ создаётся секцией `[DsmVmouse_FFB_AddReg]` из `dsmvmouse.inf`.
+- **Декодирование FFB** (`DsmHandlePidOutput`, `DsmEvtVhfGetFeature`,
+  `DsmEvtVhfSetFeature`): Create New Effect (feature `0x11`) → выделение
+  блока (Effect Block Index 1..40), Block Load (`0x12`) → EBI/статус/пул,
+  Pool (`0x13`) → 0xFFFF/40/device-managed, State (`0x14`) → EBI/флаги;
+  Set Effect (`0x11`), Set Constant (`0x15`), Ramp (`0x16`), Periodic (`0x14`),
+  Effect Operation (`0x1A`), Block Free (`0x1B`), Device Control (`0x1C`),
+  Device Gain (`0x1D`). `DSM_VMOUSE_FEEDBACK` (`GET_FEEDBACK` `0x00222018`):
+  `strong` (Constant/Ramp, 0..10000 → 0..255), `weak` (Periodic), `active`,
+  `sequence`. Условия (Spring/Damper/Inertia/Friction) не маппятся в вибрацию.
+- **Версия/сборка:** `DriverVer = 12/25/2026,1.2.0.0`, пакет
+  `dsmvmouse-1.2.0.zip`, `dsmvmouse.dll` ~73 КБ, `dsmvmouse.cat` 8 478 Б;
+  ABI 3, `PING` возвращает 3; хостовые константы/тесты — `src/driver.rs`
+  (`DRIVER_ABI_VERSION = 3`, `supports_feedback()`).
+- **Проверка:** VM `dsmtest.exe` — **32/32 PASS** (generic ABI 3 + RumblePad 2
+  DirectInput8 VID/PID `046D:C218`, 4 оси/12 кнопок/1 POV, `ffb=1`,
+  ConstantForce → `strong=204`, Stop → `0`, Sine → `weak=179`, RESET, курсор);
+  серийный лог — `driver/safe-zone/vm-test/last-run-serial.txt`. Ограничения:
+  живой тест в старых играх и реальная вибрация на физическом геймпаде — за
+  владельцем (в VM нет проброса HID/моторов).
 
 ## 0. RC9.1 — драйвер 1.1.0 (ABI 2): виртуальный HID-геймпад
 
@@ -41,7 +89,7 @@ health-check, rc7 — fail-closed откат, валидация INF, пауза
   `driver/vmouse/dsmvmouse.inf`, общий протокол `driver/dsm_vmouse_ioctl.h`.
 - Без драйвера приложение полностью работает через `SendInput`. Portable-сборка
   и установщик MSI драйвер не ставят; драйвер поставляется отдельным архивом
-  `dsmvmouse-1.1.0.zip` (ранее `dsmvmouse-1.0.0.zip`) и обновляется модулем `hid-driver` только если уже
+  `dsmvmouse-1.2.0.zip` (ранее `dsmvmouse-1.1.0.zip` / `1.0.0.zip`) и обновляется модулем `hid-driver` только если уже
   установлен (`pnputil` + UAC).
 - Сейчас пакет подписан **самоподписанным тестовым сертификатом**
   `CN=DualSense Mouse Driver Development`. Обычный пользователь без

@@ -8,10 +8,10 @@ pub const SCHEMA_VERSION: u32 = 11;
 
 /// Hard limits for recorded macros (a macro is keyboard-only; mouse clicks
 /// and cursor motion stay ordinary profile actions).
-pub const MAX_MACRO_STEPS: usize = 32;
-pub const MACRO_HOLD_MAX_MS: u16 = 1000;
-pub const MACRO_PAUSE_MAX_MS: u16 = 2000;
-pub const MACRO_TOTAL_MAX_MS: u32 = 10_000;
+pub const MAX_MACRO_STEPS: usize = 64;
+pub const MACRO_HOLD_MAX_MS: u16 = 2000;
+pub const MACRO_PAUSE_MAX_MS: u16 = 5000;
+pub const MACRO_TOTAL_MAX_MS: u32 = 30_000;
 
 /// One step of a recorded macro: a key combo plus an optional hold and a pause
 /// after the step. `hold_ms == 0` is a regular short tap.
@@ -106,6 +106,12 @@ pub struct BaseSettings {
     pub stick_deadzone: f32,
     pub stick_curve: f32,
     pub stick_smoothing_ms: f32,
+    /// Stick cursor boost: fine control near the centre and faster motion at
+    /// full deflection (`speed *= (1 + strength * scaled^exp).min(max)`).
+    /// `stick_boost_strength = 0` disables the boost (old behaviour).
+    pub stick_boost_strength: f32,
+    pub stick_boost_max: f32,
+    pub stick_boost_exp: f32,
     pub tp_base_sensitivity: f32,
     pub tp_accel_strength: f32,
     pub tp_accel_max: f32,
@@ -142,6 +148,9 @@ impl Default for BaseSettings {
             stick_deadzone: 0.12,
             stick_curve: 1.8,
             stick_smoothing_ms: 15.0,
+            stick_boost_strength: 0.5,
+            stick_boost_max: 2.0,
+            stick_boost_exp: 1.6,
             tp_base_sensitivity: 0.9,
             tp_accel_strength: 1.2,
             tp_accel_max: 3.5,
@@ -172,6 +181,9 @@ impl BaseSettings {
         s.stick_deadzone = s.stick_deadzone.clamp(0.0, 0.60);
         s.stick_curve = s.stick_curve.clamp(0.5, 4.0);
         s.stick_smoothing_ms = s.stick_smoothing_ms.clamp(0.0, 150.0);
+        s.stick_boost_strength = s.stick_boost_strength.clamp(0.0, 3.0);
+        s.stick_boost_max = s.stick_boost_max.clamp(1.0, 4.0);
+        s.stick_boost_exp = s.stick_boost_exp.clamp(0.3, 4.0);
         s.tp_base_sensitivity = s.tp_base_sensitivity.clamp(0.1, 4.0);
         s.tp_accel_strength = s.tp_accel_strength.clamp(0.0, 6.0);
         s.tp_accel_max = s.tp_accel_max.clamp(1.0, 10.0);
@@ -988,6 +1000,32 @@ impl GameHapticsSettings {
     }
 }
 
+/// Virtual legacy gamepad layout exposed by the HID driver (ABI 3+):
+/// * `Rumblepad2` (default): Logitech RumblePad 2 compatible device
+///   (VID 046D / PID C218, 12 buttons, 4 axes, hat, HID PID force feedback);
+/// * `Generic`: the original generic HID gamepad (16 buttons, 6 axes, no FFB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyGamepadEmulation {
+    Generic,
+    Rumblepad2,
+}
+
+impl Default for LegacyGamepadEmulation {
+    fn default() -> Self {
+        Self::Rumblepad2
+    }
+}
+
+impl LegacyGamepadEmulation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::Rumblepad2 => "rumblepad2",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -1021,10 +1059,15 @@ pub struct AppSettings {
     /// instead of SendInput for cursor movement, buttons and wheel.
     pub mouse_driver: bool,
     /// Forward the physical controller to the driver's HID Game Pad collection
-    /// (Report ID 2, driver 1.1.x / ABI 2) so legacy DirectInput/joyGetPosEx
-    /// games see a standard gamepad. Requires the driver to be enabled; safely
-    /// ignored when only a mouse-only ABI 1 driver is installed. Default: on.
+    /// (Report ID 2, driver 1.1.x / ABI 2+) so legacy DirectInput/joyGetPosEx
+    /// games see a standard gamepad. The driver is opened when either this or
+    /// `mouse_driver` is enabled; safely ignored when only a mouse-only ABI 1
+    /// driver is installed. Default: on.
     pub legacy_gamepad: bool,
+    /// Legacy gamepad emulation layout (ABI 3+): `rumblepad2` (default,
+    /// Logitech RumblePad 2 with force feedback) or `generic` (6 axes/16
+    /// buttons). On an older ABI 2 driver the generic layout is used.
+    pub legacy_gamepad_emulation: LegacyGamepadEmulation,
     /// Reaction to a detected anti-cheat: `Passive` (default, pause all
     /// input) or `SendInput` (keep working through SendInput, driver off).
     pub anticheat_action: AntiCheatAction,
@@ -1073,6 +1116,7 @@ impl Default for AppSettings {
             ui_lang: UiLang::Ru,
             mouse_driver: true,
             legacy_gamepad: true,
+            legacy_gamepad_emulation: LegacyGamepadEmulation::Rumblepad2,
             anticheat_action: AntiCheatAction::Passive,
             auto_update: false,
             update_pin_required: false,
@@ -1812,7 +1856,7 @@ mod tests {
         };
         assert_eq!(empty.clamped(), Action::Disabled);
         // Too many steps are cut to MAX_MACRO_STEPS (and the total cap).
-        let many: Vec<MacroStep> = (0..60).map(|_| MacroStep::new(0x41, &[], 0, 0)).collect();
+        let many: Vec<MacroStep> = (0..90).map(|_| MacroStep::new(0x41, &[], 0, 0)).collect();
         let clamped = Action::macro_steps(many, false, false).clamped();
         match clamped {
             Action::Macro { steps, .. } => assert!(steps.len() <= MAX_MACRO_STEPS && !steps.is_empty()),
@@ -1966,5 +2010,21 @@ mod tests {
         assert_eq!(parse_hex_color("34d399"), Some((0x34, 0xD3, 0x99)));
         assert_eq!(parse_hex_color("#12345"), None);
         assert_eq!(parse_hex_color("zzzzzz"), None);
+    }
+
+    #[test]
+    fn legacy_gamepad_emulation_defaults_to_rumblepad2_and_roundtrips() {
+        let cfg = ConfigV2::default();
+        assert_eq!(cfg.app.legacy_gamepad_emulation, LegacyGamepadEmulation::Rumblepad2);
+        assert_eq!(LegacyGamepadEmulation::Rumblepad2.as_str(), "rumblepad2");
+        assert_eq!(LegacyGamepadEmulation::Generic.as_str(), "generic");
+        // Old configs without the key get the new default (no schema bump).
+        let old: ConfigV2 = serde_json::from_str(r#"{"schema_version":11,"app":{"legacy_gamepad":true}}"#).unwrap();
+        assert_eq!(old.app.legacy_gamepad_emulation, LegacyGamepadEmulation::Rumblepad2);
+        let generic: ConfigV2 = serde_json::from_str(r#"{"schema_version":11,"app":{"legacy_gamepad_emulation":"generic"}}"#).unwrap();
+        assert_eq!(generic.app.legacy_gamepad_emulation, LegacyGamepadEmulation::Generic);
+        let json = serde_json::to_string(&generic).unwrap();
+        assert!(json.contains("\"legacy_gamepad_emulation\":\"generic\""));
+        assert!(serde_json::from_str::<ConfigV2>(r#"{"app":{"legacy_gamepad_emulation":"bogus"}}"#).is_err());
     }
 }

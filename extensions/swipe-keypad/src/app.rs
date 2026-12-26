@@ -2898,9 +2898,12 @@ mod tests {
         assert_eq!(app.pages[0].items[0], "как", "context after привет: {:?}", app.pages[0].items);
         // A manual prefix with no dictionary completions must keep the context
         // bigrams instead of falling through to generic default suggestions.
+        // RC9.6: with the 75k RU lexicon "ъ" gained rare completions, so use
+        // a two-letter hard-sign prefix that no dictionary word starts with.
         app.activate_key("ъ", t + 10);
-        assert_eq!(app.current_word, "ъ");
-        assert!(app.decoder.lex.complete_prefix("ru", "ъ", 4).is_empty());
+        app.activate_key("ъ", t + 20);
+        assert_eq!(app.current_word, "ъъ");
+        assert!(app.decoder.lex.complete_prefix("ru", "ъъ", 4).is_empty());
         app.rebuild_pages();
         assert_eq!(app.pages[0].kind, "words");
         assert_eq!(app.pages[0].items[0], "как", "context fallback: {:?}", app.pages[0].items);

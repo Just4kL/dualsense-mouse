@@ -97,9 +97,10 @@
   ];
 
   // Keyboard macro limits mirror src/model.rs.
-  const MAX_MACRO_STEPS = 32;
-  const MACRO_HOLD_MAX = 1000;
-  const MACRO_PAUSE_MAX = 2000;
+  const MAX_MACRO_STEPS = 64;
+  const MACRO_HOLD_MAX = 2000;
+  const MACRO_PAUSE_MAX = 5000;
+  const MACRO_TOTAL_MAX = 30000;
   const SQUARE_PARTNERS = ['cross', 'circle', 'triangle', 'l1', 'r1', 'l2', 'r2', 'l3', 'r3',
     'dpad_up', 'dpad_down', 'dpad_left', 'dpad_right', 'create', 'options', 'ps', 'mute', 'touch_click'];
 
@@ -3236,8 +3237,10 @@
     const pref = app.mouse_driver !== false;
     const gpPref = app.legacy_gamepad !== false;
     const gpSupported = !!md.gamepad_supported || (md.version && Number(md.version) >= 2);
+    const gpFfbSupported = !!(md.version && Number(md.version) >= 3);
+    const gpMode = app.legacy_gamepad_emulation === 'generic' ? 'generic' : 'rumblepad2';
     const gpSends = Number(md.gamepad_sends || 0);
-    const gpText = !gpPref ? 'выключен' : (!gpSupported ? 'нужен драйвер 1.1+ (ABI 2)' : (gpSends > 0 ? 'активен · отчётов ' + gpSends : 'готов'));
+    const gpText = !gpPref ? 'выключен' : (!gpSupported ? 'нужен драйвер 1.1+ (ABI 2)' : (gpSends > 0 ? ('активен · ' + (gpMode === 'rumblepad2' && gpFfbSupported ? 'RumblePad 2 · ' : '') + 'отчётов ' + gpSends) : 'готов'));
     const action = app.anticheat_action === 'sendinput' ? 'sendinput' : 'passive';
     const detected = Array.isArray(ac.detected) ? ac.detected.filter(Boolean) : [];
     const stateText = ({ active: 'активен', ready: 'готов', not_installed: 'не установлен', error: 'ошибка', disabled: 'отключён в настройках', unknown: 'проверка…' })[md.state] || md.state || '—';
@@ -3261,7 +3264,11 @@
       '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-mouse-driver"' + (pref ? ' checked' : '') + '><span class="switch-track"></span></span>' +
         '<span class="switch-copy"><b>Использовать драйвер мыши (если установлен)</b><small>Курсор, кнопки и колесо идут через виртуальный HID-драйвер DSM; без драйвера, при его сбое, в guard-режиме и при античите автоматически используется SendInput. Клавиатура и колесо с модификатором всегда идут через SendInput.</small></span></label>' +
       '<label class="switch-row"><span class="switch"><input type="checkbox" id="sys-legacy-gamepad"' + (gpPref ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-        '<span class="switch-copy"><b>Виртуальный геймпад для старых игр (DirectInput / joyGetPosEx)</b><small>Драйвер 1.1+ (ABI 2) показывает стандартный HID-геймпад: 6 осей, 16 кнопок, POV-крестовина. Старые игры вроде NFS Underground 2 видят совместимый геймпад без поддержки DualSense. Настройка безопасно игнорируется, если установлен только драйвер мыши 1.0 (ABI 1); если современная игра видит два контроллера — выключите.</small></span></label>' +
+        '<span class="switch-copy"><b>Виртуальный геймпад для старых игр (DirectInput / joyGetPosEx)</b><small>Драйвер 1.1+ (ABI 2) показывает HID-геймпад, а драйвер 1.2+ (ABI 3) умеет эмулировать Logitech RumblePad 2 (VID 046D / PID C218, 12 кнопок, 4 оси, крестовина, Force Feedback) — старые игры видят привычный геймпад и могут вибрировать через моторы DualSense. Драйвер открывается даже при выключенном драйвере мыши; настройка безопасно игнорируется на драйвере мыши 1.0 (ABI 1). Если современная игра видит два контроллера — выключите.</small></span></label>' +
+      '<label class="field driver-gp-mode"><span class="simple-label">Режим эмуляции геймпада</span><select id="sys-legacy-gamepad-emulation" class="select">' +
+        '<option value="rumblepad2"' + (gpMode === 'rumblepad2' ? ' selected' : '') + '>Logitech RumblePad 2 (FFB, для старых игр)</option>' +
+        '<option value="generic"' + (gpMode === 'generic' ? ' selected' : '') + '>Универсальный HID (6 осей, 16 кнопок)</option>' +
+      '</select><small class="hint">' + (gpFfbSupported ? 'ABI 3: Force Feedback от игры (DirectInput) передаётся на моторы физического геймпада; RumblePad 2 — рекомендуемый режим для старых игр.' : 'Режим RumblePad 2 и вибрация требуют драйвер 1.2+ (ABI 3); на драйвере 1.1 используется универсальный HID (6 осей, 16 кнопок).') + '</small></label>' +
       '<div class="driver-policy"><span class="simple-label">Если обнаружен античит</span><div class="seg" role="group" aria-label="Политика при античите">' +
         '<button type="button" class="seg-btn' + (action === 'passive' ? ' is-active' : '') + '" data-ac-action="passive" aria-pressed="' + (action === 'passive' ? 'true' : 'false') + '" title="Как раньше: ввод полностью приостанавливается">Пауза ввода (по умолчанию)</button>' +
         '<button type="button" class="seg-btn' + (action === 'sendinput' ? ' is-active' : '') + '" data-ac-action="sendinput" aria-pressed="' + (action === 'sendinput' ? 'true' : 'false') + '" title="Драйвер отключается, обычная работа продолжается через SendInput">Работать через SendInput</button>' +
@@ -3670,7 +3677,7 @@
     const info = driverStatusInfo(d);
     const foldHint = $('#sys-driver-fold-hint');
     if (foldHint) foldHint.textContent = info.title + '. ' + info.text;
-    const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.legacy_gamepad !== false, app.anticheat_action || 'passive', drvMod.installed_version, drvMod.latest_version]);
+    const sig = JSON.stringify([d.input_backend, d.input_backend_reason, d.anti_cheat, d.mouse_driver, d.dry_run, d.mode, app.mouse_driver !== false, app.legacy_gamepad !== false, app.legacy_gamepad_emulation || 'rumblepad2', app.anticheat_action || 'passive', drvMod.installed_version, drvMod.latest_version]);
     if (host.dataset.sig === sig) return;
     host.dataset.sig = sig;
     host.innerHTML = driverCardBodyHtml(info);
@@ -5759,6 +5766,8 @@
         '<span class="macro-combo" title="' + escAttr('Шаг ' + (i + 1) + ': ' + macroStepLabel(st)) + '">' + esc(macroStepLabel(st)) + (cur ? ' <em class="macro-live">●</em>' : '') + '</span>' +
         '<label class="macro-num"><span>Удерж.</span><input type="number" class="input input-num input-num-xs" min="0" max="' + MACRO_HOLD_MAX + '" step="10" value="' + hold + '" data-insp="macro-hold" data-idx="' + i + '" aria-label="Удержание шага ' + (i + 1) + ', мс"><span>мс</span></label>' +
         '<label class="macro-num"><span>Пауза</span><input type="number" class="input input-num input-num-xs" min="0" max="' + MACRO_PAUSE_MAX + '" step="10" value="' + pause + '" data-insp="macro-pause" data-idx="' + i + '" aria-label="Пауза после шага ' + (i + 1) + ', мс"><span>мс</span></label>' +
+        '<button type="button" class="btn btn-ghost btn-sm macro-move" data-insp="macro-up" data-idx="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="Переместить шаг ' + (i + 1) + ' выше" title="Выше">↑</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm macro-move" data-insp="macro-down" data-idx="' + i + '"' + (i === steps.length - 1 ? ' disabled' : '') + ' aria-label="Переместить шаг ' + (i + 1) + ' ниже" title="Ниже">↓</button>' +
         '<button type="button" class="btn btn-ghost btn-sm macro-del" data-insp="macro-del" data-idx="' + i + '" aria-label="Удалить шаг ' + (i + 1) + '" title="Удалить шаг">×</button></li>';
     }).join('');
     const bar = rec
@@ -5782,7 +5791,7 @@
       '<div class="macro-bar">' + bar + '<span class="macro-count" aria-live="polite">' + steps.length + ' / ' + MAX_MACRO_STEPS + '</span></div>' +
       '<p class="hint">' + (rec
         ? 'Нажимайте клавиши или сочетания — паузы между ними сохраняются. <kbd>Esc</kbd> без модификаторов — остановить запись. Клавиши не отправляются в Windows, запись идёт только здесь.'
-        : 'До ' + MAX_MACRO_STEPS + ' шагов; удержание шага ≤ ' + MACRO_HOLD_MAX + ' мс, пауза ≤ ' + MACRO_PAUSE_MAX + ' мс, весь макрос ≤ 10 с. В Windows шаги проигрываются по очереди по кнопке геймпада; клики и курсор остаются обычными действиями.') + '</p>' +
+        : 'До ' + MAX_MACRO_STEPS + ' шагов; удержание шага ≤ ' + MACRO_HOLD_MAX + ' мс, пауза ≤ ' + MACRO_PAUSE_MAX + ' мс, весь макрос ≤ ' + Math.round(MACRO_TOTAL_MAX / 1000) + ' с. Шаги можно менять местами (↑/↓) и удалять; «Записать заново» начинает новую запись с чистого листа. В Windows шаги проигрываются по очереди по кнопке геймпада; клики и курсор остаются обычными действиями.') + '</p>' +
       (state.captureError ? '<div class="field-error" role="alert">' + esc(state.captureError) + '</div>' : '') +
       (steps.length ? '<ol class="macro-steps">' + rows + '</ol>' : '<div class="macro-empty">Пока пусто — нажмите «Записать» и введите последовательность клавиш.</div>') +
       manual +
@@ -5817,9 +5826,14 @@
     if (!a || a.type !== 'macro') return;
     if (state.keyCapture) stopCapture();
     stopMacroRecording({ silent: true });
-    if ((a.steps || []).length >= MAX_MACRO_STEPS) {
-      makeToast('Лимит ' + MAX_MACRO_STEPS + ' шагов — запись недоступна', 'error', 3000);
-      return;
+    // "Записать заново" starts a clean recording: the old steps are replaced
+    // instead of silently appending to them (manual add/reorder stays below).
+    if ((a.steps || []).length) {
+      const fresh = clone(a);
+      fresh.steps = [];
+      setBinding(src, fresh);
+      refreshBindingDisplays();
+      scheduleSave();
     }
     state.captureError = '';
     state.macroRec = { active: true, source: src, keyDownAt: 0, lastKeyUpAt: 0, currentVk: 0, currentDown: false };
@@ -6228,7 +6242,7 @@
     else if (act === 'reset') resetBinding();
     else if (act === 'macro-record') startMacroRecording();
     else if (act === 'macro-stop') stopMacroRecording();
-    else if (act === 'macro-clear' || act === 'macro-del' || act === 'macro-add') {
+    else if (act === 'macro-clear' || act === 'macro-del' || act === 'macro-add' || act === 'macro-up' || act === 'macro-down') {
       const p = activeProfile(); if (!p) return;
       const a = clone(getBinding(p, state.selectedSource));
       if (a.type !== 'macro') return;
@@ -6238,6 +6252,13 @@
       else if (act === 'macro-del') {
         const idx = Number(btn.dataset.idx);
         if (Number.isInteger(idx) && idx >= 0 && idx < steps.length) steps.splice(idx, 1);
+        a.steps = steps; state.captureError = '';
+      } else if (act === 'macro-up' || act === 'macro-down') {
+        const idx = Number(btn.dataset.idx);
+        const swap = act === 'macro-up' ? idx - 1 : idx + 1;
+        if (Number.isInteger(idx) && Number.isInteger(swap) && idx >= 0 && idx < steps.length && swap >= 0 && swap < steps.length) {
+          const tmp = steps[idx]; steps[idx] = steps[swap]; steps[swap] = tmp;
+        }
         a.steps = steps; state.captureError = '';
       } else {
         const sel = $('#inspector [data-insp="macro-add-key"]');
@@ -7659,7 +7680,7 @@
 
         '<div class="card sys-card sys-span2 stt-card" id="sys-stt-card">' +
           '<div class="card-head"><div><div class="eyebrow">Голосовой оператор</div><h2 class="card-title">Jarvis: диктовка и команды</h2>' +
-            '<p class="card-desc">Режим, язык и разрешения для STT 0.2.3. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.</p></div></div>' +
+            '<p class="card-desc">Режим, язык и разрешения для STT 0.2.6. Команды начинаются со слова «Jarvis» (или «Джарвис»); в режиме «Авто» обычная речь без кодового слова остаётся диктовкой.</p></div></div>' +
           '<div id="sys-stt-body">' + sttCardHtml() + '</div>' +
         '</div>' +
 
@@ -8114,6 +8135,14 @@
       if (!state.config) return;
       const a = appCfgMut();
       a.legacy_gamepad = !!el.checked;
+      refreshDriverCard();
+      scheduleSave();
+      return;
+    }
+    if (el.id === 'sys-legacy-gamepad-emulation') {
+      if (!state.config) return;
+      const a = appCfgMut();
+      a.legacy_gamepad_emulation = el.value === 'generic' ? 'generic' : 'rumblepad2';
       refreshDriverCard();
       scheduleSave();
       return;

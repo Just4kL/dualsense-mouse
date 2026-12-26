@@ -1,6 +1,6 @@
 # TODO / План развития Just4Sense Mouse (DualSense Mouse v2)
 
-Обновлено: 2026-12-26 (RC9.5 — «Электроника» 1.1.0: управление с геймпада через существующий live-поток `/api/stream` → `Electronika.setPad()` без `navigator.getGamepads()`, захват ввода `POST /api/electronika/active` с TTL 5 с и `display.electronika_capture`, легенда/статус геймпада; исправлен пузырь «THE END»/«ПАУЗА» по центру LCD (`overlayRect()` 70,78,340×124); детальные картриджи и сетка LCD; свежие скриншоты; 0.2.11 не начата). Статусы:
+Обновлено: 2026-12-26 (RC9.6 — полный ENG: 0 русских строк в EN-режиме; драйвер 1.2.0 / ABI 3: эмуляция Logitech RumblePad 2 + HID PID Force Feedback → физический контроллер, OEMForceFeedback в INF, VM 32/32; STT 0.2.6: hotwords 128 + встроенные команды, tinyasr `MAX_PHRASES` 64; Swipe-KeyPad 0.3.2: словарь 75 000 RU + 65 000 EN слов; boost курсора `stick_boost_*`; макросы до 64 шагов с ↑/↓ и «Записать заново»; замеры `docs/PERFORMANCE.md`; быстрый VM QA без переустановки Windows; 0.2.11 не начата). Статусы:
 `идея` → `стол` (обсуждено) → `план rc3/rc4` → `в работе` → `сделано`.
 Порядок — приоритет/ближайший релиз; крупные пункты ведутся через столы
 переговоров.
@@ -32,11 +32,13 @@
   Steamworks-провайдер (`steam_api64.dll`, `SteamAPI_Init`,
   `BIsSubscribedApp`, `BIsDlcInstalled`, офлайн-режим) при наличии AppID;
   политика автообновлений в Steam-сборке.
-- [ ] **STT 0.2.5 (после RC9.4):** живой микрофонный тест владельцем (Mute:
+- [ ] **STT 0.2.6 (после RC9.4):** живой микрофонный тест владельцем (Mute:
   короткое нажатие → мин. окно 1.5 с и авто-стоп по паузе; без обязательного
-  «Jarvis»; голос только в RAM); Планировщик задач для будильников;
-  ENG-локализация карточки/сообщений UI; дальнейшая точность tinyasr по
-  итогам живых тестов.
+  «Jarvis»; голос только в RAM; hotwords до 128 фраз + 34 встроенные команды
+  RU/EN, tinyasr `MAX_PHRASES` 64 — сделано в RC9.6); Планировщик задач для
+  будильников; ENG-локализация карточки/сообщений UI (сделано в RC9.6);
+  дальнейшая точность tinyasr по итогам живых тестов; «75 000 RU + 65 000 EN»
+  относится к словарю Swipe-KeyPad 0.3.2 (у STT фиксированного словаря нет).
 - [ ] **QA/гигиена:** замер памяти rc5 внесён в README (0,1–0,2 МБ WS /
   5,9–7,4 МБ private после выгрузки UI; 0.2.1 — исторический); при желании — очистка истории git от старых MSI (filter-repo/BFG,
   отдельное решение); Windows Hello / PIN Windows — при появлении WinRT/
@@ -329,6 +331,65 @@
   (ABI 2, DirectInput8, RESET, курсор); VM QA приложения PASS 147/147 (`tests/vm/last-run-serial.txt`);
   артефакты/подписи/`SHA256SUMS.txt` пересобраны; релиз `v0.2.10-beta-rc9.1` — коммит/тег/push/
   GitHub Release (8 ассетов).
+
+## A9. RC9.6 — ENG, драйвер 1.2.0 (RumblePad 2 + FFB), STT 0.2.6, Swipe 0.3.2, курсор, макросы, замеры, VM (сделано)
+
+Стол переговоров: `docs/ROUNDTABLE-0.2.10-rc9.6.md`, заметки: `docs/release-notes-0.2.10-beta-rc9.6.md`,
+замеры: `docs/PERFORMANCE.md`, драйвер: `docs/HID-DRIVER.md`, `docs/LEGACY-GAMEPAD.md`.
+
+- [x] **ENG-локализация:** аудит 539 русских строк → **0** в английском режиме
+  (динамика, карточка драйвера, макросы, «Электроника», обновления, батарея,
+  Steam-обои, DOOM); `i18n.js` — до 3 проходов шаблонов, `i18n-en.js` ~209 КБ;
+  QA `rc96_english_ui_no_russian_leftovers` (headless Edge, все экраны/вкладки).
+- [x] **Драйвер 1.2.0 / ABI 3:** эмуляция Logitech RumblePad 2 (`VID 046D`/`PID C218`,
+  Joystick TLC Usage `0x04`, 12 кнопок, POV hat, 4 оси), канонический HID PID 1.0
+  (выходы `0x11..0x1E`, feature `0x11..0x14` на Usage Page `0x0F`), INF
+  `[DsmVmouse_FFB_AddReg]` (`OEMForceFeedback`, CLSID `{EEC6993A-B3FD-11D2-A916-00C04FB98638}`,
+  12 эффектов), IOCTL `SET_MODE`/`GET_MODE`/`GET_FEEDBACK`; хост опрашивает FFB 60 Гц
+  и передаёт вибрацию на физический геймпад (Normal/Mismatch/Handoff, будит Eco/Deep);
+  переключатель `rumblepad2`/`generic` в «Система → Драйвер»; диагностический
+  хак `SET_MODE` снят, `dsmvmouse.inf` 1.2.0.0, `BUNDLED_DRIVER_VERSION=1.2.0`.
+  VM-тест `dsmtest.exe`: **32/32 PASS** (`driver/safe-zone/vm-test/last-run-serial.txt`).
+- [x] **STT 0.2.6:** hotwords до 128 фраз + 34 встроенные команды RU/EN, tinyasr
+  `MAX_PHRASES` 64; 75 тестов; `stt-0.2.6.zip` (36 752 388 Б, sha256 `1bedcf80…4d5a`);
+  `--selftest` 0.21 с, пик 45.3 МБ WS / 41.9 МБ private.
+- [x] **Swipe-KeyPad 0.3.2:** словарь 75 000 RU + 65 000 EN слов (`lexicon.bin`
+  2 418 095 Б, 19 523 RU / 19 099 EN биграмм), 65+2 теста;
+  `swipe-keypad-0.3.2.zip` (1 443 715 Б, sha256 `3fa1cfd2…3334`).
+- [x] **Курсор:** boost наклона стика `stick_boost_strength=0.5`, `stick_boost_max=2.0`,
+  `stick_boost_exp=1.6` (clamp 0–3 / 1–4 / 0.3–4), множитель `1 + strength·scaled^exp`;
+  unit-тест, QA-дефолты.
+- [x] **Макросы:** `MAX_MACRO_STEPS = 64`, удержание ≤ 2000 мс, пауза ≤ 5000 мс,
+  макрос ≤ 30 с; кнопки ↑/↓ (`macro-up`/`macro-down`), «Записать заново» очищает шаги;
+  unit/QA.
+- [x] **Замеры (`docs/PERFORMANCE.md`, `docs/performance-0.2.10-rc9.6.json`):**
+  трей 26.01 МБ WS (25.99–26.14) / 6.18 МБ private (6.03–6.74) / 4.7–5.9% одного ядра
+  (0.29–0.37% системы, 29 потоков); с веб-UI сервис 29.91 МБ WS (29.75–30.17) /
+  8.23 МБ private (7.90–8.36) / 4.3–7.4% одного ядра, Edge ×15 819 МБ WS / 360 МБ
+  private; STT `--selftest` 0.21 с (пик 45.3 / 41.9 МБ).
+- [x] **Уборка:** удалены устаревшие артефакты `dist` (rc9.4/rc9.5 MSI и portable zip,
+  `stt-0.2.5.zip`, `swipe-keypad-0.3.1.zip`, `dsmvmouse-1.1.0.zip`) и старые
+  QA-отчёты; база VM `appbase.qcow2` переиспользуется.
+- [x] **VM QA без переустановки Windows:** быстрый overlay (`DSM_OLD_MSI=RC9.5`,
+  обновление rc9.5 → rc9.6) — **168/168 PASS** (167 с; `vm-install-security` 42,
+  `vm-app-buttons` 66, `vm-updates-pin` 35, `vm-reporter` 10, `vm-rollback` 7,
+  `vm-smooth-shell` 8/8; `tests/vm/last-run-serial.txt`).
+- [x] **Доки/версии/чейнджлог:** `Cargo.toml`/`Cargo.lock` → `0.2.10-beta-rc9.6`,
+  `release/update-changelog.json` (app, stt, swipe-keypad, hid-driver), README,
+  TRUST, UPDATES, HID-DRIVER, LEGACY-GAMEPAD, EXTENSIONS, ELECTRONIKA, STT,
+  VOICE-OPERATOR, SWIPE-KEYPAD, driver/README, QA/VM README; скриншоты
+  `main/gamepad/electronika/electronika-ocean/electronika-mobile/driver-rumblepad`.
+- [x] **Сборка/подписи/манифест:** EXE 3 636 224 Б (`52b15a82…2642`), MSI 4 034 560 Б
+  (`888abaf2…2fa0`), portable zip 3 690 840 Б (`86c70599…5f01`), `stt-0.2.6.zip`,
+  `swipe-keypad-0.3.2.zip`, `dsmvmouse-1.2.0.zip` 36 030 Б (`7e5d41cb…9a6c`),
+  `update-manifest.json` 128 210 Б (`cb4a54b6…d4965`) + `.sig`, `SHA256SUMS.txt`.
+- [x] **Host QA:** 255/255 PASS (`qa-20261226-060548`); артефакты/подписи/`sha256sums_verify` PASS.
+- [x] **Релиз `v0.2.10-beta-rc9.6`:** коммит/тег/push/GitHub Release (8 ассетов),
+  приложение перезапущено. 0.2.11 не начата; `docs/ROUNDTABLE-AUDIO-ENGINE.md` и
+  `Open Audio engine` не затрагивались.
+- [ ] **Остаётся владельцу:** живой тест старых игр (NFS Underground 2 и т.п.) и
+  реальной вибрации FFB на физическом геймпаде; живой микрофонный тест STT 0.2.6;
+  коммерческая подпись/Steamworks/живой Xbox BT — блокеры 0.3.0.
 
 ## B. UX/UI-фишки (после rc3, кандидаты в rc4/0.2.11)
 

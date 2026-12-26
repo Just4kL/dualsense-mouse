@@ -156,14 +156,16 @@ impl Config {
         resolve_language(&self.language, system_ui_language())
     }
 
-    /// Phrases for tinyasr context biasing (STT 0.2.4): the wake word,
-    /// application aliases and user-defined command phrases. Keeps short,
-    /// deduplicated entries only (common words are filtered by tinyasr).
+    /// Phrases for tinyasr context biasing: the wake word, built-in command
+    /// phrases, application aliases and user-defined command phrases. STT
+    /// 0.2.6 raises the cap to 128 short deduplicated phrases and adds common
+    /// RU/EN command phrases so short commands survive noisy ASR output
+    /// (tinyasr still filters common single words on its own).
     pub fn hotwords(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut push = |s: &str| {
             let t = s.trim();
-            if t.is_empty() || t.chars().count() > 64 || out.len() >= 64 {
+            if t.is_empty() || t.chars().count() > 64 || out.len() >= 128 {
                 return;
             }
             let low = t.to_lowercase();
@@ -174,6 +176,45 @@ impl Config {
         push(&self.wake_word);
         push("Jarvis");
         push("Джарвис");
+        // Built-in command phrases (RU/EN) — biases short voice commands.
+        for p in [
+            "громче",
+            "тише",
+            "прибавь звук",
+            "убавь звук",
+            "включи звук",
+            "выключи звук",
+            "выключи микрофон",
+            "сверни окно",
+            "разверни окно",
+            "закрой окно",
+            "переключи окно",
+            "следующее окно",
+            "предыдущее окно",
+            "сделай скриншот",
+            "покажи рабочий стол",
+            "открой диспетчер задач",
+            "заблокируй компьютер",
+            "будильник на",
+            "поставь таймер",
+            "отмени таймер",
+            "volume up",
+            "volume down",
+            "mute sound",
+            "unmute sound",
+            "minimize window",
+            "maximize window",
+            "close window",
+            "next window",
+            "previous window",
+            "take screenshot",
+            "show desktop",
+            "lock computer",
+            "set timer",
+            "cancel timer",
+        ] {
+            push(p);
+        }
         for (k, v) in &self.app_aliases {
             push(k);
             let base = v
@@ -844,5 +885,25 @@ mod tests {
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.effective.language, "en");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hotwords_include_builtin_commands_and_cap_at_128() {
+        let mut c = Config::default();
+        for i in 0..200 {
+            c.app_aliases.insert(format!("alias{i}"), format!("app{i}.exe"));
+        }
+        let h = c.hotwords();
+        assert_eq!(h.len(), 128, "hotword cap must be 128 phrases");
+        assert!(h.iter().any(|x| x == "громче"), "RU built-in command missing");
+        assert!(h.iter().any(|x| x == "volume up"), "EN built-in command missing");
+        assert!(h.iter().any(|x| x == "jarvis"));
+        assert!(h.iter().any(|x| x == "alias0"));
+        // Deduplicated and lower-cased.
+        let mut c2 = Config::default();
+        c2.app_aliases.insert("Jarvis".into(), "C:\\Tools\\Jarvis.exe".into());
+        let h2 = c2.hotwords();
+        assert_eq!(h2.iter().filter(|x| x.as_str() == "jarvis").count(), 1);
+        assert!(h2.iter().any(|x| x == "jarvis.exe") || h2.iter().any(|x| x == "jarvis"));
     }
 }

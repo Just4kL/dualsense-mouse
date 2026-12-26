@@ -9,12 +9,29 @@
  *   IOCTL_DSM_VMOUSE_INPUT        0x00222004  (struct dsm_vmouse_input, 12 bytes)
  *   IOCTL_DSM_VMOUSE_RESET        0x00222008  (release mouse buttons + center gamepad)
  *   IOCTL_DSM_VMOUSE_GAMEPAD      0x0022200C  (struct dsm_vmouse_gamepad_input, 16 bytes)
+ *   IOCTL_DSM_VMOUSE_SET_MODE     0x00222010  (in: u32 gamepad emulation mode)
+ *   IOCTL_DSM_VMOUSE_GET_MODE     0x00222014  (out: u32 gamepad emulation mode)
+ *   IOCTL_DSM_VMOUSE_GET_FEEDBACK 0x00222018  (out: struct dsm_vmouse_feedback, 8 bytes)
  *
  * ABI history:
  *   ABI 1 (driver 1.0.x): mouse HID collection only (Report ID 1).
  *   ABI 2 (driver 1.1.x): adds the HID Game Pad collection (Report ID 2) and
  *                         IOCTL_DSM_VMOUSE_GAMEPAD. The mouse protocol and
  *                         all previous IOCTLs are unchanged.
+ *   ABI 3 (driver 1.2.x): gamepad emulation mode (SET_MODE/GET_MODE):
+ *                         0 = generic DSM HID gamepad (6 axes, 16 buttons),
+ *                         1 = Logitech RumblePad 2 compatible gamepad
+ *                         (VID 046D / PID C218, Joystick TLC, 4 axes,
+ *                         12 buttons, hat and the canonical HID PID 1.0
+ *                         force-feedback block: output reports 0x11..0x1E,
+ *                         feature reports Create New Effect 0x11, Block Load
+ *                         0x12, Pool 0x13, State 0x14; the INF registers the
+ *                         matching DirectInput OEMForceFeedback entry so
+ *                         pid.dll exposes FFB); and a feedback readback channel
+ *                         (GET_FEEDBACK) that exposes the rumble strength
+ *                         requested by legacy games via DirectInput force
+ *                         feedback so the app can drive the physical controller
+ *                         motors.
  */
 #ifndef DSM_VMOUSE_IOCTL_H
 #define DSM_VMOUSE_IOCTL_H
@@ -29,9 +46,13 @@ extern "C" {
 DEFINE_GUID(GUID_DEVINTERFACE_DSM_VMOUSE,
             0x6b1f9c2e, 0x3d4a, 0x4c8b, 0x9f, 0x61, 0x2a, 0x7d, 0x5e, 0x0c, 0x8a, 0x41);
 
-#define DSM_VMOUSE_ABI_VERSION 2u
+#define DSM_VMOUSE_ABI_VERSION 3u
 /* Oldest driver ABI the application still accepts (mouse-only fallback). */
 #define DSM_VMOUSE_ABI_MIN_VERSION 1u
+/* First ABI with the HID Game Pad collection + GAMEPAD IOCTL. */
+#define DSM_VMOUSE_ABI_GAMEPAD_VERSION 2u
+/* First ABI with emulation modes + force-feedback readback. */
+#define DSM_VMOUSE_ABI_FEEDBACK_VERSION 3u
 
 /* CTL_CODE(FILE_DEVICE_UNKNOWN=0x22, function, METHOD_BUFFERED=0, FILE_ANY_ACCESS=0) */
 #define DSM_VMOUSE_CTL_CODE(function) \
@@ -41,6 +62,13 @@ DEFINE_GUID(GUID_DEVINTERFACE_DSM_VMOUSE,
 #define IOCTL_DSM_VMOUSE_INPUT  DSM_VMOUSE_CTL_CODE(0x801) /* in:  struct dsm_vmouse_input */
 #define IOCTL_DSM_VMOUSE_RESET  DSM_VMOUSE_CTL_CODE(0x802) /* releases mouse buttons, centers gamepad */
 #define IOCTL_DSM_VMOUSE_GAMEPAD DSM_VMOUSE_CTL_CODE(0x803) /* in:  struct dsm_vmouse_gamepad_input */
+#define IOCTL_DSM_VMOUSE_SET_MODE DSM_VMOUSE_CTL_CODE(0x804) /* in:  u32 gamepad emulation mode */
+#define IOCTL_DSM_VMOUSE_GET_MODE DSM_VMOUSE_CTL_CODE(0x805) /* out: u32 gamepad emulation mode */
+#define IOCTL_DSM_VMOUSE_GET_FEEDBACK DSM_VMOUSE_CTL_CODE(0x806) /* out: struct dsm_vmouse_feedback */
+
+/* Gamepad emulation modes for IOCTL_DSM_VMOUSE_SET_MODE / GET_MODE. */
+#define DSM_GAMEPAD_MODE_GENERIC    0u /* ABI 2 descriptor: 16 buttons, 6 axes */
+#define DSM_GAMEPAD_MODE_RUMBLEPAD2 1u /* Logitech RumblePad 2 + HID PID FFB */
 
 /* Button bits in dsm_vmouse_input.buttons */
 #define DSM_BTN_LEFT     0x01u
@@ -106,6 +134,23 @@ typedef struct _DSM_VMOUSE_GAMEPAD_INPUT {
     UINT16 ry;
     UINT16 rz;
 } DSM_VMOUSE_GAMEPAD_INPUT, *PDSM_VMOUSE_GAMEPAD_INPUT;
+
+/*
+ * Force-feedback readback (ABI 3, IOCTL_DSM_VMOUSE_GET_FEEDBACK).
+ * The driver decodes the HID PID output reports sent by legacy games through
+ * DirectInput (Constant Force / Ramp Force -> strong motor, Periodic -> weak
+ * motor, Device Gain, Effect Operation start/stop, Block Free) and reports the
+ * resulting 0..255 motor strengths. Generic mode always reports zeroes.
+ * `sequence` increments whenever strong/weak/active change so the app can
+ * cheaply skip unchanged samples.
+ */
+typedef struct _DSM_VMOUSE_FEEDBACK {
+    UINT8  strong;   /* 0..255: heavy / low-frequency motor (left) */
+    UINT8  weak;     /* 0..255: light / high-frequency motor (right) */
+    UINT8  active;   /* 1 when at least one effect is running */
+    UINT8  flags;    /* reserved, 0 */
+    UINT32 sequence; /* increments on change */
+} DSM_VMOUSE_FEEDBACK, *PDSM_VMOUSE_FEEDBACK;
 #pragma pack(pop)
 
 #ifdef __cplusplus

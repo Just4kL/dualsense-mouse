@@ -30,6 +30,14 @@
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
     });
   }
+  // RC9.6: canvas labels follow the UI language (English mode).
+  function uiEn() {
+    try { return !!(window.DSM_I18N && typeof window.DSM_I18N.getLang === 'function' && window.DSM_I18N.getLang() === 'en'); } catch (_) { return false; }
+  }
+  function uiT(ru, en) { return uiEn() ? en : ru; }
+  function uiTr(s) {
+    try { return (uiEn() && window.DSM_I18N && typeof window.DSM_I18N.t === 'function') ? window.DSM_I18N.t(s) : s; } catch (_) { return s; }
+  }
   function padScore(v) {
     var n = Math.max(0, Math.floor(Number(v) || 0));
     return String(n);
@@ -427,13 +435,13 @@
     // Header: brand + cartridge tag.
     ctx.fillStyle = '#3d444e'; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
     ctx.font = '800 15px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('ЭЛЕКТРОНИКА', 40, 34);
+    ctx.fillText(uiTr('ЭЛЕКТРОНИКА'), 40, 34);
     ctx.font = '600 10px "Segoe UI", Arial, sans-serif';
     ctx.fillStyle = '#69717c';
-    ctx.fillText('СССР · LCD GAME', 40, 47);
+    ctx.fillText(uiT('СССР · LCD GAME', 'USSR · LCD GAME'), 40, 47);
     if (cart.tag) {
       ctx.textAlign = 'right'; ctx.font = '700 11px "Segoe UI", Arial, sans-serif'; ctx.fillStyle = '#5d6672';
-      ctx.fillText(cart.tag, CANVAS_W - 40, 34);
+      ctx.fillText(uiTr(cart.tag), CANVAS_W - 40, 34);
     }
 
     // Screen bezel.
@@ -461,12 +469,18 @@
     ctx.restore();
     if (rendered.error) {
       ctx.fillStyle = cart.lcd.ink; ctx.font = '700 12px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText('Ошибка картриджа: ' + rendered.error, 12, 272);
+      ctx.fillText(uiT('Ошибка картриджа: ', 'Cartridge error: ') + rendered.error, 12, 272);
     }
     if (game.mode === 'over') {
-      drawOverlay(ctx, cart, 'THE END · ИГРА ОКОНЧЕНА', 'СЧЁТ: ' + padScore(game.vars.score), '× / ENTER / SPACE — ЗАНОВО · L1/R1 — ДРУГАЯ ИГРА');
+      drawOverlay(ctx, cart,
+        uiT('THE END · ИГРА ОКОНЧЕНА', 'THE END · GAME OVER'),
+        uiT('СЧЁТ: ', 'SCORE: ') + padScore(game.vars.score),
+        uiT('× / ENTER / SPACE — ЗАНОВО · L1/R1 — ДРУГАЯ ИГРА', '× / ENTER / SPACE — RESTART · L1/R1 — ANOTHER GAME'));
     } else if (game.paused) {
-      drawOverlay(ctx, cart, 'ПАУЗА', '× / ENTER / SPACE / OPTIONS — ПРОДОЛЖИТЬ', 'L1 / R1 — ДРУГАЯ ИГРА');
+      drawOverlay(ctx, cart,
+        uiT('ПАУЗА', 'PAUSE'),
+        uiT('× / ENTER / SPACE / OPTIONS — ПРОДОЛЖИТЬ', '× / ENTER / SPACE / OPTIONS — RESUME'),
+        uiT('L1 / R1 — ДРУГАЯ ИГРА', 'L1 / R1 — ANOTHER GAME'));
     }
     ctx.restore();
     ctx.strokeStyle = '#0e1217'; ctx.lineWidth = 3; rr(ctx, LCD_X - 1, LCD_Y - 1, LCD_W + 2, LCD_H + 2, 6); ctx.stroke();
@@ -476,7 +490,7 @@
     ctx.fillStyle = '#e5e6e8'; ctx.strokeStyle = '#8e949c'; ctx.lineWidth = 1.5;
     rr(ctx, 170, 368, 420, 26, 6); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#272c33'; ctx.font = '800 13px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(cart.label, 380, 382);
+    ctx.fillText(uiTr(cart.label), 380, 382);
 
     // Decorative red buttons (the real controls are HTML buttons / keyboard below).
     function redButton(cx, cy, label) {
@@ -490,9 +504,9 @@
     redButton(72, 392, '◀'); redButton(72, 438, '▶');
     redButton(688, 392, '↻'); redButton(688, 438, '▶');
     ctx.fillStyle = '#6f7782'; ctx.font = '700 9px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    ctx.fillText('УПРАВЛЕНИЕ', 104, 418); ctx.fillText('СТАРТ / СБРОС', 590, 418);
+    ctx.fillText(uiT('УПРАВЛЕНИЕ', 'CONTROLS'), 104, 418); ctx.fillText(uiT('СТАРТ / СБРОС', 'START / RESET'), 590, 418);
     ctx.fillStyle = '#5f6873'; ctx.font = '600 10px "Segoe UI", Arial, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('Оригинальная LCD-интерпретация · Just4Sense', 380, 470);
+    ctx.fillText(uiT('Оригинальная LCD-интерпретация · Just4Sense', 'Original LCD interpretation · Just4Sense'), 380, 470);
   }
 
   /* ---------------------------------------------------------------------- *

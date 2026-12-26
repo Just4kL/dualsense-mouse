@@ -120,7 +120,7 @@ fn module_kind(id: &str) -> Option<ModuleKind> {
 /// The driver ABI does not carry a package semver, so the updater tracks the
 /// installed driver package version in `<data_dir>/modules.json`; until an
 /// update is installed this is the version of the bundled/manual package.
-pub const BUNDLED_DRIVER_VERSION: &str = "1.1.0";
+pub const BUNDLED_DRIVER_VERSION: &str = "1.2.0";
 
 const MANIFEST_SCHEMA: u32 = 1;
 const MANIFEST_ASSET: &str = "update-manifest.json";
@@ -1262,17 +1262,29 @@ fn probe_driver_version(meta: &InstalledModules) -> Option<String> {
         Err(_) => return None,
     };
     // The driver ABI tells 1.0.x (ABI 1, mouse only) from 1.1.x (ABI 2, mouse
-    // + gamepad). If a 1.1 package was installed manually without updating
-    // modules.json, detect it by ABI so the updater does not loop on 1.0.0.
-    let abi_version = if dev.supports_gamepad() { BUNDLED_DRIVER_VERSION } else { "1.0.0" };
+    // + gamepad) and 1.2.x (ABI 3, RumblePad 2 emulation + HID PID FFB). If a
+    // newer package was installed manually without updating modules.json,
+    // detect it by ABI so the updater neither loops on 1.0.0 nor misses a
+    // 1.1.0 -> 1.2.0 driver update.
+    let detected = if dev.supports_feedback() {
+        BUNDLED_DRIVER_VERSION
+    } else if dev.supports_gamepad() {
+        "1.1.0"
+    } else {
+        "1.0.0"
+    };
     let tracked = meta
         .versions
         .get(DRIVER_MODULE_ID)
         .filter(|v| Version::parse(v).is_some())
         .cloned()
-        .unwrap_or_else(|| abi_version.to_string());
-    if tracked == "1.0.0" && abi_version == BUNDLED_DRIVER_VERSION {
-        Some(BUNDLED_DRIVER_VERSION.to_string())
+        .unwrap_or_else(|| detected.to_string());
+    let tracked_v = Version::parse(&tracked);
+    let detected_v = Version::parse(detected);
+    if tracked == "1.0.0" && detected != "1.0.0" {
+        Some(detected.to_string())
+    } else if tracked == "1.1.0" && detected == BUNDLED_DRIVER_VERSION && detected_v > tracked_v {
+        Some(detected.to_string())
     } else {
         Some(tracked)
     }

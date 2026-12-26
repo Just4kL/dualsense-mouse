@@ -2600,6 +2600,17 @@ fn stick_target(nx: f64, ny: f64, base: &BaseSettings) -> (f64, f64) {
     }
     let scaled = ((mag - dz) / (1.0 - dz)).clamp(0.0, 1.0);
     let speed = base.stick_speed.max(0.0) as f64 * scaled.powf(base.stick_curve.max(0.1) as f64);
+    // RC9.6: deflection boost — small tilts stay precise, full deflection is
+    // up to stick_boost_max times faster (strength = 0 disables it).
+    let strength = base.stick_boost_strength.max(0.0) as f64;
+    let boost = if strength > 0.0 {
+        let max_boost = (base.stick_boost_max as f64).max(1.0);
+        let exp = (base.stick_boost_exp as f64).max(0.1);
+        (1.0 + strength * scaled.powf(exp)).clamp(1.0, max_boost)
+    } else {
+        1.0
+    };
+    let speed = speed * boost;
     (nx / mag * speed, ny / mag * speed)
 }
 
@@ -2991,7 +3002,8 @@ mod tests {
                 }
             }
         }
-        assert!(total > 100 && total < 600, "total={total}");
+        // Full deflection includes the RC9.6 boost (default ×1.5 at the edge).
+        assert!(total > 100 && total < 800, "total={total}");
     }
 
     #[test]
@@ -3047,6 +3059,31 @@ mod tests {
             })
             .collect();
         assert!(!wheels.is_empty() && wheels.iter().all(|d| *d > 0), "{wheels:?}");
+    }
+
+    #[test]
+    fn stick_boost_keeps_fine_control_and_accelerates_full_deflection() {
+        let base = BaseSettings::default();
+        let (fx, _) = stick_target(1.0, 0.0, &base);
+        let expected_full = base.stick_speed as f64 * (1.0 + base.stick_boost_strength as f64).min(base.stick_boost_max as f64);
+        assert!((fx - expected_full).abs() < 1e-6, "full={fx} expected={expected_full}");
+        // A small deflection (just above the deadzone) gets a much smaller
+        // boost factor than full deflection: precision is preserved.
+        let mut no_boost = base.clone();
+        no_boost.stick_boost_strength = 0.0;
+        let (small, _) = stick_target(0.25, 0.0, &base);
+        let (small_ref, _) = stick_target(0.25, 0.0, &no_boost);
+        assert!(small > small_ref && small / small_ref < 1.15, "small={small} ref={small_ref}");
+        // Disabling the boost reproduces the old curve exactly; clamped
+        // settings keep insane values finite and bounded.
+        let (full_ref, _) = stick_target(1.0, 0.0, &no_boost);
+        assert!((full_ref - base.stick_speed as f64).abs() < 1e-6);
+        let mut wild = base.clone();
+        wild.stick_boost_strength = 99.0;
+        wild.stick_boost_max = 99.0;
+        wild.stick_boost_exp = 99.0;
+        let wild = wild.clamped();
+        assert_eq!((wild.stick_boost_strength, wild.stick_boost_max, wild.stick_boost_exp), (3.0, 4.0, 4.0));
     }
 
     #[test]

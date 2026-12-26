@@ -250,8 +250,50 @@ try {
         # so flakes are visible across the whole window, including the top bar and left sidebar.
         $fxOverOk = ($css.Content -match '(?s)\.fx-over\s*\{[^}]*z-index:\s*40') -and ($css.Content -notmatch '(?s)\.fx-over\s*\{[^}]*z-index:\s*0\b') -and ($css.Content -match '\.fx-over\s*\{[^}]*pointer-events:\s*none')
         Assert-Qa -Name 'rc94_fx_overlay_visible_across_window' -Condition $fxOverOk -Detail ("z40=" + ($css.Content -match '(?s)\.fx-over\s*\{[^}]*z-index:\s*40') + " z0=" + ($css.Content -match '(?s)\.fx-over\s*\{[^}]*z-index:\s*0\b')) -Severity 'moderate' -Category 'ui'
-        $hasRc91Driver = ($driverH -match 'DSM_VMOUSE_ABI_VERSION 2u') -and ($driverH -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverH -match 'DSM_HAT_CENTERED') -and ($driverC -match 'DSM_VMOUSE_GAMEPAD_REPORT_ID 2u') -and ($driverC -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverC -match 'DsmBuildGamepadReport') -and ($driverC -match 'Game Pad') -and ($driverInf -match '12/25/2026,1\.1\.0\.0')
-        Assert-Qa -Name 'rc91_driver_abi2_gamepad_sources' -Condition $hasRc91Driver -Detail ("abi2=" + ($driverH -match 'ABI_VERSION 2u') + " ioctl=" + ($driverC -match 'GAMEPAD') + " inf=" + ($driverInf -match '1\.1\.0\.0')) -Severity 'severe' -Category 'driver'
+        $hasRc91Driver = ($driverH -match 'DSM_VMOUSE_ABI_VERSION 3u') -and ($driverH -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverH -match 'DSM_HAT_CENTERED') -and ($driverC -match 'DSM_VMOUSE_GAMEPAD_REPORT_ID 2u') -and ($driverC -match 'IOCTL_DSM_VMOUSE_GAMEPAD') -and ($driverC -match 'DsmBuildGamepadReport') -and ($driverC -match 'Game Pad') -and ($driverInf -match '12/25/2026,1\.2\.0\.0')
+        Assert-Qa -Name 'rc91_driver_abi2_gamepad_sources' -Condition $hasRc91Driver -Detail ("abi3=" + ($driverH -match 'ABI_VERSION 3u') + " ioctl=" + ($driverC -match 'GAMEPAD') + " inf=" + ($driverInf -match '1\.2\.0\.0')) -Severity 'severe' -Category 'driver'
+        # 0.2.10-beta-rc9.6: driver ABI 3 (RumblePad 2 emulation + HID PID FFB readback),
+        # cursor stick boost, larger macros with reordering, English/Electronika localization.
+        $pidHeaderPath = Join-Path $repo 'driver\vmouse\dsm_pid_descriptor.h'
+        $hasPidHeader = Test-Path -LiteralPath $pidHeaderPath
+        $pidHeaderText = if ($hasPidHeader) { Get-Content -LiteralPath $pidHeaderPath -Raw -Encoding UTF8 } else { '' }
+        $hasRc96Driver = $hasPidHeader -and ($driverH -match 'DSM_VMOUSE_ABI_VERSION 3u') -and ($driverH -match 'IOCTL_DSM_VMOUSE_SET_MODE') -and ($driverH -match 'IOCTL_DSM_VMOUSE_GET_MODE') -and ($driverH -match 'IOCTL_DSM_VMOUSE_GET_FEEDBACK') -and ($driverH -match 'DSM_GAMEPAD_MODE_RUMBLEPAD2') -and ($driverH -match 'DSM_VMOUSE_FEEDBACK') -and ($driverC -match 'dsm_pid_descriptor\.h') -and ($driverC -match 'DsmBuildRumblepadReport') -and ($driverC -match 'DsmEvtVhfWriteReport') -and ($driverC -match 'DsmEvtVhfGetFeature') -and ($driverC -match 'DSM_RUMBLEPAD_PID 0xC218u') -and ($driverC -match 'DsmSwitchMode') -and ($driverC -match 'DSM_PID_STATE') -and ($driverC -match 'DSM_PID_SET_RAMP') -and ($pidHeaderText -match 'g_DsmRumblepadDescriptor') -and ($pidHeaderText -match '0x09, 0x04') -and ($pidHeaderText -match '0x85, 0x11') -and ($pidHeaderText -match '0x85, 0x1A') -and ($pidHeaderText -match '0x09, 0x92') -and ($driverInf -match 'OEMForceFeedback') -and ($driverInf -match 'EEC6993A-B3FD-11D2-A916-00C04FB98638') -and ($driverInf -match '13541C20-8E33-11D0-9AD0-00A0C9A06E35') -and ($driverInf -match 'VID_046D&PID_C218') -and ($driverInf -match '1\.2\.0\.0')
+        Assert-Qa -Name 'rc96_driver_abi3_rumblepad2_ffb_sources' -Condition $hasRc96Driver -Detail ("abi3=" + ($driverH -match 'ABI_VERSION 3u') + " setmode=" + ($driverC -match 'IOCTL_DSM_VMOUSE_SET_MODE') + " feedback=" + ($driverC -match 'IOCTL_DSM_VMOUSE_GET_FEEDBACK') + " rumblepad=" + ($driverC -match 'DsmBuildRumblepadReport') + " pid=" + $hasPidHeader + " ffbreg=" + ($driverInf -match 'OEMForceFeedback') + " inf=" + ($driverInf -match '1\.2\.0\.0')) -Severity 'severe' -Category 'driver'
+        # RC9.6: Swipe-KeyPad 0.3.2 lexicon has 75 000 RU + 65 000 EN words
+        # (2 418 095 bytes) and the shipped extension manifest matches.
+        $swipeManifestPath = Join-Path $repo 'dist\extensions\swipe-keypad\extension.json'
+        $swipeLexPath = Join-Path $repo 'dist\extensions\swipe-keypad\lexicon.bin'
+        $swipeGenPath = Join-Path $repo 'extensions\swipe-keypad\src\bin\gen_lexicon.rs'
+        $rc96LexOk = $false
+        $rc96LexDetail = 'missing files'
+        if ((Test-Path -LiteralPath $swipeManifestPath) -and (Test-Path -LiteralPath $swipeLexPath) -and (Test-Path -LiteralPath $swipeGenPath)) {
+            $swipeManifest = Get-Content -LiteralPath $swipeManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $swipeLexLen = (Get-Item -LiteralPath $swipeLexPath).Length
+            $swipeGen = Get-Content -LiteralPath $swipeGenPath -Raw -Encoding UTF8
+            $rc96LexOk = ([string]$swipeManifest.version -eq '0.3.2') -and ($swipeLexLen -eq 2418095) -and ($swipeGen -match '75_000') -and ($swipeGen -match '65_000')
+            $rc96LexDetail = ("version=" + $swipeManifest.version + " lexicon=" + $swipeLexLen + " gen75=" + ($swipeGen -match '75_000') + " gen65=" + ($swipeGen -match '65_000'))
+        }
+        Assert-Qa -Name 'rc96_swipe_lexicon_75k_ru_65k_en' -Condition $rc96LexOk -Detail $rc96LexDetail -Severity 'severe' -Category 'ui'
+        $hasRc96Ui = ($js.Content -match 'sys-legacy-gamepad-emulation') -and ($js.Content -match 'legacy_gamepad_emulation') -and ($js.Content -match 'MAX_MACRO_STEPS = 64') -and ($js.Content -match 'MACRO_HOLD_MAX = 2000') -and ($js.Content -match 'MACRO_PAUSE_MAX = 5000') -and ($js.Content -match 'MACRO_TOTAL_MAX = 30000') -and ($js.Content -match 'macro-up') -and ($js.Content -match 'macro-down') -and ($js.Content -match 'Записать заново') -and ($elJs.Content -match 'function uiEn') -and ($elJs.Content -match 'THE END · GAME OVER') -and ($i18nEn.Content -match 'Logitech RumblePad 2 \(FFB, for legacy games\)') -and ($i18nEn.Content -match 'Gamepad emulation mode') -and ($i18nEn.Content -match 'Macro editor') -and ($i18nJs.Content -match 'up to 3 passes')
+        Assert-Qa -Name 'rc96_ui_driver_emulation_macros_cursor_i18n_static' -Condition $hasRc96Ui -Detail ("driverSelect=" + ($js.Content -match 'sys-legacy-gamepad-emulation') + " macro64=" + ($js.Content -match 'MAX_MACRO_STEPS = 64') + " macroMove=" + ($js.Content -match 'macro-up') + " electronikaEn=" + ($elJs.Content -match 'THE END · GAME OVER') + " i18nExtra=" + ($i18nEn.Content -match 'Gamepad emulation mode')) -Severity 'severe' -Category 'ui'
+        $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
+        $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
+        $rc96Defaults = ([string]$rc96Boot.config.app.legacy_gamepad_emulation -eq 'rumblepad2') -and ([string]$rc96Boot.display.legacy_gamepad_emulation -eq 'rumblepad2') -and ($rc96Live.display.PSObject.Properties.Name -contains 'ffb_rumble') -and (@($rc96Live.display.ffb_rumble).Count -eq 2) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_strength - 0.5) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_max - 2.0) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_exp - 1.6) -lt 0.001)
+        Assert-Qa -Name 'rc96_config_driver_emulation_ffb_and_cursor_boost_defaults' -Condition $rc96Defaults -Detail ("emulation=" + $rc96Boot.config.app.legacy_gamepad_emulation + "/" + $rc96Boot.display.legacy_gamepad_emulation + " ffb=" + ($rc96Live.display.ffb_rumble -join ',') + " boost=" + $rc96Boot.config.base.stick_boost_strength + "/" + $rc96Boot.config.base.stick_boost_max + "/" + $rc96Boot.config.base.stick_boost_exp) -Severity 'severe' -Category 'ui'
+        try {
+            $cfg96 = $rc96Boot.config
+            $cfg96.app.legacy_gamepad_emulation = 'generic'
+            $put96 = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg96
+            $b96g = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            # PS 5.1 returns live property references: deep-clone before mutating so
+            # the second PUT cannot rewrite $b96g.config.app.legacy_gamepad_emulation.
+            $cfg96b = $b96g.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $cfg96b.app.legacy_gamepad_emulation = 'rumblepad2'
+            $put96b = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfg96b
+            $b96r = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $rc96Roundtrip = ($put96.ok -eq $true) -and ($put96b.ok -eq $true) -and ([string]$put96.config.app.legacy_gamepad_emulation -eq 'generic') -and ([string]$b96g.config.app.legacy_gamepad_emulation -eq 'generic') -and ([string]$b96g.display.legacy_gamepad_emulation -eq 'generic') -and ([string]$b96r.config.app.legacy_gamepad_emulation -eq 'rumblepad2') -and ([string]$b96r.display.legacy_gamepad_emulation -eq 'rumblepad2')
+            Assert-Qa -Name 'rc96_config_driver_emulation_roundtrip' -Condition $rc96Roundtrip -Detail ("generic=" + $b96g.config.app.legacy_gamepad_emulation + "/" + $b96g.display.legacy_gamepad_emulation + " restored=" + $b96r.config.app.legacy_gamepad_emulation + "/" + $b96r.display.legacy_gamepad_emulation) -Severity 'severe' -Category 'ui'
+        } catch { Assert-Qa -Name 'rc96_config_driver_emulation_roundtrip' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
         # STT 0.2.3 host integration: package discovery + corrupt config backup warning.
         $sttExtHost = @($boot.extensions | Where-Object { $_.id -eq 'stt' -and $_.valid -eq $true })
         Assert-Qa -Name 'extension_stt_discovered_host' -Condition ($sttExtHost.Count -eq 1 -and [string]$sttExtHost[0].version -eq $sttVersion) -Detail ("stt=" + $sttVersion) -Severity 'severe' -Category 'ui'
@@ -287,8 +329,8 @@ try {
         Assert-Qa -Name 'battery_measurement_rejects_out_of_range' -Condition ($batBad.ok -eq $false -and -not [string]::IsNullOrWhiteSpace([string]$batBad.error)) -Detail ("ok=" + $batBad.ok) -Severity 'severe' -Category 'ui'
         $batTiny = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 0.05; method = 'qa'; note = '' }
         Assert-Qa -Name 'battery_measurement_rejects_below_min_0_1' -Condition ($batTiny.ok -eq $false) -Detail ("ok=" + $batTiny.ok) -Severity 'severe' -Category 'ui'
-        $batSet = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 78.5; method = 'лаборатория'; note = 'QA стенд' }
-        $batSetOk = ($batSet.ok -eq $true) -and ($null -ne $batSet.battery.measurement) -and ([double]$batSet.battery.measurement.residual_percent -eq 78.5) -and ([string]$batSet.battery.measurement.method -eq 'лаборатория') -and ([string]$batSet.battery.recommendation.level -eq 'replace')
+        $batSet = Invoke-QaApi -App $app -Method 'POST' -Path '/api/battery/measurement' -Body @{ residual_percent = 78.5; method = 'lab bench'; note = 'QA bench' }
+        $batSetOk = ($batSet.ok -eq $true) -and ($null -ne $batSet.battery.measurement) -and ([double]$batSet.battery.measurement.residual_percent -eq 78.5) -and ([string]$batSet.battery.measurement.method -eq 'lab bench') -and ([string]$batSet.battery.recommendation.level -eq 'replace')
         Assert-Qa -Name 'battery_measurement_replace_recommendation' -Condition $batSetOk -Detail ("rec=" + $batSet.battery.recommendation.level + " pct=" + $batSet.battery.measurement.residual_percent) -Severity 'severe' -Category 'ui'
         $batPath = Join-Path $app.DataDir 'battery\telemetry.json'
         $batPersist = (Test-Path -LiteralPath $batPath) -and ((Get-Content -LiteralPath $batPath -Raw -Encoding UTF8) -match '"residual_percent":\s*78\.5')
@@ -846,6 +888,65 @@ JSON.stringify((function(){
                 $cfgLang.app.ui_lang = 'ru'
                 [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgLang)
             } catch {}
+            # RC9.6: English UI has no Russian leftovers across screens, tabs and
+            # Electronika (bundled docs, module changelogs and code/log data are excluded).
+            $enAuditPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const cyr = /[\u0400-\u04FF]/;
+  const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const skip = el => !!(el && el.closest && el.closest('[data-about-body], .md-body, .upd-changelog, pre, code, #logs-body, #logs-status'));
+  const bad = [];
+  const add = (kind, text) => { text = norm(text); if (text && cyr.test(text)) bad.push(kind + '|' + text.slice(0, 400)); };
+  function collect() {
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    let n;
+    while ((n = w.nextNode())) {
+      const p = n.parentNode;
+      if (!p || /^(SCRIPT|STYLE|NOSCRIPT|CODE|PRE)$/.test(p.tagName) || skip(p)) continue;
+      add('T', n.nodeValue);
+    }
+    for (const el of document.body.querySelectorAll('*')) {
+      if (/^(SCRIPT|STYLE|NOSCRIPT|CODE|PRE)$/.test(el.tagName) || skip(el)) continue;
+      for (const a of ['title', 'aria-label', 'placeholder', 'alt']) {
+        if (el.hasAttribute(a)) add('A:' + a, el.getAttribute(a));
+      }
+    }
+  }
+  (async () => {
+    try {
+      const adv = document.querySelector('#ui-mode-switch [data-ui-mode="advanced"]'); if (adv) { adv.click(); await sleep(700); }
+      const enBtn = document.querySelector('#hdr-lang-seg [data-lang="en"]'); if (enBtn) enBtn.click();
+      await sleep(1300);
+      collect();
+      const navs = [...document.querySelectorAll('#nav [data-nav]')].filter(b => getComputedStyle(b).display !== 'none' && b.getBoundingClientRect().width > 0).map(b => b.dataset.nav);
+      for (const nav of navs) {
+        const b = document.querySelector('#nav [data-nav="' + nav + '"]'); if (!b) continue;
+        b.click(); await sleep(750); collect();
+        if (nav === 'system') {
+          const tabs = [...document.querySelectorAll('#screen-system [data-sys-tab]')].map(t => t.dataset.sysTab);
+          for (const tab of tabs) { const tb = document.querySelector('#screen-system [data-sys-tab="' + tab + '"]'); if (!tb) continue; tb.click(); await sleep(650); collect(); }
+        }
+        if (nav === 'profiles') {
+          const tabs = [...document.querySelectorAll('#screen-profiles [data-pe-tab]')].map(t => t.dataset.peTab);
+          for (const tab of tabs) { const tb = document.querySelector('#screen-profiles [data-pe-tab="' + tab + '"]'); if (!tb) continue; tb.click(); await sleep(550); collect(); }
+        }
+        if (nav === 'electronika') { await sleep(700); collect(); }
+      }
+      const ruBtn = document.querySelector('#hdr-lang-seg [data-lang="ru"]'); if (ruBtn) ruBtn.click();
+      await sleep(700);
+    } catch (e) { bad.push('ERR|' + String(e && e.message || e)); }
+    window.__enAuditBad = JSON.stringify([...new Set(bad)]);
+    res(1);
+  })();
+})
+'@
+            try {
+                $enAudit = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $enAuditPre -Expression 'window.__enAuditBad || "[]"').Value | ConvertFrom-Json
+                $enAuditArr = @($enAudit)
+                try { [IO.File]::WriteAllLines((Join-Path $env:TEMP 'opencode\en_leftovers_rc96.txt'), [string[]]$enAuditArr, (New-Object System.Text.UTF8Encoding($false))) } catch {}
+                Assert-Qa -Name 'rc96_english_ui_no_russian_leftovers' -Condition ($enAuditArr.Count -eq 0) -Detail ("leftovers=" + $enAuditArr.Count + " " + (($enAuditArr | Select-Object -First 4) -join ' // ')) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'rc96_english_ui_no_russian_leftovers' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })

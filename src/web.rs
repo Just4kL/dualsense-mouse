@@ -445,9 +445,21 @@ fn display_json(shared: &Shared) -> Value {
         "cfg_seq": shared.cfg_seq(),
     });
     // Inserted after json! (the macro is already at serde_json's recursion
-    // limit for this large object); RC9.5 Electronika capture flag.
+    // limit for this large object): RC9.5 Electronika capture flag and RC9.6
+    // legacy-gamepad emulation / force-feedback status.
+    let ffb_packed = shared.ffb_rumble.load(Ordering::Relaxed);
+    let emulation = shared
+        .cfg_arc()
+        .app
+        .legacy_gamepad_emulation
+        .as_str();
     if let Some(obj) = out.as_object_mut() {
         obj.insert("electronika_capture".into(), json!(electronika_capture));
+        obj.insert("legacy_gamepad_emulation".into(), json!(emulation));
+        obj.insert(
+            "ffb_rumble".into(),
+            json!([ffb_packed & 0xFF, (ffb_packed >> 8) & 0xFF]),
+        );
     }
     out
 }

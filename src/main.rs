@@ -340,6 +340,7 @@ fn engine_worker(shared: Arc<Shared>) {
     let mut sink = WinSink::new(!shared.dry_run, shared.clone());
     let mut next = Instant::now();
     let mut last_stats_publish = Instant::now();
+    let mut last_ffb_poll = Instant::now() - Duration::from_secs(1);
 
     // Windows input guard. SendInput is subject to UIPI and cannot cross into
     // the UAC secure desktop, so instead of failing 500 times a second we
@@ -404,17 +405,20 @@ fn engine_worker(shared: Arc<Shared>) {
                     }
                     // Leave the driver (if it was active) before suspending:
                     // the driver releases held buttons even under UIPI.
-                    let (pref, mode_now) = (
-                        shared.cfg_arc().app.mouse_driver,
-                        shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive),
-                    );
+                    let cfg_now = shared.cfg_arc();
+                    let (pref_mouse, pref_pad) = (cfg_now.app.mouse_driver, cfg_now.app.legacy_gamepad);
+                    let mode_now = shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive);
                     let (ac_active, ac_scan_ok) = shared
                         .anti_cheat
                         .lock()
                         .ok()
                         .map(|a| (a.active, a.scan_ok))
                         .unwrap_or((true, false));
-                    sink.update_mouse_backend(pref, mode_now, true, ac_active, ac_scan_ok);
+                    sink.set_gamepad_emulation(matches!(
+                        cfg_now.app.legacy_gamepad_emulation,
+                        crate::model::LegacyGamepadEmulation::Rumblepad2
+                    ));
+                    sink.update_mouse_backend(pref_mouse, pref_pad, mode_now, true, ac_active, ac_scan_ok);
                     engine.abort();
                     if let Ok(mut live) = shared.live.lock() {
                         live.stats = engine.stats().clone();
@@ -460,19 +464,27 @@ fn engine_worker(shared: Arc<Shared>) {
             }
             // Optional virtual-mouse driver: pick the effective backend on the
             // same ~10 Hz cadence (guard/UIPI, mode, anti-cheat, availability).
-            let (pref, mode_now) = (
-                shared.cfg_arc().app.mouse_driver,
-                shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive),
-            );
+            // The handle stays open when either the mouse driver OR the legacy
+            // virtual gamepad is enabled, so both features work independently.
+            let cfg_now = shared.cfg_arc();
+            let (pref_mouse, pref_pad) = (cfg_now.app.mouse_driver, cfg_now.app.legacy_gamepad);
+            let mode_now = shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive);
             let (ac_active, ac_scan_ok) = shared
                 .anti_cheat
                 .lock()
                 .ok()
                 .map(|a| (a.active, a.scan_ok))
                 .unwrap_or((true, false));
-            sink.update_mouse_backend(pref, mode_now, guard != GuardKind::None, ac_active, ac_scan_ok);
+            sink.set_gamepad_emulation(matches!(
+                cfg_now.app.legacy_gamepad_emulation,
+                crate::model::LegacyGamepadEmulation::Rumblepad2
+            ));
+            sink.update_mouse_backend(pref_mouse, pref_pad, mode_now, guard != GuardKind::None, ac_active, ac_scan_ok);
         }
         if guard != GuardKind::None {
+            // No input while the Windows guard blocks it: force-feedback
+            // rumble from a legacy game must stop as well.
+            sink.poll_gamepad_feedback(false);
             // Blocked: do not tick the engine and do not call SendInput. Tell
             // an optional extension that capture is not allowed right now.
             shared.extension_capture_granted.store(false, Ordering::Relaxed);
@@ -599,6 +611,22 @@ fn engine_worker(shared: Arc<Shared>) {
             unsafe { GetTickCount64() },
         );
         let capture_input = shared.extension_capture.load(Ordering::Relaxed) || electronika_capture;
+
+        // RC9.6: poll legacy-game force feedback (~60 Hz) while the virtual
+        // gamepad is live; every other state forces zeroes so the physical
+        // controller never keeps vibrating after pause/guard/capture.
+        if !shared.dry_run {
+            let ffb_allow = cfg.app.legacy_gamepad
+                && matches!(mode, Mode::Normal | Mode::Mismatch | Mode::Handoff)
+                && !capture_input
+                && !tester_move;
+            if last_ffb_poll.elapsed() >= Duration::from_millis(16) {
+                last_ffb_poll = Instant::now();
+                sink.poll_gamepad_feedback(ffb_allow);
+            } else if !ffb_allow {
+                sink.poll_gamepad_feedback(false);
+            }
+        }
 
         engine.tick_ex(
             now,
