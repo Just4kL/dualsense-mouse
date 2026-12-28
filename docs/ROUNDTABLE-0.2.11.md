@@ -414,3 +414,27 @@ src/ui/                     # UI; app.js → модули (раздел 6)
 - `docs/ROUNDTABLE-v0.2.0-alpha.12-MATURITY.md` (в `Open Audio engine`) — гейты
   G-EVENT/G-MIC/G-AUDIO/G-SPU/G-OUTPUT, учтены в этапах 2–3.
 - `docs/TODO.md` раздел E — обновлён под этот стол; код 0.2.11 не начат.
+
+## 11. Ход слияния Audio Engine (2026-12-29)
+
+- WIP-пилот этапов 1–2 сохранён в отдельной ветке `extensions/audio-engine`
+  (коммит `0c69d4e`) и отправлен на GitHub — ничего не потеряно.
+- Из песочницы `Just4Senses Kimi K3.2 Flash` перенесены изменения RC9.8 в
+  канонический репозиторий (коммит `8f27a36`): `pad_mode`, `hw_info`, UI/CSS/JS,
+  обои, «Неоновый фосфор», часы, документация; `_sandbox`, `_tools`, `MEMORY-*`
+  и сборочный мусор не копировались. `cargo test` после переноса — 292 passed.
+- WIP-пилот `crates/dsm-audio` + `AudioService` + `/api/audio/*` + карточка
+  «Аудио» перенесён на базу RC9.8 (cherry-pick `842f3a1`, конфликт `style.css`
+  разрешён вручную).
+- Стол `docs/ROUNDTABLE-0.2.11-APPJS-SPLIT.md`: дробить `app.js` до завершения
+  merge/QA не стали; вынос чистых таблиц — отдельной задачей после стабилизации.
+- Доведение merge: `AudioService::stop()` освобождает `Player`/WASAPI,
+  `lazy` отражает отсутствие открытого потока; `percent_decode` имени файла
+  работает по байтам (устранён потенциальный release-abort); SMF chunk-поля
+  переведены на big-endian (совместимость с внешними MIDI-плеерами); добавлены
+  RU/EN-строки и ошибки, QA-тесты API/экспорта/UI/EN-аудита, `docs/AUDIO.md`.
+- Открытыми остаются этап 3 (live-события/haptics, opt-in), улучшение composer
+  (средние/плотность/сложность), real-time scheduler, вынос `command/asr/voice`
+  в `dsm-command`, feature-gate FLAC/PS1 SPU и отдельный рефакторинг `app.js`.
+  Артефакты `dist/` (rc9.7) не пересобирались и не переподписывались; для
+  локального QA использовался staged EXE из `target/release`.

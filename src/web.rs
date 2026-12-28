@@ -1071,6 +1071,7 @@ fn parse_json<T: DeserializeOwned>(req: &Request) -> Result<T, (u16, String)> {
 // 0.2.11 Audio Engine API helpers
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
 struct AudioExportSelection {
     format: crate::audio_service::AudioExportFormat,
     rate: u32,
@@ -1132,15 +1133,24 @@ fn send_audio_action(
 
 /// Decodes percent-encoded UTF-8 from the `X-DSM-Audio-Name` header (browser
 /// sends `encodeURIComponent(file.name)` so non-ASCII names survive HTTP).
+/// Works on raw bytes only: malformed `%` sequences and raw non-ASCII header
+/// bytes must never panic on a UTF-8 char boundary.
 fn percent_decode(input: &str) -> String {
+    fn hex(value: u8) -> Option<u8> {
+        match value {
+            b'0'..=b'9' => Some(value - b'0'),
+            b'a'..=b'f' => Some(value - b'a' + 10),
+            b'A'..=b'F' => Some(value - b'A' + 10),
+            _ => None,
+        }
+    }
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let hex = &input[index + 1..index + 3];
-            if let Ok(value) = u8::from_str_radix(hex, 16) {
-                out.push(value);
+            if let (Some(hi), Some(lo)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push((hi << 4) | lo);
                 index += 3;
                 continue;
             }
@@ -2430,6 +2440,13 @@ mod tests {
         assert!(dict.contains("\"Геймпад\": \"Gamepad\""), "nav label missing in EN dictionary");
         assert!(html.contains("src=\"i18n-en.js\"") && html.contains("src=\"i18n.js\""), "scripts not included in index.html");
         assert!(html.contains("id=\"hdr-lang-seg\"") && html.contains("data-lang=\"en\""), "RU/EN switch missing in header");
+        // 0.2.11 Audio Engine card: nav/screen wiring, English strings and JS renderer.
+        assert!(html.contains("data-nav=\"audio\"") && html.contains("id=\"screen-audio\""), "audio nav/screen missing in index.html");
+        assert!(dict.contains("\"Аудио\": \"Audio\""), "audio title missing in EN dictionary");
+        assert!(dict.contains("Built-in dsm-audio"), "audio subtitle missing in EN dictionary");
+        assert!(dict.contains("\"Обновить статус\": \"Refresh status\""), "audio refresh key missing in EN dictionary");
+        let app = embedded_asset("app.js").expect("app.js embedded");
+        assert!(app.contains("function renderAudioScreen") && app.contains("/api/audio/load"), "audio UI renderer missing in app.js");
     }
 
     #[test]
@@ -2568,5 +2585,51 @@ mod tests {
         assert!(v["save"]["at"].is_string(), "{}", v["save"]);
         assert!(path.is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_name_percent_decode_is_byte_safe() {
+        assert_eq!(
+            percent_decode("%D0%9C%D0%BE%D1%82%D0%B8%D0%B2.mid"),
+            "Мотив.mid"
+        );
+        assert_eq!(percent_decode("clip%20one.wav"), "clip one.wav");
+        assert_eq!(percent_decode("%41%42"), "AB");
+        // Raw non-ASCII after '%' used to slice across a UTF-8 boundary and
+        // abort the release binary; malformed escapes must stay literal.
+        assert_eq!(percent_decode("%=я"), "%=я");
+        assert_eq!(percent_decode("100% ready"), "100% ready");
+        assert_eq!(percent_decode("%2"), "%2");
+        assert_eq!(percent_decode("%FF"), "\u{FFFD}");
+    }
+
+    #[test]
+    fn audio_export_request_defaults_and_rejects_bad_ranges() {
+        let req = |body: &str| Request {
+            method: "POST".into(),
+            path: "/api/audio/export".into(),
+            headers: HashMap::new(),
+            body: body.as_bytes().to_vec(),
+        };
+        let def = parse_audio_export_request(&req("")).expect("empty body uses defaults");
+        assert_eq!(def.format.id(), "i16");
+        assert_eq!(def.rate, 48_000);
+        assert_eq!(def.channels, 2);
+        let sel = parse_audio_export_request(&req(
+            r#"{"format":"f32","rate":44100,"channels":1}"#,
+        ))
+        .expect("valid selection");
+        assert_eq!(sel.format.id(), "f32");
+        assert_eq!(sel.rate, 44_100);
+        assert_eq!(sel.channels, 1);
+        for bad in [
+            r#"{"format":"mp3"}"#,
+            r#"{"rate":22050}"#,
+            r#"{"channels":3}"#,
+            r#"{not json}"#,
+        ] {
+            let err = parse_audio_export_request(&req(bad)).expect_err("must reject");
+            assert_eq!(err.0, 400, "{bad}: {}", err.1);
+        }
     }
 }

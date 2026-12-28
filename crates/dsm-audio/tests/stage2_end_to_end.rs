@@ -55,6 +55,19 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+fn u16_be_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn u32_be_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
 /// A short original decaying pluck used as a sample instrument.
 fn pluck_wav() -> AudioBuffer {
     let rate = 44_100_u32;
@@ -215,9 +228,10 @@ fn stage2_full_pipeline_with_sample_bank_files() {
     write_smf_file(&midi_path, &smf).unwrap();
     let raw_midi = fs::read(&midi_path).unwrap();
     assert_eq!(&raw_midi[0..4], b"MThd");
-    assert_eq!(u16_at(&raw_midi, 8), 1); // format 1
-    assert_eq!(u16_at(&raw_midi, 10), 3); // three tracks
-    assert_eq!(u16_at(&raw_midi, 12), 480);
+    assert_eq!(u32_be_at(&raw_midi, 4), 6); // SMF chunk words are big-endian
+    assert_eq!(u16_be_at(&raw_midi, 8), 1); // format 1
+    assert_eq!(u16_be_at(&raw_midi, 10), 3); // three tracks
+    assert_eq!(u16_be_at(&raw_midi, 12), 480);
     let parsed = read_smf_file(&midi_path).unwrap();
     assert_eq!(parsed, smf);
 

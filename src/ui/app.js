@@ -6099,7 +6099,7 @@
               '<h2 class="card-title">Аудио</h2>' +
               '<p class="card-desc">Локальный WAV или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».</p>' +
             '</div>' +
-            '<button type="button" class="btn btn-soft btn-sm" data-audio-refresh>Обновить</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-audio-refresh>Обновить статус</button>' +
           '</div>' +
           '<div class="audio-grid">' +
             '<div class="audio-block">' +
@@ -6170,7 +6170,13 @@
   }
 
   function audioStateLabel(id) {
-    const map = { idle: 'Остановлено', playing: 'Играет', paused: 'Пауза', finished: 'Завершено', error: 'Ошибка' };
+    const map = {
+      idle: pmL('Остановлено', 'Stopped'),
+      playing: pmL('Играет', 'Playing'),
+      paused: pmL('На паузе', 'Paused'),
+      finished: pmL('Завершено', 'Finished'),
+      error: pmL('Ошибка', 'Error'),
+    };
     return map[id] || '—';
   }
 
@@ -6191,7 +6197,7 @@
       const el = host.querySelector('[data-audio-out="' + slot + '"]');
       if (el) el.textContent = text;
     };
-    set('name', loaded ? (src.name || '—') : 'Файл не загружен');
+    set('name', loaded ? (src.name || '—') : pmL('Файл не загружен', 'No file loaded'));
     set('kind', loaded ? String(src.kind || '').toUpperCase() : '—');
     set('duration', loaded ? Number(src.duration_seconds || 0).toFixed(2) + ' s' : '—');
     set('rate', loaded ? String(src.sample_rate || 0) + ' Hz' : '—');
@@ -6204,26 +6210,34 @@
     set('position', Number(pb.position_seconds || 0).toFixed(2));
     set('volume', Number(pb.volume !== undefined ? pb.volume : 0.8).toFixed(2));
 
+    const busy = !!state.audioBusy;
+    const playbackState = String(pb.state || 'idle');
+    const active = loaded && (playbackState === 'playing' || playbackState === 'paused');
     const seek = host.querySelector('[data-audio-seek]');
     if (seek && document.activeElement !== seek) {
       const total = Number(pb.duration_seconds || src.duration_seconds || 0);
       seek.max = total > 0 ? String(total) : '1';
       seek.value = String(Math.max(0, Math.min(total || 0, Number(pb.position_seconds || 0))));
-      seek.disabled = !loaded;
     }
+    if (seek) seek.disabled = busy || !active;
     const vol = host.querySelector('[data-audio-volume]');
     if (vol && document.activeElement !== vol) {
       const value = Number(pb.volume !== undefined ? pb.volume : 0.8);
       vol.value = String(Math.max(0, Math.min(1.5, value)));
     }
-    host.querySelectorAll('[data-audio-play], [data-audio-pick], [data-audio-export], [data-audio-render]').forEach(function (b) {
-      b.disabled = !!state.audioBusy || !loaded;
+    host.querySelectorAll('[data-audio-pick], [data-audio-export], [data-audio-render]').forEach(function (b) {
+      b.disabled = busy || !loaded;
     });
-    host.querySelectorAll('[data-audio-pause], [data-audio-resume], [data-audio-stop]').forEach(function (b) {
-      b.disabled = !!state.audioBusy || !loaded;
-    });
+    const playBtn = host.querySelector('[data-audio-play]');
+    if (playBtn) playBtn.disabled = busy || !loaded || active;
+    const pauseBtn = host.querySelector('[data-audio-pause]');
+    if (pauseBtn) pauseBtn.disabled = busy || !loaded || playbackState !== 'playing';
+    const resumeBtn = host.querySelector('[data-audio-resume]');
+    if (resumeBtn) resumeBtn.disabled = busy || !loaded || playbackState !== 'paused';
+    const stopBtn = host.querySelector('[data-audio-stop]');
+    if (stopBtn) stopBtn.disabled = busy || !active;
     const midiBtn = host.querySelector('[data-audio-midi]');
-    if (midiBtn) midiBtn.disabled = !!state.audioBusy || !loaded || src.kind !== 'midi';
+    if (midiBtn) midiBtn.disabled = busy || !loaded || src.kind !== 'midi';
     const file = host.querySelector('[data-audio-file]');
     if (file) file.disabled = !!state.audioBusy;
     const refresh = host.querySelector('[data-audio-refresh]');
@@ -6237,7 +6251,7 @@
       const data = await api('/api/audio/status');
       if (data && data.audio) { state.audio = data.audio; updateAudioDom(); }
     } catch (err) {
-      if (!silent && !err.unauthorized) setAudioMessage(err.message || 'Audio Engine недоступен');
+      if (!silent && !err.unauthorized) setAudioMessage(err.message || pmL('Audio Engine недоступен', 'Audio Engine is unavailable'));
     } finally {
       state._audioRefreshing = false;
     }
@@ -6252,7 +6266,7 @@
       if (data && data.audio) state.audio = data.audio;
       updateAudioDom();
     } catch (err) {
-      if (!err.unauthorized) setAudioMessage(err.message || 'Операция не выполнена');
+      if (!err.unauthorized) setAudioMessage(err.message || pmL('Операция не выполнена', 'Operation failed'));
     } finally {
       state.audioBusy = false;
       if (state.audio) updateAudioDom();
@@ -6274,12 +6288,12 @@
       let data = null;
       try { data = await res.json(); } catch (_) { data = null; }
       if (!res.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || ('Ошибка загрузки (HTTP ' + res.status + ')'));
+        throw new Error((data && data.error) || (pmL('Ошибка загрузки (HTTP ', 'Load failed (HTTP ') + res.status + ')'));
       }
       if (data.audio) state.audio = data.audio;
       updateAudioDom();
     } catch (err) {
-      setAudioMessage(err.message || 'Не удалось загрузить аудио');
+      setAudioMessage(err.message || pmL('Не удалось загрузить аудио', 'Failed to load audio'));
     } finally {
       state.audioBusy = false;
       if (state.audio) updateAudioDom();
@@ -6313,7 +6327,7 @@
       if (res.status === 401) { sessionExpired(); return; }
       const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
       if (!res.ok || ctype.indexOf('audio/') !== 0) {
-        let msg = 'Ошибка экспорта (HTTP ' + res.status + ')';
+        let msg = pmL('Ошибка экспорта (HTTP ', 'Export failed (HTTP ') + res.status + ')';
         try { const data = await res.json(); if (data && data.error) msg = data.error; } catch (_) {}
         throw new Error(msg);
       }
@@ -6326,9 +6340,9 @@
       anchor.href = url; anchor.download = filename;
       document.body.appendChild(anchor); anchor.click(); anchor.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
-      setAudioMessage('Saved: ' + filename + ' (' + blob.size + ' bytes)');
+      setAudioMessage(pmL('Сохранено: ', 'Saved: ') + filename + ' (' + blob.size + ' ' + pmL('байт', 'bytes') + ')');
     } catch (err) {
-      setAudioMessage(err.message || 'Экспорт не выполнен');
+      setAudioMessage(err.message || pmL('Экспорт не выполнен', 'Export failed'));
     } finally {
       state.audioBusy = false;
       if (state.audio) updateAudioDom();
@@ -6358,10 +6372,10 @@
       api('/api/audio/render', { method: 'POST', body: body }).then(function (resp) {
         if (resp && resp.audio) state.audio = resp.audio;
         const meta = (resp && resp.export) || {};
-        setAudioMessage('Rendered: ' + (meta.bytes || 0) + ' bytes, ' + (meta.rate || 0) + ' Hz, ' + (meta.channels || 0) + ' ch');
+        setAudioMessage(pmL('Рендер: ', 'Rendered: ') + (meta.bytes || 0) + ' ' + pmL('байт, ', 'bytes, ') + (meta.rate || 0) + ' Hz, ' + (meta.channels || 0) + ' ' + pmL('кан.', 'ch'));
         updateAudioDom();
       }).catch(function (err) {
-        if (!err.unauthorized) setAudioMessage(err.message || 'Рендер не выполнен');
+        if (!err.unauthorized) setAudioMessage(err.message || pmL('Рендер не выполнен', 'Render failed'));
       }).finally(function () {
         state.audioBusy = false;
         if (state.audio) updateAudioDom();

@@ -376,7 +376,7 @@ impl<'a> SliceReader<'a> {
 
     fn read_u32(&mut self, what: &str) -> Result<u32> {
         let bytes = self.read_bytes(4, what)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     fn read_vlq(&mut self, what: &str) -> Result<u32> {
@@ -584,9 +584,9 @@ pub fn parse_smf_with_limits(bytes: &[u8], limits: SmfLimits) -> Result<Smf> {
         )));
     }
     let header = reader.read_bytes(header_len, "header chunk")?;
-    let format = u16::from_le_bytes([header[0], header[1]]);
-    let track_count = u16::from_le_bytes([header[2], header[3]]);
-    let division = u16::from_le_bytes([header[4], header[5]]);
+    let format = u16::from_be_bytes([header[0], header[1]]);
+    let track_count = u16::from_be_bytes([header[2], header[3]]);
+    let division = u16::from_be_bytes([header[4], header[5]]);
 
     if format == 2 {
         return Err(AudioError::Unsupported(
@@ -777,10 +777,10 @@ pub fn write_smf(smf: &Smf) -> Result<Vec<u8>> {
 
     let mut out = Vec::new();
     out.extend_from_slice(b"MThd");
-    out.extend_from_slice(&6u32.to_le_bytes());
-    out.extend_from_slice(&smf.format.to_le_bytes());
-    out.extend_from_slice(&(smf.tracks.len() as u16).to_le_bytes());
-    out.extend_from_slice(&smf.ppqn.to_le_bytes());
+    out.extend_from_slice(&6u32.to_be_bytes());
+    out.extend_from_slice(&smf.format.to_be_bytes());
+    out.extend_from_slice(&(smf.tracks.len() as u16).to_be_bytes());
+    out.extend_from_slice(&smf.ppqn.to_be_bytes());
 
     for track in &smf.tracks {
         let mut events: Vec<&TrackEvent> = track.events.iter().collect();
@@ -807,7 +807,7 @@ pub fn write_smf(smf: &Smf) -> Result<Vec<u8>> {
         let data_len = u32::try_from(data.len())
             .map_err(|_| AudioError::TooLarge("SMF track exceeds 4 GiB".into()))?;
         out.extend_from_slice(b"MTrk");
-        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&data_len.to_be_bytes());
         out.extend_from_slice(&data);
     }
 
@@ -828,13 +828,13 @@ mod tests {
     fn raw_file(format: u16, division: u16, tracks: &[&[u8]]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"MThd");
-        out.extend_from_slice(&6u32.to_le_bytes());
-        out.extend_from_slice(&format.to_le_bytes());
-        out.extend_from_slice(&(tracks.len() as u16).to_le_bytes());
-        out.extend_from_slice(&division.to_le_bytes());
+        out.extend_from_slice(&6u32.to_be_bytes());
+        out.extend_from_slice(&format.to_be_bytes());
+        out.extend_from_slice(&(tracks.len() as u16).to_be_bytes());
+        out.extend_from_slice(&division.to_be_bytes());
         for track in tracks {
             out.extend_from_slice(b"MTrk");
-            out.extend_from_slice(&(track.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(track.len() as u32).to_be_bytes());
             out.extend_from_slice(track);
         }
         out
@@ -867,18 +867,24 @@ mod tests {
         let bytes = write_smf(&smf).unwrap();
         let mut expected = Vec::new();
         expected.extend_from_slice(b"MThd");
-        expected.extend_from_slice(&6u32.to_le_bytes());
-        expected.extend_from_slice(&0u16.to_le_bytes()); // format 0
-        expected.extend_from_slice(&1u16.to_le_bytes()); // 1 track
-        expected.extend_from_slice(&480u16.to_le_bytes()); // PPQN
+        expected.extend_from_slice(&6u32.to_be_bytes());
+        expected.extend_from_slice(&0u16.to_be_bytes()); // format 0
+        expected.extend_from_slice(&1u16.to_be_bytes()); // 1 track
+        expected.extend_from_slice(&480u16.to_be_bytes()); // PPQN
         expected.extend_from_slice(b"MTrk");
-        expected.extend_from_slice(&13u32.to_le_bytes());
+        expected.extend_from_slice(&13u32.to_be_bytes());
         expected.extend_from_slice(&[
             0x00, 0x90, 0x3C, 0x64, // delta 0, Note On ch0 C4 vel 100
             0x83, 0x60, 0x80, 0x3C, 0x40, // delta 480 (VLQ), Note Off C4 vel 64
             0x00, 0xFF, 0x2F, 0x00, // End of Track
         ]);
         assert_eq!(bytes, expected);
+        // Standard MIDI File chunks are big-endian: external players expect
+        // `00 00 00 06`, `00 00 00 01` and `01 E0` (480 PPQN), never LE words.
+        assert_eq!(
+            &bytes[..22],
+            b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xE0MTrk\x00\x00\x00\x0D"
+        );
         assert_eq!(parse_smf(&bytes).unwrap(), smf);
     }
 
@@ -1063,15 +1069,16 @@ mod tests {
         assert!(matches!(parse_smf(b"MThX\0\0\0\x06\0\0\0\x01\0\x60"), Err(AudioError::Format(_))));
         assert!(matches!(parse_smf(b"short"), Err(AudioError::Format(_))));
         let mut short = b"MThd".to_vec();
-        short.extend_from_slice(&4u32.to_le_bytes());
+        short.extend_from_slice(&4u32.to_be_bytes());
         short.extend_from_slice(&[0, 0, 0, 1]);
         assert!(matches!(parse_smf(&short), Err(AudioError::Format(_))));
         // Header length 8 with 2 extra bytes accepted.
         let mut extra = b"MThd".to_vec();
-        extra.extend_from_slice(&8u32.to_le_bytes());
-        extra.extend_from_slice(&[0, 0, 1, 0, 96, 0, 0xAA, 0xBB]);
+        extra.extend_from_slice(&8u32.to_be_bytes());
+        // Big-endian format 0, 1 track, 96 PPQN, then two padding bytes.
+        extra.extend_from_slice(&[0, 0, 0, 1, 0, 96, 0xAA, 0xBB]);
         extra.extend_from_slice(b"MTrk");
-        extra.extend_from_slice(&4u32.to_le_bytes());
+        extra.extend_from_slice(&4u32.to_be_bytes());
         extra.extend_from_slice(&empty_track);
         assert_eq!(parse_smf(&extra).unwrap().ppqn, 96);
 
@@ -1082,7 +1089,7 @@ mod tests {
         assert!(matches!(parse_smf(&bad), Err(AudioError::Format(_))));
         let mut bad = raw_file(0, 96, &[&[0x00, 0x90, 0x3C]]);
         let len_pos = bad.windows(4).position(|w| w == b"MTrk").unwrap() + 4;
-        bad[len_pos..len_pos + 4].copy_from_slice(&10u32.to_le_bytes());
+        bad[len_pos..len_pos + 4].copy_from_slice(&10u32.to_be_bytes());
         assert!(matches!(parse_smf(&bad), Err(AudioError::Format(_))));
     }
 

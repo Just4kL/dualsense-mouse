@@ -1735,14 +1735,17 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Выбрать WAV или MIDI": "Choose WAV or MIDI",
   "Файл не загружен": "No file loaded",
   "Ленивый сервис: поток и WASAPI открываются только по Play; лимит 24 голоса.": "Lazy service: the stream and WASAPI open only on Play; 24-voice limit.",
+  "Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.": "No gamepad detected yet. Check that the cable is fully inserted and supports data transfer, not just charging. You can also connect via Bluetooth.",
   "Формат": "Format",
   "Длительность": "Duration",
   "Состояние": "State",
   "Частота": "Rate",
   "Каналы": "Channels",
   "Голоса (пик / лимит)": "Voices (peak / limit)",
+  "Обновить статус": "Refresh status",
   "Играть": "Play",
   "Пауза": "Pause",
+  "На паузе": "Paused",
   "Продолжить": "Resume",
   "Стоп": "Stop",
   "Позиция": "Position",
@@ -1755,5 +1758,29 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Остановлено": "Stopped",
   "Играет": "Playing",
   "Завершено": "Finished",
-  "Ошибка": "Error"
+  "Ошибка": "Error",
+  "Audio Engine недоступен": "Audio Engine is unavailable",
+  "Операция не выполнена": "Operation failed",
+  "Не удалось загрузить аудио": "Failed to load audio",
+  "Экспорт не выполнен": "Export failed",
+  "Рендер не выполнен": "Render failed",
+  "Аудио не загружено": "No audio loaded",
+  "Активное воспроизведение отсутствует": "No active playback",
+  "Пустой файл": "Empty file",
+  "WAV не содержит аудиокадров": "The WAV contains no audio frames",
+  "Поддерживаются только WAV (RIFF/WAVE) и MIDI (MThd)": "Only WAV (RIFF/WAVE) and MIDI (MThd) are supported",
+  "Сохранить MIDI можно только для загруженного MIDI-файла": "MIDI can only be saved for a loaded MIDI file"
 });
+
+// 0.2.11 Audio Engine: dynamic load/export fallbacks and service errors.
+window.DSM_I18N_PATTERNS = (window.DSM_I18N_PATTERNS || []).concat([
+  ['^Ошибка загрузки \\(HTTP (\\d+)\\)$', 'Load failed (HTTP $1)'],
+  ['^Ошибка экспорта \\(HTTP (\\d+)\\)$', 'Export failed (HTTP $1)'],
+  ['^Ошибка сервиса \\(HTTP (\\d+)\\)$', 'Service error (HTTP $1)'],
+  ['^WAV не прочитан: (.+)$', 'WAV could not be read: $1'],
+  ['^MIDI не прочитан: (.+)$', 'MIDI could not be read: $1'],
+  ['^MIDI не содержит note/channel события$', 'MIDI contains no note/channel events'],
+  ['^Файл (\\d+) байт превышает лимит (\\d+) МиБ$', 'File of $1 bytes exceeds the $2 MiB limit'],
+  ['^Длительность WAV ([\\d.,]+) с превышает лимит (\\d+) с$', 'WAV duration $1 s exceeds the $2 s limit'],
+  ['^Длительность MIDI ([\\d.,]+) с вне диапазона 0\\.\\.=(\\d+) с$', 'MIDI duration $1 s is outside 0..=$2 s']
+]);

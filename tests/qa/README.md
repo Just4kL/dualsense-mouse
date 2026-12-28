@@ -73,3 +73,16 @@ roundtrip `/api/stt/config` (`toggle`, `max_record_secs` 1–300), `--check-conf
 `run-qa.ps1` хранит последние 12 отчётов (`-KeepReports N`), старые папки
 `reports/qa-*` удаляются автоматически; текущий прогон не удаляется.
 Временные данные приложений создаются в `%TEMP%\dsm-qa-*` и удаляются в `finally`.
+
+0.2.11 Audio Engine (`dsm-audio`): `suite-unit.ps1` дополнительно гоняет
+`cargo test --manifest-path crates\dsm-audio\Cargo.toml --locked` (318 тестов).
+`suite-web-ui.ps1` проверяет `GET /api/audio/status` (ленивый сервис, лимиты),
+401/403/413 на реальном loopback-сервере, загрузку WAV/MIDI, матрицу экспорта
+WAV 4 формата × 2 частоты × 1/2 канала, `render`, `export-midi` round-trip,
+ошибки транспорта/валидацию, живой WASAPI smoke с тихим WAV (или чистую
+деградацию без устройства), а также карточку «Аудио» в headless Edge/CDP
+(1440×900: загрузка через file input, Render, ленивость; 390×844: одна колонка
+без горизонтального переполнения). `cdp-eval.ps1` автоматически нажимает
+«Настроить без геймпада» (`#ob-skip`), если rc9.8 показывает стартовый экран
+подключения без живого контроллера (отключается ключом `-NoSkipOnboarding`).
+EN-аудит `rc96_english_ui_no_russian_leftovers` обходит и экран «Аудио».

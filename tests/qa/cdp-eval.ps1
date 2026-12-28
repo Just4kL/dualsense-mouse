@@ -40,7 +40,8 @@ function Invoke-EdgeCdp {
         [int]$WaitMs = 3000,
         [string]$PreExpression = '',
         [string]$ScreenshotPath = '',
-        [string]$Edge = ''
+        [string]$Edge = '',
+        [switch]$NoSkipOnboarding
     )
     $ErrorActionPreference = 'Stop'
     if (-not $Edge) {
@@ -77,6 +78,22 @@ function Invoke-EdgeCdp {
         })
         [void](Send-CdpCommand $state 'Page.navigate' @{ url = $Url })
         Start-Sleep -Milliseconds $WaitMs
+        # RC9.8: without live gamepad data the app shows the connect-gate over #app
+        # (even for a finished onboarding). QA scenarios exercise the app surface, so
+        # dismiss it through the same "set up without gamepad" button a user clicks.
+        if (-not $NoSkipOnboarding) {
+            $skipOnboardingExpr = @'
+(function(){
+  var app = document.getElementById('app');
+  var ob = document.getElementById('onboarding');
+  var skip = document.getElementById('ob-skip');
+  if (app && app.hidden && ob && !ob.hidden && skip && !skip.hidden) { skip.click(); return 'skipped'; }
+  return 'visible';
+})()
+'@
+            [void](Send-CdpCommand $state 'Runtime.evaluate' @{ expression = $skipOnboardingExpr; returnByValue = $true })
+            Start-Sleep -Milliseconds 350
+        }
         if ($PreExpression) {
             [void](Send-CdpCommand $state 'Runtime.evaluate' @{
                 expression = $PreExpression; returnByValue = $true; awaitPromise = $true

@@ -18,6 +18,82 @@ $sttVersion = ''
 $sttJson = Get-Content (Join-Path $repo 'extensions\stt\extension.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $sttVersion = [string]$sttJson.version
 
+function New-QaAudioWavBytes {
+    param([int]$Rate = 48000, [int]$DurationMs = 250, [double]$Frequency = 440.0, [double]$Amplitude = 0.2, [switch]$Silent)
+    $frames = [int][math]::Round($Rate * $DurationMs / 1000.0)
+    $dataBytes = $frames * 2
+    $ms = New-Object System.IO.MemoryStream
+    $bw = New-Object System.IO.BinaryWriter($ms)
+    try {
+        $ascii = [Text.Encoding]::ASCII
+        $bw.Write($ascii.GetBytes('RIFF'))
+        $bw.Write([int](36 + $dataBytes))
+        $bw.Write($ascii.GetBytes('WAVE'))
+        $bw.Write($ascii.GetBytes('fmt '))
+        $bw.Write([int]16)
+        $bw.Write([int16]1)
+        $bw.Write([int16]1)
+        $bw.Write([int]$Rate)
+        $bw.Write([int]($Rate * 2))
+        $bw.Write([int16]2)
+        $bw.Write([int16]16)
+        $bw.Write($ascii.GetBytes('data'))
+        $bw.Write([int]$dataBytes)
+        for ($i = 0; $i -lt $frames; $i++) {
+            $v = 0.0
+            if (-not $Silent) { $v = $Amplitude * [math]::Sin(2.0 * [math]::PI * $Frequency * $i / $Rate) }
+            $bw.Write([int16][math]::Round([math]::Max(-1.0, [math]::Min(1.0, $v)) * 32767.0))
+        }
+        $bw.Flush()
+        # Unary comma prevents PowerShell from enumerating the byte[] into boxed bytes.
+        return ,$ms.ToArray()
+    } finally { $bw.Dispose(); $ms.Dispose() }
+}
+
+function New-QaAudioMidiBytes {
+    # Original 1-note SMF format 0 (tempo 120 BPM, program 8, C4 for 0.5 s).
+    return ,[byte[]]@(
+        0x4D,0x54,0x68,0x64, 0x00,0x00,0x00,0x06, 0x00,0x00, 0x00,0x01, 0x01,0xE0,
+        0x4D,0x54,0x72,0x6B, 0x00,0x00,0x00,0x17,
+        0x00,0xFF,0x51,0x03,0x07,0xA1,0x20,
+        0x00,0xC0,0x08,
+        0x00,0x90,0x3C,0x5A,
+        0x83,0x60,0x80,0x3C,0x00,
+        0x00,0xFF,0x2F,0x00
+    )
+}
+
+function Invoke-QaRawHttp {
+    param([int]$Port, [string]$RequestText, [int]$TimeoutMs = 6000)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $client.Connect('127.0.0.1', $Port)
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = $TimeoutMs
+        $stream.WriteTimeout = $TimeoutMs
+        $bytes = [Text.Encoding]::UTF8.GetBytes($RequestText)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $buf = New-Object byte[] 8192
+        $ms = New-Object System.IO.MemoryStream
+        $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+        while ((Get-Date) -lt $deadline) {
+            try { $n = $stream.Read($buf, 0, $buf.Length) } catch { break }
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $text = [Text.Encoding]::UTF8.GetString($ms.ToArray())
+            if ($text -match '\r\n\r\n') {
+                $m = [regex]::Match($text, '(?i)Content-Length:\s*(\d+)')
+                if ($m.Success) {
+                    $headLen = $text.IndexOf("`r`n`r`n") + 4
+                    if (($ms.Length - $headLen) -ge [int]$m.Groups[1].Value) { break }
+                } else { break }
+            }
+        }
+        return [Text.Encoding]::UTF8.GetString($ms.ToArray())
+    } finally { $client.Close() }
+}
+
 $app = Start-QaApp -Exe $Exe -Tag 'webui'
 $steamFixtureRoot = Join-Path $app.DataDir 'steam-fixture'
 $steamFixtureArt = $null
@@ -200,7 +276,7 @@ try {
         # 0.2.10-beta-rc7: simple updates balance, version compare, Xbox simple mode, stale copy removed.
         $hasRc7Updates = ($js.Content -match 'function versionCmp') -and ($js.Content -match 'upd-simple-more') -and ($js.Content -match 'updateModuleRowHtml\(m, i, true\)') -and ($js.Content -match "shortTime\(u\.checked_at\)") -and ($css.Content -match '\.upd-simple-more')
         Assert-Qa -Name 'rc7_simple_updates_and_version_compare_present' -Condition $hasRc7Updates -Detail '' -Severity 'severe' -Category 'ui'
-        $hasRc7XboxSimple = ($js.Content -match "controller_kind \|\| 'dualsense'") -and ($js.Content -match 'xbox_wireless') -and ($js.Content -match 'simple-conn-title') -and ($js.Content -match 'xbox_wireless.*L3|Схема Xbox-геймпада')
+        $hasRc7XboxSimple = ($js.Content -match 'effectiveSimplePadKind') -and ($js.Content -match 'xbox_wireless') -and ($js.Content -match 'simple-conn-title') -and ($js.Content -match 'Схема Xbox-геймпада')
         Assert-Qa -Name 'rc7_xbox_simple_diagram_and_gyro_hidden_js' -Condition $hasRc7XboxSimple -Detail '' -Severity 'moderate' -Category 'ui'
         $devJargon = ($js.Content -match 'выключен \(rc2\)') -or ($js.Content -match 'не включён \(rc2\)') -or ($js.Content -match 'В rc2') -or ($js.Content -match 'rc2 skeleton') -or ($js.Content -match 'гейтинг') -or ($js.Content -match 'install\.ps1') -or ($js.Content -match 'driver/ репозитор') -or ($js.Content -match 'localconfig\.vdf') -or ($js.Content -match 'librarycache')
         Assert-Qa -Name 'rc7_no_dev_jargon_in_user_copy' -Condition (-not $devJargon) -Detail ("jargon=" + $devJargon) -Severity 'severe' -Category 'ui'
@@ -312,12 +388,126 @@ try {
         $hasRc97SttUi = ($js.Content -match 'data-stt-record') -and ($js.Content -match 'data-stt-max') -and ($js.Content -match "'stt-record'") -and ($js.Content -match "'stt-max'") -and ($js.Content -match 'max_record_secs') -and ($i18nEn.Content -match 'Recording mode') -and ($i18nEn.Content -match 'ON / OFF') -and ($i18nEn.Content -match 'Maximum recording length')
         Assert-Qa -Name 'rc97_stt_recording_mode_ui_static' -Condition $hasRc97SttUi -Detail ("record=" + ($js.Content -match 'data-stt-record') + " max=" + ($js.Content -match 'data-stt-max') + " en=" + ($i18nEn.Content -match 'Recording mode')) -Severity 'severe' -Category 'ui'
         # RC9.7: digital 7-segment clock static UI/CSS/i18n (header chip + Home card, 6 palettes).
-        $hasRc97ClockUi = ($page.Content -match 'id="hdr-clock"') -and ($page.Content -match 'dsm-clock--chip') -and ($js.Content -match 'simple-clock-card') -and ($js.Content -match 'simple-clock-palette') -and ($js.Content -match 'data-simple-clock-palette') -and ($js.Content -match 'data-app-select="clock_palette"') -and ($js.Content -match 'CLOCK_SEGMENTS') -and ($js.Content -match 'startClock') -and ($js.Content -match 'updateClock') -and ($js.Content -match 'applyClockPalette') -and ($js.Content -match 'clock_palette') -and ($css.Content -match '\.dsm-clock') -and ($css.Content -match '\.ck-seg') -and ($css.Content -match 'dsm-clock--card') -and ($css.Content -match 'data-clock-palette="silver"') -and ($css.Content -match 'data-clock-palette="green"') -and ($css.Content -match 'data-clock-palette="amber"') -and ($css.Content -match 'data-clock-palette="ice"') -and ($css.Content -match 'data-clock-palette="red"') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors') -and ($i18nEn.Content -match 'Clock colour palette') -and ($i18nEn.Content -match 'Retro clock') -and ($i18nEn.Content -match 'Digital clock') -and ($i18nEn.Content -match 'Silver and gold') -and ($i18nEn.Content -match 'Green \(retro\)')
+        $hasRc97ClockUi = ($page.Content -match 'id="hdr-clock"') -and ($page.Content -match 'dsm-clock--chip') -and ($js.Content -match 'simple-clock-card') -and ($js.Content -match 'simple-clock-palette') -and ($js.Content -match 'data-simple-clock-palette') -and ($js.Content -match 'data-app-select="clock_palette"') -and ($js.Content -match 'CLOCK_SEGMENTS') -and ($js.Content -match 'startClock') -and ($js.Content -match 'updateClock') -and ($js.Content -match 'applyClockPalette') -and ($js.Content -match 'clock_palette') -and ($css.Content -match '\.dsm-clock') -and ($css.Content -match '\.ck-seg') -and ($css.Content -match 'dsm-clock--card') -and ($css.Content -match 'data-clock-palette="silver"') -and ($css.Content -match 'data-clock-palette="green"') -and ($css.Content -match 'data-clock-palette="amber"') -and ($css.Content -match 'data-clock-palette="ice"') -and ($css.Content -match 'data-clock-palette="red"') -and ($css.Content -match 'data-clock-palette="neon"') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors') -and ($i18nEn.Content -match 'Clock colour palette') -and ($i18nEn.Content -match 'Retro clock') -and ($i18nEn.Content -match 'Digital clock') -and ($i18nEn.Content -match '"Серебро": "Silver"') -and ($i18nEn.Content -match 'Neon phosphor') -and ($i18nEn.Content -match 'Green \(retro\)')
         Assert-Qa -Name 'rc97_clock_ui_css_i18n_static' -Condition $hasRc97ClockUi -Detail ("hdr=" + ($page.Content -match 'id="hdr-clock"') + " card=" + ($js.Content -match 'simple-clock-card') + " css=" + ($css.Content -match '\.dsm-clock') + " en=" + ($i18nEn.Content -match 'Clock colour palette')) -Severity 'severe' -Category 'ui'
         $a11yCssOk = ($css.Content -match ':focus-visible') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors')
         $a11yJsOk = ($js.Content -match 'ArrowRight') -and ($js.Content -match 'ArrowLeft') -and ($js.Content -match "key === 'Home'") -and ($js.Content -match "key === 'End'")
         $a11yL10nOk = ($i18nEn.Content -match 'DSM_I18N_EN') -and ($i18nJs.Content -match 'MutationObserver')
         Assert-Qa -Name 'rc97_theme_a11y_focus_motion' -Condition ($a11yCssOk -and $a11yJsOk -and $a11yL10nOk) -Detail ("css=" + $a11yCssOk + " keys=" + $a11yJsOk + " l10n=" + $a11yL10nOk) -Severity 'moderate' -Category 'ui'
+        # 0.2.11 Audio Engine: lazy service defaults, static card, auth/Host/Origin/body limits,
+        # WAV/MIDI upload, export matrix and clean degradation when no device is present.
+        try {
+            $audio0 = Invoke-QaApi -App $app -Path '/api/audio/status'
+            $a0 = $audio0.audio
+            $audio0Ok = ($audio0.ok -eq $true) -and ($a0.schema -eq 'dsm.audio_service.v1') -and ($a0.engine_version -eq '0.2.0-alpha.11') -and ($a0.available -eq $true) -and ($a0.lazy -eq $true) -and ($a0.loaded -eq $false) -and ($a0.playback.state -eq 'idle') -and (@($a0.export.formats).Count -eq 4) -and (@($a0.export.rates).Count -eq 2) -and (@($a0.export.channels).Count -eq 2) -and ([int]$a0.limits.max_source_bytes -eq 16777216) -and ([double]$a0.limits.max_duration_seconds -eq 120)
+            Assert-Qa -Name 'audio_status_lazy_defaults' -Condition $audio0Ok -Detail ("schema=" + $a0.schema + " engine=" + $a0.engine_version + " lazy=" + $a0.lazy + " loaded=" + $a0.loaded + " formats=" + (@($a0.export.formats) -join ',') + " rates=" + (@($a0.export.rates) -join ',') + " limits=" + $a0.limits.max_source_bytes + "/" + $a0.limits.max_duration_seconds) -Severity 'severe' -Category 'audio'
+            $hasAudioUiStatic = ($page.Content -match 'data-nav="audio"') -and ($page.Content -match 'id="screen-audio"') -and ($js.Content -match 'function renderAudioScreen') -and ($js.Content -match '/api/audio/load') -and ($js.Content -match '/api/audio/render') -and ($js.Content -match '/api/audio/export-midi') -and ($css.Content -match '\.audio-card') -and ($css.Content -match '\.audio-grid') -and ($i18nEn.Content -match 'Built-in dsm-audio') -and ($i18nEn.Content -match 'Refresh status') -and ($i18nEn.Content -match 'Lazy service')
+            Assert-Qa -Name 'audio_ui_assets_static' -Condition $hasAudioUiStatic -Detail ("nav=" + ($page.Content -match 'data-nav="audio"') + " screen=" + ($page.Content -match 'id="screen-audio"') + " render=" + ($js.Content -match 'function renderAudioScreen') + " css=" + ($css.Content -match '\.audio-card') + " en=" + ($i18nEn.Content -match 'Built-in dsm-audio')) -Severity 'severe' -Category 'audio'
+
+            $audioHost = '127.0.0.1:' + $app.Port
+            $rawNoToken = Invoke-QaRawHttp -Port $app.Port -RequestText ("GET /api/audio/status HTTP/1.1`r`nHost: {0}`r`nConnection: close`r`n`r`n" -f $audioHost)
+            $rawBadHost = Invoke-QaRawHttp -Port $app.Port -RequestText ("GET /api/audio/status HTTP/1.1`r`nHost: evil.example`r`nX-DSM-Token: {0}`r`nConnection: close`r`n`r`n" -f $app.Token)
+            $rawBadOrigin = Invoke-QaRawHttp -Port $app.Port -RequestText ("GET /api/audio/status HTTP/1.1`r`nHost: {0}`r`nOrigin: http://evil.example`r`nX-DSM-Token: {1}`r`nConnection: close`r`n`r`n" -f $audioHost, $app.Token)
+            $rawOversize = Invoke-QaRawHttp -Port $app.Port -RequestText ("POST /api/audio/load HTTP/1.1`r`nHost: {0}`r`nX-DSM-Token: {1}`r`nContent-Length: 16777217`r`nConnection: close`r`n`r`n" -f $audioHost, $app.Token)
+            $rawOk = Invoke-QaRawHttp -Port $app.Port -RequestText ("GET /api/audio/status HTTP/1.1`r`nHost: {0}`r`nX-DSM-Token: {1}`r`nConnection: close`r`n`r`n" -f $audioHost, $app.Token)
+            $rawSecurityOk = ($rawNoToken -match '^HTTP/1\.1 401') -and ($rawBadHost -match '^HTTP/1\.1 403') -and ($rawBadOrigin -match '^HTTP/1\.1 403') -and ($rawOversize -match '^HTTP/1\.1 413') -and ($rawOk -match '^HTTP/1\.1 200') -and ($rawOk -match '"schema":"dsm\.audio_service\.v1"')
+            Assert-Qa -Name 'audio_api_requires_token_host_origin_and_body_limit' -Condition $rawSecurityOk -Detail ("noToken=" + ($rawNoToken -match '^HTTP/1\.1 401') + " badHost=" + ($rawBadHost -match '^HTTP/1\.1 403') + " badOrigin=" + ($rawBadOrigin -match '^HTTP/1\.1 403') + " oversize=" + ($rawOversize -match '^HTTP/1\.1 413') + " ok=" + ($rawOk -match '^HTTP/1\.1 200')) -Severity 'severe' -Category 'audio'
+
+            $wavBytes = New-QaAudioWavBytes -Rate 48000 -DurationMs 1000 -Frequency 440 -Amplitude 0.2
+            $midiBytes = New-QaAudioMidiBytes
+            $upWavResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = [Uri]::EscapeDataString('QA тон.wav') } -ContentType 'application/octet-stream' -Body $wavBytes -TimeoutSec 20
+            $upWav = ([Text.Encoding]::UTF8.GetString($upWavResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            $wavStatus = $upWav.audio
+            $wavLoadOk = ($upWav.ok -eq $true) -and ($wavStatus.loaded -eq $true) -and ($wavStatus.lazy -eq $true) -and ($wavStatus.source.kind -eq 'wav') -and ([string]$wavStatus.source.name -eq 'QA тон.wav') -and ([math]::Abs([double]$wavStatus.source.duration_seconds - 1.0) -lt 0.002) -and ([int]$wavStatus.source.sample_rate -eq 48000) -and ([int]$wavStatus.source.channels -eq 1) -and ($wavStatus.playback.state -eq 'idle') -and ($wavStatus.source.PSObject.Properties.Name -contains 'peak')
+            Assert-Qa -Name 'audio_upload_wav_remains_lazy' -Condition $wavLoadOk -Detail ("ok=" + $upWav.ok + " kind=" + $wavStatus.source.kind + " name=" + $wavStatus.source.name + " dur=" + $wavStatus.source.duration_seconds + " rate=" + $wavStatus.source.sample_rate + " ch=" + $wavStatus.source.channels + " lazy=" + $wavStatus.lazy) -Severity 'severe' -Category 'audio'
+
+            $badUpResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = 'bad.bin' } -ContentType 'application/octet-stream' -Body ([Text.Encoding]::ASCII.GetBytes('not audio')) -TimeoutSec 20
+            $badUp = ([Text.Encoding]::UTF8.GetString($badUpResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            $afterBad = Invoke-QaApi -App $app -Path '/api/audio/status'
+            $badUploadOk = ($badUp.ok -eq $false) -and (-not [string]::IsNullOrWhiteSpace([string]$badUp.error)) -and ($afterBad.audio.loaded -eq $true) -and ([string]$afterBad.audio.source.name -eq 'QA тон.wav')
+            Assert-Qa -Name 'audio_invalid_upload_rejected_without_losing_source' -Condition $badUploadOk -Detail ("ok=" + $badUp.ok + " error=" + $badUp.error + " kept=" + $afterBad.audio.source.name) -Severity 'severe' -Category 'audio'
+
+            $exportOk = $true; $exportSeen = @()
+            foreach ($fmt in @('u8', 'i16', 'i32', 'f32')) {
+                foreach ($rate in @(44100, 48000)) {
+                    $ch = if ($rate -eq 48000) { 2 } else { 1 }
+                    $expReq = (@{ format = $fmt; rate = $rate; channels = $ch } | ConvertTo-Json -Compress)
+                    $expResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($expReq)) -TimeoutSec 25
+                    $expBytes = $expResp.RawContentStream.ToArray()
+                    $magic = [Text.Encoding]::ASCII.GetString($expBytes, 0, 4) + '/' + [Text.Encoding]::ASCII.GetString($expBytes, 8, 4)
+                    $fmtTag = [int]$expBytes[20] + ([int]$expBytes[21] * 256)
+                    $expectTag = if ($fmt -eq 'f32') { 3 } else { 1 }
+                    $ctypeOk = ([string]$expResp.Headers['Content-Type'] -match 'audio/wav') -and ([string]$expResp.Headers['Content-Disposition'] -match 'attachment; filename=".+\.wav"')
+                    $oneOk = ($expResp.StatusCode -eq 200) -and ($magic -eq 'RIFF/WAVE') -and ($fmtTag -eq $expectTag) -and ($expBytes.Length -gt 44) -and $ctypeOk
+                    if (-not $oneOk) { $exportOk = $false }
+                    $exportSeen += ($fmt + '@' + $rate + '/' + $ch + '=' + $expBytes.Length + '/tag' + $fmtTag)
+                }
+            }
+            Assert-Qa -Name 'audio_export_wav_matrix_4formats_2rates_2channels' -Condition $exportOk -Detail ($exportSeen -join ' ') -Severity 'severe' -Category 'audio'
+
+            $render = Invoke-QaApi -App $app -Method POST -Path '/api/audio/render' -Body @{ format = 'f32'; rate = 44100; channels = 1 }
+            $renderMeta = $render.export
+            $renderOk = ($render.ok -eq $true) -and ($render.audio.loaded -eq $true) -and ($render.audio.lazy -eq $true) -and ($renderMeta.format -eq 'f32') -and ([int]$renderMeta.rate -eq 44100) -and ([int]$renderMeta.channels -eq 1) -and ([int]$renderMeta.bytes -gt 44) -and ([int]$renderMeta.frames -gt 0) -and ($null -ne $renderMeta.true_peak) -and ($null -ne $renderMeta.lufs) -and ([string]$renderMeta.filename -match '\.wav$')
+            Assert-Qa -Name 'audio_render_endpoint_returns_metadata_without_stream' -Condition $renderOk -Detail ("format=" + $renderMeta.format + " rate=" + $renderMeta.rate + " ch=" + $renderMeta.channels + " frames=" + $renderMeta.frames + " bytes=" + $renderMeta.bytes + " peak=" + $renderMeta.true_peak + " lufs=" + $renderMeta.lufs + " lazy=" + $render.audio.lazy) -Severity 'severe' -Category 'audio'
+
+            $midiExpWav = Invoke-QaApi -App $app -Method POST -Path '/api/audio/export-midi' -Body @{}
+            $midiOnWavOk = ($midiExpWav.ok -eq $false) -and (-not [string]::IsNullOrWhiteSpace([string]$midiExpWav.error))
+            Assert-Qa -Name 'audio_export_midi_rejects_wav_source' -Condition $midiOnWavOk -Detail ("ok=" + $midiExpWav.ok + " error=" + $midiExpWav.error) -Severity 'moderate' -Category 'audio'
+
+            $upMidiResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = [Uri]::EscapeDataString('QA мотив.mid') } -ContentType 'application/octet-stream' -Body $midiBytes -TimeoutSec 20
+            $upMidi = ([Text.Encoding]::UTF8.GetString($upMidiResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            $midiStatus = $upMidi.audio
+            $midiLoadOk = ($upMidi.ok -eq $true) -and ($midiStatus.loaded -eq $true) -and ($midiStatus.lazy -eq $true) -and ($midiStatus.source.kind -eq 'midi') -and ([string]$midiStatus.source.name -eq 'QA мотив.mid') -and ([double]$midiStatus.source.duration_seconds -ge 0.49) -and ([int]$midiStatus.source.voices.limit -eq 24) -and ($null -eq $midiStatus.source.voices.peak_active)
+            Assert-Qa -Name 'audio_upload_midi_is_lazy_until_render' -Condition $midiLoadOk -Detail ("ok=" + $upMidi.ok + " kind=" + $midiStatus.source.kind + " name=" + $midiStatus.source.name + " dur=" + $midiStatus.source.duration_seconds + " peakActive=" + $midiStatus.source.voices.peak_active + " lazy=" + $midiStatus.lazy) -Severity 'severe' -Category 'audio'
+            $midiRender = Invoke-QaApi -App $app -Method POST -Path '/api/audio/render' -Body @{ format = 'i16'; rate = 48000; channels = 2 }
+            $peakActive = [int]$midiRender.audio.source.voices.peak_active
+            $midiRenderOk = ($midiRender.ok -eq $true) -and ($midiRender.audio.lazy -eq $true) -and ($midiRender.audio.source.kind -eq 'midi') -and ([int]$midiRender.audio.source.voices.limit -eq 24) -and ($peakActive -ge 1) -and ($peakActive -le 24) -and ([double]$midiRender.audio.source.duration_seconds -gt 0.4) -and ($midiRender.audio.source.PSObject.Properties.Name -contains 'lufs')
+            Assert-Qa -Name 'audio_midi_render_uses_bounded_voices_and_stays_lazy' -Condition $midiRenderOk -Detail ("peakActive=" + $peakActive + " limit=" + $midiRender.audio.source.voices.limit + " dur=" + $midiRender.audio.source.duration_seconds + " bytes=" + $midiRender.export.bytes + " lazy=" + $midiRender.audio.lazy) -Severity 'severe' -Category 'audio'
+            $midiDlResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/export-midi') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{}')) -TimeoutSec 20
+            $midiDlBytes = $midiDlResp.RawContentStream.ToArray()
+            $sameMidi = ($midiDlBytes.Length -eq $midiBytes.Length) -and ((($midiDlBytes | ForEach-Object { $_.ToString('x2') }) -join '') -eq (($midiBytes | ForEach-Object { $_.ToString('x2') }) -join ''))
+            $midiDlOk = ($midiDlResp.StatusCode -eq 200) -and $sameMidi -and ([string]$midiDlResp.Headers['Content-Type'] -match 'audio/midi') -and ([string]$midiDlResp.Headers['Content-Disposition'] -match 'attachment; filename=".+\.mid"')
+            Assert-Qa -Name 'audio_export_midi_download_roundtrip' -Condition $midiDlOk -Detail ("bytes=" + $midiDlBytes.Length + "/" + $midiBytes.Length + " same=" + $sameMidi + " ctype=" + $midiDlResp.Headers['Content-Type'] + " cd=" + $midiDlResp.Headers['Content-Disposition']) -Severity 'severe' -Category 'audio'
+
+            $seekIdle = Invoke-QaApi -App $app -Method POST -Path '/api/audio/seek' -Body @{ seconds = 0.1 }
+            $volBad = Invoke-QaApi -App $app -Method POST -Path '/api/audio/volume' -Body @{ volume = 3.0 }
+            $volOk = Invoke-QaApi -App $app -Method POST -Path '/api/audio/volume' -Body @{ volume = 0.35 }
+            $volOkCheck = ($volOk.ok -eq $true) -and ([math]::Abs([double]$volOk.audio.playback.volume - 0.35) -lt 0.001) -and ($volOk.audio.lazy -eq $true)
+            $badFmt400 = $false
+            try {
+                [void](Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"format":"mp3"}')) -TimeoutSec 15)
+            } catch {
+                $respObj = $_.Exception.Response
+                if ($null -ne $respObj) { $badFmt400 = ([int]$respObj.StatusCode -eq 400) }
+            }
+            $transportErrorsOk = ($seekIdle.ok -eq $false) -and (-not [string]::IsNullOrWhiteSpace([string]$seekIdle.error)) -and ($volBad.ok -eq $false) -and $volOkCheck -and $badFmt400
+            Assert-Qa -Name 'audio_transport_errors_volume_and_export_validation' -Condition $transportErrorsOk -Detail ("seekIdle=" + $seekIdle.ok + " volBad=" + $volBad.ok + " volOk=" + $volOkCheck + " badFormat400=" + $badFmt400) -Severity 'severe' -Category 'audio'
+
+            # Live WASAPI path is silent (zero-amplitude WAV) so automated QA never
+            # beeps at the user; without a device the call must fail cleanly while
+            # status/offline export stay available.
+            $silentWav = New-QaAudioWavBytes -Rate 48000 -DurationMs 300 -Silent
+            $upSilentResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = 'qa-silent.wav' } -ContentType 'application/octet-stream' -Body $silentWav -TimeoutSec 20
+            $upSilent = ([Text.Encoding]::UTF8.GetString($upSilentResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            [void](Invoke-QaApi -App $app -Method POST -Path '/api/audio/volume' -Body @{ volume = 0.05 })
+            $playResp = Invoke-QaApi -App $app -Method POST -Path '/api/audio/play' -Body @{} -TimeoutSec 25
+            $liveMode = 'none'
+            $liveOk = $false
+            if ($playResp.ok -eq $true) {
+                $liveMode = 'wasapi'
+                $fin = Wait-QaUntil -TimeoutSec 8 -Condition { $s = Invoke-QaApi -App $app -Path '/api/audio/status'; if ([string]$s.audio.playback.state -in @('finished', 'idle') -and $s.audio.lazy -eq $true) { $s } else { $null } }
+                $liveOk = ($null -ne $fin) -and ($fin.audio.lazy -eq $true)
+            } else {
+                $liveMode = 'no-device'
+                $afterFail = Invoke-QaApi -App $app -Path '/api/audio/status'
+                $liveOk = (-not [string]::IsNullOrWhiteSpace([string]$playResp.error)) -and ($afterFail.ok -eq $true) -and ($afterFail.audio.lazy -eq $true) -and ($afterFail.audio.loaded -eq $true)
+            }
+            $stopResp = Invoke-QaApi -App $app -Method POST -Path '/api/audio/stop' -Body @{}
+            $liveOk = $liveOk -and ($stopResp.ok -eq $true) -and ($stopResp.audio.lazy -eq $true) -and ([string]$stopResp.audio.playback.state -eq 'idle')
+            Assert-Qa -Name 'audio_live_play_or_clean_no_device_degradation' -Condition $liveOk -Detail ("mode=" + $liveMode + " playOk=" + $playResp.ok + " error=" + $playResp.error + " stopped=" + $stopResp.ok + "/" + $stopResp.audio.playback.state + " lazy=" + $stopResp.audio.lazy) -Severity 'severe' -Category 'audio'
+        } catch {
+            Assert-Qa -Name 'audio_api_and_export_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
+        }
         $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
         $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
         $rc96Defaults = ([string]$rc96Boot.config.app.legacy_gamepad_emulation -eq 'rumblepad2') -and ([string]$rc96Boot.display.legacy_gamepad_emulation -eq 'rumblepad2') -and ($rc96Live.display.PSObject.Properties.Name -contains 'ffb_rumble') -and (@($rc96Live.display.ffb_rumble).Count -eq 2) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_strength - 0.5) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_max - 2.0) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_exp - 1.6) -lt 0.001)
@@ -835,6 +1025,9 @@ JSON.stringify((function(){
                 Assert-Qa -Name 'rc8_doom_editor_renders_new_standard_bindings' -Condition $doomUiOk -Detail ("cross=" + $doomUi.cross + " square=" + $doomUi.square + " l1=" + $doomUi.l1 + " r1=" + $doomUi.r1 + " jumpAction=" + $doomUi.hasJump) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc8_doom_editor_renders_new_standard_bindings' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # RC9: Электроника СССР — parser self-tests, LCD render and four cartridges (CDP 1440x900).
+            # RC9.8 gates the app behind "connect a gamepad" when live data is absent; feed the
+            # synthetic dev link so the Electronika status shows the connected live-stream form.
+            try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ display = @{ connected = $true } }) } catch {}
             $elPre = 'new Promise(res => { const n=document.querySelector(".nav-item[data-nav=\"electronika\"]"); if(n) n.click(); setTimeout(res, 1900); })'
             $elExpr = @'
 JSON.stringify((function(){
@@ -1037,6 +1230,78 @@ new Promise(async res => {
                 try { [IO.File]::WriteAllLines((Join-Path $env:TEMP 'opencode\en_leftovers_rc96.txt'), [string[]]$enAuditArr, (New-Object System.Text.UTF8Encoding($false))) } catch {}
                 Assert-Qa -Name 'rc96_english_ui_no_russian_leftovers' -Condition ($enAuditArr.Count -eq 0) -Detail ("leftovers=" + $enAuditArr.Count + " " + (($enAuditArr | Select-Object -First 4) -join ' // ')) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc96_english_ui_no_russian_leftovers' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # 0.2.11 Audio Engine card in Advanced mode (real browser): upload a generated WAV
+            # through the file input, verify controls/status and Render; the stream stays lazy.
+            $audioUiPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  function wavBytes(rate, ms) {
+    const frames = Math.round(rate * ms / 1000), size = 44 + frames * 2;
+    const b = new Uint8Array(size), dv = new DataView(b.buffer);
+    const tag = (o, s) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i); };
+    tag(0, 'RIFF'); dv.setUint32(4, 36 + frames * 2, true); tag(8, 'WAVE'); tag(12, 'fmt ');
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    tag(36, 'data'); dv.setUint32(40, frames * 2, true);
+    for (let i = 0; i < frames; i++) dv.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * 440 * i / rate) * 3000), true);
+    return b;
+  }
+  (async () => {
+    const out = { error: null };
+    try {
+      const nav = document.querySelector('#nav [data-nav="audio"]'); if (nav) nav.click();
+      await sleep(900);
+      const host = document.getElementById('screen-audio');
+      out.active = (document.querySelector('.screen.is-active') || {}).id || '';
+      const activeNav = document.querySelector('#nav .nav-item.is-active');
+      out.navActive = activeNav && activeNav.dataset ? activeNav.dataset.nav : '';
+      out.ready = host ? host.dataset.ready : '';
+      out.card = !!document.querySelector('#screen-audio .audio-card');
+      out.pick = !!document.querySelector('#screen-audio [data-audio-pick]');
+      const input = document.querySelector('#screen-audio [data-audio-file]');
+      const dt = new DataTransfer();
+      dt.items.add(new File([wavBytes(48000, 250)], 'ui-tone.wav', { type: 'audio/wav' }));
+      if (input) { input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); }
+      await sleep(1200);
+      const txt = s => { const e = document.querySelector('#screen-audio [data-audio-out="' + s + '"]'); return e ? (e.textContent || '').trim() : ''; };
+      out.name = txt('name'); out.kind = txt('kind'); out.duration = txt('duration'); out.rate = txt('rate'); out.channels = txt('channels'); out.state = txt('state');
+      const btn = s => { const e = document.querySelector('#screen-audio ' + s); return e ? { disabled: !!e.disabled } : null; };
+      out.play = btn('[data-audio-play]'); out.pause = btn('[data-audio-pause]'); out.resume = btn('[data-audio-resume]'); out.stop = btn('[data-audio-stop]'); out.exportBtn = btn('[data-audio-export]'); out.renderBtn = btn('[data-audio-render]'); out.midiBtn = btn('[data-audio-midi]');
+      out.formats = [...document.querySelectorAll('#screen-audio [data-audio-format] option')].map(o => o.value);
+      out.rates = [...document.querySelectorAll('#screen-audio [data-audio-rate] option')].map(o => o.value);
+      out.channelsOpts = [...document.querySelectorAll('#screen-audio [data-audio-channels] option')].map(o => o.value);
+      const render = document.querySelector('#screen-audio [data-audio-render]'); if (render) render.click();
+      await sleep(1100);
+      out.message = txt('message');
+      out.scrollW = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth); out.innerW = innerWidth;
+      const card = host ? host.querySelector('.audio-card') : null;
+      out.cardRect = card ? [Math.round(card.getBoundingClientRect().width), Math.round(card.getBoundingClientRect().height)] : null;
+      try {
+        const raw = sessionStorage.getItem('dsm_token') || '';
+        const st = await (await fetch('/api/audio/status', { headers: { 'X-DSM-Token': raw }, cache: 'no-store', credentials: 'omit' })).json();
+        out.apiLoaded = !!(st && st.audio && st.audio.loaded);
+        out.apiName = st && st.audio && st.audio.source ? st.audio.source.name : '';
+        out.apiLazy = st && st.audio ? st.audio.lazy : null;
+      } catch (e) { out.apiError = String(e && e.message || e); }
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__audioUiResult = JSON.stringify(out);
+    res(window.__audioUiResult);
+  })();
+})
+'@
+            try {
+                $au = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3600 -PreExpression $audioUiPre -Expression 'window.__audioUiResult || "{}"').Value | ConvertFrom-Json
+                $auButtons = ($au.play.disabled -eq $false) -and ($au.pause.disabled -eq $true) -and ($au.resume.disabled -eq $true) -and ($au.stop.disabled -eq $true) -and ($au.exportBtn.disabled -eq $false) -and ($au.renderBtn.disabled -eq $false) -and ($au.midiBtn.disabled -eq $true)
+                $auOk = ($null -eq $au.error) -and ($au.active -eq 'screen-audio') -and ($au.navActive -eq 'audio') -and ($au.ready -eq '1') -and ($au.card -eq $true) -and ($au.pick -eq $true) -and ($au.name -eq 'ui-tone.wav') -and ($au.kind -eq 'WAV') -and ([string]$au.duration -match '^0\.25') -and ($au.rate -eq '48000 Hz') -and ($au.channels -eq '1') -and $auButtons -and ((@($au.formats) -join ',') -eq 'i16,u8,i32,f32') -and ((@($au.rates) -join ',') -eq '48000,44100') -and ((@($au.channelsOpts) -join ',') -eq '2,1') -and ([string]$au.message -match 'Hz') -and ([string]$au.message -match '\d+') -and ($au.apiLoaded -eq $true) -and ($au.apiName -eq 'ui-tone.wav') -and ($au.apiLazy -eq $true) -and ([int]$au.scrollW -le [int]$au.innerW + 1) -and ($null -ne $au.cardRect) -and ([int]$au.cardRect[0] -gt 400)
+                Assert-Qa -Name 'edge_cdp_audio_card_upload_render_lazy' -Condition $auOk -Detail ("active=" + $au.active + "/" + $au.navActive + " card=" + $au.card + " name=" + $au.name + " kind=" + $au.kind + " dur=" + $au.duration + " rate=" + $au.rate + " ch=" + $au.channels + " buttons=" + $auButtons + " msg=" + $au.message + " api=" + $au.apiName + "/lazy=" + $au.apiLazy + " scroll=" + $au.scrollW + "/" + $au.innerW + " err=" + $au.error) -Severity 'severe' -Category 'audio'
+            } catch { Assert-Qa -Name 'edge_cdp_audio_card_upload_render_lazy' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio' }
+            $audioMobPre = 'new Promise(res => { const n=document.querySelector("#nav [data-nav=\"audio\"]"); if(n) n.click(); setTimeout(res, 1100); })'
+            $audioMobExpr = 'JSON.stringify((function(){ const h=document.getElementById("screen-audio"), c=h?h.querySelector(".audio-card"):null, g=h?h.querySelector(".audio-grid"):null; return {active:(document.querySelector(".screen.is-active")||{}).id||"", scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth), innerW: innerWidth, card: c?[Math.round(c.getBoundingClientRect().left),Math.round(c.getBoundingClientRect().right),Math.round(c.getBoundingClientRect().width)]:null, gridCols: g?getComputedStyle(g).gridTemplateColumns:"", name: (h&&h.querySelector("[data-audio-out=\"name\"]")||{}).textContent||""}; })())'
+            try {
+                $am = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 3600 -PreExpression $audioMobPre -Expression $audioMobExpr).Value | ConvertFrom-Json
+                $amOk = ($am.active -eq 'screen-audio') -and ([int]$am.scrollW -le [int]$am.innerW) -and ($null -ne $am.card) -and ([int]$am.card[0] -ge 0) -and ([int]$am.card[1] -le [int]$am.innerW) -and ([int]$am.card[2] -gt 280) -and ([string]$am.gridCols -notmatch '\s') -and ([string]$am.name -eq 'ui-tone.wav')
+                Assert-Qa -Name 'edge_cdp_audio_mobile_390_single_column_no_overflow' -Condition $amOk -Detail ("active=" + $am.active + " scroll=" + $am.scrollW + "/" + $am.innerW + " card=" + (@($am.card) -join '..') + " cols=" + $am.gridCols + " name=" + $am.name) -Severity 'severe' -Category 'audio'
+            } catch { Assert-Qa -Name 'edge_cdp_audio_mobile_390_single_column_no_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio' }
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })
