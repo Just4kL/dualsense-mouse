@@ -1,5 +1,6 @@
 //! Shared runtime state between HID, watcher, engine, overlay, web-UI and main.
 
+use crate::audio_service::AudioService;
 use crate::dualsense::{Battery, ControllerState, Transport};
 use crate::log;
 use crate::model::ConfigV2;
@@ -368,6 +369,8 @@ pub struct Shared {
     pub battery: Mutex<crate::battery::BatteryMonitor>,
     /// "Find gamepad" SOS vibration locator state (0.2.10-rc3).
     pub locator: Mutex<crate::locator::LocatorState>,
+    /// 0.2.11: lazy in-process Audio Engine service (`/api/audio/*`).
+    pub audio: Mutex<AudioService>,
 }
 
 impl Shared {
@@ -441,6 +444,7 @@ impl Shared {
             game_status: Mutex::new(crate::game_feedback::GameFeedbackStatus::default()),
             battery: Mutex::new(crate::battery::BatteryMonitor::load(crate::battery::data_path())),
             locator: Mutex::new(crate::locator::LocatorState::default()),
+            audio: Mutex::new(AudioService::new()),
         }
     }
 

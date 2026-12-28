@@ -35,6 +35,9 @@ const ELECTRONIKA_CSS: &str = include_str!("ui/electronika.css");
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// 0.2.11: raw WAV/MIDI uploads for `POST /api/audio/load` (bounded; core
+/// `AudioService` enforces its own 16 MiB/120 s limits).
+const MAX_AUDIO_BODY_BYTES: usize = crate::audio_service::MAX_AUDIO_SOURCE_BYTES;
 const IO_TIMEOUT: Duration = Duration::from_secs(6);
 /// Bounded thread/connection budget: a local process cannot exhaust threads by
 /// opening many slow or streaming loopback connections.
@@ -1026,7 +1029,12 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
         .map(|v| v.parse::<usize>().map_err(|_| (400, "Некорректный Content-Length".to_string())))
         .transpose()?
         .unwrap_or(0);
-    if len > MAX_BODY_BYTES {
+    let max_body = if method == "POST" && path == "/api/audio/load" {
+        MAX_AUDIO_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    if len > max_body {
         return Err((413, "Слишком большое тело запроса".into()));
     }
     let mut body = buf[header_end..].to_vec();
@@ -1057,6 +1065,90 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn parse_json<T: DeserializeOwned>(req: &Request) -> Result<T, (u16, String)> {
     serde_json::from_slice::<T>(&req.body).map_err(|e| (400, format!("Некорректный JSON: {e}")))
+}
+
+// ---------------------------------------------------------------------------
+// 0.2.11 Audio Engine API helpers
+// ---------------------------------------------------------------------------
+
+struct AudioExportSelection {
+    format: crate::audio_service::AudioExportFormat,
+    rate: u32,
+    channels: u16,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct AudioExportRequest {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    rate: Option<u32>,
+    #[serde(default)]
+    channels: Option<u16>,
+}
+
+fn parse_audio_export_request(req: &Request) -> Result<AudioExportSelection, (u16, String)> {
+    let raw: AudioExportRequest = if req.body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        AudioExportRequest::default()
+    } else {
+        parse_json(req)?
+    };
+    let format = crate::audio_service::AudioExportFormat::parse(
+        raw.format.as_deref().unwrap_or("i16"),
+    )
+    .map_err(|error| (400, error))?;
+    let rate = raw.rate.unwrap_or(48_000);
+    let channels = raw.channels.unwrap_or(2);
+    if !matches!(rate, 44_100 | 48_000) {
+        return Err((400, "Частота экспорта должна быть 44100 или 48000 Гц".into()));
+    }
+    if channels != 1 && channels != 2 {
+        return Err((400, "Каналы экспорта: 1 или 2".into()));
+    }
+    Ok(AudioExportSelection {
+        format,
+        rate,
+        channels,
+    })
+}
+
+fn audio_status_response(shared: &Shared) -> Value {
+    match shared.audio.lock() {
+        Ok(mut audio) => json!({"ok": true, "audio": audio.status_json()}),
+        Err(_) => json!({"ok": false, "error": "Audio Engine недоступен"}),
+    }
+}
+
+fn send_audio_action(
+    stream: &mut TcpStream,
+    result: Result<Value, String>,
+) -> Result<(), (u16, String)> {
+    match result {
+        Ok(status) => send_json(stream, 200, &json!({"ok": true, "audio": status})),
+        Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+    }
+    Ok(())
+}
+
+/// Decodes percent-encoded UTF-8 from the `X-DSM-Audio-Name` header (browser
+/// sends `encodeURIComponent(file.name)` so non-ASCII names survive HTTP).
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = &input[index + 1..index + 3];
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn handle_conn(mut stream: TcpStream, shared: Arc<Shared>, port: u16, token: String) {
@@ -1786,6 +1878,190 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     );
                 }
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", "/api/audio/status") => {
+            send_json(stream, 200, &audio_status_response(shared));
+        }
+        ("POST", "/api/audio/load") => {
+            // Raw WAV/MIDI bytes in the body; optional percent-encoded display
+            // name in X-DSM-Audio-Name. The engine parses by magic, never by a
+            // client-supplied path or extension.
+            let raw_name = req
+                .headers
+                .get("x-dsm-audio-name")
+                .map(|value| percent_decode(value))
+                .unwrap_or_else(|| "audio".to_string());
+            let result = match shared.audio.lock() {
+                Ok(mut audio) => match audio.load(&raw_name, &req.body) {
+                    Ok(()) => Ok(audio.status_json()),
+                    Err(error) => Err(error),
+                },
+                Err(_) => Err("Audio Engine недоступен".to_string()),
+            };
+            match result {
+                Ok(status) => send_json(
+                    stream,
+                    200,
+                    &json!({"ok": true, "audio": status}),
+                ),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/audio/play") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.play()?;
+                    Ok(audio.status_json())
+                });
+            send_audio_action(stream, result)?;
+        }
+        ("POST", "/api/audio/pause") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.pause()?;
+                    Ok(audio.status_json())
+                });
+            send_audio_action(stream, result)?;
+        }
+        ("POST", "/api/audio/resume") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.resume()?;
+                    Ok(audio.status_json())
+                });
+            send_audio_action(stream, result)?;
+        }
+        ("POST", "/api/audio/stop") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .map(|mut audio| {
+                    audio.stop();
+                    audio.status_json()
+                });
+            send_audio_action(stream, result)?;
+        }
+        ("POST", "/api/audio/seek") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                seconds: f64,
+            }
+            let body: B = parse_json(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.seek(body.seconds)?;
+                    Ok(audio.status_json())
+                });
+            send_audio_action(stream, result)?;
+        }
+        ("POST", "/api/audio/volume") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                volume: f32,
+            }
+            let body: B = parse_json(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.set_volume(body.volume)?;
+                    Ok(audio.status_json())
+                });
+            send_audio_action(stream, result)?;
+        }
+        ("POST", "/api/audio/render") => {
+            let selection = parse_audio_export_request(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    let (_bytes, meta) = audio.export_wav(
+                        selection.format,
+                        selection.rate,
+                        selection.channels,
+                    )?;
+                    Ok((audio.status_json(), meta))
+                });
+            match result {
+                Ok((status, meta)) => send_json(
+                    stream,
+                    200,
+                    &json!({"ok": true, "audio": status, "export": meta}),
+                ),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/audio/export") => {
+            let selection = parse_audio_export_request(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    let (bytes, meta) = audio.export_wav(
+                        selection.format,
+                        selection.rate,
+                        selection.channels,
+                    )?;
+                    let status = audio.status_json();
+                    Ok((bytes, meta, status))
+                });
+            match result {
+                Ok((bytes, meta, _status)) => {
+                    let filename = meta["filename"]
+                        .as_str()
+                        .unwrap_or("audio.wav")
+                        .to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(
+                        stream,
+                        200,
+                        "audio/wav",
+                        &bytes,
+                        &[("Content-Disposition", &disposition)],
+                    );
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/audio/export-midi") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.export_midi());
+            match result {
+                Ok((bytes, meta)) => {
+                    let filename = meta["filename"]
+                        .as_str()
+                        .unwrap_or("audio.mid")
+                        .to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(
+                        stream,
+                        200,
+                        "audio/midi",
+                        &bytes,
+                        &[("Content-Disposition", &disposition)],
+                    );
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
             }
         }
         ("POST", "/api/autostart") => {

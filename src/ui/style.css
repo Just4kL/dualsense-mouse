@@ -282,6 +282,33 @@ h1, h2, h3, h4 { font-family: var(--font-display); }
 .icon-badge svg { width: 18px; height: 18px; }
 .empty-state { padding: 30px 16px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.55; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: 600 13.5px/1 var(--font); white-space: nowrap; cursor: pointer; user-select: none; transition: background var(--t-med) ease, border-color var(--t-med) ease, color var(--t-med) ease, transform var(--t-fast) ease, opacity var(--t-med) ease; }
+
+/* ---------- 0.2.11 Audio Engine card (lazy WAV/MIDI player + export) ---------- */
+.audio-card { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+.audio-card .card-head { margin-bottom: 0; }
+.audio-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px 22px; align-items: start; }
+.audio-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.audio-label { font-size: 12px; font-weight: 700; color: var(--text-2); letter-spacing: .01em; }
+.audio-file { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.audio-source-name { font: 600 13px/1.4 var(--mono); color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.audio-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; margin: 0; }
+.audio-meta > div { display: flex; justify-content: space-between; gap: 10px; min-width: 0; border-bottom: 1px dashed var(--border); padding-bottom: 4px; }
+.audio-meta dt { color: var(--muted); font-size: 12px; }
+.audio-meta dd { margin: 0; font: 600 12px/1.35 var(--mono); color: var(--text); text-align: right; overflow-wrap: anywhere; }
+.audio-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.audio-seek { display: flex; align-items: center; gap: 10px; flex: 1 1 220px; min-width: 0; }
+.audio-seek input[type="range"], .audio-volume input[type="range"] { width: 100%; accent-color: var(--blue); }
+.audio-volume { display: flex; align-items: center; gap: 8px; flex: 0 1 190px; min-width: 150px; }
+.audio-volume output { min-width: 38px; text-align: right; font: 600 12px/1 var(--mono); color: var(--muted); }
+.audio-export { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.audio-export label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.audio-export .select { width: auto; min-width: 92px; min-height: 34px; padding: 6px 30px 6px 10px; font-size: 12.5px; }
+.audio-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.audio-message { min-height: 18px; margin: 0; }
+@media (max-width: 760px) {
+  .audio-grid { grid-template-columns: minmax(0, 1fr); }
+  .audio-actions { margin-left: 0; }
+}
 .btn svg { width: 16px; height: 16px; flex: none; }
 .btn:hover { background: var(--surface-3); border-color: var(--border-strong); }
 .btn:active { transform: translateY(1px); }

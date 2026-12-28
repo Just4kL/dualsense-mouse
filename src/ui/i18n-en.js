@@ -1725,3 +1725,35 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "поток · до 60 Гц": "stream · up to 60 Hz",
   "опрос 5 раз в секунду": "polling 5 times per second"
 });
+
+// 0.2.11 Audio Engine card (lazy WAV/MIDI player + export)
+Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
+  "Аудио": "Audio",
+  "Встроенный dsm-audio: WAV/MIDI, воспроизведение и экспорт": "Built-in dsm-audio: WAV/MIDI playback and export",
+  "Локальный WAV или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».": "Local WAV or MIDI through the built-in dsm-audio. The stream opens only after pressing Play.",
+  "Источник": "Source",
+  "Выбрать WAV или MIDI": "Choose WAV or MIDI",
+  "Файл не загружен": "No file loaded",
+  "Ленивый сервис: поток и WASAPI открываются только по Play; лимит 24 голоса.": "Lazy service: the stream and WASAPI open only on Play; 24-voice limit.",
+  "Формат": "Format",
+  "Длительность": "Duration",
+  "Состояние": "State",
+  "Частота": "Rate",
+  "Каналы": "Channels",
+  "Голоса (пик / лимит)": "Voices (peak / limit)",
+  "Играть": "Play",
+  "Пауза": "Pause",
+  "Продолжить": "Resume",
+  "Стоп": "Stop",
+  "Позиция": "Position",
+  "Громкость": "Volume",
+  "Формат экспорта": "Export format",
+  "Частота дискретизации": "Sample rate",
+  "Проверить рендер": "Check render",
+  "Скачать WAV": "Download WAV",
+  "Сохранить MIDI": "Save MIDI",
+  "Остановлено": "Stopped",
+  "Играет": "Playing",
+  "Завершено": "Finished",
+  "Ошибка": "Error"
+});

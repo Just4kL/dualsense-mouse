@@ -122,6 +122,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsm-audio"
+version = "0.2.0-alpha.11"
+dependencies = [
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "dsm-reporter"
 version = "0.1.0"
 dependencies = [
@@ -135,6 +142,7 @@ name = "dualsense-mouse"
 version = "0.2.10-beta-rc9.8"
 dependencies = [
  "argon2",
+ "dsm-audio",
  "dsm-reporter",
  "hidapi",
  "serde",

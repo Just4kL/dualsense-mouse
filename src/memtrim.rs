@@ -47,6 +47,10 @@ fn empty_working_set() {
 /// Release UI caches and trim the working set. Returns (before, after).
 pub fn trim(shared: &Shared, reason: &str) -> (MemoryInfo, MemoryInfo) {
     let before = publish_memory(shared);
+    // 0.2.11: leaving/trimming the UI must release any active WASAPI stream.
+    if let Ok(mut audio) = shared.audio.lock() {
+        audio.stop();
+    }
     crate::web::drop_ui_cache();
     // Reset the flag so auto-trim does not fire again until the UI is opened
     // (a new HTTP request) and goes idle again.
