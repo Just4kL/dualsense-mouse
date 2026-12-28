@@ -137,6 +137,11 @@ pub struct LiveInput {
     pub battery: Option<Battery>,
     pub full_mode: bool,
     pub error: Option<String>,
+    pub hw_vid: u16,
+    pub hw_pid: u16,
+    pub hw_product: String,
+    pub hw_inf: String,
+    pub hw_service: String,
     /// Light engine telemetry published by the engine loop (~20 Hz): cursor
     /// stick/touchpad rates and gyro aim speed/gain for the web UI.
     pub stats: crate::engine2::EngineStats,
@@ -153,6 +158,11 @@ impl Default for LiveInput {
             battery: None,
             full_mode: false,
             error: None,
+            hw_vid: 0,
+            hw_pid: 0,
+            hw_product: String::new(),
+            hw_inf: String::new(),
+            hw_service: String::new(),
             stats: crate::engine2::EngineStats::default(),
         }
     }
@@ -232,6 +242,8 @@ pub struct Shared {
     pub cfg: RwLock<Arc<ConfigV2>>,
     pub runtime: Mutex<Runtime>,
     pub live: Mutex<LiveInput>,
+    pub pad_session: Mutex<Option<crate::pad_mode::SessionPad>>,
+    pub pad_saved_disk: Mutex<crate::pad_mode::SavedDiskPad>,
     pub save: Mutex<SaveState>,
     pub running: AtomicBool,
     pub enabled: AtomicBool,
@@ -360,10 +372,14 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: ConfigV2, path: PathBuf, dry_run: bool, notice: Option<String>) -> Self {
+        let clean_cfg = cfg.clamped();
+        let disk_snapshot = crate::pad_mode::SavedDiskPad::from_app(&clean_cfg.app);
         Self {
-            cfg: RwLock::new(Arc::new(cfg.clamped())),
+            cfg: RwLock::new(Arc::new(clean_cfg)),
             runtime: Mutex::new(Runtime::default()),
             live: Mutex::new(LiveInput::default()),
+            pad_session: Mutex::new(None),
+            pad_saved_disk: Mutex::new(disk_snapshot),
             save: Mutex::new(SaveState::new(path)),
             running: AtomicBool::new(true),
             enabled: AtomicBool::new(true),
@@ -505,7 +521,60 @@ impl Shared {
         }
         self.cfg_seq.fetch_add(1, Ordering::Relaxed);
         self.mark_dirty();
+        if self.pad_session.lock().map(|s| s.is_none()).unwrap_or(false) {
+            if let Ok(mut s) = self.pad_saved_disk.lock() {
+                *s = crate::pad_mode::SavedDiskPad::from_app(&clean.app);
+            }
+        }
         clean
+    }
+
+    pub fn effective_pad_plan(&self) -> crate::pad_mode::EffectivePadPlan {
+        let session = self.pad_session.lock().ok().and_then(|s| *s);
+        let (conn, kind) = self.live.lock()
+            .map(|l| (l.connected && l.has_state, l.state.kind))
+            .unwrap_or((false, crate::dualsense::ControllerKind::DualSense));
+        let cfg = self.cfg_arc();
+        crate::pad_mode::resolve_effective(&cfg.app, session, conn, Some(kind))
+    }
+
+    pub fn effective_pad_bridge(&self) -> (bool, crate::model::LegacyGamepadEmulation) {
+        let p = self.effective_pad_plan();
+        (p.bridge_enabled, p.bridge_emulation)
+    }
+
+    /// Update runtime config without scheduling a disk write (session mode).
+    pub fn replace_cfg_ephemeral(&self, new_cfg: ConfigV2) -> ConfigV2 {
+        let clean = new_cfg.clamped();
+        if let Ok(mut g) = self.cfg.write() {
+            *g = Arc::new(clean.clone());
+        }
+        self.cfg_seq.fetch_add(1, Ordering::Relaxed);
+        clean
+    }
+
+    pub fn apply_pad_mode_choice(&self, mode: &str, remember: bool) -> Result<(), String> {
+        let (conn, kind) = self.live.lock()
+            .map(|l| (l.connected && l.has_state, l.state.kind))
+            .unwrap_or((false, crate::dualsense::ControllerKind::DualSense));
+        let cur = self.cfg_arc();
+        let target = crate::pad_mode::plan_from_request(mode, remember, &cur.app, conn, Some(kind))
+            .ok_or_else(|| "Неизвестный режим геймпада".to_string())?;
+        let mut next = (*cur).clone();
+        next.app.pad_auto_mode = target.auto_mode;
+        next.app.pad_remember_choice = remember;
+        next.app.pad_shape = target.shape;
+        next.app.legacy_gamepad = target.bridge_enabled;
+        next.app.legacy_gamepad_emulation = target.bridge_emulation;
+        if remember {
+            if let Ok(mut s) = self.pad_session.lock() { *s = None; }
+            self.replace_cfg(next);
+            self.flush_save(true);
+        } else {
+            if let Ok(mut s) = self.pad_session.lock() { *s = Some(target); }
+            self.replace_cfg_ephemeral(next);
+        }
+        Ok(())
     }
 
     pub fn cfg_seq(&self) -> u64 {
@@ -540,7 +609,14 @@ impl Shared {
             return;
         }
         let cfg = self.cfg_arc();
-        match v2config::save_settings_at(&path, &cfg) {
+        let has_session = self.pad_session.lock().map(|s| s.is_some()).unwrap_or(false);
+        let mut to_write = (*cfg).clone();
+        if has_session {
+            if let Ok(saved) = self.pad_saved_disk.lock() {
+                crate::pad_mode::protect_disk_cfg(&mut to_write, &saved);
+            }
+        }
+        match v2config::save_settings_at(&path, &to_write) {
             Ok(()) => {
                 if let Ok(mut s) = self.save.lock() {
                     s.status = "saved".into();
@@ -675,5 +751,71 @@ mod tests {
         assert!(electronika_capture_active(200, 100));
         assert!(!electronika_capture_active(100, 100));
         assert!(!electronika_capture_active(50, 100));
+    }
+}
+
+
+#[cfg(test)]
+mod pad_mode_state_tests {
+    use super::*;
+    use crate::model::PadShape;
+
+    #[test]
+    fn session_mode_never_hits_disk_but_applies_at_runtime() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("dsm-padmode-{}-{}", std::process::id(), nanos));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut cfg = ConfigV2::default();
+        cfg.app.pad_shape = PadShape::Neutral;
+        cfg.app.pad_auto_mode = false;
+        let sh = Shared::new(cfg, path.clone(), true, None);
+        sh.flush_save(true);
+
+        // Remembered choice persists to disk.
+        sh.apply_pad_mode_choice("dualsense", true).unwrap();
+        assert_eq!(sh.effective_pad_plan().shape, PadShape::Dualsense);
+        let on_disk: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&path).unwrap()
+        ).unwrap();
+        assert_eq!(on_disk["app"]["pad_shape"], "dualsense");
+
+        // Session-only choice applies at runtime but stays off disk even after
+        // unrelated config saves.
+        sh.apply_pad_mode_choice("neutral", false).unwrap();
+        let plan = sh.effective_pad_plan();
+        assert_eq!(plan.shape, PadShape::Neutral);
+        assert_eq!(plan.source, "manual_session");
+        assert_eq!(plan.bridge_emulation, crate::model::LegacyGamepadEmulation::Generic);
+        assert_eq!(sh.cfg_arc().app.pad_shape, PadShape::Neutral);
+
+        let mut next = (*sh.cfg_arc()).clone();
+        next.overlay.width = 44;
+        sh.replace_cfg(next);
+        sh.flush_save(true);
+        let on_disk2: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&path).unwrap()
+        ).unwrap();
+        assert_eq!(on_disk2["app"]["pad_shape"], "dualsense");
+        assert_eq!(on_disk2["overlay"]["width"], 44);
+        assert_eq!(sh.cfg_arc().app.pad_shape, PadShape::Neutral);
+
+        // Auto mode follows live HID kind dynamically without rewriting config.
+        sh.apply_pad_mode_choice("auto", true).unwrap();
+        {
+            let mut l = sh.live.lock().unwrap();
+            l.connected = true; l.has_state = true;
+            l.state.kind = crate::dualsense::ControllerKind::XboxWireless;
+        }
+        assert_eq!(sh.effective_pad_plan().shape, PadShape::Xbox);
+        {
+            let mut l = sh.live.lock().unwrap();
+            l.state.kind = crate::dualsense::ControllerKind::DualSense;
+        }
+        assert_eq!(sh.effective_pad_plan().shape, PadShape::Dualsense);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

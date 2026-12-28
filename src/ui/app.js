@@ -19,6 +19,9 @@
   const ONBOARDING_HINT_MS = 3600;
   const ONBOARDING_CHECK_MS = 1600;
   const HUD_BOOT_MS = 1500;
+  const OB_REVEAL_RAINBOW_MS = 1500; // Full iridescent reveal window before the flip
+  const OB_REVEAL_LIGHT_AT_MS = 850; // Model starts emerging into light inside 1.5 s
+  const OB_FLIP_20F_MS = Math.round(20 * 1000 / 60); // 20 frames at 60 fps = 333 ms (<0.5 s)
   const HUD_SHUTDOWN_MS = 700;
   const HUD_IDLE_MS = 3500;
   const FLIP_OUT_MS = 240;
@@ -54,6 +57,10 @@
     flipTimer: null,
     flipTimer2: null,
     reverseTimer: null,
+    revealing: false,
+    rainbowTimer: null,
+    revealTimer: null,
+    revealToken: 0,
   };
 
   const FALLBACK_SOURCES = [
@@ -539,12 +546,22 @@
     const s = state.config && state.config.app && state.config.app.pad_shape;
     return PAD_SHAPES.indexOf(s) >= 0 ? s : 'neutral';
   }
+  function effectivePadShape() {
+    const pm = state.display && state.display.pad_mode;
+    const s = pm && pm.effective;
+    return PAD_SHAPES.indexOf(s) >= 0 ? s : padShape();
+  }
+  function effectiveSimplePadKind() {
+    return effectivePadShape() === 'xbox' ? 'xbox_wireless' : 'dualsense';
+  }
   function applyPadShape(refreshLive) {
-    const shape = padShape();
+    const shape = effectivePadShape();
+    const pm = state.display && state.display.pad_mode;
+    const activeVal = (pm && pm.auto_mode) ? 'auto' : shape;
     const wrap = $('#pad-wrap');
     if (wrap && wrap.dataset.shape !== shape) wrap.dataset.shape = shape;
     $$('#pad-shape-seg [data-pad-shape]').forEach(function (b) {
-      const on = b.dataset.padShape === shape;
+      const on = b.dataset.padShape === activeVal;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
@@ -553,6 +570,97 @@
       el.classList.toggle('is-selected', el.dataset.source === state.selectedSource);
     });
     if (refreshLive !== false && state.live) updateLiveDom();
+  }
+
+  // RC9.8: pad mode status panel (localized directly so dynamic values stay clean in EN).
+  function pmL(ru, en) { return uiLang() === 'en' ? en : ru; }
+  function padShapeLabel(shape) {
+    if (shape === 'xbox') return 'Xbox';
+    if (shape === 'neutral') return pmL('Нейтральный', 'Neutral');
+    return 'DualSense';
+  }
+  function setIfDiff(el, txt) { if (el && el.textContent !== txt) el.textContent = txt; }
+  function syncPadModePanel() {
+    const panel = $('#pad-mode-panel'); if (!panel) return;
+    const pm = state.display && state.display.pad_mode;
+    const cb = $('#pad-remember-toggle');
+    const remember = pm ? pm.remember_choice !== false : (!state.config || !state.config.app || state.config.app.pad_remember_choice !== false);
+    if (cb && cb.checked !== remember) cb.checked = remember;
+    const eff = pm && pm.effective ? pm.effective : effectivePadShape();
+    const src = pm && pm.source ? pm.source : 'manual_saved';
+    const srcLabel = src === 'auto_hid' ? pmL('авто по HID-устройству', 'auto from HID device')
+      : src === 'auto_session' ? pmL('авто (на этот сеанс)', 'auto (this session)')
+      : src === 'auto_last' ? pmL('авто — последний выбор до подключения', 'auto — last choice until device connects')
+      : src === 'manual_session' ? pmL('вручную, только на этот сеанс', 'manual, this session only')
+      : pmL('вручную, сохранено', 'manual, saved');
+    setIfDiff($('#pad-mode-status'), pmL('Режим: ', 'Mode: ') + padShapeLabel(eff) + ' · ' + srcLabel);
+
+    const h = pm && pm.hid;
+    if (h && h.connected) {
+      const ids = 'VID ' + (h.vid || '—') + ' · PID ' + (h.pid || '—');
+      const extraProd = (h.product && h.product !== h.name) ? (' · ' + h.product) : '';
+      const infTxt = h.inf ? h.inf : pmL('не найден', 'not found');
+      setIfDiff($('#pad-mode-hid'), pmL('Устройство: ', 'Device: ') + (h.name || '') + ' (' + ids + ')' + extraProd + ' · INF ' + infTxt + (h.service ? ' · ' + h.service : ''));
+    } else {
+      setIfDiff($('#pad-mode-hid'), pmL('HID-геймпад сейчас не подключён — в режиме «Авто» тип включится по VID/PID и INF при подключении.', 'No HID gamepad connected right now — Auto mode activates from VID/PID and INF when one connects.'));
+    }
+
+    const b = pm && pm.bridge;
+    const layoutName = b && b.layout === 'generic'
+      ? pmL('универсальный HID Game Pad (16 кнопок, 6 осей)', 'universal HID Game Pad (16 buttons, 6 axes)')
+      : pmL('Logitech RumblePad 2 (совместимый HID с вибрацией)', 'Logitech RumblePad 2 (compatible HID with rumble)');
+    if (b && b.enabled) {
+      setIfDiff($('#pad-mode-bridge'), pmL('Виртуальный HID-мост включён. Windows видит: ', 'Virtual HID bridge on. Windows sees: ') + layoutName + pmL('. Для точного VID/PID Sony/Xbox в системе нужен отдельный подписанный драйвер.', '. Exact Sony/Xbox VID/PID in Windows requires a separate signed driver.'));
+    } else {
+      setIfDiff($('#pad-mode-bridge'), pmL('Виртуальный HID-мост выключен — переключатель применяет логику семейства и схему.', 'Virtual HID bridge is off — the switch applies family logic and layout.'));
+    }
+    setIfDiff($('#pad-mode-touch'), pm && pm.touchpad_enabled
+      ? pmL('Логика тачпада включена (жесты и клик обрабатываются).', 'Touchpad logic is on (gestures and click handled).')
+      : pmL('Логика тачпада отключена для этого семейства (как у геймпада без тачпада).', 'Touchpad logic is off for this family (like a gamepad without a touchpad).'));
+  }
+  function syncPadModeUi() {
+    const pm = state.display && state.display.pad_mode;
+    const sig = pm ? (pm.effective + '|' + pm.auto_mode) : '';
+    if (state._padUiSig !== sig) {
+      state._padUiSig = sig;
+      applyPadShape(false);
+    }
+    syncPadModePanel();
+  }
+
+  function currentPadModeSelection() {
+    const pm = state.display && state.display.pad_mode;
+    if (pm) return pm.auto_mode ? 'auto' : pm.effective;
+    return padShape();
+  }
+  async function setPadMode(mode, rememberOverride) {
+    if (state._padModeBusy || !state.config) return;
+    const cb = $('#pad-remember-toggle');
+    const remember = rememberOverride != null ? !!rememberOverride : (cb ? !!cb.checked : true);
+    state._padModeBusy = true;
+    try {
+      const res = await api('/api/pad-mode', { method: 'POST', body: { mode: mode, remember: remember } });
+      if (res && res.config && res.config.app) {
+        const a = res.config.app;
+        state.config.app.pad_shape = a.pad_shape;
+        state.config.app.pad_auto_mode = a.pad_auto_mode;
+        state.config.app.pad_remember_choice = a.pad_remember_choice;
+        state.config.app.legacy_gamepad = a.legacy_gamepad;
+        state.config.app.legacy_gamepad_emulation = a.legacy_gamepad_emulation;
+      }
+      if (res && res.pad_mode && state.display) state.display.pad_mode = res.pad_mode;
+      if (res && res.save) state.save = res.save;
+      state._padUiSig = '';
+      syncPadModeUi();
+      makeToast(remember
+        ? pmL('Режим «' + padShapeLabel(res.pad_mode.effective) + '» применён и сохранён.', 'Mode “' + padShapeLabel(res.pad_mode.effective) + '” applied and saved.')
+        : pmL('Режим «' + padShapeLabel(res.pad_mode.effective) + '» применён только на этот сеанс.', 'Mode “' + padShapeLabel(res.pad_mode.effective) + '” applied for this session only.'), 'success', 2600);
+    } catch (e) {
+      makeToast(pmL('Не удалось переключить режим геймпада: ', 'Could not switch gamepad mode: ') + ((e && e.message) || e), 'error', 3600);
+      syncPadModeUi();
+    } finally {
+      state._padModeBusy = false;
+    }
   }
 
   function parseRules(text) {
@@ -968,14 +1076,14 @@
       return;
     }
     const d = state.display;
-    if (!d) { pill.dataset.state = 'idle'; setText(txt, 'Ожидание данных…'); return; }
+    if (!d) { pill.dataset.state = 'idle'; setText(txt, uiLang() === 'en' ? 'Waiting for data…' : 'Ожидание данных…'); return; }
     const conn = !!d.connected;
     const cn = controllerName();
     const tr = d.transport === 'bluetooth' ? 'Bluetooth' : d.transport === 'usb' ? 'USB' : '';
     if (!conn) {
       pill.dataset.state = 'off';
-      setText(txt, cn + ' не найден');
-      pill.title = 'Геймпад не подключён. Подключите DualSense, DualShock 4 или Xbox Wireless Controller по USB или Bluetooth.';
+      setText(txt, uiLang() === 'en' ? (cn + ' not found') : (cn + ' не найден'));
+      pill.title = uiLang() === 'en' ? 'Gamepad not connected. Connect DualSense, DualShock 4 or Xbox Wireless Controller via USB or Bluetooth.' : 'Геймпад не подключён. Подключите DualSense, DualShock 4 или Xbox Wireless Controller по USB или Bluetooth.';
     } else if (tr === 'Bluetooth') {
       pill.dataset.state = 'bt';
       setText(txt, cn + ' · Bluetooth');
@@ -999,7 +1107,7 @@
         batt.dataset.level = 'none';
         batt.classList.remove('is-charging');
         batt.style.setProperty('--lvl', '0%');
-        setText(battText, 'заряд —');
+        setText(battText, uiLang() === 'en' ? 'battery —' : 'заряд —');
         batt.title = (conn && tr === 'Bluetooth') ? 'В простом BT-режиме заряд не передаётся' : 'Заряд батареи неизвестен';
       }
     }
@@ -1106,7 +1214,7 @@
     }
     // Simple mode already shows "Геймпад не найден" in the hero — no duplicate banner.
     if (d.connected === false && uiMode() !== 'simple') {
-      list.push({ id: 'noconn', kind: 'warn', title: controllerName() + ' не найден', text: 'Подключите геймпад по USB или Bluetooth. Настройки доступны, ввод ждёт контроллер.' });
+      list.push({ id: 'noconn', kind: 'warn', title: uiLang() === 'en' ? (controllerName() + ' not found') : (controllerName() + ' не найден'), text: uiLang() === 'en' ? 'Connect a gamepad via USB or Bluetooth. Settings are available; input is waiting for the controller.' : 'Подключите геймпад по USB или Bluetooth. Настройки доступны, ввод ждёт контроллер.' });
     }
     // Paused is shown once by the amber "Продолжить" button and the hero toggle/badge;
     // a second banner only duplicates the same action and eats the first screen.
@@ -2012,6 +2120,7 @@
     pushElectronikaPad();
     updateConnectionHeader();
     renderBanners();
+    syncPadModeUi();
     updateLiveDom();
     if (state.screen === 'system') updateSystemDynamicDom();
     if (state.screen === 'overlay') updateOverlayPreview();
@@ -2203,6 +2312,7 @@
   }
 
   function updateLiveDom() {
+    if (state.booted && typeof syncPadModeUi === 'function') syncPadModeUi();
     const l = state.live || { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [], touch: [], full: true };
     const p = activeProfile();
     const l2t = p ? clampInt(num(p.l2_threshold, 96), 1, 255) : 96;
@@ -2254,7 +2364,7 @@
       let st = '', nt = '';
       if (state.liveError) { st = 'is-off'; nt = 'нет связи с сервисом'; }
       else if (!state.live) { st = ''; nt = 'ожидание данных'; }
-      else if (state.display && state.display.connected === false) { st = ''; nt = 'геймпад не найден'; }
+      else if (state.display && state.display.connected === false) { st = ''; nt = uiLang() === 'en' ? 'gamepad not found' : 'геймпад не найден'; }
       else if (state.display && state.display.has_state === false) { st = ''; nt = 'ожидание первого отчёта'; }
       else { st = 'is-live'; nt = (state._liveMode === 'stream' ? 'поток · до 60 Гц' : 'опрос 5 раз в секунду') + (l.full === false ? ' · простой режим' : ''); }
       if (dot.dataset.state !== st) {
@@ -2273,6 +2383,193 @@
   /* ====================================================================== *
    *  ONBOARDING (step 1 connect -> step 2 live echo) + HUD perimeter
    * ====================================================================== */
+  const OB_DS_ART = "<defs><radialGradient id=\"dsPhotoShadow\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\"><stop offset=\"0\" stop-color=\"rgba(0,0,0,0.50)\"/><stop offset=\"0.58\" stop-color=\"rgba(0,0,0,0.24)\"/><stop offset=\"1\" stop-color=\"rgba(0,0,0,0)\"/></radialGradient></defs><ellipse cx=\"280\" cy=\"390\" rx=\"186\" ry=\"15\" fill=\"url(#dsPhotoShadow)\"/><image href=\"/dualsense-reference.png\" x=\"30\" y=\"54\" width=\"500\" height=\"334.5\" preserveAspectRatio=\"xMidYMid meet\"/>"
+  const OB_XB_ART = "<defs><radialGradient id=\"xbPhotoShadow\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\"><stop offset=\"0\" stop-color=\"rgba(0,0,0,0.52)\"/><stop offset=\"0.58\" stop-color=\"rgba(0,0,0,0.24)\"/><stop offset=\"1\" stop-color=\"rgba(0,0,0,0)\"/></radialGradient></defs><ellipse cx=\"280\" cy=\"390\" rx=\"190\" ry=\"15\" fill=\"url(#xbPhotoShadow)\"/><image href=\"/xbox-reference.png\" x=\"30\" y=\"42\" width=\"500\" height=\"355.5\" preserveAspectRatio=\"xMidYMid meet\"/>"
+  const OB_DARK_ART = "<defs>\n      <linearGradient id=\"obDarkCore\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#0D1A2E\"/><stop offset=\"0.42\" stop-color=\"#07101D\"/><stop offset=\"1\" stop-color=\"#030812\"/></linearGradient>\n      <filter id=\"obTopLineGlow\" x=\"-30%\" y=\"-120%\" width=\"160%\" height=\"340%\"><feGaussianBlur stdDeviation=\"2.8\" result=\"b\"/><feMerge><feMergeNode in=\"b\"/><feMergeNode in=\"SourceGraphic\"/></feMerge></filter>\n    </defs><path d=\"M 280 150 C 244 142, 200 142, 166 154 C 128 168, 102 198, 94 240 C 88 278, 88 322, 102 356 C 114 388, 138 398, 160 380 C 180 362, 190 332, 216 320 C 236 311, 324 311, 344 320 C 370 332, 380 362, 400 380 C 422 398, 446 388, 458 356 C 472 322, 472 278, 466 240 C 458 198, 432 168, 394 154 C 360 142, 316 142, 280 150 Z\" fill=\"url(#obDarkCore)\" stroke=\"#2B558E\" stroke-width=\"1.8\"/><path d=\"M 280 150 C 244 142, 200 142, 166 154 C 128 168, 102 198, 94 240 C 88 278, 88 322, 102 356 C 114 388, 138 398, 160 380 C 180 362, 190 332, 216 320 C 236 311, 324 311, 344 320 C 370 332, 380 362, 400 380 C 422 398, 446 388, 458 356 C 472 322, 472 278, 466 240 C 458 198, 432 168, 394 154 C 360 142, 316 142, 280 150 Z\" fill=\"none\" stroke=\"rgba(95,170,255,0.24)\" stroke-width=\"1.1\" transform=\"translate(0, 1.5)\"/><g opacity=\"0.12\" fill=\"#223E68\"><circle cx=\"152\" cy=\"226\" r=\"22\"/><circle cx=\"408\" cy=\"224\" r=\"24\"/><circle cx=\"218\" cy=\"286\" r=\"27\"/><circle cx=\"342\" cy=\"286\" r=\"27\"/></g><path d=\"M 128 172 C 168 149, 226 144, 280 152 C 334 144, 392 149, 432 172\" fill=\"none\" stroke=\"#E4F6FF\" stroke-width=\"2.6\" stroke-linecap=\"round\" filter=\"url(#obTopLineGlow)\"/><path d=\"M 154 160 C 196 150, 240 150, 280 156 C 320 150, 364 150, 406 160\" fill=\"none\" stroke=\"#6AC4FF\" stroke-width=\"1.5\" stroke-linecap=\"round\" opacity=\"0.8\"/><path d=\"M 104 214 C 114 188, 130 174, 156 162 M 456 214 C 446 188, 430 174, 404 162\" fill=\"none\" stroke=\"#8AD2FF\" stroke-width=\"1.5\" stroke-linecap=\"round\" opacity=\"0.5\"/>";
+  const OB_DS_OUTLINE = "M 280 146 C 248 138, 214 136, 184 144 C 146 154, 118 172, 104 210 C 92 244, 88 292, 94 334 C 99 370, 116 398, 140 392 C 164 386, 176 354, 196 334 C 214 318, 238 318, 280 318 C 322 318, 346 318, 364 334 C 384 354, 396 386, 420 392 C 444 398, 461 370, 466 334 C 472 292, 468 244, 456 210 C 442 172, 414 154, 376 144 C 346 136, 312 138, 280 146 Z";
+  const OB_XB_OUTLINE = "M 280 146 C 236 138, 186 136, 148 152 C 110 168, 88 198, 82 242 C 76 286, 76 330, 92 364 C 106 394, 130 402, 150 386 C 170 370, 182 338, 206 320 C 224 307, 248 306, 280 306 C 312 306, 336 307, 354 320 C 378 338, 390 370, 410 386 C 430 402, 454 394, 468 364 C 484 330, 484 286, 478 242 C 472 198, 450 168, 412 152 C 374 136, 324 138, 280 146 Z";
+  const OB_DARK_OUTLINE = "M 280 150 C 244 142, 200 142, 166 154 C 128 168, 102 198, 94 240 C 88 278, 88 322, 102 356 C 114 388, 138 398, 160 380 C 180 362, 190 332, 216 320 C 236 311, 324 311, 344 320 C 370 332, 380 362, 400 380 C 422 398, 446 388, 458 356 C 472 322, 472 278, 466 240 C 458 198, 432 168, 394 154 C 360 142, 316 142, 280 150 Z";
+  const OB_ART_BY_KIND = { dualsense: OB_DS_ART, xbox: OB_XB_ART };
+
+  function onboardingModelKind() {
+    const k = (state.display && state.display.controller_kind) || '';
+    if (k === 'xbox_wireless' || k === 'xbox') return 'xbox';
+    if (k === 'dualsense' || k === 'dualsense_edge') return 'dualsense';
+    return 'neutral';
+  }
+  function obCodeStop() {
+    if (ob.codeRaf) { cancelAnimationFrame(ob.codeRaf); ob.codeRaf = null; }
+  }
+  function obCodeStart() {
+    if (ob.codeRaf || prefersReducedMotion()) return;
+    const cv = $('#ob-code-canvas'); if (!cv || !cv.getContext) return;
+    const ctx = cv.getContext('2d'); if (!ctx) return;
+    let w = 0, h = 0, cols = 0, drops = [], speeds = [], dpr = 1, lastTick = 0;
+    const glyphs = ['0','1','7','3','A','X','F','9','ｱ','ｲ','ｳ','ｴ','ｵ','ｶ','ｷ','ｸ','ｹ','ｺ','ｻ','ｼ','ｽ','ｾ','ｿ','ﾀ','ﾁ','ﾂ'];
+    function resize() {
+      const r = cv.getBoundingClientRect();
+      dpr = Math.min(1.5, window.devicePixelRatio || 1);
+      w = Math.max(1, Math.round(r.width * dpr)); h = Math.max(1, Math.round(r.height * dpr));
+      const newCols = Math.max(8, Math.floor(w / (15 * dpr)));
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      if (newCols !== cols || !drops.length) {
+        cols = newCols;
+        drops = []; speeds = [];
+        for (let i = 0; i < cols; i++) { drops.push(Math.random() * (h / (17 * dpr))); speeds.push(0.45 + Math.random() * 0.75); }
+      }
+    }
+    resize();
+    ob._codeLastResize = Date.now();
+    function frame(ts) {
+      const art = $('#ob-art-host');
+      const onb = $('#onboarding');
+      const ph = art ? art.dataset.obPhase : '';
+      if (!art || (ph !== 'dark' && ph !== 'rainbow') || (onb && onb.hidden) || document.hidden) { ob.codeRaf = null; return; }
+      ob.codeRaf = requestAnimationFrame(frame);
+      if (ts - lastTick < 38) return; // ~26 fps ambient layer
+      lastTick = ts;
+      if (Date.now() - (ob._codeLastResize || 0) > 2000) { ob._codeLastResize = Date.now(); resize(); }
+      const stepY = 17 * dpr;
+      ctx.clearRect(0, 0, w, h);
+      ctx.font = (13 * dpr) + 'px monospace';
+      ctx.textAlign = 'center';
+      for (let c = 0; c < cols; c++) {
+        const x = (c + 0.5) * (w / cols);
+        const headRow = drops[c];
+        const len = 9 + (c % 5);
+        for (let k = 0; k < len; k++) {
+          const yy = (headRow - k) * stepY; // heads travel TOP -> BOTTOM (y increases)
+          if (yy < -stepY || yy > h + stepY) continue;
+          const fade = 1 - (k / len);
+          if (k === 0) {
+            ctx.fillStyle = 'rgba(196, 255, 216, 0.92)';
+          } else {
+            ctx.fillStyle = 'rgba(42, 236, 120, ' + (0.55 * fade).toFixed(3) + ')';
+          }
+          const idx = Math.floor((c * 7 + Math.floor(ts / 140) * (k % 2 ? 1 : 3) + k * 3)) % glyphs.length;
+          ctx.fillText(glyphs[(idx + glyphs.length) % glyphs.length], x, yy);
+        }
+        drops[c] += speeds[c] * 0.85;
+        if (headRow * stepY - len * stepY > h) drops[c] = -Math.random() * 12;
+      }
+    }
+    ob.codeRaf = requestAnimationFrame(frame);
+  }
+  function positionObAurora() {
+    const onb = $('#onboarding');
+    const au = $('#ob-aurora');
+    if (!onb || !au || onb.hidden) return;
+    if (!ob._auroraResizeBound) {
+      ob._auroraResizeBound = true;
+      window.addEventListener('resize', positionObAurora);
+    }
+    const svg = $('#ob-svg-rim') || $('#ob-svg');
+    const rim = $('#obRimLine');
+    const wrap = $('#ob-stage-wrap');
+    const wr = wrap ? wrap.getBoundingClientRect() : null;
+    let cxSvg = 280, cySvg = 238, wSvg = 380;
+    try {
+      if (rim && rim.getAttribute('d')) {
+        const bb = rim.getBBox();
+        if (bb && bb.width > 10) {
+          cxSvg = bb.x + bb.width / 2;
+          cySvg = bb.y + bb.height / 2;
+          wSvg = bb.width;
+        }
+      }
+    } catch (_) {}
+    let sx = (wr ? wr.left + wr.width / 2 : window.innerWidth * 0.68);
+    let sy = (wr ? wr.top + wr.height / 2 : window.innerHeight * 0.5);
+    try {
+      const ctm = svg && svg.getScreenCTM();
+      if (ctm) {
+        const pt = svg.createSVGPoint();
+        pt.x = cxSvg; pt.y = cySvg;
+        const sp = pt.matrixTransform(ctm);
+        if (isFinite(sp.x) && isFinite(sp.y) && (sp.x !== 0 || sp.y !== 0)) { sx = sp.x; sy = sp.y; }
+      }
+    } catch (_) {}
+    const scaleX = wr && wr.width > 10 ? (wr.width / 560) : 1;
+    const wScreen = wSvg * scaleX;
+    const pxSize = Math.max(460, Math.min(wScreen * 2.2, window.innerWidth * 1.15));
+    au.style.left = Math.round(sx) + 'px';
+    au.style.top = Math.round(sy) + 'px';
+    au.style.width = Math.round(pxSize) + 'px';
+  }
+  function setObPhase(phase) {
+    const art = $('#ob-art-host');
+    if (art && art.dataset.obPhase !== phase) art.dataset.obPhase = phase;
+    const onb = $('#onboarding');
+    if (onb && onb.dataset.obPhase !== phase) onb.dataset.obPhase = phase;
+    if (phase === 'dark' || phase === 'rainbow') obCodeStart(); else obCodeStop();
+    positionObAurora();
+    requestAnimationFrame(positionObAurora);
+  }
+  function obPrepareArt(kind) {
+    const k = (kind === 'dualsense' || kind === 'xbox') ? kind : 'neutral';
+    const wrap = $('#ob-stage-wrap');
+    if (wrap && wrap.dataset.model !== k) wrap.dataset.model = k;
+    const specific = $('#ob-svg-specific');
+    if (specific && k !== 'neutral' && specific.dataset.rendered !== k) {
+      specific.innerHTML = OB_ART_BY_KIND[k];
+      specific.dataset.rendered = k;
+    }
+    const dark = $('#ob-svg-dark');
+    if (dark && dark.dataset.rendered !== '1') { dark.innerHTML = OB_DARK_ART; dark.dataset.rendered = '1'; }
+    if (!ob._neutralOutline) {
+      const bp = document.querySelector('#ob-svg .ob-pad-body');
+      ob._neutralOutline = (bp && bp.getAttribute('d')) || OB_DARK_OUTLINE;
+    }
+    const d = k === 'dualsense' ? OB_DS_OUTLINE : k === 'xbox' ? OB_XB_OUTLINE : ob._neutralOutline;
+    const l1 = $('#obRimLine'), l2 = $('#obRimSoft');
+    if (l1) l1.setAttribute('d', d);
+    if (l2) l2.setAttribute('d', d);
+    positionObAurora();
+  }
+  function cancelObReveal(resetPhase) {
+    ob.revealToken = (ob.revealToken || 0) + 1;
+    clearTimeout(ob.rainbowTimer); ob.rainbowTimer = null;
+    clearTimeout(ob.revealTimer); ob.revealTimer = null;
+    ob.revealing = false;
+    if (resetPhase) { setObPhase('dark'); obPrepareArt('neutral'); } else { obCodeStop(); }
+  }
+  function startObRevealSequence(transport) {
+    if (ob.revealing) return;
+    if (!ob.active || ob.step !== 1) showConnectStep1({ instant: true, noFocus: true });
+    stopOnboardingTimers();
+    ob.revealing = true;
+    ob.checking = false;
+    ob.hintWarn = false;
+    obPrepareArt(onboardingModelKind());
+    const token = ++ob.revealToken;
+    setObPhase('rainbow');
+    renderOnboarding();
+    obAnnounce(uiLang() === 'en' ? 'Controller detected. Model reveal started.' : 'Геймпад найден. Начался показ модели.');
+    ob.rainbowTimer = setTimeout(function () {
+      ob.rainbowTimer = null;
+      if (token !== ob.revealToken || !ob.revealing) return;
+      if (!ob.active || ob.step !== 1 || !isLinkReady()) { cancelObReveal(true); if (ob.active && ob.step === 1) renderOnboarding(); return; }
+      setObPhase('light');
+      renderOnboarding();
+    }, OB_REVEAL_LIGHT_AT_MS);
+    ob.revealTimer = setTimeout(function () {
+      ob.revealTimer = null;
+      if (token !== ob.revealToken || !ob.revealing) return;
+      if (!ob.active || ob.step !== 1 || !isLinkReady()) { cancelObReveal(true); if (ob.active && ob.step === 1) renderOnboarding(); return; }
+      ob.revealing = false;
+      setObPhase('model');
+      // 20-frame flip to Step 2 (333 ms); total sequence 1.5 s + 0.333 s = ~1.83 s.
+      applyLinkDestination('verify', transport);
+      const box = $('#onboarding');
+      if (box && box.classList.contains('is-flip-20f')) box.classList.remove('is-flip-20f');
+      if (box) {
+        void box.offsetWidth;
+        box.classList.add('is-flip-20f');
+        setTimeout(function () { const b = $('#onboarding'); if (b) b.classList.remove('is-flip-20f'); }, OB_FLIP_20F_MS + 80);
+      }
+    }, OB_REVEAL_RAINBOW_MS);
+  }
+
   function onboardingStage() {
     const s = state.config && state.config.app && state.config.app.onboarding;
     return s || 'not_started';
@@ -2290,6 +2587,7 @@
     clearTimeout(ob.probeTimer); ob.probeTimer = null;
     clearTimeout(ob.hintTimer); ob.hintTimer = null;
     clearTimeout(ob.checkTimer); ob.checkTimer = null;
+    cancelObReveal(false);
   }
   function onboardingFinished() {
     const s = onboardingStage();
@@ -2330,7 +2628,13 @@
       // Connection is already present when the UI opens: no transition
       // animation, just show the right surface immediately.
       if (onboardingFinished()) return;
-      showVerifyStep2(tr, { instant: true });
+      if (document.visibilityState === 'visible' && document.hasFocus() && !prefersReducedMotion()) {
+        showConnectStep1({ instant: true, noFocus: true });
+        startHudBoot(tr);
+        startObRevealSequence(tr);
+      } else {
+        showVerifyStep2(tr, { instant: true });
+      }
     } else {
       // Step 1 is the automatic gate whenever no gamepad data arrives.
       showConnectStep1({ instant: false });
@@ -2401,6 +2705,8 @@
     }
     if (app) { app.hidden = true; app.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in', 'is-link-out'); }
     document.body.classList.add('is-onboarding');
+    setObPhase('dark');
+    obPrepareArt('neutral');
     renderOnboarding();
     obAnnounce('Шаг 1 из 2. Подключение геймпада.');
     if (!opts.noFocus) focusObPrimary();
@@ -2431,8 +2737,10 @@
     if (app) { app.hidden = true; app.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in', 'is-link-out'); }
     document.body.classList.add('is-onboarding');
     if (!onboardingFinished()) persistOnboardingStage('step2');
+    obPrepareArt(onboardingModelKind());
+    setObPhase('model');
     renderOnboarding();
-    obAnnounce((ob.via === 'bt' ? 'Bluetooth' : 'USB-C') + '. Шаг 2 из 2. Проверка отклика.');
+    obAnnounce((ob.via === 'bt' ? 'Bluetooth' : 'USB-C') + (uiLang() === 'en' ? '. Step 2 of 2. Live check.' : '. Шаг 2 из 2. Проверка отклика.'));
   }
 
   function ensureAppSurface() {
@@ -2504,7 +2812,7 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     const obThemeHint = $('#ob-theme-hint');
-    if (obThemeHint) obThemeHint.textContent = 'В системе сейчас ' + (darkMq.matches ? 'тёмная' : 'светлая') + ' тема — «Как в системе» следует за Windows';
+    if (obThemeHint) obThemeHint.textContent = uiLang() === 'en' ? ('Windows is currently ' + (darkMq.matches ? 'dark' : 'light') + ' theme — Auto follows Windows') : ('В системе сейчас ' + (darkMq.matches ? 'тёмная' : 'светлая') + ' тема — «Как в системе» следует за Windows');
     if (ob.step === 1) {
       if (echo) echo.hidden = true;
       if (values) values.hidden = false;
@@ -2514,14 +2822,16 @@
       setText(title, 'Подключите геймпад');
       setText(lead, 'DualSense, DualShock 4 или Xbox Wireless Controller — по USB-кабелю или Bluetooth. Курсор, прокрутка и шорткаты — без программ-посредников.');
       let h;
-      if (ob.checking) h = 'Ищем DualSense, DualShock 4 или Xbox…';
+      if (ob.revealing) h = uiLang() === 'en' ? 'Connected — rainbow backlight and model reveal. Step 2 opens in a moment…' : 'Связь поймана — радужная подсветка и выход модели на свет. Шаг 2 откроется через мгновение…';
+      else if (ob.checking) h = 'Ищем DualSense, DualShock 4 или Xbox…';
       else if (ob.hintWarn) h = 'Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.';
       else h = 'Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.';
       setText(hint, h);
-      setText(primary, ob.checking ? 'Проверяем…' : (ob.hintWarn ? 'Проверить ещё раз' : 'Проверить подключение'));
-      primary.disabled = !!ob.checking;
+      setText(primary, ob.revealing ? (uiLang() === 'en' ? 'Connecting…' : 'Подключаем…') : (ob.checking ? 'Проверяем…' : (ob.hintWarn ? 'Проверить ещё раз' : 'Проверить подключение')));
+      primary.disabled = !!ob.checking || !!ob.revealing;
       setText(secondary, 'Настроить без геймпада');
-      setObStatus('wait', ob.checking ? 'Поиск геймпада…' : 'Ожидание геймпада');
+      if (ob.revealing) setObStatus('bt', linkTransport() === 'usb' ? (uiLang() === 'en' ? 'USB-C · модель определена' : 'USB-C · модель определена') : (uiLang() === 'en' ? 'Bluetooth · модель определена' : 'Bluetooth · модель определена'));
+      else setObStatus('wait', ob.checking ? 'Поиск геймпада…' : 'Ожидание геймпада');
       return;
     }
 
@@ -2652,7 +2962,8 @@
   function onObPrimaryClick() {
     if (!ob.active) return;
     if (ob.step === 1) {
-      if (ob.checking) return;
+      if (ob.checking || ob.revealing) return;
+      if (isLinkReady()) { onLinkEstablished(linkTransport()); return; }
       ob.checking = true;
       ob.hintWarn = false;
       renderOnboarding();
@@ -2772,7 +3083,7 @@
   }
 
   // Real link established (USB full report or Bluetooth report with state).
-  // Plays the Iron-Man-style HUD boot; at 50% of it the surface flips to the
+  // Iron-Man HUD boot stays as perimeter addition; step 1 runs Apple reveal in parallel; at 50% or 1.5s it flips to the
   // verify step (first run) or back to the main UI (onboarding already done).
   function onLinkEstablished(transport) {
     cancelLinkFlow();
@@ -2787,6 +3098,10 @@
       return;
     }
     startHudBoot(transport);
+    if (dest === 'verify') {
+      startObRevealSequence(transport);
+      return;
+    }
     ob.linkTimer = setTimeout(function () {
       ob.linkTimer = null;
       flipToLinkDestination(dest, transport);
@@ -2892,7 +3207,7 @@
         if (ob.active) ensureAppSurface();
         return;
       }
-      if (!ob.flipping) applyLinkDestinationSilent(ready, tr);
+      if (!ob.flipping && !(ob.revealing && ready)) applyLinkDestinationSilent(ready, tr);
       return;
     }
     const prev = !!state._prevLinkReady;
@@ -2912,6 +3227,7 @@
   /// or motion outside the focused tab), reflect the actual link state without
   /// animation, and let the next live frame resync silently.
   function settleLinkVisuals() {
+    if (ob.revealing && isLinkReady()) return;
     cancelLinkFlow();
     clearFlipClasses();
     hideHudNow();
@@ -3084,6 +3400,7 @@
     }
     state.booted = true;
     state.bootError = null;
+    if (typeof syncPadModeUi === 'function') syncPadModeUi();
     updateDaypart();
     refreshLocatorDom();
     applyEffectsSettings();
@@ -3167,6 +3484,14 @@
     });
     if (window.DSM_I18N) window.DSM_I18N.setLang(lang);
     applyClockPalette();
+    if (typeof syncPadModeUi === 'function') syncPadModeUi();
+    if (ob.active && typeof renderOnboarding === 'function') renderOnboarding();
+    const obLive = $('#ob-live-status');
+    if (obLive && ob.active) {
+      obLive.textContent = ob.step === 2
+        ? (uiLang() === 'en' ? 'Step 2 of 2. Input check.' : 'Шаг 2 из 2. Проверка отклика.')
+        : (uiLang() === 'en' ? 'Step 1 of 2. Connect a gamepad.' : 'Шаг 1 из 2. Подключение геймпада.');
+    }
     updateClock(true);
   }
   function ensureScreenAllowed() {
@@ -4784,16 +5109,17 @@
   // ---- 0.2.10-rc9.7: RETRO CHRONO-style 7-segment digital clock ----
   // Shown as a compact chip in the header and as a card on the Home screen.
   // Digits are real CSS 7-segment cells (no external assets, no fonts, no
-  // network); the palette is configurable via `app.clock_palette`.
+  // network); the palette is configurable via `app.clock_palette` (RC9.8: no gold).
   const CLOCK_SEGMENTS = {
     '0': 'abcdef', '1': 'bc', '2': 'abdeg', '3': 'abcdg', '4': 'bcfg',
     '5': 'acdfg', '6': 'acdefg', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg'
   };
-  const CLOCK_PALETTES = ['auto', 'silver', 'green', 'amber', 'ice', 'red'];
+  const CLOCK_PALETTES = ['auto', 'silver', 'green', 'neon', 'amber', 'ice', 'red'];
   const CLOCK_PALETTE_OPTIONS = [
     ['auto', 'Авто: серебро ночью, зелёный днём'],
-    ['silver', 'Серебро и золото'],
+    ['silver', 'Серебро'],
     ['green', 'Зелёный (ретро)'],
+    ['neon', 'Неоновый фосфор'],
     ['amber', 'Янтарный'],
     ['ice', 'Ледяной'],
     ['red', 'Красный']
@@ -4814,26 +5140,28 @@
   };
   const CLOCK_PALETTE_NOTES = {
     ru: {
-      'auto:dark': 'Сейчас: серебро и золото — ночная тема.',
+      'auto:dark': 'Сейчас: чистое серебро — ночная тема.',
       'auto:light': 'Сейчас: зелёный отлив — дневная тема.',
-      silver: 'Сейчас: серебро и золото.',
+      silver: 'Сейчас: чистое серебро и сталь.',
       green: 'Сейчас: зелёный (ретро).',
+      neon: 'Сейчас: неоновый фосфор — время слева, день и дата справа.',
       amber: 'Сейчас: янтарный.',
       ice: 'Сейчас: ледяной.',
       red: 'Сейчас: красный.'
     },
     en: {
-      'auto:dark': 'Now: silver and gold — night theme.',
+      'auto:dark': 'Now: pure silver — night theme.',
       'auto:light': 'Now: green tint — day theme.',
-      silver: 'Now: silver and gold.',
+      silver: 'Now: pure silver and steel.',
       green: 'Now: green (retro).',
+      neon: 'Now: neon phosphor — time left, weekday and date right.',
       amber: 'Now: amber.',
       ice: 'Now: ice.',
       red: 'Now: red.'
     }
   };
   function normalizeClockPalette(v) {
-    return (v === 'silver' || v === 'green' || v === 'amber' || v === 'ice' || v === 'red') ? v : 'auto';
+    return (v !== 'auto' && CLOCK_PALETTES.indexOf(v) !== -1) ? v : 'auto';
   }
   function clockPaletteSetting() {
     return normalizeClockPalette(state.config && state.config.app && state.config.app.clock_palette);
@@ -4853,6 +5181,11 @@
     const table = CLOCK_PALETTE_NOTES[uiLang() === 'en' ? 'en' : 'ru'];
     if (setting === 'auto') return table['auto:' + (theme === 'light' ? 'light' : 'dark')];
     return table[resolved] || table.silver;
+  }
+  function initialClockPaletteNote() {
+    const pref = clockPaletteSetting();
+    const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    return clockPaletteNoteText(pref, resolvedClockPalette(pref, theme), theme);
   }
   function updateClockPaletteNote(setting, resolved, theme) {
     const text = clockPaletteNoteText(setting, resolved, theme);
@@ -5125,6 +5458,7 @@
       stopFx();
       startFx(canvas, kind);
     }
+    syncWallpaperVisualSettings();
     updateEffectsNotes(kind);
   }
 
@@ -5168,7 +5502,30 @@
     setText($('#simple-steam-wallpaper-note'), simpleText);
     setText($('#sys-steam-wallpaper-note'), text);
   }
+  function syncWallpaperVisualSettings() {
+    const app = (state.config && state.config.app) || {};
+    const blur = clampInt(app.ui_wallpaper_blur == null ? 8 : app.ui_wallpaper_blur, 0, 30);
+    const bright = clampInt(app.ui_wallpaper_brightness == null ? 65 : app.ui_wallpaper_brightness, 15, 100);
+    const full = app.ui_wallpaper_fullscreen !== false;
+    const root = document.documentElement;
+    root.style.setProperty('--wp-blur', blur + 'px');
+    root.style.setProperty('--wp-bright', (bright / 100).toFixed(2));
+    if (root.dataset.wpScope !== (full ? 'full' : 'content')) root.dataset.wpScope = full ? 'full' : 'content';
+    $$('[data-wp-range]').forEach(function (el) {
+      const k = el.dataset.wpRange;
+      const v = k === 'ui_wallpaper_blur' ? blur : bright;
+      if (document.activeElement !== el && el.value !== String(v)) el.value = String(v);
+      const min = num(el.min, 0), max = num(el.max, 100);
+      el.style.setProperty('--fill', (max > min ? ((v - min) / (max - min)) * 100 : 0).toFixed(1) + '%');
+      const out = $('[data-wp-out="' + k + '"]');
+      if (out) setIfDiff(out, v + (k === 'ui_wallpaper_blur' ? ' px' : ' %'));
+    });
+    const ft = $('[data-wp-toggle="ui_wallpaper_fullscreen"]');
+    if (ft && ft.checked !== full) ft.checked = full;
+  }
+
   function applySteamWallpaperDom() {
+    syncWallpaperVisualSettings();
     const enabled = !!(state.config && state.config.app && state.config.app.ui_steam_wallpaper);
     const under = $('#fx-under');
     const sw = state.steamWallpaper;
@@ -5336,7 +5693,7 @@
         '<div class="simple-clock-palette">' +
           '<label class="mini-field" for="simple-clock-palette"><span>Цветовая гамма часов</span>' +
             '<select class="select" id="simple-clock-palette" data-simple-clock-palette="1" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select></label>' +
-          '<span class="hint" id="simple-clock-palette-note"></span>' +
+          '<span class="hint" id="simple-clock-palette-note">' + initialClockPaletteNote() + '</span>' +
         '</div>' +
       '</section>' +
       '<section class="card simple-hero">' +
@@ -5355,7 +5712,7 @@
       '<section class="card simple-gamepad" id="simple-gamepad-card">' +
         '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Что нажимаете сейчас</h2>' +
           '<p class="card-desc">Схема DualSense подсвечивает нажатые кнопки и положение стиков — помогает понять раскладку и записать макросы в профиле.</p></div></div>' +
-        '<div class="gamepad-stage" id="simple-gamepad-body">' + gamepadSvgHtml((state.display && state.display.controller_kind) || 'dualsense') + '</div>' +
+        '<div class="gamepad-stage" id="simple-gamepad-body">' + gamepadSvgHtml(effectiveSimplePadKind()) + '</div>' +
         '<p class="hint" id="simple-pad-pressed">Нажмите кнопку или сдвиньте стик</p>' +
       '</section>' +
       '<section class="card simple-scenarios">' +
@@ -5531,7 +5888,7 @@
     const app = cfg.app || {};
     const ov = cfg.overlay || {};
     const connected = d.connected === true;
-    const kind = String(d.controller_kind || 'dualsense');
+    const kind = effectiveSimplePadKind();
     const gcard = $('#simple-gamepad-card');
     if (gcard && gcard.dataset.controllerKind !== kind) {
       gcard.dataset.controllerKind = kind;
@@ -5743,6 +6100,13 @@
       b.classList.toggle('is-active', on);
       if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
+    // RC9.8: on narrow horizontal nav keep the active item reachable in view.
+    const navBar = $('#nav'), activeNavItem = $('#nav .nav-item.is-active');
+    if (navBar && activeNavItem && window.innerWidth <= 1080 && navBar.scrollWidth > navBar.clientWidth + 2) {
+      const targetLeft = Math.max(0, activeNavItem.offsetLeft - (navBar.clientWidth - activeNavItem.offsetWidth) / 2);
+      try { navBar.scrollTo({ left: targetLeft, behavior: prefersReducedMotion() ? 'auto' : 'smooth' }); }
+      catch (_) { navBar.scrollLeft = targetLeft; }
+    }
     $$('.screen').forEach(function (s) { s.classList.toggle('is-active', s.dataset.screen === screen); });
     setText($('#hdr-title'), SCREENS[screen].title);
     setText($('#hdr-subtitle'), SCREENS[screen].subtitle);
@@ -7294,11 +7658,12 @@
       '<div class="ov-layout">' +
         '<div class="card ov-preview-card">' +
           '<div class="card-head"><div><div class="eyebrow">Живое превью</div><h2 class="card-title">Столб заряда</h2>' +
-            '<p class="card-desc">Реальный размер и цвета. Столб прижат к правому краю и занимает всю высоту экрана; фон имитирует тёмные и светлые обои.</p></div></div>' +
-          '<div class="ov-stage" id="ov-stage" data-theme="auto">' +
+            '<p class="card-desc">Перетащите столб прямо здесь или кликните в нужное место — позиция применится сразу и сохранится. Фон имитирует тёмные и светлые обои.</p></div></div>' +
+          '<div class="ov-stage is-draggable" id="ov-stage" data-theme="auto">' +
+            '<span class="ov-pos-badge" id="ov-pos-badge"></span>' +
             '<span class="ov-stage-label ov-stage-label-left">тёмные обои</span>' +
             '<span class="ov-stage-label ov-stage-label-right">светлые обои</span>' +
-            '<div class="ov-capsule" id="ov-capsule" role="img" aria-label="Превью оверлея">' +
+            '<div class="ov-capsule" id="ov-capsule" role="slider" tabindex="0" aria-label="Положение столба заряда — перетащите или используйте стрелки">' +
               '<span class="ov-fill"></span>' +
               '<span class="ov-content"><svg class="ov-bolt" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><path d="M6.2.5 1 6.8h3.2L3.6 11.5 9 5.1H5.7L6.2.5Z"/></svg><span id="ov-text"></span></span>' +
             '</div>' +
@@ -7347,14 +7712,14 @@
           '</div>' +
           '<div class="card">' +
             '<h2 class="ov-section-title">Положение</h2>' +
-            '<p class="card-desc">Столб всегда идёт от верха до низа рабочей области монитора. Пустое поле X — правый край основного экрана. Кнопка ниже включает перетаскивание по горизонтали, в том числе на другой монитор.</p>' +
+            '<p class="card-desc">Основной способ — перетаскивание на превью слева (или клавиши ←/→ на выбранном столбе). Поле X, превью и реальный столб синхронизированы; пустое поле X — правый край основного экрана.</p>' +
             '<div class="ov-pos-grid ov-pos-grid-one">' +
               '<label class="mini-field"><span>X, px</span><input type="number" class="input" step="1" data-ov-coord="x" value="' + (ov.x == null ? '' : escAttr(String(ov.x))) + '" placeholder="авто (правый край)"></label>' +
             '</div>' +
             '<p class="hint" data-ov-monitor>' + esc(overlayMonitorHint(ov)) + '</p>' +
             '<div class="ov-pos-actions">' +
-              '<button type="button" class="btn btn-primary" id="btn-ov-move">' + ICON.move + '<span>' + (state.overlayMoveBusy ? 'Режим перемещения…' : 'Изменить положение') + '</span></button>' +
-              '<span class="hint">Включит перетаскивание столба мышью на 15 секунд (по горизонтали).</span>' +
+              '<button type="button" class="btn btn-soft" id="btn-ov-move">' + ICON.move + '<span>' + (state.overlayMoveBusy ? 'Режим перемещения…' : 'На реальном экране') + '</span></button>' +
+              '<span class="hint">Дополнительно: перетаскивание живого столба мышью на 15 секунд (по горизонтали, включая другой монитор).</span>' +
             '</div>' +
           '</div>' +
           '<details class="card ov-tester-fold" id="tester-card">' +
@@ -7447,7 +7812,32 @@
   function syncOverlayMoveBtn() {
     const b = $('#btn-ov-move'); if (!b) return;
     b.disabled = !!state.overlayMoveBusy;
-    b.innerHTML = ICON.move + '<span>' + (state.overlayMoveBusy ? 'Режим перемещения…' : 'Изменить положение') + '</span>';
+    b.innerHTML = ICON.move + '<span>' + (state.overlayMoveBusy ? 'Режим перемещения…' : 'На реальном экране') + '</span>';
+  }
+
+  function ovGeoLocal(ov) {
+    const g = (state.display && state.display.overlay_geo) || {};
+    const w = clampInt(ov.width, OV_MIN_WIDTH, 100);
+    const vx = Number(g.vx) || 0, vw = Math.max(100, Number(g.vw) || 1920);
+    const pr = typeof g.pr === 'number' ? g.pr : (vx + vw);
+    const pl = typeof g.pl === 'number' ? g.pl : vx;
+    const gx = ov.x == null ? Math.max(vx, pr - w) : Math.max(vx, Math.min(Number(ov.x) || 0, vx + vw - w));
+    return { gx: Math.round(gx), w: w, capW: Math.max(w, 20), vx: vx, vw: vw, pl: pl, pr: pr, span: Math.max(1, vw - w) };
+  }
+  function ovPreviewLeft(gx, geo, stageW) {
+    const travel = Math.max(1, stageW - geo.capW);
+    const f = geo.span > 0 ? Math.max(0, Math.min(1, (gx - geo.vx) / geo.span)) : 1;
+    return f * travel;
+  }
+  function applyOverlayPreviewClientX(stage, clientX) {
+    const ov = overlayMut();
+    const sr = stage.getBoundingClientRect();
+    const geo = ovGeoLocal(ov);
+    const travel = Math.max(1, sr.width - geo.capW);
+    const leftPx = Math.max(0, Math.min(travel, clientX - sr.left - geo.capW / 2));
+    const gx = Math.round(geo.vx + (leftPx / travel) * geo.span);
+    ov.x = Math.max(geo.vx, Math.min(geo.vx + geo.span, gx));
+    updateOverlayPreview();
   }
 
   function updateOverlayPreview() {
@@ -7468,7 +7858,17 @@
     const note = $('#ov-off-note'); if (note) note.hidden = ov.visible !== false;
     const charging = !!(b && b.state === 'charging');
     if (cap) {
-      cap.style.setProperty('--ov-w', w + 'px');
+      const geo = ovGeoLocal(ov);
+      const sr = stage.getBoundingClientRect();
+      const leftPx = ovPreviewLeft(geo.gx, geo, sr.width || stage.clientWidth || 640);
+      cap.style.setProperty('--ov-w', geo.capW + 'px');
+      cap.style.left = leftPx.toFixed(1) + 'px';
+      cap.style.right = 'auto';
+      cap.setAttribute('aria-valuemin', '0');
+      cap.setAttribute('aria-valuemax', '100');
+      const posPct = Math.round((leftPx / Math.max(1, (sr.width || 640) - geo.capW)) * 100);
+      cap.setAttribute('aria-valuenow', String(Math.max(0, Math.min(100, posPct))));
+      cap.setAttribute('aria-valuetext', 'X = ' + geo.gx + ' px');
       cap.style.setProperty('--ov-color', hex);
       cap.style.setProperty('--ov-sat', sat + '%');
       cap.style.setProperty('--ov-op', op.toFixed(2));
@@ -7478,7 +7878,12 @@
       cap.classList.toggle('is-breathing', !!(pct != null && pct <= 10 && ov.breathing));
       const text = pct == null ? '—' : (pct + '%');
       setText($('#ov-text'), text);
-      cap.setAttribute('aria-label', ov.visible === false ? 'Оверлей скрыт' : ('Столб заряда: ' + (pct == null ? 'нет данных' : pct + ' %') + ', толщина ' + w + ' px, во всю высоту экрана'));
+      cap.setAttribute('aria-label', pmL('Столб заряда — перетащите для выбора X: ', 'Charge bar — drag to choose X: ') + geo.gx + ' px' + (pct == null ? '' : ', ' + pct + '%'));
+      setText($('#ov-pos-badge'), 'X: ' + geo.gx + ' px' + (ov.x == null ? (uiLang() === 'en' ? ' (auto)' : ' (авто)') : ''));
+      const xf = $('#screen-overlay [data-ov-coord="x"]');
+      if (xf && document.activeElement !== xf) xf.value = ov.x == null ? '' : String(ov.x);
+      const mon = $('#screen-overlay [data-ov-monitor]');
+      if (mon) setText(mon, overlayMonitorHint(ov));
     }
     setText($('#ov-size'), w + ' px');
     setText($('#ov-fmt'), 'Во весь экран');
@@ -7490,6 +7895,73 @@
       else if (b && b.state === 'discharging') battText += ' · разряд';
     }
     setText($('#ov-batt'), battText);
+  }
+
+  function onOverlayStagePointerDown(e) {
+    const stage = e.target.closest && e.target.closest('#ov-stage');
+    if (!stage || !state.config) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    state._ovStageDrag = { id: e.pointerId, stage: stage };
+    stage.classList.add('is-dragging');
+    try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+    applyOverlayPreviewClientX(stage, e.clientX);
+  }
+  function onOverlayStagePointerMove(e) {
+    const d = state._ovStageDrag;
+    if (!d || d.id !== e.pointerId) return;
+    e.preventDefault();
+    applyOverlayPreviewClientX(d.stage, e.clientX);
+  }
+  function onOverlayStagePointerEnd(e) {
+    const d = state._ovStageDrag;
+    if (!d || d.id !== e.pointerId) return;
+    state._ovStageDrag = null;
+    try { d.stage.releasePointerCapture(e.pointerId); } catch (_) {}
+    const stage = $('#ov-stage'); if (stage) stage.classList.remove('is-dragging');
+    scheduleSave();
+    flushSaveNow();
+  }
+  function onOverlayStageKeyDown(e) {
+    const cap = e.target.closest && e.target.closest('#ov-capsule');
+    if (!cap || !state.config) return;
+    const ov = overlayMut();
+    const geo = ovGeoLocal(ov);
+    const step = e.shiftKey ? 50 : 10;
+    let gx = null;
+    if (e.key === 'ArrowLeft') gx = geo.gx - step;
+    else if (e.key === 'ArrowRight') gx = geo.gx + step;
+    else if (e.key === 'Home') gx = geo.pl;
+    else if (e.key === 'End') { ov.x = null; updateOverlayPreview(); scheduleSave(); e.preventDefault(); return; }
+    else return;
+    ov.x = Math.max(geo.vx, Math.min(geo.vx + geo.span, Math.round(gx)));
+    e.preventDefault();
+    updateOverlayPreview();
+    scheduleSave();
+  }
+
+  function onWallpaperTuneInput(e) {
+    const el = e.target;
+    if (!el || !el.matches || !state.config) return;
+    if (el.matches('[data-wp-range]')) {
+      const k = el.dataset.wpRange;
+      const min = k === 'ui_wallpaper_blur' ? 0 : 15;
+      const max = k === 'ui_wallpaper_blur' ? 30 : 100;
+      const v = clampInt(parseInt(el.value, 10), min, max);
+      state.config.app[k] = v;
+      const minR = num(el.min, min), maxR = num(el.max, max);
+      el.style.setProperty('--fill', (maxR > minR ? ((v - minR) / (maxR - minR)) * 100 : 0).toFixed(1) + '%');
+      const out = $('[data-wp-out="' + k + '"]');
+      if (out) setIfDiff(out, v + (k === 'ui_wallpaper_blur' ? ' px' : ' %'));
+      syncWallpaperVisualSettings();
+      scheduleSave();
+      return;
+    }
+    if (e.type === 'change' && el.matches('[data-wp-toggle]')) {
+      state.config.app[el.dataset.wpToggle] = !!el.checked;
+      syncWallpaperVisualSettings();
+      scheduleSave();
+    }
   }
 
   function onOverlayInput(e) {
@@ -7574,6 +8046,7 @@
       }
       const mon = $('#screen-overlay [data-ov-monitor]');
       if (mon) mon.textContent = overlayMonitorHint(ov);
+      updateOverlayPreview();
       scheduleSave();
     }
   }
@@ -7671,7 +8144,7 @@
       else battText = connected ? 'нет данных' : '—';
     }
     return '<div class="kv-list">' +
-      kvRow('Геймпад', '<span class="kv-dot" aria-hidden="true"></span>' + (connected ? esc(controllerName() + ' подключён') : 'не найден'), connected ? 'is-ok' : 'is-warn') +
+      kvRow('Геймпад', '<span class="kv-dot" aria-hidden="true"></span>' + (connected ? esc(controllerName() + (uiLang() === 'en' ? ' connected' : ' подключён')) : (uiLang() === 'en' ? 'not found' : 'не найден')), connected ? 'is-ok' : 'is-warn') +
       kvRow('Транспорт', connected ? esc(tr) : '—') +
       kvRow('Режим HID', !connected ? '—' : (d.full_mode === false ? 'простой (BT simple)' : 'полный'), (connected && d.full_mode === false) ? 'is-warn' : '') +
       kvRow('Батарея', esc(battText), (b && typeof b.percent === 'number' && b.percent <= 20) ? 'is-warn' : '') +
@@ -7802,7 +8275,13 @@
             '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
             '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
           '</div>' +
-          '<div class="mini-field sys-clock-palette-field"><span>Цифровые часы</span><select class="select" data-app-select="clock_palette" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select><span class="hint" id="sys-clock-palette-note"></span><span class="hint">Гамма 7-сегментных часов в шапке и на Главной. «Авто»: серебро с золотым кантом в ночной теме, зелёный отлив в дневной. Время берётся из системных часов, сеть не используется.</span></div>' +
+          '<div class="mini-field sys-clock-palette-field"><span>Цифровые часы</span><select class="select" data-app-select="clock_palette" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select><span class="hint" id="sys-clock-palette-note">' + initialClockPaletteNote() + '</span><span class="hint">Гамма 7-сегментных часов в шапке и на Главной. «Авто»: чистое серебро в ночной теме, зелёный отлив в дневной. Время берётся из системных часов, сеть не используется.</span></div>' +
+
+            '<div class="form-grid sys-wp-tune">' +
+              '<div class="mini-field"><span>Размытие обоев (мягкость)</span><div class="wp-tune-line"><input type="range" min="0" max="30" step="1" data-wp-range="ui_wallpaper_blur" aria-label="Размытие обоев"><span class="ov-val" data-wp-out="ui_wallpaper_blur"></span></div><span class="hint">0 px — чёткая картинка без размытия; 8 px — лёгкая мягкость.</span></div>' +
+              '<div class="mini-field"><span>Яркость обоев</span><div class="wp-tune-line"><input type="range" min="15" max="100" step="1" data-wp-range="ui_wallpaper_brightness" aria-label="Яркость обоев"><span class="ov-val" data-wp-out="ui_wallpaper_brightness"></span></div><span class="hint">Уменьшите яркость, чтобы фоновая картинка стала темнее и спокойнее.</span></div>' +
+            '</div>' +
+            '<label class="switch-row sys-wp-tune-toggle"><span class="switch"><input type="checkbox" data-wp-toggle="ui_wallpaper_fullscreen"' + (app.ui_wallpaper_fullscreen !== false ? ' checked' : '') + '><span class="switch-track"></span></span><span class="switch-copy"><b>Растягивать на всё приложение</b><small>Обои идут под верхнюю шапку и левое меню — у их подложек затенение чуть плотнее, чтобы текст оставался читаемым.</small></span></label>' +
           '<div class="mini-field sys-steam-field"><label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="ui_steam_wallpaper"' + (app.ui_steam_wallpaper ? ' checked' : '') + '><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.</small></span></label>' +
             '<span class="hint" id="sys-steam-wallpaper-note"></span><div class="steam-preview" id="sys-steam-preview" hidden><span class="steam-preview-name"></span></div></div>' +
@@ -8022,6 +8501,7 @@
     $$('#screen-system .sys-panel').forEach(function (p) {
       p.hidden = p.dataset.sysPanel !== tab;
     });
+    applyClockPalette();
     renderBanners();
   }
 
@@ -8065,6 +8545,7 @@
     const steamCb = $('#screen-system [data-app-toggle="ui_steam_wallpaper"]');
     if (steamCb) steamCb.checked = !!appNow.ui_steam_wallpaper;
     updateEffectsNotes();
+    syncWallpaperVisualSettings();
     updateSteamWallpaperNote();
   }
 
@@ -8804,18 +9285,18 @@
     const gpAuto = $('#gp-auto-btn');
     if (gpAuto) gpAuto.addEventListener('click', function () { activateProfile(null); });
 
-    // Pad appearance (neutral / DualSense / Xbox)
+    // Pad mode logic + appearance (auto HID / neutral / DualSense / Xbox)
     const shapeSeg = $('#pad-shape-seg');
     if (shapeSeg) shapeSeg.addEventListener('click', function (e) {
       const b = e.target.closest('[data-pad-shape]');
-      if (!b || !state.config) return;
+      if (!b || state._padModeBusy) return;
       const val = b.dataset.padShape;
-      if (PAD_SHAPES.indexOf(val) < 0) return;
-      if (!state.config.app) state.config.app = {};
-      if (state.config.app.pad_shape === val) return;
-      state.config.app.pad_shape = val;
-      applyPadShape();
-      scheduleSave();
+      if (val !== 'auto' && PAD_SHAPES.indexOf(val) < 0) return;
+      setPadMode(val);
+    });
+    const padRemember = $('#pad-remember-toggle');
+    if (padRemember) padRemember.addEventListener('change', function () {
+      setPadMode(currentPadModeSelection(), !!padRemember.checked);
     });
 
     // Onboarding controls
@@ -8910,6 +9391,12 @@
       ovHost.addEventListener('click', onOverlayClick);
       ovHost.addEventListener('input', onOverlayInput);
       ovHost.addEventListener('change', onOverlayChange);
+      ovHost.addEventListener('pointerdown', onOverlayStagePointerDown);
+      ovHost.addEventListener('pointermove', onOverlayStagePointerMove);
+      ovHost.addEventListener('pointerup', onOverlayStagePointerEnd);
+      ovHost.addEventListener('pointercancel', onOverlayStagePointerEnd);
+      ovHost.addEventListener('keydown', onOverlayStageKeyDown);
+      const sysHostWp = $('#screen-system'); if (sysHostWp) { sysHostWp.addEventListener('input', onWallpaperTuneInput); sysHostWp.addEventListener('change', onWallpaperTuneInput); }
     }
 
     // System

@@ -175,12 +175,25 @@
                   <span class="mode-badge" id="gp-mode-badge" data-mode="normal"><span class="dot" aria-hidden="true"></span><span id="gp-mode-text">Обычный режим</span></span>
                 </div>
                 <div class="pad-head-right">
-                  <div class="seg seg-xs pad-shape-seg" id="pad-shape-seg" role="group" aria-label="Форма геймпада">
-                    <button type="button" class="seg-btn is-active" data-pad-shape="neutral" aria-pressed="true" title="Нейтральная форма — как у универсальных геймпадов">Нейтральная</button>
-                    <button type="button" class="seg-btn" data-pad-shape="dualsense" aria-pressed="false" title="Внешний вид DualSense">DualSense</button>
-                    <button type="button" class="seg-btn" data-pad-shape="xbox" aria-pressed="false" title="Внешний вид геймпада Xbox">Xbox</button>
+                  <div class="seg seg-xs pad-shape-seg" id="pad-shape-seg" role="group" aria-label="Режим геймпада: авто по HID или семейство эмуляции">
+                    <button type="button" class="seg-btn is-active" data-pad-shape="auto" aria-pressed="true" title="Авто — режим по HID-идентификатору и INF подключённого устройства">Авто</button>
+                    <button type="button" class="seg-btn" data-pad-shape="neutral" aria-pressed="false" title="Нейтральная — универсальный HID-режим (Generic HID Game Pad)">Нейтральная</button>
+                    <button type="button" class="seg-btn" data-pad-shape="dualsense" aria-pressed="false" title="DualSense — логика DualSense с тачпадом и схемой">DualSense</button>
+                    <button type="button" class="seg-btn" data-pad-shape="xbox" aria-pressed="false" title="Xbox — логика Xbox Wireless и схема A/B/X/Y">Xbox</button>
                   </div>
                   <div class="pad-context" id="gp-context">Курсор: — · Фокус: —</div>
+                </div>
+              </div>
+              <div class="pad-mode-panel" id="pad-mode-panel">
+                <label class="switch-row pad-remember-row">
+                  <span class="switch"><input type="checkbox" id="pad-remember-toggle" checked><span class="switch-track"></span></span>
+                  <span class="switch-copy"><b>Сохранять выбор после перезагрузки</b><small>Если выключено, выбор действует только до перезапуска программы и не перезаписывает сохранённую настройку.</small></span>
+                </label>
+                <div class="pad-mode-facts">
+                  <p class="pad-mode-line" id="pad-mode-status">Режим: …</p>
+                  <p class="pad-mode-line" id="pad-mode-hid"></p>
+                  <p class="pad-mode-line" id="pad-mode-bridge"></p>
+                  <p class="pad-mode-line" id="pad-mode-touch"></p>
                 </div>
               </div>
 
@@ -952,7 +965,9 @@
 </div>
 
 <!-- ============================== ONBOARDING ============================== -->
-<div id="onboarding" class="onboarding" hidden>
+<div id="onboarding" class="onboarding" data-ob-phase="dark" hidden>
+  <div class="ob-aurora" id="ob-aurora" aria-hidden="true"></div>
+  <canvas class="ob-code-canvas" id="ob-code-canvas" aria-hidden="true"></canvas>
   <header class="ob-top">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
@@ -1005,8 +1020,8 @@
       </div>
     </section>
 
-    <section class="ob-art" aria-label="Иллюстрация подключения DualSense кабелем USB-C">
-      <div class="ob-art-glow" aria-hidden="true"></div>
+    <section class="ob-art" id="ob-art-host" data-ob-phase="dark" aria-label="Сцена подключения геймпада">
+      <div class="ob-stage-wrap" id="ob-stage-wrap" data-model="neutral">
       <svg class="ob-svg" id="ob-svg" viewBox="0 0 560 430" aria-hidden="true">
         <defs>
           <linearGradient id="obShell" x1="0" y1="0" x2="0" y2="1">
@@ -1099,6 +1114,20 @@
         </g>
         <circle class="ob-port-ring" cx="280" cy="148" r="18"/>
       </svg>
+        <svg class="ob-svg ob-layer-abs" id="ob-svg-specific" viewBox="0 0 560 430" aria-hidden="true"></svg>
+        <svg class="ob-svg ob-layer-abs" id="ob-svg-dark" viewBox="0 0 560 430" aria-hidden="true"></svg>
+        <svg class="ob-svg ob-layer-abs ob-rim-svg" id="ob-svg-rim" viewBox="0 0 560 430" aria-hidden="true">
+          <defs>
+            <linearGradient id="obPrismStroke" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#8FD8FF"/><stop offset="0.26" stop-color="#C7B5FF"/>
+              <stop offset="0.52" stop-color="#FF9FD6"/><stop offset="0.78" stop-color="#B6F5D4"/><stop offset="1" stop-color="#9FE8FF"/>
+            </linearGradient>
+            <filter id="obPrismBlur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="6"/></filter>
+          </defs>
+          <path id="obRimSoft" fill="none" stroke="url(#obPrismStroke)" stroke-width="11" opacity="0.55" filter="url(#obPrismBlur)"/>
+          <path id="obRimLine" fill="none" stroke="url(#obPrismStroke)" stroke-width="2.8" stroke-linecap="round"/>
+        </svg>
+      </div>
       <div class="ob-status" id="ob-status" data-state="wait">
         <span class="ob-status-dot" aria-hidden="true"></span>
         <span id="ob-status-text">USB-C · ожидание</span>

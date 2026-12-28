@@ -708,12 +708,6 @@ pub fn run(shared: Arc<Shared>) {
     log::info("Поток DOOM остановлен");
 }
 
-/// Test helper: paths of expected files in the bundled dist layout.
-#[allow(dead_code)]
-pub fn dist_layout_ok(dir: &Path) -> bool {
-    dir.join("doom.exe").is_file() && dir.join("DOOM1.WAD").is_file()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

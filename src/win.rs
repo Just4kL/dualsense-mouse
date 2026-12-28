@@ -444,7 +444,9 @@ pub fn autostart_set(enabled: bool, tray: bool) -> Result<AutostartInfo, String>
 /// Create the single-instance mutex. If another instance already runs, bring
 /// its window to the foreground and return `None`.
 pub fn acquire_single_instance() -> Option<InstanceGuard> {
-    let name = to_wide("Local\\DualSenseMouse.SingleInstance");
+    let mutex_str = std::env::var("DSM_INSTANCE_MUTEX_NAME")
+        .unwrap_or_else(|_| "Local\\DualSenseMouse.SingleInstance".to_string());
+    let name = to_wide(&mutex_str);
     let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
     if handle.is_null() {
         // Could not create the mutex at all: don't block startup.

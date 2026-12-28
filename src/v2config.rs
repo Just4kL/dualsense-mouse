@@ -68,11 +68,6 @@ pub fn cache_dir() -> PathBuf {
     data_dir().join("cache")
 }
 
-#[allow(dead_code)]
-pub fn backups_dir() -> PathBuf {
-    data_dir().join("backups")
-}
-
 fn is_safe_absolute(s: &str) -> bool {
     if s.trim().is_empty() || s.starts_with("\\\\") || s.starts_with("//") {
         return false;
@@ -185,14 +180,6 @@ pub fn save_settings_at(path: &Path, cfg: &ConfigV2) -> Result<(), String> {
     })
 }
 
-/// Save to the current effective path.
-#[allow(dead_code)]
-pub fn save_settings(cfg: &ConfigV2) -> Result<(), String> {
-    let cfg = cfg.clamped();
-    // Keep the in-memory schema version current.
-    save_settings_at(&config_path(), &cfg)
-}
-
 fn write_location_pointer(path: &Path) -> Result<(), String> {
     let data = data_dir();
     fs::create_dir_all(&data).map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
@@ -216,12 +203,6 @@ pub fn relocate(dir: &str, cfg: &ConfigV2) -> Result<PathBuf, String> {
     }
     log::info(format!("Конфигурация перенесена: {}", new_path.display()));
     Ok(new_path)
-}
-
-#[allow(dead_code)]
-pub fn reset_to_default_location() -> Result<PathBuf, String> {
-    let _ = fs::remove_file(location_file());
-    Ok(default_config_path())
 }
 
 fn legacy_migrate(value: &serde_json::Value) -> Option<ConfigV2> {
@@ -885,6 +866,13 @@ mod tests {
         assert_eq!(reloaded.overlay.width, 77);
         let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(raw["app"]["clock_palette"], "amber");
+        assert_eq!(ClockPalette::Neon.as_str(), "neon");
+
+        legacy.app.clock_palette = ClockPalette::Neon;
+        save_settings_at(&p, &legacy).unwrap();
+        let (reloaded_neon, _) = load_from_path(&p);
+        assert_eq!(reloaded_neon.app.clock_palette, ClockPalette::Neon);
+        assert_eq!(serde_json::to_value(ClockPalette::Neon).unwrap(), "neon");
         let _ = fs::remove_dir_all(&d);
     }
 

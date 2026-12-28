@@ -238,6 +238,48 @@ fn set_disconnected(shared: &Shared, error: Option<String>) {
         live.battery = None;
         live.last_report = None;
         live.error = error;
+        live.hw_vid = 0;
+        live.hw_pid = 0;
+        live.hw_product.clear();
+        live.hw_inf.clear();
+        live.hw_service.clear();
+    }
+}
+
+fn record_connected_hw(shared: &Shared, api: &HidApi, kind: ControllerKind, bt: bool) {
+    let mut best: Option<(u16, u16, String, bool)> = None;
+    for info in api.device_list() {
+        let matched = if kind.is_xbox() {
+            info.vendor_id() == xbox::MICROSOFT_VENDOR_ID
+                && (xbox::XBOX_HID_PRODUCT_IDS.contains(&info.product_id())
+                    || (info.usage_page() == 0x01 && info.usage() == 0x05))
+        } else {
+            sony_controller_kind(info) == Some(kind)
+        };
+        if !matched { continue; }
+        let is_bt = is_bluetooth(info);
+        let exact_bus = is_bt == bt;
+        let prod = info.product_string().map(|s| s.to_string()).unwrap_or_default();
+        let cand = (info.vendor_id(), info.product_id(), prod, exact_bus);
+        match &best {
+            None => best = Some(cand),
+            Some((_, _, _, prev_exact)) if !*prev_exact && exact_bus => best = Some(cand),
+            _ => {}
+        }
+    }
+    let (vid, pid, prod) = match best {
+        Some((v, p, pr, _)) => (v, p, pr),
+        None if kind.is_xbox() => (xbox::MICROSOFT_VENDOR_ID, 0, kind.name().to_string()),
+        None => (SONY_VENDOR_ID, 0, kind.name().to_string()),
+    };
+    let product = if prod.trim().is_empty() { kind.name().to_string() } else { prod };
+    let (inf, service) = crate::hw_info::lookup_inf_service(vid, pid);
+    if let Ok(mut l) = shared.live.lock() {
+        l.hw_vid = vid;
+        l.hw_pid = pid;
+        l.hw_product = product;
+        l.hw_inf = inf;
+        l.hw_service = service;
     }
 }
 
@@ -683,6 +725,12 @@ pub fn run(shared: Arc<Shared>) {
                             &label,
                             ControllerKind::XboxWireless,
                         );
+                        record_connected_hw(
+                            &shared,
+                            api_ref,
+                            ControllerKind::XboxWireless,
+                            matches!(transport, dualsense::Transport::Bluetooth),
+                        );
                         let end = read_loop_xinput(&shared, xapi, slot, transport, battery);
                         match end {
                             ReadEnd::SwitchToUsb => continue,
@@ -721,6 +769,7 @@ pub fn run(shared: Arc<Shared>) {
                     dualsense::Transport::Usb
                 };
                 set_connected_initial(&shared, transport, &label, kind);
+                record_connected_hw(&shared, &*api_ref, kind, bt);
                 let rumble_mode = if kind.is_xbox() {
                     // Xbox has no DualSense feature reports/firmware probe;
                     // rumble is XInputSetState or HID report 0x03.

@@ -712,6 +712,7 @@ pub enum ClockPalette {
     Amber,
     Ice,
     Red,
+    Neon,
 }
 
 impl Default for ClockPalette {
@@ -730,6 +731,7 @@ impl ClockPalette {
             Self::Amber => "amber",
             Self::Ice => "ice",
             Self::Red => "red",
+            Self::Neon => "neon",
         }
     }
 }
@@ -1078,10 +1080,20 @@ pub struct AppSettings {
     /// Opt-in local Steam wallpaper in the lower layer: top games of the last
     /// 2 weeks from local Steam files only (no network). Default off.
     pub ui_steam_wallpaper: bool,
+    /// Steam wallpaper blur radius in px (0..30; RC9.8 default 8).
+    pub ui_wallpaper_blur: u8,
+    /// Steam wallpaper brightness in percent (15..100; lower dims picture).
+    pub ui_wallpaper_brightness: u8,
+    /// Stretch wallpaper under the whole app incl. topbar/sidebar scrims.
+    pub ui_wallpaper_fullscreen: bool,
     /// Digital clock palette (header chip + Home card): `auto` = silver with
     /// a gold rim in the dark theme, greenish tint in the light theme.
     pub clock_palette: ClockPalette,
     pub pad_shape: PadShape,
+    /// RC9.8: auto-follow physical HID kind; when false pad_shape is manual.
+    pub pad_auto_mode: bool,
+    /// RC9.8: persist manual choice across restarts; false = session-only.
+    pub pad_remember_choice: bool,
     pub onboarding: OnboardingStage,
     /// Cursor stick: left (default) or right.
     pub mouse_stick: MouseStick,
@@ -1146,8 +1158,13 @@ impl Default for AppSettings {
             ui_effects: UiEffectsMode::Auto,
             ui_effect_theme: UiEffectTheme::Auto,
             ui_steam_wallpaper: false,
+            ui_wallpaper_blur: 8,
+            ui_wallpaper_brightness: 65,
+            ui_wallpaper_fullscreen: true,
             clock_palette: ClockPalette::Auto,
             pad_shape: PadShape::Neutral,
+            pad_auto_mode: true,
+            pad_remember_choice: true,
             onboarding: OnboardingStage::NotStarted,
             mouse_stick: MouseStick::Left,
             browser_gestures: true,
@@ -1175,6 +1192,8 @@ impl AppSettings {
             a.log_level = "info".into();
         }
         a.game_haptics = a.game_haptics.clamped();
+        a.ui_wallpaper_blur = a.ui_wallpaper_blur.min(30);
+        a.ui_wallpaper_brightness = a.ui_wallpaper_brightness.clamp(15, 100);
         a
     }
 }
@@ -1229,12 +1248,6 @@ pub const DOOM_ACTIONS: &[(&str, &str)] = &[
     ("cancel", "Отмена / меню (Esc)"),
     ("accept_fire", "Огонь + подтвердить (×)"),
     ("close", "Закрыть DOOM (удержание 1 с)"),
-];
-
-#[allow(dead_code)]
-pub const DOOM_LAYOUTS: &[(&str, &str)] = &[
-    ("classic", "Стандарт"),
-    ("custom", "Своя раскладка"),
 ];
 
 /// DOOM settings: gamepad → DOOM bridge mapping and native mouse.
@@ -2049,6 +2062,43 @@ mod tests {
         assert_eq!(parse_hex_color("34d399"), Some((0x34, 0xD3, 0x99)));
         assert_eq!(parse_hex_color("#12345"), None);
         assert_eq!(parse_hex_color("zzzzzz"), None);
+    }
+
+    #[test]
+    fn wallpaper_tuning_defaults_clamp_and_roundtrip() {
+        let d = AppSettings::default();
+        assert_eq!(d.ui_wallpaper_blur, 8);
+        assert_eq!(d.ui_wallpaper_brightness, 65);
+        assert!(d.ui_wallpaper_fullscreen);
+        let old: AppSettings = serde_json::from_str(r#"{"ui_steam_wallpaper":true}"#).unwrap();
+        assert_eq!(old.ui_wallpaper_blur, 8);
+        assert!(old.ui_wallpaper_fullscreen);
+        let mut a = d;
+        a.ui_wallpaper_blur = 99; a.ui_wallpaper_brightness = 2; a.ui_wallpaper_fullscreen = false;
+        let c = a.clamped();
+        assert_eq!(c.ui_wallpaper_blur, 30);
+        assert_eq!(c.ui_wallpaper_brightness, 15);
+        assert!(!c.ui_wallpaper_fullscreen);
+        let j = serde_json::to_string(&c).unwrap();
+        let b: AppSettings = serde_json::from_str(&j).unwrap();
+        assert_eq!(b.ui_wallpaper_blur, 30);
+    }
+
+    #[test]
+    fn pad_auto_and_remember_defaults_additive() {
+        let d = AppSettings::default();
+        assert!(d.pad_auto_mode && d.pad_remember_choice);
+        let old: AppSettings = serde_json::from_str(r#"{"pad_shape":"xbox"}"#).unwrap();
+        assert_eq!(old.pad_shape, PadShape::Xbox);
+        assert!(old.pad_auto_mode && old.pad_remember_choice);
+        let mut c = ConfigV2::default();
+        c.app.pad_auto_mode = false;
+        c.app.pad_remember_choice = false;
+        c.app.pad_shape = PadShape::Xbox;
+        let j = serde_json::to_string(&c).unwrap();
+        let back: ConfigV2 = serde_json::from_str(&j).unwrap();
+        assert!(!back.app.pad_auto_mode && !back.app.pad_remember_choice);
+        assert_eq!(back.app.pad_shape, PadShape::Xbox);
     }
 
     #[test]

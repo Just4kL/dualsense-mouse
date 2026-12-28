@@ -27,6 +27,8 @@ const I18N_EN_JS: &str = include_str!("ui/i18n-en.js");
 const I18N_JS: &str = include_str!("ui/i18n.js");
 const CREDIT_SPLASH_SVG: &str = include_str!("../assets/credit-splash.svg");
 const APP_ICO: &[u8] = include_bytes!("../installer/assets/dsm.ico");
+const DS_REF_PNG: &[u8] = include_bytes!("../assets/dualsense-reference.png");
+const DS_XB_PNG: &[u8] = include_bytes!("../assets/xbox-reference.png");
 const ELECTRONIKA_JS: &str = include_str!("ui/electronika.js");
 const ELECTRONIKA_GAMES_JS: &str = include_str!("ui/electronika-games.js");
 const ELECTRONIKA_CSS: &str = include_str!("ui/electronika.css");
@@ -344,6 +346,52 @@ fn doom_json(shared: &Shared) -> Value {
     })
 }
 
+fn pad_mode_json(shared: &Shared) -> Value {
+    let hid = shared.live.lock().map(|l| (
+        l.connected, l.state.kind, l.hw_vid, l.hw_pid,
+        l.hw_product.clone(), l.hw_inf.clone(), l.hw_service.clone(),
+    )).unwrap_or((false, crate::dualsense::ControllerKind::DualSense, 0, 0, String::new(), String::new(), String::new()));
+    let p = shared.effective_pad_plan();
+    let cfg = shared.cfg_arc();
+    json!({
+        "effective": crate::pad_mode::shape_str(p.shape),
+        "configured_shape": crate::pad_mode::shape_str(cfg.app.pad_shape),
+        "auto_mode": p.auto_mode,
+        "configured_auto": cfg.app.pad_auto_mode,
+        "remember_choice": cfg.app.pad_remember_choice,
+        "source": p.source,
+        "touchpad_enabled": p.touchpad_enabled,
+        "hid": {
+            "connected": hid.0,
+            "kind": hid.1.as_str(),
+            "name": hid.1.name(),
+            "vid": if hid.2 != 0 { crate::hw_info::hex4(hid.2) } else { String::new() },
+            "pid": if hid.3 != 0 { crate::hw_info::hex4(hid.3) } else { String::new() },
+            "product": hid.4,
+            "inf": hid.5,
+            "service": hid.6,
+        },
+        "bridge": {
+            "enabled": p.bridge_enabled,
+            "layout": crate::pad_mode::bridge_layout_str(p.bridge_emulation),
+        },
+    })
+}
+
+fn overlay_geo_json(shared: &Shared) -> Value {
+    let cfg = shared.cfg_arc();
+    let ov = &cfg.overlay;
+    let w = crate::overlay::overlay_width(ov.width);
+    let (gx, _gy, _gw, gh) = crate::overlay::overlay_geometry(ov.width, ov.x, ov.y);
+    let (pl, _pt, pr, _pb) = crate::overlay::work_area_for_point(0, 0, true);
+    let (vx, _vy, vw, _vh) = win::virtual_screen();
+    json!({
+        "vx": vx, "vw": vw.max(1),
+        "pl": pl, "pr": pr,
+        "gx": gx, "w": w.max(1), "h": gh.max(1),
+    })
+}
+
 fn display_json(shared: &Shared) -> Value {
     let rt = shared.runtime.lock().ok().map(|r| r.clone()).unwrap_or_default();
     let (connected, battery, transport, full_mode, error, has_state, controller_name, controller_kind) =
@@ -455,6 +503,8 @@ fn display_json(shared: &Shared) -> Value {
         .as_str();
     if let Some(obj) = out.as_object_mut() {
         obj.insert("electronika_capture".into(), json!(electronika_capture));
+        obj.insert("pad_mode".into(), pad_mode_json(shared));
+        obj.insert("overlay_geo".into(), overlay_geo_json(shared));
         obj.insert("legacy_gamepad_emulation".into(), json!(emulation));
         obj.insert(
             "ffb_rumble".into(),
@@ -1061,6 +1111,14 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 send_response(stream, 200, "image/x-icon", APP_ICO, &[]);
                 return Ok(());
             }
+            "/dualsense-reference.png" => {
+                send_response(stream, 200, "image/png", DS_REF_PNG, &[]);
+                return Ok(());
+            }
+            "/xbox-reference.png" => {
+                send_response(stream, 200, "image/png", DS_XB_PNG, &[]);
+                return Ok(());
+            }
             _ => return Err((404, "Не найдено".into())),
         };
         let Some(bytes) = asset(name) else {
@@ -1397,6 +1455,26 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             let b: B = parse_json(&req)?;
             shared.set_ui_focus(b.focused);
             send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/pad-mode") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                mode: String,
+                #[serde(default)]
+                remember: Option<bool>,
+            }
+            let b: B = parse_json(&req)?;
+            let remember = b.remember.unwrap_or(true);
+            shared.apply_pad_mode_choice(&b.mode, remember).map_err(|e| (400, e))?;
+            let cfg = shared.cfg_arc();
+            let v = json!({
+                "ok": true,
+                "pad_mode": pad_mode_json(shared),
+                "config": &*cfg,
+                "save": save_json(shared),
+                "cfg_seq": shared.cfg_seq(),
+            });
+            send_json(stream, 200, &v);
         }
         ("PUT", "/api/config") => {
             let cfg: ConfigV2 = parse_json(&req)?;

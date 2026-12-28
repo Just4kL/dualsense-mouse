@@ -409,29 +409,6 @@ impl DriverMouse {
         }
     }
 
-    #[allow(dead_code)]
-    fn ioctl_u32_out(&self, code: u32) -> Result<u32, DriverError> {
-        let mut value: u32 = 0;
-        let mut ret: u32 = 0;
-        let ok = unsafe {
-            DeviceIoControl(
-                self.handle,
-                code,
-                std::ptr::null(),
-                0,
-                &mut value as *mut u32 as *mut c_void,
-                std::mem::size_of::<u32>() as u32,
-                &mut ret,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 || ret < 4 {
-            Err(DriverError::Send(unsafe { GetLastError() }))
-        } else {
-            Ok(value)
-        }
-    }
-
     /// Select the virtual gamepad emulation mode (ABI 3+): generic HID or
     /// Logitech RumblePad 2 with force feedback. The driver recreates its VHF
     /// child device, so the next report re-enumerates the new layout.
@@ -443,15 +420,6 @@ impl DriverMouse {
             return Ok(());
         }
         self.ioctl_u32_in(IOCTL_DSM_VMOUSE_SET_MODE, mode)
-    }
-
-    /// Read the current gamepad emulation mode (ABI 3+).
-    #[allow(dead_code)]
-    pub fn gamepad_mode(&self) -> Result<u32, DriverError> {
-        if !self.supports_feedback() {
-            return Err(DriverError::GamepadUnsupported);
-        }
-        self.ioctl_u32_out(IOCTL_DSM_VMOUSE_GET_MODE)
     }
 
     /// Read the rumble strengths requested by legacy games via HID PID force

@@ -26,6 +26,7 @@ mod extensions;
 mod feedback;
 mod game_feedback;
 mod hid;
+mod hw_info;
 mod inject2;
 mod license;
 mod locator;
@@ -33,6 +34,7 @@ mod log;
 mod memtrim;
 mod model;
 mod overlay;
+mod pad_mode;
 mod presets;
 mod reporter;
 mod secure_pin;
@@ -406,7 +408,7 @@ fn engine_worker(shared: Arc<Shared>) {
                     // Leave the driver (if it was active) before suspending:
                     // the driver releases held buttons even under UIPI.
                     let cfg_now = shared.cfg_arc();
-                    let (pref_mouse, pref_pad) = (cfg_now.app.mouse_driver, cfg_now.app.legacy_gamepad);
+                    let bridge_now = shared.effective_pad_bridge(); let (pref_mouse, pref_pad) = (cfg_now.app.mouse_driver, bridge_now.0);
                     let mode_now = shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive);
                     let (ac_active, ac_scan_ok) = shared
                         .anti_cheat
@@ -414,10 +416,7 @@ fn engine_worker(shared: Arc<Shared>) {
                         .ok()
                         .map(|a| (a.active, a.scan_ok))
                         .unwrap_or((true, false));
-                    sink.set_gamepad_emulation(matches!(
-                        cfg_now.app.legacy_gamepad_emulation,
-                        crate::model::LegacyGamepadEmulation::Rumblepad2
-                    ));
+                    sink.set_gamepad_emulation(bridge_now.1 == crate::model::LegacyGamepadEmulation::Rumblepad2);
                     sink.update_mouse_backend(pref_mouse, pref_pad, mode_now, true, ac_active, ac_scan_ok);
                     engine.abort();
                     if let Ok(mut live) = shared.live.lock() {
@@ -467,7 +466,7 @@ fn engine_worker(shared: Arc<Shared>) {
             // The handle stays open when either the mouse driver OR the legacy
             // virtual gamepad is enabled, so both features work independently.
             let cfg_now = shared.cfg_arc();
-            let (pref_mouse, pref_pad) = (cfg_now.app.mouse_driver, cfg_now.app.legacy_gamepad);
+            let bridge_now = shared.effective_pad_bridge(); let (pref_mouse, pref_pad) = (cfg_now.app.mouse_driver, bridge_now.0);
             let mode_now = shared.runtime.lock().ok().map(|r| r.mode).unwrap_or(Mode::Passive);
             let (ac_active, ac_scan_ok) = shared
                 .anti_cheat
@@ -475,10 +474,7 @@ fn engine_worker(shared: Arc<Shared>) {
                 .ok()
                 .map(|a| (a.active, a.scan_ok))
                 .unwrap_or((true, false));
-            sink.set_gamepad_emulation(matches!(
-                cfg_now.app.legacy_gamepad_emulation,
-                crate::model::LegacyGamepadEmulation::Rumblepad2
-            ));
+            sink.set_gamepad_emulation(bridge_now.1 == crate::model::LegacyGamepadEmulation::Rumblepad2);
             sink.update_mouse_backend(pref_mouse, pref_pad, mode_now, guard != GuardKind::None, ac_active, ac_scan_ok);
         }
         if guard != GuardKind::None {
@@ -507,7 +503,18 @@ fn engine_worker(shared: Arc<Shared>) {
         }
 
         let now = Instant::now();
-        let cfg = shared.cfg_arc();
+        let cfg_base = shared.cfg_arc();
+        let pad_plan = shared.effective_pad_plan();
+        let mut cfg_engine_override: Option<Box<crate::model::ConfigV2>> = None;
+        if cfg_base.app.legacy_gamepad != pad_plan.bridge_enabled
+            || cfg_base.app.legacy_gamepad_emulation != pad_plan.bridge_emulation
+        {
+            let mut c = (*cfg_base).clone();
+            c.app.legacy_gamepad = pad_plan.bridge_enabled;
+            c.app.legacy_gamepad_emulation = pad_plan.bridge_emulation;
+            cfg_engine_override = Some(Box::new(c));
+        }
+        let cfg: &crate::model::ConfigV2 = cfg_engine_override.as_deref().unwrap_or(&cfg_base);
         let (mode, profile_id) = match shared.runtime.lock() {
             Ok(rt) => (rt.mode, rt.active_profile.clone()),
             Err(_) => (Mode::Paused, None),
@@ -537,6 +544,10 @@ fn engine_worker(shared: Arc<Shared>) {
                 }
                 Err(_) => None,
             }
+        };
+        // RC9.8: family logic — Xbox / neutral generic pads have no touchpad.
+        let raw_state = if pad_plan.touchpad_enabled { raw_state } else {
+            raw_state.map(|mut st| { st.touch = [Default::default(); 2]; st.touchpad_click = false; st })
         };
         let state = if matches!(mode, Mode::Paused | Mode::Passive) {
             None
@@ -631,7 +642,7 @@ fn engine_worker(shared: Arc<Shared>) {
         engine.tick_ex(
             now,
             state.as_ref(),
-            &cfg,
+            cfg,
             mode,
             profile,
             ui_focused,

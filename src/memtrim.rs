@@ -87,12 +87,6 @@ pub fn maybe_auto_trim(shared: &Shared) {
     }
 }
 
-/// Small helper for tests/manual tooling: trim without shared state.
-#[allow(dead_code)]
-pub fn raw_working_set() -> u64 {
-    memory_info().working_set
-}
-
 
 #[cfg(test)]
 mod tests {

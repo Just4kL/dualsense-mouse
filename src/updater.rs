@@ -141,16 +141,15 @@ const HELPER_HEALTH_STABLE: Duration = Duration::from_secs(2);
 /// Extension updates must stay alive, valid and crash-free for this long before
 /// the previous version's rollback copy is deleted.
 const EXTENSION_HEALTH_STABLE: Duration = Duration::from_millis(1500);
-/// Files installed by the MSI (installer/DualSenseMouse.wxs). They are backed
-/// up before msiexec and restored automatically if the update fails or the new
-/// version does not pass the startup health check.
+/// Core program files backed up and restored around an in-app MSI update.
+/// RC9.8: DOOM (`doom.exe` / `DOOM1.WAD`) is decoupled from the main program's
+/// update/rollback payload — it never changes between builds, is not shipped
+/// to GitHub with each release and user-local DOOM files are left untouched.
 const APP_MANAGED_FILES: &[&str] = &[
     "DualSenseMouse.exe",
     "DualSenseMouse.exe.sig",
     "dsm-security.exe",
     "dsm-security.sig",
-    "doom.exe",
-    "doom1.wad",
 ];
 const LAST_UPDATE_RESULT_FILE: &str = "last-update-result.json";
 const STARTUP_HEALTH_FILE: &str = "startup-health.json";
@@ -4893,24 +4892,27 @@ mod tests {
         fs::create_dir_all(install.join("extensions/stt")).unwrap();
         fs::write(install.join("extensions/stt/extension.json"), b"keep-me").unwrap();
 
-        assert_eq!(backup_app_files(&install, &backup).unwrap(), 6);
+        assert_eq!(backup_app_files(&install, &backup).unwrap(), 4);
         assert!(backup.join("backup.json").is_file());
-        // Simulate a failed MSI: new binary, missing files.
-        fs::write(install.join("DualSenseMouse.exe"), b"broken-new-exe").unwrap();
+        // DOOM files are decoupled: never backed up, never restored/rolled back.
+        assert!(!backup.join("doom.exe").is_file());
+        assert!(!backup.join("doom1.wad").is_file());
         fs::remove_file(install.join("doom1.wad")).unwrap();
+        // Simulate a failed MSI: new binary, missing helper.
+        fs::write(install.join("DualSenseMouse.exe"), b"broken-new-exe").unwrap();
         fs::remove_file(install.join("dsm-security.exe")).unwrap();
         restore_app_files(&backup, &install).expect("restore");
         assert_eq!(fs::read(install.join("DualSenseMouse.exe")).unwrap(), b"old-exe");
         assert_eq!(fs::read(install.join("DualSenseMouse.exe.sig")).unwrap(), b"old-sig");
         assert_eq!(fs::read(install.join("dsm-security.exe")).unwrap(), b"old-helper");
         assert_eq!(fs::read(install.join("dsm-security.sig")).unwrap(), b"old-helper-sig");
-        assert_eq!(fs::read(install.join("doom.exe")).unwrap(), b"old-doom");
-        assert_eq!(fs::read(install.join("doom1.wad")).unwrap(), b"old-wad");
+        assert!(fs::read(install.join("doom.exe")).is_ok(), "local doom.exe untouched by restore");
+        assert!(!install.join("doom1.wad").exists(), "user-local doom1.wad is not rolled back");
         assert_eq!(fs::read(install.join("extensions/stt/extension.json")).unwrap(), b"keep-me");
 
         // Tampered backup is detected by the SHA-256 manifest check and the
         // restore reports an error instead of accepting corrupt files.
-        fs::write(backup.join("doom.exe"), b"tampered").unwrap();
+        fs::write(backup.join("DualSenseMouse.exe"), b"BAD-exe").unwrap();
         let err = restore_app_files(&backup, &install).unwrap_err();
         assert!(err.contains("SHA-256"), "unexpected error: {err}");
 
