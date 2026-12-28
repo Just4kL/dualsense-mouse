@@ -183,7 +183,7 @@
     profiles: { title: 'Профили', subtitle: 'Автопереключение по окну под курсором' },
     recommendations: { title: 'Рекомендации', subtitle: 'Готовые раскладки и системные слоты' },
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
-    system: { title: 'Система', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
+    system: { title: 'Настройки', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
     audio: { title: 'Аудио', subtitle: 'Встроенный dsm-audio: WAV/MIDI, воспроизведение и экспорт' },
     electronika: { title: 'Электроника', subtitle: 'Карманные LCD-игры: Автослалом, Ну погоди!, Весёлый повар, Тайны океана' },
@@ -1251,7 +1251,7 @@
     if (mode === 'doom') {
       list.push({
         id: 'doom', kind: 'info', title: 'DOOM: геймпад и мышь управляют игрой',
-        text: 'Левый стик / D-pad — идти, поворачивать и выбирать пункты меню; правый стик ←→ — стрейф; × — принять / огонь (в меню Enter и Y); ○ или Options — отмена / меню (Esc); □ или L2 — использовать; △ — карта; R2 — огонь; R1 — бег; удержание PS (1 с) — закрыть DOOM. Мышь: обзор, ЛКМ — огонь, ПКМ — использовать, колесо — смена оружия. Геймпад передаёт ввод в DOOM напрямую и работает, даже если окно игры не в фокусе; раскладка настраивается в «Система → Задачи» (карточка DOOM).',
+        text: 'Левый стик / D-pad — идти, поворачивать и выбирать пункты меню; правый стик ←→ — стрейф; × — принять / огонь (в меню Enter и Y); ○ или Options — отмена / меню (Esc); □ или L2 — использовать; △ — карта; R2 — огонь; R1 — бег; удержание PS (1 с) — закрыть DOOM. Мышь: обзор, ЛКМ — огонь, ПКМ — использовать, колесо — смена оружия. Геймпад передаёт ввод в DOOM напрямую и работает, даже если окно игры не в фокусе; раскладка настраивается в «Настройки → Системные» (карточка DOOM).',
       });
     }
     if (d.connected && d.has_state && d.transport === 'bluetooth' && d.full_mode === false) {
@@ -1373,7 +1373,7 @@
         '<span class="doom-emblem" aria-hidden="true">' + DOOM_ICON + '</span>' +
         '<div class="doom-main">' +
           '<div class="doom-title">' + esc(title) + '</div>' +
-          '<div class="doom-text">Левый стик / D-pad — идти и выбирать; × — принять и огонь; ○ — отмена или меню (Esc); □ — использовать; R2 — огонь; мышь — обзор и ЛКМ/ПКМ. Полная раскладка настраивается в «Система → Задачи» (карточка DOOM).' + (info.suspended ? ' Разверните окно DOOM, чтобы продолжить игру.' : '') + '</div>' +
+          '<div class="doom-text">Левый стик / D-pad — идти и выбирать; × — принять и огонь; ○ — отмена или меню (Esc); □ — использовать; R2 — огонь; мышь — обзор и ЛКМ/ПКМ. Полная раскладка настраивается в «Настройки → Системные» (карточка DOOM).' + (info.suspended ? ' Разверните окно DOOM, чтобы продолжить игру.' : '') + '</div>' +
           savesLine + actErr +
         '</div>' +
         '<div class="doom-actions">' + doomBtn('close', 'Закрыть DOOM', 'btn-danger-soft', true) + '</div>' +
@@ -3559,7 +3559,7 @@
         text: 'Драйвер UMDF 2 + VHF активен' + (md.version ? ' (ABI ' + md.version + ')' : '') + '. При сбое драйвера или запуске античита ввод сам переключится на SendInput.',
       };
     }
-    if (md.state === 'disabled') return { cls: 'neutral', title: 'Драйвер мыши отключён в настройках — используется SendInput', text: 'Это необязательно: всё работает через SendInput. Включить можно в «Система → Ввод → Драйвер мыши и безопасность» продвинутого режима.' };
+    if (md.state === 'disabled') return { cls: 'neutral', title: 'Драйвер мыши отключён в настройках — используется SendInput', text: 'Это необязательно: всё работает через SendInput. Включить можно в «Настройки → Ввод → Драйвер мыши и безопасность» продвинутого режима.' };
     if (md.state === 'error') return { cls: 'danger', title: 'Ошибка драйвера мыши — используется SendInput', text: (md.error || 'Драйвер не ответил.') + ' Ввод продолжает работать через SendInput; драйвер будет перепроверен автоматически.' };
     if (md.state === 'ready') return { cls: 'neutral', title: 'Драйвер готов, но сейчас не используется', text: 'Причина: ' + backendReasonLabel(reason) + '. Ввод идёт через SendInput.' };
     if (md.state === 'not_installed' || reason === 'driver_not_installed') {
@@ -5112,15 +5112,16 @@
     if (!state._daypartTimer) state._daypartTimer = setInterval(renderDaypartChip, 60000);
   }
 
-  // ---- 0.2.10-rc9.7: RETRO CHRONO-style 7-segment digital clock ----
+  // ---- 0.2.10-rc9.7 / 0.2.11: unified phosphor 7-segment digital clock ----
   // Shown as a compact chip in the header and as a card on the Home screen.
   // Digits are real CSS 7-segment cells (no external assets, no fonts, no
-  // network); the palette is configurable via `app.clock_palette` (RC9.8: no gold).
+  // network); every palette shares the lean phosphor style, `clock_lean`
+  // switches Straight | Lean, and `clock_colors` overrides single markers.
   const CLOCK_SEGMENTS = {
     '0': 'abcdef', '1': 'bc', '2': 'abdeg', '3': 'abcdg', '4': 'bcfg',
     '5': 'acdfg', '6': 'acdefg', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg'
   };
-  const CLOCK_PALETTES = ['auto', 'silver', 'green', 'neon', 'amber', 'ice', 'red'];
+  const CLOCK_PALETTES = ['auto', 'silver', 'green', 'neon', 'amber', 'ice', 'red', 'violet'];
   const CLOCK_PALETTE_OPTIONS = [
     ['auto', 'Авто: серебро ночью, зелёный днём'],
     ['silver', 'Серебро'],
@@ -5128,8 +5129,29 @@
     ['neon', 'Неоновый фосфор'],
     ['amber', 'Янтарный'],
     ['ice', 'Ледяной'],
-    ['red', 'Красный']
+    ['red', 'Красный'],
+    ['violet', 'Ультрафиолет']
   ];
+  const CLOCK_COLOR_KEYS = ['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'separators', 'day', 'date'];
+  const CLOCK_COLOR_MARKERS = [
+    ['d0', 'Часы · 1-я'], ['d1', 'Часы · 2-я'],
+    ['d2', 'Минуты · 1-я'], ['d3', 'Минуты · 2-я'],
+    ['d4', 'Секунды · 1-я'], ['d5', 'Секунды · 2-я'],
+    ['separators', 'Двоеточия'], ['day', 'День недели'], ['date', 'Дата']
+  ];
+  const CLOCK_COLOR_VARS = {
+    d0: '--ck-u0', d1: '--ck-u1', d2: '--ck-u2', d3: '--ck-u3', d4: '--ck-u4', d5: '--ck-u5',
+    separators: '--ck-usep', day: '--ck-uday', date: '--ck-udate'
+  };
+  const CLOCK_PALETTE_COLORS = {
+    silver: { digit: '#edf3fd', ink: '#dde8fa', inkSoft: '#94a6c2' },
+    green: { digit: '#8dffae', ink: '#c4ffda', inkSoft: '#6fbf92' },
+    neon: { digit: '#7dffa8', ink: '#9dffbe', inkSoft: '#57d989' },
+    amber: { digit: '#ffc66d', ink: '#ffe1a4', inkSoft: '#d1a05b' },
+    ice: { digit: '#8cecff', ink: '#d5faff', inkSoft: '#78bfd3' },
+    red: { digit: '#ff7373', ink: '#ffb3b3', inkSoft: '#d67b7b' },
+    violet: { digit: '#c9a2ff', ink: '#e2d0ff', inkSoft: '#a78bdb' }
+  };
   const CLOCK_WEEKDAYS = {
     ru: {
       short: ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'],
@@ -5153,7 +5175,8 @@
       neon: 'Сейчас: неоновый фосфор — время слева, день и дата справа.',
       amber: 'Сейчас: янтарный.',
       ice: 'Сейчас: ледяной.',
-      red: 'Сейчас: красный.'
+      red: 'Сейчас: красный.',
+      violet: 'Сейчас: ультрафиолет.'
     },
     en: {
       'auto:dark': 'Now: pure silver — night theme.',
@@ -5163,7 +5186,8 @@
       neon: 'Now: neon phosphor — time left, weekday and date right.',
       amber: 'Now: amber.',
       ice: 'Now: ice.',
-      red: 'Now: red.'
+      red: 'Now: red.',
+      violet: 'Now: ultraviolet.'
     }
   };
   function normalizeClockPalette(v) {
@@ -5176,6 +5200,41 @@
     const pref = normalizeClockPalette(setting);
     if (pref !== 'auto') return pref;
     return theme === 'light' ? 'green' : 'silver';
+  }
+  function clockLeanSetting() {
+    const a = state.config && state.config.app;
+    return !a || a.clock_lean !== false;
+  }
+  function clockHexColor(v) {
+    const s = String(v == null ? '' : v).trim().toLowerCase();
+    return /^#[0-9a-f]{6}$/.test(s) ? s : '';
+  }
+  function emptyClockColors() {
+    const out = {};
+    CLOCK_COLOR_KEYS.forEach(function (key) { out[key] = ''; });
+    return out;
+  }
+  function normalizeClockColors(v) {
+    const out = emptyClockColors();
+    if (v && typeof v === 'object') {
+      CLOCK_COLOR_KEYS.forEach(function (key) {
+        const hex = clockHexColor(v[key]);
+        if (hex) out[key] = hex;
+      });
+    }
+    return out;
+  }
+  function clockColorsSetting() {
+    return normalizeClockColors(state.config && state.config.app && state.config.app.clock_colors);
+  }
+  function clockPaletteMeta(resolved) {
+    return CLOCK_PALETTE_COLORS[resolved] || CLOCK_PALETTE_COLORS.silver;
+  }
+  function clockDefaultColor(resolved, key) {
+    const meta = clockPaletteMeta(resolved);
+    if (key === 'day') return meta.ink;
+    if (key === 'date') return meta.inkSoft;
+    return meta.digit;
   }
   function clockPaletteOptionsHtml(cur) {
     const sel = normalizeClockPalette(cur);
@@ -5200,19 +5259,163 @@
     const b = $('#sys-clock-palette-note');
     if (b && b.textContent !== text) b.textContent = text;
   }
+  function clockControlsHtml(scope, app) {
+    const isSimple = scope === 'simple';
+    const selId = isSimple ? 'simple-clock-palette' : 'sys-clock-palette';
+    const selHooks = isSimple ? ' data-simple-clock-palette="1"' : ' data-app-select="clock_palette"';
+    const noteId = isSimple ? 'simple-clock-palette-note' : 'sys-clock-palette-note';
+    const markers = CLOCK_COLOR_MARKERS.map(function (m) {
+      return '<label class="clock-color-item"><span>' + m[1] + '</span>' +
+        '<input type="color" data-clock-color="' + m[0] + '" aria-label="' + m[1] + '" value="#edf3fd"></label>';
+    }).join('');
+    return '<div class="clock-controls" data-clock-controls="' + scope + '">' +
+      '<div class="clock-tuning-row">' +
+        '<label class="mini-field clock-palette-field" for="' + selId + '"><span>Цветовая гамма часов</span>' +
+          '<select class="select" id="' + selId + '"' + selHooks + ' data-clock-palette-select="1" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select></label>' +
+        '<div class="mini-field clock-lean-field"><span>Наклон цифр</span>' +
+          '<div class="seg clock-lean-seg" role="group" aria-label="Наклон цифр">' +
+            '<button type="button" class="seg-btn" data-clock-lean="straight" aria-pressed="false">Прямой</button>' +
+            '<button type="button" class="seg-btn" data-clock-lean="lean" aria-pressed="true">Наклонный</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<span class="hint clock-palette-note" id="' + noteId + '">' + initialClockPaletteNote() + '</span>' +
+      '<div class="clock-colors-panel">' +
+        '<div class="clock-colors-title">Цвета цифр и надписей</div>' +
+        '<div class="clock-color-all-row">' +
+          '<label class="clock-color-all-label" for="' + scope + '-clock-color-all"><span>Цвет для всех элементов</span>' +
+            '<input type="color" id="' + scope + '-clock-color-all" data-clock-color-all aria-label="Цвет для всех элементов" value="#edf3fd"></label>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-clock-apply-all>Применить ко всему</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-clock-reset-colors>Сбросить цвета</button>' +
+        '</div>' +
+        '<div class="clock-color-grid">' + markers + '</div>' +
+        '<span class="hint">Каждый маркер можно окрасить отдельно; «Применить ко всему» задаёт один цвет для всех цифр, двоеточий, дня и даты. Смена гаммы сбрасывает индивидуальные цвета.</span>' +
+      '</div>' +
+    '</div>';
+  }
+  function updateClockControlsDom(pref, resolved, colors, lean) {
+    $$('[data-clock-palette-select]').forEach(function (sel) {
+      if (sel.value !== pref) sel.value = pref;
+    });
+    const leanKey = lean ? 'lean' : 'straight';
+    $$('button[data-clock-lean]').forEach(function (btn) {
+      const on = btn.dataset.clockLean === leanKey;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const meta = clockPaletteMeta(resolved);
+    $$('[data-clock-color]').forEach(function (inp) {
+      const key = inp.dataset.clockColor;
+      if (CLOCK_COLOR_KEYS.indexOf(key) < 0) return;
+      const val = colors[key] || clockDefaultColor(resolved, key);
+      if (inp.value.toLowerCase() !== val) inp.value = val;
+      inp.dataset.clockSource = colors[key] ? 'custom' : 'palette';
+      const title = colors[key] ? 'Свой цвет' : 'Цвет гаммы';
+      if (inp.title !== title) inp.title = title;
+    });
+    $$('[data-clock-color-all]').forEach(function (inp) {
+      const val = clockHexColor(state.clockAllColor) || colors.d0 || meta.digit;
+      if (inp.value.toLowerCase() !== val) inp.value = val;
+    });
+  }
   function applyClockPalette() {
     const pref = clockPaletteSetting();
     const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
     const resolved = resolvedClockPalette(pref, theme);
+    const lean = clockLeanSetting();
+    const leanKey = lean ? 'lean' : 'straight';
+    const colors = clockColorsSetting();
     const root = document.documentElement;
     if (root.dataset.clockPref !== pref) root.dataset.clockPref = pref;
     if (root.dataset.clockPalette !== resolved) root.dataset.clockPalette = resolved;
+    if (root.dataset.clockLean !== leanKey) root.dataset.clockLean = leanKey;
     $$('.dsm-clock').forEach(function (el) {
       if (el.dataset.clockPalette !== resolved) el.dataset.clockPalette = resolved;
       if (el.dataset.clockPref !== pref) el.dataset.clockPref = pref;
+      if (el.dataset.clockLean !== leanKey) el.dataset.clockLean = leanKey;
+      CLOCK_COLOR_KEYS.forEach(function (key) {
+        const hex = colors[key];
+        if (hex) el.style.setProperty(CLOCK_COLOR_VARS[key], hex);
+        else el.style.removeProperty(CLOCK_COLOR_VARS[key]);
+      });
     });
     updateClockPaletteNote(pref, resolved, theme);
+    updateClockControlsDom(pref, resolved, colors, lean);
     return resolved;
+  }
+  function resetClockCustomColors(app) {
+    if (app) app.clock_colors = emptyClockColors();
+    state.clockAllColor = '';
+  }
+  function setClockPaletteValue(value) {
+    if (!state.config) return;
+    const app = appCfgMut();
+    app.clock_palette = normalizeClockPalette(value);
+    resetClockCustomColors(app);
+    applyClockPalette();
+    updateClock(true);
+    scheduleSave();
+  }
+  function setClockLean(lean) {
+    if (!state.config) return;
+    const app = appCfgMut();
+    const next = !!lean;
+    if ((app.clock_lean !== false) === next) { applyClockPalette(); return; }
+    app.clock_lean = next;
+    applyClockPalette();
+    scheduleSave();
+  }
+  function setClockMarkerColor(key, raw) {
+    if (!state.config || CLOCK_COLOR_KEYS.indexOf(key) < 0) return;
+    const hex = clockHexColor(raw);
+    if (!hex) return;
+    const app = appCfgMut();
+    const colors = normalizeClockColors(app.clock_colors);
+    colors[key] = hex;
+    app.clock_colors = colors;
+    applyClockPalette();
+    scheduleSave();
+  }
+  function applyClockColorAll() {
+    if (!state.config) return;
+    const pref = clockPaletteSetting();
+    const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    const resolved = resolvedClockPalette(pref, theme);
+    let hex = clockHexColor(state.clockAllColor);
+    if (!hex) {
+      const allInputs = $$('[data-clock-color-all]');
+      hex = (allInputs[0] && clockHexColor(allInputs[0].value)) || clockDefaultColor(resolved, 'd0');
+    }
+    const colors = emptyClockColors();
+    CLOCK_COLOR_KEYS.forEach(function (key) { colors[key] = hex; });
+    const app = appCfgMut();
+    app.clock_colors = colors;
+    state.clockAllColor = hex;
+    applyClockPalette();
+    scheduleSave();
+  }
+  function resetClockColors() {
+    if (!state.config) return;
+    const app = appCfgMut();
+    resetClockCustomColors(app);
+    applyClockPalette();
+    scheduleSave();
+  }
+  function onClockControlClick(e) {
+    if (!e.target || !e.target.closest || !state.config) return;
+    const leanBtn = e.target.closest('button[data-clock-lean]');
+    if (leanBtn) { setClockLean(leanBtn.dataset.clockLean === 'lean'); return; }
+    if (e.target.closest('[data-clock-apply-all]')) { applyClockColorAll(); return; }
+    if (e.target.closest('[data-clock-reset-colors]')) { resetClockColors(); }
+  }
+  function onClockColorInput(e) {
+    const el = e.target;
+    if (!el || !el.matches || !state.config) return;
+    if (el.matches('[data-clock-color-all]')) {
+      state.clockAllColor = clockHexColor(el.value);
+      return;
+    }
+    if (el.matches('[data-clock-color]')) setClockMarkerColor(el.dataset.clockColor, el.value);
   }
   function clockEnsureDigits(root) {
     const host = root.querySelector('[data-clock-digits]');
@@ -5696,11 +5899,7 @@
           '<div class="dsm-clock-digits" data-clock-digits aria-hidden="true"></div>' +
           '<div class="dsm-clock-extra" aria-hidden="true"><span class="dsm-clock-day" data-clock-day>—</span><span class="dsm-clock-date" data-clock-date></span></div>' +
         '</div>' +
-        '<div class="simple-clock-palette">' +
-          '<label class="mini-field" for="simple-clock-palette"><span>Цветовая гамма часов</span>' +
-            '<select class="select" id="simple-clock-palette" data-simple-clock-palette="1" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select></label>' +
-          '<span class="hint" id="simple-clock-palette-note">' + initialClockPaletteNote() + '</span>' +
-        '</div>' +
+        '<div class="simple-clock-palette">' + clockControlsHtml('simple', app) + '</div>' +
       '</section>' +
       '<section class="card simple-hero">' +
         '<div class="simple-hero-top">' +
@@ -6019,12 +6218,8 @@
     if (!el || !el.matches || !state.config) return;
     if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
     if (el.matches('[data-simple-clock-palette]')) {
-      const a = appCfgMut();
-      a.clock_palette = normalizeClockPalette(el.value);
-      el.value = a.clock_palette;
-      applyClockPalette();
+      setClockPaletteValue(el.value);
       updateSimpleDom();
-      scheduleSave();
       return;
     }
     if (el.matches('[data-simple-effect-theme]')) {
@@ -7534,7 +7729,7 @@
       '</div>' +
       '<div class="pe-section pe-panel" data-pe-panel="scroll"' + (peTab === 'scroll' ? '' : ' hidden') + '>' +
         '<h3 class="pe-section-title">Прокрутка стиком (не курсором)</h3>' +
-        '<p class="pe-section-desc">Второй стик прокручивает содержимое окна под курсором (какой именно — зависит от «Система → Ввод → Стик курсора»). В режиме «Обе оси» диагональное отклонение стика прокручивает по обеим осям одновременно: вертикаль — обычное колесо, горизонталь — выбранным ниже способом.</p>' +
+        '<p class="pe-section-desc">Второй стик прокручивает содержимое окна под курсором (какой именно — зависит от «Настройки → Ввод → Стик курсора»). В режиме «Обе оси» диагональное отклонение стика прокручивает по обеим осям одновременно: вертикаль — обычное колесо, горизонталь — выбранным ниже способом.</p>' +
         '<div class="form-grid">' +
           '<div class="mini-field"><span>Режим прокрутки</span><div class="seg" role="group" aria-label="Режим прокрутки">' + modeSeg + '</div></div>' +
           '<label class="mini-field"><span>Горизонтальная прокрутка</span><select class="select" data-scroll-select="h_mode">' + hModeOpts + '</select>' +
@@ -8617,7 +8812,7 @@
             '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
             '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
           '</div>' +
-          '<div class="mini-field sys-clock-palette-field"><span>Цифровые часы</span><select class="select" data-app-select="clock_palette" aria-label="Цветовая гамма часов">' + clockPaletteOptionsHtml(app.clock_palette) + '</select><span class="hint" id="sys-clock-palette-note">' + initialClockPaletteNote() + '</span><span class="hint">Гамма 7-сегментных часов в шапке и на Главной. «Авто»: чистое серебро в ночной теме, зелёный отлив в дневной. Время берётся из системных часов, сеть не используется.</span></div>' +
+          '<div class="sys-clock-palette-field sys-span2">' + clockControlsHtml('sys', app) + '</div>' +
 
             '<div class="form-grid sys-wp-tune">' +
               '<div class="mini-field"><span>Размытие обоев (мягкость)</span><div class="wp-tune-line"><input type="range" min="0" max="30" step="1" data-wp-range="ui_wallpaper_blur" aria-label="Размытие обоев"><span class="ov-val" data-wp-out="ui_wallpaper_blur"></span></div><span class="hint">0 px — чёткая картинка без размытия; 8 px — лёгкая мягкость.</span></div>' +
@@ -8741,7 +8936,7 @@
     { id: 'look', label: 'Оформление' },
     { id: 'extensions', label: 'Расширения' },
     { id: 'updates', label: 'Обновления' },
-    { id: 'system', label: 'Задачи' },
+    { id: 'system', label: 'Системные' },
   ];
 
   function layoutSystemTabs(host) {
@@ -9278,10 +9473,7 @@
         return;
       }
       if (el.dataset.appSelect === 'clock_palette') {
-        state.config.app.clock_palette = normalizeClockPalette(el.value);
-        el.value = state.config.app.clock_palette;
-        applyClockPalette();
-        scheduleSave();
+        setClockPaletteValue(el.value);
         return;
       }
       if (el.dataset.appSelect === 'mouse_stick') {
@@ -9579,6 +9771,11 @@
       audioHost.addEventListener('change', onAudioChange);
       audioHost.addEventListener('input', onAudioInput);
     }
+    // 0.2.11 clock tuning (shared by the Home card and System -> Look):
+    // Straight | Lean toggle, per-marker colour inputs, apply-to-all/reset.
+    document.addEventListener('click', onClockControlClick);
+    document.addEventListener('input', onClockColorInput);
+    document.addEventListener('change', onClockColorInput);
     const backendChip = $('#hdr-backend');
     if (backendChip) backendChip.addEventListener('click', function () {
       if (uiMode() === 'simple') switchUiMode('advanced', { screen: 'system' });

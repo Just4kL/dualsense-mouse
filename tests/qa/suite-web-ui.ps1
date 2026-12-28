@@ -201,6 +201,28 @@ try {
             $clkAuto = ($putClk3.ok -eq $true) -and ([string]$bClk4.config.app.clock_palette -eq 'auto')
             Assert-Qa -Name 'rc97_clock_palette_config_roundtrip' -Condition ($clkSilver -and $clkRed -and $clkAuto) -Detail ("silver=" + $clkSilver + " red=" + $clkRed + " auto=" + $clkAuto) -Severity 'severe' -Category 'ui'
         } catch { Assert-Qa -Name 'rc97_clock_palette_config_roundtrip' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+        # 0.2.11: violet variant + Straight/Lean + per-marker custom colours round-trip;
+        # invalid/unsafe colours are cleared server-side.
+        try {
+            $bClkU = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cfgClkU = $bClkU.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $cfgClkU.app.clock_palette = 'violet'
+            $cfgClkU.app.clock_lean = $false
+            $cfgClkU.app.clock_colors = @{ d0 = '#FF00AA'; d1 = 'bad'; d2 = '#00C8FF'; d3 = ''; d4 = '#12345'; d5 = '#abcdef'; separators = '#00c8ff'; day = 'url(javascript:alert(1))'; date = '#102030' }
+            $putClkU = Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgClkU
+            $bClkU2 = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $cu = $bClkU2.config.app.clock_colors
+            $clkUOk = ($putClkU.ok -eq $true) -and ([string]$bClkU2.config.app.clock_palette -eq 'violet') -and ($bClkU2.config.app.clock_lean -eq $false) -and ([string]$cu.d0 -eq '#ff00aa') -and ([string]$cu.d1 -eq '') -and ([string]$cu.d2 -eq '#00c8ff') -and ([string]$cu.d4 -eq '') -and ([string]$cu.d5 -eq '#abcdef') -and ([string]$cu.separators -eq '#00c8ff') -and ([string]$cu.day -eq '') -and ([string]$cu.date -eq '#102030')
+            Assert-Qa -Name 'rc98_clock_lean_colors_violet_config_roundtrip' -Condition $clkUOk -Detail ("palette=" + $bClkU2.config.app.clock_palette + " lean=" + $bClkU2.config.app.clock_lean + " d0=" + $cu.d0 + " d1=" + $cu.d1 + " d4=" + $cu.d4 + " day=" + $cu.day + " date=" + $cu.date) -Severity 'severe' -Category 'ui'
+            $cfgClkR = $bClkU2.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $cfgClkR.app.clock_palette = 'auto'
+            $cfgClkR.app.clock_lean = $true
+            $cfgClkR.app.clock_colors = @{ d0 = ''; d1 = ''; d2 = ''; d3 = ''; d4 = ''; d5 = ''; separators = ''; day = ''; date = '' }
+            [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgClkR)
+            $bClkR = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $clkRestored = ([string]$bClkR.config.app.clock_palette -eq 'auto') -and ($bClkR.config.app.clock_lean -eq $true) -and ([string]$bClkR.config.app.clock_colors.d0 -eq '')
+            Assert-Qa -Name 'rc98_clock_config_restored_after_roundtrip' -Condition $clkRestored -Detail ("palette=" + $bClkR.config.app.clock_palette + " lean=" + $bClkR.config.app.clock_lean + " d0='" + $bClkR.config.app.clock_colors.d0 + "'") -Severity 'moderate' -Category 'ui'
+        } catch { Assert-Qa -Name 'rc98_clock_lean_colors_violet_config_roundtrip' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
         $live = Invoke-QaApi -App $app -Path '/api/live'
         Assert-Qa -Name 'live_payload_has_motion_field' -Condition ($live.live.PSObject.Properties.Name -contains 'motion') -Detail '' -Severity 'moderate' -Category 'ui'
@@ -264,7 +286,7 @@ try {
         Assert-Qa -Name 'rc4_theme_contrast_tokens_aa' -Condition $contrastOk -Detail ("min=" + [Math]::Round($tokenMin, 2) + " (" + $tokenWorst + ")") -Severity 'severe' -Category 'ui'
         # 0.2.10-rc5: global Auto/Sun/Moon switch, renamed inner tabs, reorganized System.
         $hasThemeSeg = ($page.Content -match 'id="hdr-theme-seg"') -and ($page.Content -match 'data-hdr-theme="auto"') -and ($page.Content -match 'data-hdr-theme="light"') -and ($page.Content -match 'data-hdr-theme="dark"') -and ($page.Content -match 'id="theme-live"') -and ($page.Content -match 'id="logs-log-level"')
-        $hasRc5Ui = ($js.Content -match 'syncThemeControlsUi') -and ($js.Content -match 'is-resolved') -and ($js.Content -match "id: 'gamepad', label: 'Устройство'") -and ($js.Content -match "id: 'system', label: 'Задачи'") -and ($js.Content -match 'renderAboutScreen') -and ($js.Content -match 'sys-relocate-fold') -and ($js.Content -match 'sizeFx\(c\)') -and ($js.Content -notmatch 'data-simple-theme') -and ($js.Content -notmatch 'data-app-theme')
+        $hasRc5Ui = ($js.Content -match 'syncThemeControlsUi') -and ($js.Content -match 'is-resolved') -and ($js.Content -match "id: 'gamepad', label: 'Устройство'") -and ($js.Content -match "id: 'system', label: 'Системные'") -and ($js.Content -match 'renderAboutScreen') -and ($js.Content -match 'sys-relocate-fold') -and ($js.Content -match 'sizeFx\(c\)') -and ($js.Content -notmatch 'data-simple-theme') -and ($js.Content -notmatch 'data-app-theme')
         # 0.2.10-beta-rc6: "Оформление" is its own System tab (effects + Steam
         # wallpaper + selected-cover preview), no longer folded into "Ввод".
         $hasRc6Ui = ($js.Content -match "id: 'look', label: 'Оформление'") -and ($js.Content -match 'sys-look-card') -and ($js.Content -match 'steam-preview') -and ($js.Content -notmatch 'sys-look-fold')
@@ -388,8 +410,16 @@ try {
         $hasRc97SttUi = ($js.Content -match 'data-stt-record') -and ($js.Content -match 'data-stt-max') -and ($js.Content -match "'stt-record'") -and ($js.Content -match "'stt-max'") -and ($js.Content -match 'max_record_secs') -and ($i18nEn.Content -match 'Recording mode') -and ($i18nEn.Content -match 'ON / OFF') -and ($i18nEn.Content -match 'Maximum recording length')
         Assert-Qa -Name 'rc97_stt_recording_mode_ui_static' -Condition $hasRc97SttUi -Detail ("record=" + ($js.Content -match 'data-stt-record') + " max=" + ($js.Content -match 'data-stt-max') + " en=" + ($i18nEn.Content -match 'Recording mode')) -Severity 'severe' -Category 'ui'
         # RC9.7: digital 7-segment clock static UI/CSS/i18n (header chip + Home card, 6 palettes).
-        $hasRc97ClockUi = ($page.Content -match 'id="hdr-clock"') -and ($page.Content -match 'dsm-clock--chip') -and ($js.Content -match 'simple-clock-card') -and ($js.Content -match 'simple-clock-palette') -and ($js.Content -match 'data-simple-clock-palette') -and ($js.Content -match 'data-app-select="clock_palette"') -and ($js.Content -match 'CLOCK_SEGMENTS') -and ($js.Content -match 'startClock') -and ($js.Content -match 'updateClock') -and ($js.Content -match 'applyClockPalette') -and ($js.Content -match 'clock_palette') -and ($css.Content -match '\.dsm-clock') -and ($css.Content -match '\.ck-seg') -and ($css.Content -match 'dsm-clock--card') -and ($css.Content -match 'data-clock-palette="silver"') -and ($css.Content -match 'data-clock-palette="green"') -and ($css.Content -match 'data-clock-palette="amber"') -and ($css.Content -match 'data-clock-palette="ice"') -and ($css.Content -match 'data-clock-palette="red"') -and ($css.Content -match 'data-clock-palette="neon"') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors') -and ($i18nEn.Content -match 'Clock colour palette') -and ($i18nEn.Content -match 'Retro clock') -and ($i18nEn.Content -match 'Digital clock') -and ($i18nEn.Content -match '"Серебро": "Silver"') -and ($i18nEn.Content -match 'Neon phosphor') -and ($i18nEn.Content -match 'Green \(retro\)')
+        $hasRc97ClockUi = ($page.Content -match 'id="hdr-clock"') -and ($page.Content -match 'dsm-clock--chip') -and ($js.Content -match 'simple-clock-card') -and ($js.Content -match 'simple-clock-palette') -and ($js.Content -match 'data-simple-clock-palette') -and ($js.Content -match 'data-app-select="clock_palette"') -and ($js.Content -match 'CLOCK_SEGMENTS') -and ($js.Content -match 'startClock') -and ($js.Content -match 'updateClock') -and ($js.Content -match 'applyClockPalette') -and ($js.Content -match 'clock_palette') -and ($css.Content -match '\.dsm-clock') -and ($css.Content -match '\.ck-seg') -and ($css.Content -match 'dsm-clock--card') -and ($css.Content -match 'data-clock-palette="silver"') -and ($css.Content -match 'data-clock-palette="green"') -and ($css.Content -match 'data-clock-palette="amber"') -and ($css.Content -match 'data-clock-palette="ice"') -and ($css.Content -match 'data-clock-palette="red"') -and ($css.Content -match 'data-clock-palette="neon"') -and ($css.Content -match 'data-clock-palette="violet"') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors') -and ($i18nEn.Content -match 'Clock colour palette') -and ($i18nEn.Content -match 'Retro clock') -and ($i18nEn.Content -match 'Digital clock') -and ($i18nEn.Content -match '"Серебро": "Silver"') -and ($i18nEn.Content -match 'Neon phosphor') -and ($i18nEn.Content -match 'Green \(retro\)')
         Assert-Qa -Name 'rc97_clock_ui_css_i18n_static' -Condition $hasRc97ClockUi -Detail ("hdr=" + ($page.Content -match 'id="hdr-clock"') + " card=" + ($js.Content -match 'simple-clock-card') + " css=" + ($css.Content -match '\.dsm-clock') + " en=" + ($i18nEn.Content -match 'Clock colour palette')) -Severity 'severe' -Category 'ui'
+        # 0.2.11: unified phosphor clock (all palettes, no second seconds colour), per-marker
+        # custom colours with apply-to-all/reset, Straight | Lean toggle and the extra violet variant.
+        $hasClockUnifiedCss = ($css.Content -match 'data-clock-palette="violet"') -and ($css.Content -match 'data-clock-lean="straight"') -and ($css.Content -match '--ck-u0') -and ($css.Content -match '--ck-u5') -and ($css.Content -match '--ck-usep') -and ($css.Content -match '--ck-uday') -and ($css.Content -match '--ck-udate') -and ($css.Content -match 'justify-content: center') -and ($css.Content -match '0\.18') -and ($css.Content -notmatch '--ck-second') -and ($css.Content -notmatch 'is-seconds \.ck-seg\.is-on::after')
+        $hasClockUnifiedJs = ($js.Content -match 'function clockControlsHtml') -and ($js.Content -match "clockControlsHtml\('simple', app\)") -and ($js.Content -match "clockControlsHtml\('sys', app\)") -and ($js.Content -match 'data-clock-lean') -and ($js.Content -match 'data-clock-color-all') -and ($js.Content -match 'data-clock-apply-all') -and ($js.Content -match 'data-clock-reset-colors') -and ($js.Content -match 'clock_lean') -and ($js.Content -match 'clock_colors') -and ($js.Content -match 'Ультрафиолет')
+        $hasClockUnifiedEn = ($i18nEn.Content -match '"Ультрафиолет": "Ultraviolet"') -and ($i18nEn.Content -match '"Прямой": "Straight"') -and ($i18nEn.Content -match '"Наклонный": "Lean"') -and ($i18nEn.Content -match '"Применить ко всему": "Apply to all"') -and ($i18nEn.Content -match '"Сбросить цвета": "Reset colours"') -and ($i18nEn.Content -match 'Цвета цифр и надписей')
+        Assert-Qa -Name 'rc98_clock_unified_phosphor_custom_colors_lean_static' -Condition ($hasClockUnifiedCss -and $hasClockUnifiedJs -and $hasClockUnifiedEn) -Detail ("css=" + $hasClockUnifiedCss + " js=" + $hasClockUnifiedJs + " en=" + $hasClockUnifiedEn) -Severity 'severe' -Category 'ui'
+        $tabRenameOk = ($page.Content -match '<span>Настройки</span>') -and ($page.Content -notmatch '<span>Система</span>') -and ($page.Content -match 'id="screen-system"[^>]*aria-label="Настройки"') -and ($js.Content -match "system: \{ title: 'Настройки'") -and ($js.Content -match "id: 'system', label: 'Системные'") -and ($js.Content -notmatch "id: 'system', label: 'Задачи'") -and ($i18nEn.Content -match '"Настройки": "Settings"') -and ($i18nEn.Content -match '"Системные": "System"')
+        Assert-Qa -Name 'rc98_nav_settings_and_system_tab_renamed_static' -Condition $tabRenameOk -Detail ("nav=" + ($page.Content -match '<span>Настройки</span>') + " jsTitle=" + ($js.Content -match "system: \{ title: 'Настройки'") + " tab=" + ($js.Content -match "id: 'system', label: 'Системные'")) -Severity 'severe' -Category 'ui'
         $a11yCssOk = ($css.Content -match ':focus-visible') -and ($css.Content -match 'prefers-reduced-motion') -and ($css.Content -match 'forced-colors')
         $a11yJsOk = ($js.Content -match 'ArrowRight') -and ($js.Content -match 'ArrowLeft') -and ($js.Content -match "key === 'Home'") -and ($js.Content -match "key === 'End'")
         $a11yL10nOk = ($i18nEn.Content -match 'DSM_I18N_EN') -and ($i18nJs.Content -match 'MutationObserver')
@@ -808,6 +838,101 @@ try {
                 $clkManualOk = ([string]$clk.amber.pref -eq 'amber') -and ([string]$clk.amber.resolved -eq 'amber') -and ([string]$clk.amber.hdr -eq 'amber') -and ([string]$clk.amber.card -eq 'amber') -and ([string]$clk.restored.pref -eq 'auto') -and ([string]$clk.restored.resolved -eq 'green') -and ([string]$clk.restored.sel -eq 'auto')
                 Assert-Qa -Name 'edge_cdp_rc97_clock_digits_auto_theme_and_palette_switch' -Condition ($clkDigitsOk -and $clkAutoOk -and $clkManualOk) -Detail ("digits=" + $clk.hdrDigits + "/" + $clk.cardDigits + " on=" + $clk.hdrOn + "/" + $clk.cardOn + " text=" + $clk.clockText + " aria=" + ([string]$clk.hdrAria).Length + " rect=" + ($clk.hdrRect -join 'x') + "/" + ($clk.cardRect -join 'x') + " lightAuto=" + $clk.resolvedAuto + " darkAuto=" + $clk.dark.resolved + " amber=" + $clk.amber.hdr + "/" + $clk.amber.card + " restored=" + $clk.restored.pref + "/" + $clk.restored.resolved) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_rc97_clock_digits_auto_theme_and_palette_switch' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # 0.2.11: unified phosphor clock — geometry (digit breathing + compact date gap),
+            # no second colour on seconds across all palettes (incl. violet), Straight | Lean
+            # mutually exclusive toggle, per-marker custom colours, Apply to all, Reset, persistence.
+            $clockTunePre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const q = s => document.querySelector(s);
+  const setColor = (el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+  const boot = async () => { try { const t = sessionStorage.getItem('dsm_token') || ''; return await (await fetch('/api/bootstrap', { headers: { 'X-DSM-Token': t }, cache: 'no-store', credentials: 'omit' })).json(); } catch (_) { return null; } };
+  (async () => {
+    const out = { error: null };
+    try {
+      const nav = q('#nav [data-nav="simple"]'); if (nav) nav.click();
+      await sleep(700);
+      const host = q('#simple-clock-card'), card = q('#simple-clock');
+      const controls = host ? host.querySelector('[data-clock-controls="simple"]') : null;
+      out.controls = !!controls;
+      out.paletteOptions = controls ? [...controls.querySelectorAll('[data-clock-palette-select] option')].map(o => o.value) : [];
+      const leanBtn = controls ? controls.querySelector('button[data-clock-lean="lean"]') : null;
+      const straightBtn = controls ? controls.querySelector('button[data-clock-lean="straight"]') : null;
+      out.leanButtons = controls ? [...controls.querySelectorAll('button[data-clock-lean]')].map(b => b.dataset.clockLean) : [];
+      out.initialLean = card ? card.dataset.clockLean : '';
+      const rects = [...card.querySelectorAll('.ck-digit')].map(e => e.getBoundingClientRect());
+      const dWrap = card.querySelector('.dsm-clock-digits').getBoundingClientRect();
+      const eRect = card.querySelector('.dsm-clock-extra').getBoundingClientRect();
+      const cRect = card.getBoundingClientRect();
+      out.digitGap = +(rects[1].left - rects[0].right).toFixed(2);
+      out.groupGap = +(rects[2].left - rects[1].right).toFixed(2);
+      out.between = +(eRect.left - dWrap.right).toFixed(2);
+      out.cardW = Math.round(cRect.width);
+      out.leftPad = Math.round(dWrap.left - cRect.left);
+      out.rightPad = Math.round(cRect.right - eRect.right);
+      const sel = controls.querySelector('[data-clock-palette-select]');
+      const colorOf = s => { const e = card.querySelector(s); return e ? getComputedStyle(e).backgroundColor : ''; };
+      const segColor = n => { const e = card.querySelector('.ck-digit[data-ck-digit="' + n + '"] .ck-seg.is-on'); return e ? getComputedStyle(e, '::after').backgroundColor : ''; };
+      const combos = {};
+      for (const p of ['silver', 'green', 'neon', 'amber', 'ice', 'red', 'violet']) {
+        sel.value = p; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(160);
+        const d0 = segColor(0), sec = segColor(4), colon = colorOf('.ck-colon i');
+        combos[p] = { d0: d0, sec: sec, colon: colon, resolved: card.dataset.clockPalette, uniform: (d0 === sec && d0 === colon) };
+      }
+      out.combos = combos;
+      sel.value = 'auto'; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(180);
+      out.autoResolved = card.dataset.clockPalette;
+      straightBtn.click(); await sleep(200);
+      out.straight = { root: card.dataset.clockLean, html: document.documentElement.dataset.clockLean, straightPressed: straightBtn.getAttribute('aria-pressed'), leanPressed: leanBtn.getAttribute('aria-pressed'), transform: getComputedStyle(card.querySelector('.ck-digit')).transform };
+      await sleep(750); const bS = await boot(); out.savedLeanOff = bS ? bS.config.app.clock_lean : null;
+      leanBtn.click(); await sleep(200);
+      out.lean = { root: card.dataset.clockLean, html: document.documentElement.dataset.clockLean, straightPressed: straightBtn.getAttribute('aria-pressed'), leanPressed: leanBtn.getAttribute('aria-pressed'), transform: getComputedStyle(card.querySelector('.ck-digit')).transform };
+      await sleep(750); const bL = await boot(); out.savedLeanOn = bL ? bL.config.app.clock_lean : null;
+      const d0Input = controls.querySelector('[data-clock-color="d0"]');
+      setColor(d0Input, '#ff00aa'); await sleep(180);
+      out.d0Color = segColor(0); out.d0Source = d0Input.dataset.clockSource;
+      const allInput = controls.querySelector('[data-clock-color-all]');
+      allInput.value = '#00c8ff'; allInput.dispatchEvent(new Event('input', { bubbles: true })); await sleep(80);
+      controls.querySelector('[data-clock-apply-all]').click(); await sleep(240);
+      out.allValues = [...controls.querySelectorAll('[data-clock-color]')].map(i => ({ k: i.dataset.clockColor, v: i.value.toLowerCase(), src: i.dataset.clockSource }));
+      out.allVars = { d0: card.style.getPropertyValue('--ck-u0'), d5: card.style.getPropertyValue('--ck-u5'), sep: card.style.getPropertyValue('--ck-usep'), day: card.style.getPropertyValue('--ck-uday'), date: card.style.getPropertyValue('--ck-udate') };
+      out.allComputed = { d0: segColor(0), sec: segColor(4), colon: colorOf('.ck-colon i'), day: getComputedStyle(card.querySelector('.dsm-clock-day')).color, date: getComputedStyle(card.querySelector('.dsm-clock-date')).color };
+      await sleep(780); const bA = await boot(); out.savedAll = bA ? { palette: bA.config.app.clock_palette, d0: bA.config.app.clock_colors.d0, day: bA.config.app.clock_colors.day, date: bA.config.app.clock_colors.date, sep: bA.config.app.clock_colors.separators } : null;
+      controls.querySelector('[data-clock-reset-colors]').click(); await sleep(240);
+      out.resetValues = [...controls.querySelectorAll('[data-clock-color]')].map(i => i.value.toLowerCase());
+      out.resetCustom = [...controls.querySelectorAll('[data-clock-color]')].filter(i => i.dataset.clockSource === 'custom').length;
+      out.resetVars = { d0: card.style.getPropertyValue('--ck-u0'), day: card.style.getPropertyValue('--ck-uday') };
+      await sleep(780); const bR = await boot(); out.savedReset = bR ? bR.config.app.clock_colors : null;
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__clockTuneResult = JSON.stringify(out);
+    res(window.__clockTuneResult);
+  })();
+})
+'@
+            try {
+                $ct = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3600 -PreExpression $clockTunePre -Expression 'window.__clockTuneResult || "{}"').Value | ConvertFrom-Json
+                $ctBtns = ((@($ct.leanButtons) -join ',') -eq 'straight,lean') -and ($ct.initialLean -eq 'lean')
+                $ctGeo = ([double]$ct.digitGap -ge 5.0) -and ([double]$ct.groupGap -ge 30.0) -and ([double]$ct.between -ge 16.0) -and ([double]$ct.between -le 34.0) -and ([int]$ct.cardW -le 582) -and ([math]::Abs([int]$ct.leftPad - [int]$ct.rightPad) -le 3)
+                $ctPalettes = $true; $ctPalDetail = @()
+                foreach ($p in @('silver', 'green', 'neon', 'amber', 'ice', 'red', 'violet')) {
+                    $c = $ct.combos.$p
+                    $okP = ($null -ne $c) -and ($c.resolved -eq $p) -and ($c.uniform -eq $true) -and (-not [string]::IsNullOrWhiteSpace([string]$c.d0))
+                    if (-not $okP) { $ctPalettes = $false }
+                    $ctPalDetail += ($p + '=' + $c.resolved + '/' + $c.uniform)
+                }
+                $ctOpts = (@($ct.paletteOptions) -join ',') -eq 'auto,silver,green,neon,amber,ice,red,violet'
+                $ctStraight = ($ct.straight.root -eq 'straight') -and ($ct.straight.html -eq 'straight') -and ($ct.straight.straightPressed -eq 'true') -and ($ct.straight.leanPressed -eq 'false') -and ($ct.straight.transform -eq 'none') -and ($ct.savedLeanOff -eq $false)
+                $ctLean = ($ct.lean.root -eq 'lean') -and ($ct.lean.html -eq 'lean') -and ($ct.lean.straightPressed -eq 'false') -and ($ct.lean.leanPressed -eq 'true') -and ([string]$ct.lean.transform -ne 'none') -and ($ct.savedLeanOn -eq $true)
+                $ctD0 = ($ct.d0Color -eq 'rgb(255, 0, 170)') -and ($ct.d0Source -eq 'custom')
+                $allExpected = @('d0','d1','d2','d3','d4','d5','separators','day','date')
+                $ctAllInputs = (@($ct.allValues).Count -eq 9) -and (@($ct.allValues | Where-Object { $_.v -eq '#00c8ff' -and $_.src -eq 'custom' }).Count -eq 9)
+                $ctAllVars = ($ct.allVars.d0 -eq '#00c8ff') -and ($ct.allVars.d5 -eq '#00c8ff') -and ($ct.allVars.sep -eq '#00c8ff') -and ($ct.allVars.day -eq '#00c8ff') -and ($ct.allVars.date -eq '#00c8ff')
+                $ctAllCalc = ($ct.allComputed.d0 -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.sec -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.colon -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.day -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.date -eq 'rgb(0, 200, 255)')
+                $ctSavedAll = ($ct.savedAll.palette -eq 'auto') -and ($ct.savedAll.d0 -eq '#00c8ff') -and ($ct.savedAll.day -eq '#00c8ff') -and ($ct.savedAll.date -eq '#00c8ff') -and ($ct.savedAll.sep -eq '#00c8ff')
+                $ctReset = ((@($ct.resetValues) -join ',') -eq '#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#c4ffda,#6fbf92') -and ([int]$ct.resetCustom -eq 0) -and ([string]::IsNullOrEmpty([string]$ct.resetVars.d0)) -and ([string]::IsNullOrEmpty([string]$ct.resetVars.day)) -and ([string]::IsNullOrEmpty([string]$ct.savedReset.d0)) -and ([string]::IsNullOrEmpty([string]$ct.savedReset.day))
+                $ctOk = ($null -eq $ct.error) -and ($ct.controls -eq $true) -and $ctBtns -and $ctGeo -and $ctPalettes -and $ctOpts -and $ctStraight -and $ctLean -and $ctD0 -and $ctAllInputs -and $ctAllVars -and $ctAllCalc -and $ctSavedAll -and $ctReset
+                Assert-Qa -Name 'edge_cdp_rc98_clock_phosphor_geometry_palettes_lean_colors' -Condition $ctOk -Detail ("geo=" + $ct.digitGap + "/" + $ct.groupGap + "/" + $ct.between + " card=" + $ct.cardW + " pads=" + $ct.leftPad + "/" + $ct.rightPad + " opts=" + $ctOpts + " palettes=" + ($ctPalDetail -join ',') + " straight=" + $ctStraight + " lean=" + $ctLean + " d0=" + $ct.d0Color + " allInputs=" + $ctAllInputs + " allVars=" + $ctAllVars + " allCalc=" + $ctAllCalc + " savedAll=" + $ctSavedAll + " reset=" + $ctReset + " resetValues=" + (@($ct.resetValues) -join ',') + " err=" + $ct.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_rc98_clock_phosphor_geometry_palettes_lean_colors' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # 0.2.10-beta-rc6: exact 390x844 viewport via CDP (no horizontal
             # overflow, theme switch inside viewport, wallpaper/effects layers
             # never intercept clicks on card text, live preview visible).
@@ -1156,13 +1281,13 @@ JSON.stringify((function(){
     hasDriverCard: !!block, blockLen: blockText.length, blockSample: blockText.slice(0, 220),
     titleText: (q('#hdr-title') || {}).textContent || '', activeScreen: (q('.screen.is-active') || {}).id || '',
     driverText: blockText.slice(0, 500), hasEnglishDriver: /Driver|Mouse driver/.test(blockText),
-    hasEnglishTitle: /Driver|System/.test((q('#hdr-title') || {}).textContent || ''),
+    hasEnglishTitle: /Driver|System|Settings/.test((q('#hdr-title') || {}).textContent || ''),
     body: (sysText.match(/Gamepad|Driver|Input|System/g) || []).slice(0, 8) };
 })())
 '@
             try {
                 $langUi = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3600 -PreExpression $langPre -Expression $langExpr).Value | ConvertFrom-Json
-                $langOk = ($langUi.lang -eq 'en') -and ($langUi.engine -eq 'en') -and ([int]$langUi.dict -gt 400) -and ($langUi.navMain -eq 'Home') -and ($langUi.navGamepad -eq 'Gamepad') -and ($langUi.navSystem -eq 'System') -and ($langUi.enPressed -eq 'true') -and $langUi.hasDriverCard -and $langUi.hasEnglishDriver -and $langUi.hasEnglishTitle
+                $langOk = ($langUi.lang -eq 'en') -and ($langUi.engine -eq 'en') -and ([int]$langUi.dict -gt 400) -and ($langUi.navMain -eq 'Home') -and ($langUi.navGamepad -eq 'Gamepad') -and ($langUi.navSystem -eq 'Settings') -and ($langUi.enPressed -eq 'true') -and $langUi.hasDriverCard -and $langUi.hasEnglishDriver -and $langUi.hasEnglishTitle
                 Assert-Qa -Name 'rc91_english_ui_switch_translates_live_dom' -Condition $langOk -Detail ("lang=" + $langUi.lang + " nav=" + $langUi.navMain + "/" + $langUi.navGamepad + "/" + $langUi.navSystem + " dict=" + $langUi.dict + " driver=" + $langUi.hasEnglishDriver + " title=" + $langUi.hasEnglishTitle + " titleText=" + $langUi.titleText + " screen=" + $langUi.activeScreen + " block=" + $langUi.hasDriverCard + " len=" + $langUi.blockLen + " sample=" + $langUi.blockSample) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc91_english_ui_switch_translates_live_dom' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             try {

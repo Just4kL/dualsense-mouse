@@ -833,30 +833,39 @@ mod tests {
         // rc9.7: additive `app.clock_palette` field (schema stays v11).
         let fresh = ConfigV2::default();
         assert_eq!(fresh.app.clock_palette, ClockPalette::Auto);
+        assert!(fresh.app.clock_lean, "unified phosphor lean defaults to on");
+        assert_eq!(fresh.app.clock_colors, ClockColors::default(), "custom clock colours default to palette");
         assert_eq!(serde_json::to_value(ClockPalette::Auto).unwrap(), "auto");
         assert_eq!(ClockPalette::Silver.as_str(), "silver");
         assert_eq!(ClockPalette::Green.as_str(), "green");
         assert_eq!(ClockPalette::Amber.as_str(), "amber");
         assert_eq!(ClockPalette::Ice.as_str(), "ice");
         assert_eq!(ClockPalette::Red.as_str(), "red");
+        assert_eq!(ClockPalette::Violet.as_str(), "violet");
 
         let d = temp_dir("clockpal");
         let p = d.join("config.json");
-        // Old config without the key loads as `auto` and saves with it.
+        // Old config without the keys loads as `auto` + lean + empty custom colours and saves with them.
         let mut legacy = ConfigV2::default();
         legacy.overlay.width = 77;
         let mut value = serde_json::to_value(&legacy).unwrap();
-        value["app"].as_object_mut().unwrap().remove("clock_palette");
+        for key in ["clock_palette", "clock_lean", "clock_colors"] {
+            value["app"].as_object_mut().unwrap().remove(key);
+        }
         fs::write(&p, serde_json::to_string(&value).unwrap()).unwrap();
         let (loaded, notice) = load_from_path(&p);
         assert!(notice.is_none());
         assert_eq!(loaded.schema_version, 11);
         assert_eq!(loaded.app.clock_palette, ClockPalette::Auto);
+        assert!(loaded.app.clock_lean);
+        assert_eq!(loaded.app.clock_colors, ClockColors::default());
         assert_eq!(loaded.overlay.width, 77);
         save_settings_at(&p, &loaded).unwrap();
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(saved["schema_version"], 11);
         assert_eq!(saved["app"]["clock_palette"], "auto");
+        assert_eq!(saved["app"]["clock_lean"], true);
+        assert_eq!(saved["app"]["clock_colors"]["d0"], "");
 
         // Explicit palette survives a save/load round trip.
         legacy.app.clock_palette = ClockPalette::Amber;
@@ -873,6 +882,39 @@ mod tests {
         let (reloaded_neon, _) = load_from_path(&p);
         assert_eq!(reloaded_neon.app.clock_palette, ClockPalette::Neon);
         assert_eq!(serde_json::to_value(ClockPalette::Neon).unwrap(), "neon");
+
+        // 0.2.11: violet variant, straight/lean, per-digit/label colours roundtrip
+        // and sanitize anything that is not #rrggbb.
+        let mut tuned = legacy.clone();
+        tuned.app.clock_palette = ClockPalette::Violet;
+        tuned.app.clock_lean = false;
+        tuned.app.clock_colors = ClockColors {
+            d0: "#FF00AA".into(),
+            d1: "bad".into(),
+            d2: "#00C8FF".into(),
+            d3: "".into(),
+            d4: "#12345".into(),
+            d5: "#abcdef".into(),
+            separators: "#00c8ff".into(),
+            day: "url(javascript:alert(1))".into(),
+            date: "#102030".into(),
+        };
+        save_settings_at(&p, &tuned.clamped()).unwrap();
+        let (reloaded_tuned, _) = load_from_path(&p);
+        assert_eq!(reloaded_tuned.app.clock_palette, ClockPalette::Violet);
+        assert!(!reloaded_tuned.app.clock_lean);
+        assert_eq!(reloaded_tuned.app.clock_colors.d0, "#ff00aa");
+        assert_eq!(reloaded_tuned.app.clock_colors.d1, "");
+        assert_eq!(reloaded_tuned.app.clock_colors.d2, "#00c8ff");
+        assert_eq!(reloaded_tuned.app.clock_colors.d4, "");
+        assert_eq!(reloaded_tuned.app.clock_colors.d5, "#abcdef");
+        assert_eq!(reloaded_tuned.app.clock_colors.separators, "#00c8ff");
+        assert_eq!(reloaded_tuned.app.clock_colors.day, "");
+        assert_eq!(reloaded_tuned.app.clock_colors.date, "#102030");
+        let raw_tuned: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(raw_tuned["app"]["clock_palette"], "violet");
+        assert_eq!(raw_tuned["app"]["clock_lean"], false);
+        assert_eq!(raw_tuned["app"]["clock_colors"]["d0"], "#ff00aa");
         let _ = fs::remove_dir_all(&d);
     }
 

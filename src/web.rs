@@ -2447,6 +2447,12 @@ mod tests {
         assert!(dict.contains("\"Обновить статус\": \"Refresh status\""), "audio refresh key missing in EN dictionary");
         let app = embedded_asset("app.js").expect("app.js embedded");
         assert!(app.contains("function renderAudioScreen") && app.contains("/api/audio/load"), "audio UI renderer missing in app.js");
+        // 0.2.11 clock palette/lean/custom colours + renamed Settings/System tabs.
+        assert!(html.contains("<span>Настройки</span>") && !html.contains("<span>Система</span>"), "left nav must say Настройки");
+        assert!(app.contains("function clockControlsHtml") && app.contains("clock_colors") && app.contains("clock_lean"), "clock tuning renderer missing in app.js");
+        assert!(dict.contains("\"Ультрафиолет\": \"Ultraviolet\""), "violet palette missing in EN dictionary");
+        assert!(dict.contains("\"Применить ко всему\": \"Apply to all\""), "apply-to-all caption missing in EN dictionary");
+        assert!(dict.contains("\"Системные\": \"System\""), "renamed System tab missing in EN dictionary");
     }
 
     #[test]

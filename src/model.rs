@@ -699,10 +699,11 @@ impl Default for UiEffectTheme {
     }
 }
 
-/// Palette of the digital 7-segment clock block (header chip + Home card,
-/// 0.2.10-beta-rc9.7). `auto` resolves by the active UI theme: silver digits
-/// with a gold rim in the dark (night) theme and the greenish RETRO CHRONO
-/// tint in the light (day) theme. Additive field (schema v11, no migration).
+/// Palette of the digital 7-segment clock block (header chip + Home card).
+/// `auto` resolves by the active UI theme: silver in the dark (night) theme
+/// and green phosphor in the light (day) theme. All palettes share the unified
+/// lean phosphor style; `violet` is the extra 0.2.11 variant. Additive field
+/// (schema v11, no migration).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ClockPalette {
@@ -713,6 +714,7 @@ pub enum ClockPalette {
     Ice,
     Red,
     Neon,
+    Violet,
 }
 
 impl Default for ClockPalette {
@@ -732,8 +734,55 @@ impl ClockPalette {
             Self::Ice => "ice",
             Self::Red => "red",
             Self::Neon => "neon",
+            Self::Violet => "violet",
         }
     }
+}
+
+/// Per-part custom colours of the 7-segment clock (0.2.11). Each value is
+/// either an empty string (use the active palette colour) or `#rrggbb`.
+/// Additive field of `AppSettings`; all defaults are empty.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ClockColors {
+    pub d0: String,
+    pub d1: String,
+    pub d2: String,
+    pub d3: String,
+    pub d4: String,
+    pub d5: String,
+    pub separators: String,
+    pub day: String,
+    pub date: String,
+}
+
+fn normalize_clock_color(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+    {
+        trimmed.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+impl ClockColors {
+    pub fn clamped(&self) -> Self {
+        Self {
+            d0: normalize_clock_color(&self.d0),
+            d1: normalize_clock_color(&self.d1),
+            d2: normalize_clock_color(&self.d2),
+            d3: normalize_clock_color(&self.d3),
+            d4: normalize_clock_color(&self.d4),
+            d5: normalize_clock_color(&self.d5),
+            separators: normalize_clock_color(&self.separators),
+            day: normalize_clock_color(&self.day),
+            date: normalize_clock_color(&self.date),
+        }
+    }
+
 }
 
 /// Presentation mode of the web UI. Existing configs are migrated to
@@ -1086,9 +1135,14 @@ pub struct AppSettings {
     pub ui_wallpaper_brightness: u8,
     /// Stretch wallpaper under the whole app incl. topbar/sidebar scrims.
     pub ui_wallpaper_fullscreen: bool,
-    /// Digital clock palette (header chip + Home card): `auto` = silver with
-    /// a gold rim in the dark theme, greenish tint in the light theme.
+    /// Digital clock palette (header chip + Home card): `auto` = silver in
+    /// the dark theme, green phosphor in the light theme.
     pub clock_palette: ClockPalette,
+    /// 0.2.11: unified phosphor-clock lean (true = slightly slanted cells,
+    /// false = straight). Additive field; defaults to true.
+    pub clock_lean: bool,
+    /// 0.2.11: optional per-digit/label colour overrides for the clock.
+    pub clock_colors: ClockColors,
     pub pad_shape: PadShape,
     /// RC9.8: auto-follow physical HID kind; when false pad_shape is manual.
     pub pad_auto_mode: bool,
@@ -1162,6 +1216,8 @@ impl Default for AppSettings {
             ui_wallpaper_brightness: 65,
             ui_wallpaper_fullscreen: true,
             clock_palette: ClockPalette::Auto,
+            clock_lean: true,
+            clock_colors: ClockColors::default(),
             pad_shape: PadShape::Neutral,
             pad_auto_mode: true,
             pad_remember_choice: true,
@@ -1194,6 +1250,7 @@ impl AppSettings {
         a.game_haptics = a.game_haptics.clamped();
         a.ui_wallpaper_blur = a.ui_wallpaper_blur.min(30);
         a.ui_wallpaper_brightness = a.ui_wallpaper_brightness.clamp(15, 100);
+        a.clock_colors = a.clock_colors.clamped();
         a
     }
 }
