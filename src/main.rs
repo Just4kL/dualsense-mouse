@@ -14,6 +14,7 @@
 mod about;
 mod anticheat;
 mod audio;
+mod audio_service;
 mod battery;
 mod device_key;
 mod doom;

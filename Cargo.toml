@@ -5,6 +5,10 @@ edition = "2021"
 description = "DualSense Mouse v2: background DualSense/DualShock/Xbox gamepad mouse/keyboard profiles, watcher, battery overlay and NuPhy-style browser UI."
 publish = false
 
+[workspace]
+members = [".", "crates/dsm-audio", "crates/dsm-reporter"]
+resolver = "2"
+
 [[bin]]
 name = "dualsense-mouse"
 path = "src/main.rs"
@@ -33,6 +37,7 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1"
 dsm-reporter = { path = "crates/dsm-reporter" }
+dsm-audio = { path = "crates/dsm-audio" }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",

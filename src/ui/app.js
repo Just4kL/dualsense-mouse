@@ -178,6 +178,7 @@
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
     system: { title: 'Система', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
+    audio: { title: 'Аудио', subtitle: 'Встроенный dsm-audio: WAV/MIDI, воспроизведение и экспорт' },
     electronika: { title: 'Электроника', subtitle: 'Карманные LCD-игры: Автослалом, Ну погоди!, Весёлый повар, Тайны океана' },
     about: { title: 'О программе', subtitle: 'Credit: версия, release notes, документы и сторонние компоненты' },
   };
@@ -326,6 +327,10 @@
     // Entitlement provider status (edition-aware; default build is unlocked)
     license: null,
     // 0.2.10-rc8: About / Credit screen payload (bundled docs, offline)
+    audio: null,
+    audioBusy: false,
+    audioPollTimer: null,
+    audioMessage: '',
     about: null,
     aboutLoading: false,
     aboutError: '',
@@ -707,6 +712,7 @@
 
   function stopAllTimers() {
     stopLiveLoop();
+    stopAudioPolling();
     clearTimeout(state.saveTimer); state.saveTimer = null;
     stopLogPolling();
     if (state.focusTimer) { clearInterval(state.focusTimer); state.focusTimer = null; }
@@ -5722,6 +5728,325 @@
   }
 
   /* ---------------------------------------------------------------------- *
+   *  0.2.11 AUDIO ENGINE SCREEN (lazy dsm-audio service; /api/audio/*)
+   * ---------------------------------------------------------------------- */
+  function renderAudioScreen() {
+    const host = $('#screen-audio');
+    if (!host) return;
+    if (!host.dataset.ready) {
+      host.innerHTML =
+        '<div class="card audio-card">' +
+          '<div class="card-head">' +
+            '<div>' +
+              '<div class="eyebrow">dsm-audio</div>' +
+              '<h2 class="card-title">Аудио</h2>' +
+              '<p class="card-desc">Локальный WAV или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».</p>' +
+            '</div>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-audio-refresh>Обновить</button>' +
+          '</div>' +
+          '<div class="audio-grid">' +
+            '<div class="audio-block">' +
+              '<span class="audio-label">Источник</span>' +
+              '<div class="audio-file">' +
+                '<input type="file" id="audio-file" accept=".wav,.mid,.midi,audio/wav,audio/midi" data-audio-file hidden>' +
+                '<button type="button" class="btn btn-soft btn-sm" data-audio-pick>Выбрать WAV или MIDI</button>' +
+                '<span class="audio-source-name" data-audio-out="name">Файл не загружен</span>' +
+              '</div>' +
+              '<span class="audio-label">Ленивый сервис: поток и WASAPI открываются только по Play; лимит 24 голоса.</span>' +
+            '</div>' +
+            '<dl class="audio-meta">' +
+              '<div><dt>Формат</dt><dd data-audio-out="kind">—</dd></div>' +
+              '<div><dt>Длительность</dt><dd data-audio-out="duration">—</dd></div>' +
+              '<div><dt>Состояние</dt><dd data-audio-out="state">Остановлено</dd></div>' +
+              '<div><dt>Частота</dt><dd data-audio-out="rate">—</dd></div>' +
+              '<div><dt>Каналы</dt><dd data-audio-out="channels">—</dd></div>' +
+              '<div><dt>Голоса (пик / лимит)</dt><dd data-audio-out="voices">— / 24</dd></div>' +
+            '</dl>' +
+          '</div>' +
+          '<div class="audio-transport">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-audio-play>Играть</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-audio-pause>Пауза</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-audio-resume>Продолжить</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-audio-stop>Стоп</button>' +
+            '<label class="audio-seek"><span class="audio-label">Позиция</span>' +
+              '<input type="range" min="0" max="1" step="0.05" value="0" data-audio-seek aria-label="Позиция">' +
+              '<output data-audio-out="position">0.00</output></label>' +
+            '<label class="audio-volume"><span class="audio-label">Громкость</span>' +
+              '<input type="range" min="0" max="1.5" step="0.05" value="0.8" data-audio-volume aria-label="Громкость">' +
+              '<output data-audio-out="volume">0.80</output></label>' +
+          '</div>' +
+          '<div class="audio-export">' +
+            '<label>Формат экспорта<select class="select" data-audio-format>' +
+              '<option value="i16">16-bit PCM (i16)</option>' +
+              '<option value="u8">8-bit PCM (u8)</option>' +
+              '<option value="i32">32-bit PCM (i32)</option>' +
+              '<option value="f32">32-bit float (f32)</option>' +
+            '</select></label>' +
+            '<label>Частота дискретизации<select class="select" data-audio-rate>' +
+              '<option value="48000">48000</option><option value="44100">44100</option>' +
+            '</select></label>' +
+            '<label>Каналы<select class="select" data-audio-channels>' +
+              '<option value="2">Stereo (2)</option><option value="1">Mono (1)</option>' +
+            '</select></label>' +
+            '<div class="audio-actions">' +
+              '<button type="button" class="btn btn-soft btn-sm" data-audio-render>Проверить рендер</button>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-audio-export>Скачать WAV</button>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-audio-midi>Сохранить MIDI</button>' +
+            '</div>' +
+          '</div>' +
+          '<p class="hint audio-message" data-audio-out="message" role="status"></p>' +
+        '</div>';
+      host.dataset.ready = '1';
+    }
+    refreshAudioStatus(false);
+    startAudioPolling();
+  }
+
+  function startAudioPolling() {
+    if (state.audioPollTimer) return;
+    state.audioPollTimer = setInterval(function () {
+      if (state.screen === 'audio' && state.booted) refreshAudioStatus(true);
+    }, 650);
+  }
+  function stopAudioPolling() {
+    if (state.audioPollTimer) { clearInterval(state.audioPollTimer); state.audioPollTimer = null; }
+  }
+
+  function audioStateLabel(id) {
+    const map = { idle: 'Остановлено', playing: 'Играет', paused: 'Пауза', finished: 'Завершено', error: 'Ошибка' };
+    return map[id] || '—';
+  }
+
+  function setAudioMessage(text) {
+    state.audioMessage = text || '';
+    const el = document.querySelector('#screen-audio [data-audio-out="message"]');
+    if (el) el.textContent = state.audioMessage;
+  }
+
+  function updateAudioDom() {
+    const host = $('#screen-audio');
+    const a = state.audio;
+    if (!host || !a) return;
+    const src = a.source || {};
+    const pb = a.playback || {};
+    const loaded = !!a.loaded && !!src.loaded;
+    const set = function (slot, text) {
+      const el = host.querySelector('[data-audio-out="' + slot + '"]');
+      if (el) el.textContent = text;
+    };
+    set('name', loaded ? (src.name || '—') : 'Файл не загружен');
+    set('kind', loaded ? String(src.kind || '').toUpperCase() : '—');
+    set('duration', loaded ? Number(src.duration_seconds || 0).toFixed(2) + ' s' : '—');
+    set('rate', loaded ? String(src.sample_rate || 0) + ' Hz' : '—');
+    set('channels', loaded ? String(src.channels || 0) : '—');
+    set('state', audioStateLabel(pb.state || 'idle'));
+    const v = (src.voices || {});
+    const limit = v.limit || 24;
+    const peak = (v.peak_active === null || v.peak_active === undefined) ? '—' : String(v.peak_active);
+    set('voices', peak + ' / ' + limit);
+    set('position', Number(pb.position_seconds || 0).toFixed(2));
+    set('volume', Number(pb.volume !== undefined ? pb.volume : 0.8).toFixed(2));
+
+    const seek = host.querySelector('[data-audio-seek]');
+    if (seek && document.activeElement !== seek) {
+      const total = Number(pb.duration_seconds || src.duration_seconds || 0);
+      seek.max = total > 0 ? String(total) : '1';
+      seek.value = String(Math.max(0, Math.min(total || 0, Number(pb.position_seconds || 0))));
+      seek.disabled = !loaded;
+    }
+    const vol = host.querySelector('[data-audio-volume]');
+    if (vol && document.activeElement !== vol) {
+      const value = Number(pb.volume !== undefined ? pb.volume : 0.8);
+      vol.value = String(Math.max(0, Math.min(1.5, value)));
+    }
+    host.querySelectorAll('[data-audio-play], [data-audio-pick], [data-audio-export], [data-audio-render]').forEach(function (b) {
+      b.disabled = !!state.audioBusy || !loaded;
+    });
+    host.querySelectorAll('[data-audio-pause], [data-audio-resume], [data-audio-stop]').forEach(function (b) {
+      b.disabled = !!state.audioBusy || !loaded;
+    });
+    const midiBtn = host.querySelector('[data-audio-midi]');
+    if (midiBtn) midiBtn.disabled = !!state.audioBusy || !loaded || src.kind !== 'midi';
+    const file = host.querySelector('[data-audio-file]');
+    if (file) file.disabled = !!state.audioBusy;
+    const refresh = host.querySelector('[data-audio-refresh]');
+    if (refresh) refresh.disabled = !!state.audioBusy;
+  }
+
+  async function refreshAudioStatus(silent) {
+    if (state.audioBusy || state._audioRefreshing) return;
+    state._audioRefreshing = true;
+    try {
+      const data = await api('/api/audio/status');
+      if (data && data.audio) { state.audio = data.audio; updateAudioDom(); }
+    } catch (err) {
+      if (!silent && !err.unauthorized) setAudioMessage(err.message || 'Audio Engine недоступен');
+    } finally {
+      state._audioRefreshing = false;
+    }
+  }
+
+  async function audioAction(path, body) {
+    if (state.audioBusy) return;
+    state.audioBusy = true;
+    updateAudioDom();
+    try {
+      const data = await api(path, { method: 'POST', body: body || {} });
+      if (data && data.audio) state.audio = data.audio;
+      updateAudioDom();
+    } catch (err) {
+      if (!err.unauthorized) setAudioMessage(err.message || 'Операция не выполнена');
+    } finally {
+      state.audioBusy = false;
+      if (state.audio) updateAudioDom();
+    }
+  }
+
+  async function uploadAudioFile(file) {
+    if (!file || state.audioBusy) return;
+    state.audioBusy = true;
+    setAudioMessage('');
+    updateAudioDom();
+    try {
+      const res = await fetch('/api/audio/load', {
+        method: 'POST',
+        headers: { 'X-DSM-Token': state.token || '', 'X-DSM-Audio-Name': encodeURIComponent(file.name || 'audio') },
+        body: file, cache: 'no-store', credentials: 'omit'
+      });
+      if (res.status === 401) { sessionExpired(); return; }
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || ('Ошибка загрузки (HTTP ' + res.status + ')'));
+      }
+      if (data.audio) state.audio = data.audio;
+      updateAudioDom();
+    } catch (err) {
+      setAudioMessage(err.message || 'Не удалось загрузить аудио');
+    } finally {
+      state.audioBusy = false;
+      if (state.audio) updateAudioDom();
+    }
+  }
+
+  async function downloadAudio(kind) {
+    const host = $('#screen-audio');
+    if (!host || state.audioBusy) return;
+    state.audioBusy = true;
+    updateAudioDom();
+    try {
+      let res;
+      if (kind === 'midi') {
+        res = await fetch('/api/audio/export-midi', {
+          method: 'POST', headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
+          body: '{}', cache: 'no-store', credentials: 'omit'
+        });
+      } else {
+        const body = {
+          format: (host.querySelector('[data-audio-format]') || {}).value || 'i16',
+          rate: parseInt((host.querySelector('[data-audio-rate]') || {}).value || '48000', 10),
+          channels: parseInt((host.querySelector('[data-audio-channels]') || {}).value || '2', 10),
+        };
+        res = await fetch('/api/audio/export', {
+          method: 'POST',
+          headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
+          body: JSON.stringify(body), cache: 'no-store', credentials: 'omit'
+        });
+      }
+      if (res.status === 401) { sessionExpired(); return; }
+      const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+      if (!res.ok || ctype.indexOf('audio/') !== 0) {
+        let msg = 'Ошибка экспорта (HTTP ' + res.status + ')';
+        try { const data = await res.json(); if (data && data.error) msg = data.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      const cd = res.headers.get('Content-Disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const filename = match ? match[1] : (kind === 'midi' ? 'audio.mid' : 'audio.wav');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = filename;
+      document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+      setAudioMessage('Saved: ' + filename + ' (' + blob.size + ' bytes)');
+    } catch (err) {
+      setAudioMessage(err.message || 'Экспорт не выполнен');
+    } finally {
+      state.audioBusy = false;
+      if (state.audio) updateAudioDom();
+    }
+  }
+
+  function onAudioClick(e) {
+    const host = $('#screen-audio');
+    if (!host || !host.contains(e.target)) return;
+    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh]');
+    if (!act) return;
+    if (act.hasAttribute('data-audio-pick')) { const input = host.querySelector('[data-audio-file]'); if (input) input.click(); return; }
+    if (act.hasAttribute('data-audio-play')) { setAudioMessage(''); audioAction('/api/audio/play', {}); return; }
+    if (act.hasAttribute('data-audio-pause')) { audioAction('/api/audio/pause', {}); return; }
+    if (act.hasAttribute('data-audio-resume')) { audioAction('/api/audio/resume', {}); return; }
+    if (act.hasAttribute('data-audio-stop')) { audioAction('/api/audio/stop', {}); return; }
+    if (act.hasAttribute('data-audio-export')) { downloadAudio('wav'); return; }
+    if (act.hasAttribute('data-audio-midi')) { downloadAudio('midi'); return; }
+    if (act.hasAttribute('data-audio-refresh')) { refreshAudioStatus(false); return; }
+    if (act.hasAttribute('data-audio-render')) {
+      const body = {
+        format: (host.querySelector('[data-audio-format]') || {}).value || 'i16',
+        rate: parseInt((host.querySelector('[data-audio-rate]') || {}).value || '48000', 10),
+        channels: parseInt((host.querySelector('[data-audio-channels]') || {}).value || '2', 10),
+      };
+      state.audioBusy = true; updateAudioDom();
+      api('/api/audio/render', { method: 'POST', body: body }).then(function (resp) {
+        if (resp && resp.audio) state.audio = resp.audio;
+        const meta = (resp && resp.export) || {};
+        setAudioMessage('Rendered: ' + (meta.bytes || 0) + ' bytes, ' + (meta.rate || 0) + ' Hz, ' + (meta.channels || 0) + ' ch');
+        updateAudioDom();
+      }).catch(function (err) {
+        if (!err.unauthorized) setAudioMessage(err.message || 'Рендер не выполнен');
+      }).finally(function () {
+        state.audioBusy = false;
+        if (state.audio) updateAudioDom();
+      });
+    }
+  }
+
+  function onAudioChange(e) {
+    const host = $('#screen-audio');
+    if (!host || !host.contains(e.target)) return;
+    const t = e.target;
+    if (t.matches('[data-audio-file]')) {
+      const file = t.files && t.files[0];
+      if (file) uploadAudioFile(file);
+      t.value = '';
+      return;
+    }
+    if (t.matches('[data-audio-volume]')) {
+      const value = parseFloat(t.value);
+      if (Number.isFinite(value)) audioAction('/api/audio/volume', { volume: value });
+      return;
+    }
+    if (t.matches('[data-audio-seek]')) {
+      const value = parseFloat(t.value);
+      if (Number.isFinite(value)) audioAction('/api/audio/seek', { seconds: value });
+    }
+  }
+
+  function onAudioInput(e) {
+    const host = $('#screen-audio');
+    if (!host || !host.contains(e.target)) return;
+    const t = e.target;
+    if (t.matches('[data-audio-volume]')) {
+      const out = host.querySelector('[data-audio-out="volume"]');
+      if (out) out.textContent = Number(parseFloat(t.value) || 0).toFixed(2);
+    } else if (t.matches('[data-audio-seek]')) {
+      const out = host.querySelector('[data-audio-out="position"]');
+      if (out) out.textContent = Number(parseFloat(t.value) || 0).toFixed(2);
+    }
+  }
+
+  /* ---------------------------------------------------------------------- *
    *  Navigation
    * ---------------------------------------------------------------------- */
   function go(screen, opts) {
@@ -5761,6 +6086,7 @@
 
   function renderScreen(screen, opts) {
     if (!state.booted || !state.config) return;
+    if (screen !== 'audio') stopAudioPolling();
     if (screen !== 'gamepad' && state.macroRec && state.macroRec.active) stopMacroRecording({ silent: true });
     if (screen === 'simple') {
       renderSimpleScreen();
@@ -5786,6 +6112,8 @@
       fetchLogs(false);
     } else if (screen === 'about') {
       renderAboutScreen();
+    } else if (screen === 'audio') {
+      renderAudioScreen();
     } else if (screen === 'electronika') {
       renderElectronikaScreen();
     }
@@ -8749,6 +9077,12 @@
       simpleHost.addEventListener('click', onSimpleClick);
       simpleHost.addEventListener('input', onSimpleInput);
       simpleHost.addEventListener('change', onSimpleChange);
+    }
+    const audioHost = $('#screen-audio');
+    if (audioHost) {
+      audioHost.addEventListener('click', onAudioClick);
+      audioHost.addEventListener('change', onAudioChange);
+      audioHost.addEventListener('input', onAudioInput);
     }
     const backendChip = $('#hdr-backend');
     if (backendChip) backendChip.addEventListener('click', function () {
