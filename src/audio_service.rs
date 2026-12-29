@@ -6,16 +6,20 @@
 //! loopback `/api/audio/*` endpoints.
 
 use dsm_audio::{
-    encode_wav, integrated_lufs, parse_smf, read_wav_with_options, render_smf_with_stats,
-    resample, true_peak_4x, AudioBuffer, Dither, InstrumentBank, Limiter, PlaybackState,
-    Player, RenderOptions, SampleFormat, Smf, WavReadOptions, WavWriteOptions,
+    decode_flac_with_options, encode_wav, integrated_lufs, parse_smf, read_wav_with_options,
+    render_smf_with_stats, resample, true_peak_4x, AudioBuffer, Dither, FlacDecodeOptions,
+    InstrumentBank, Limiter, PlaybackState, Player, RenderOptions, SampleFormat, Smf,
+    WavReadOptions, WavWriteOptions,
 };
 use serde_json::{json, Value};
 
-/// Largest uploaded WAV/MIDI payload accepted by the HTTP layer (16 MiB).
-pub const MAX_AUDIO_SOURCE_BYTES: usize = 16 * 1024 * 1024;
-/// Largest source duration accepted for playback/export (120 s).
-pub const MAX_AUDIO_DURATION_SECONDS: f64 = 120.0;
+/// Largest uploaded WAV/FLAC/MIDI payload accepted by the HTTP layer (32 MiB).
+pub const MAX_AUDIO_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+/// Largest source duration accepted for playback/export (5 min).
+pub const MAX_AUDIO_DURATION_SECONDS: f64 = 300.0;
+/// Decoded FLAC samples cap (interleaved): 30 Mi samples = 120 MiB as f32,
+/// enough for 5 min of 48 kHz stereo audio inside the duration limit.
+const MAX_FLAC_DECODED_SAMPLES: usize = 30 * 1024 * 1024;
 const RENDER_RATE: u32 = 48_000;
 const DITHER_SEED: u64 = 0x4453_4D41_5544_494F;
 const MIN_SOURCE_RATE: u32 = 8_000;
@@ -116,6 +120,7 @@ impl AudioService {
             ));
         }
         let is_wav = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE";
+        let is_flac = bytes.len() >= 4 && &bytes[0..4] == b"fLaC";
         let is_midi = bytes.starts_with(b"MThd");
         let source = if is_wav {
             let buffer = read_wav_with_options(
@@ -154,6 +159,49 @@ impl AudioService {
                 render_stats: None,
                 midi_bytes: None,
             }
+        } else if is_flac {
+            // Native FLAC is decoded by the zero-dependency dsm-audio codec into
+            // the same PCM buffer path as WAV (playback/export/seek/volume).
+            let decoded = decode_flac_with_options(
+                bytes,
+                FlacDecodeOptions {
+                    verify_md5: true,
+                    max_decoded_samples: MAX_FLAC_DECODED_SAMPLES,
+                },
+            )
+            .map_err(|e| format!("FLAC не прочитан: {e}"))?;
+            let buffer = decoded.audio;
+            if buffer.is_empty() {
+                return Err("FLAC не содержит аудиокадров".into());
+            }
+            let rate = buffer.sample_rate();
+            if !(MIN_SOURCE_RATE..=MAX_SOURCE_RATE).contains(&rate) {
+                return Err(format!(
+                    "Частота FLAC {rate} Гц вне допустимого диапазона {MIN_SOURCE_RATE}..={MAX_SOURCE_RATE}"
+                ));
+            }
+            let duration = buffer.duration_seconds();
+            if !duration.is_finite() || duration > MAX_AUDIO_DURATION_SECONDS {
+                return Err(format!(
+                    "Длительность FLAC {duration:.2} с превышает лимит {MAX_AUDIO_DURATION_SECONDS:.0} с"
+                ));
+            }
+            let peak = buffer.peak();
+            let lufs = integrated_lufs(&buffer);
+            LoadedSource {
+                name: clean_name(name, "audio.flac"),
+                kind: "flac",
+                source_bytes: bytes.len(),
+                duration_seconds: duration,
+                sample_rate: rate,
+                channels: buffer.channels(),
+                peak: Some(peak),
+                lufs,
+                source: SourceKind::Wav(buffer),
+                rendered: None,
+                render_stats: None,
+                midi_bytes: None,
+            }
         } else if is_midi {
             let smf = parse_smf(bytes).map_err(|e| format!("MIDI не прочитан: {e}"))?;
             if smf.channel_events().is_empty() {
@@ -181,7 +229,7 @@ impl AudioService {
                 midi_bytes: Some(bytes.to_vec()),
             }
         } else {
-            return Err("Поддерживаются только WAV (RIFF/WAVE) и MIDI (MThd)".into());
+            return Err("Поддерживаются только WAV (RIFF/WAVE), FLAC (fLaC) и MIDI (MThd)".into());
         };
 
         // Replacing the source stops any previous playback (and releases WASAPI).
@@ -527,7 +575,7 @@ fn convert_channels(buffer: &AudioBuffer, target: u16) -> Result<AudioBuffer, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsm_audio::{encode_wav, parse_smf, write_smf, ChannelMessage, SampleFormat, SmfEvent, SmfTrack, TrackEvent, WavWriteOptions};
+    use dsm_audio::{encode_flac, encode_wav, parse_smf, write_smf, ChannelMessage, SampleFormat, SmfEvent, SmfTrack, TrackEvent, WavWriteOptions};
 
     fn wav_bytes(rate: u32, channels: u16, samples: Vec<f32>) -> Vec<u8> {
         let buffer = AudioBuffer::new(rate, channels, samples).unwrap();
@@ -621,19 +669,44 @@ mod tests {
         assert!(service.load("bad.mid", b"MThd").is_err());
         assert!(service.load("x.wav", &vec![0u8; MAX_AUDIO_SOURCE_BYTES + 1]).is_err());
 
-        // 120.1 s stereo 48 kHz exceeds the duration limit.
-        let mut samples = vec![0.0f32; 48_000 * 2 * 120 + 4_800 * 2];
-        for sample in &mut samples {
-            *sample = 0.01;
-        }
+        // 301 s mono 8 kHz exceeds the 300 s duration limit without a huge test buffer.
+        let samples = vec![0.01f32; 8_000 * 301];
         let long = encode_wav(
-            &AudioBuffer::stereo(48_000, samples).unwrap(),
+            &AudioBuffer::mono(8_000, samples).unwrap(),
             SampleFormat::I16,
             WavWriteOptions::default(),
         )
         .unwrap();
         assert!(service.load("long.wav", &long).is_err());
         assert_eq!(service.status_json()["loaded"], false);
+    }
+
+    #[test]
+    fn flac_source_decodes_exports_and_stays_lazy() {
+        let mut service = AudioService::new();
+        // 0.5 s stereo 44.1 kHz via the zero-dependency FLAC encoder.
+        let samples = vec![0.1f32; 44_100];
+        let buffer = AudioBuffer::stereo(44_100, samples).unwrap();
+        let flac = encode_flac(&buffer).unwrap();
+        assert_eq!(&flac[..4], b"fLaC");
+        service.load("song.flac", &flac).unwrap();
+        let status = service.status_json();
+        assert_eq!(status["loaded"], true);
+        assert_eq!(status["lazy"], true, "FLAC load must not open the device");
+        assert_eq!(status["source"]["kind"], "flac");
+        assert_eq!(status["source"]["name"], "song.flac");
+        assert_eq!(status["source"]["sample_rate"], 44_100);
+        assert_eq!(status["source"]["channels"], 2);
+        assert!((status["source"]["duration_seconds"].as_f64().unwrap() - 0.5).abs() < 1e-3);
+        assert!(status["source"]["peak"].as_f64().is_some());
+        let (wav, meta) = service.export_wav(AudioExportFormat::I16, 48_000, 2).unwrap();
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(meta["rate"], 48_000);
+        assert!(wav.len() > 44);
+        // Corrupt FLAC must not destroy the already loaded source.
+        assert!(service.load("bad.flac", b"fLaC definitely not flac").is_err());
+        assert_eq!(service.status_json()["source"]["name"], "song.flac");
+        assert_eq!(service.status_json()["lazy"], true);
     }
 
     #[test]

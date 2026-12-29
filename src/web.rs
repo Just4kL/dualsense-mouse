@@ -38,6 +38,8 @@ const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// 0.2.11: raw WAV/MIDI uploads for `POST /api/audio/load` (bounded; core
 /// `AudioService` enforces its own 16 MiB/120 s limits).
 const MAX_AUDIO_BODY_BYTES: usize = crate::audio_service::MAX_AUDIO_SOURCE_BYTES;
+/// 0.2.11: raw GIF/SVG/JPEG/PNG upload for `POST /api/wallpaper/custom`.
+const MAX_WALLPAPER_BODY_BYTES: usize = crate::wallpaper::MAX_CUSTOM_BYTES;
 const IO_TIMEOUT: Duration = Duration::from_secs(6);
 /// Bounded thread/connection budget: a local process cannot exhaust threads by
 /// opening many slow or streaming loopback connections.
@@ -915,6 +917,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "updates": crate::updater::json(shared),
         "battery_health": crate::battery::json(shared),
         "locator": crate::locator::json(shared),
+        "wallpaper": wallpaper_status_response(shared),
         "license": crate::license::status_json(&crate::v2config::data_dir()),
         "reports": crate::reporter::status_json(shared),
         "logs": log::entries(200),
@@ -1031,6 +1034,8 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
         .unwrap_or(0);
     let max_body = if method == "POST" && path == "/api/audio/load" {
         MAX_AUDIO_BODY_BYTES
+    } else if method == "POST" && path == "/api/wallpaper/custom" {
+        MAX_WALLPAPER_BODY_BYTES
     } else {
         MAX_BODY_BYTES
     };
@@ -1118,6 +1123,18 @@ fn audio_status_response(shared: &Shared) -> Value {
         Ok(mut audio) => json!({"ok": true, "audio": audio.status_json()}),
         Err(_) => json!({"ok": false, "error": "Audio Engine недоступен"}),
     }
+}
+
+/// Custom wallpaper status: unlock progress and the stored picture metadata.
+fn wallpaper_status_response(shared: &Shared) -> Value {
+    match shared.wallpaper.lock() {
+        Ok(store) => store.status_json(),
+        Err(_) => json!({"unlocked": false, "used_seconds": 0, "threshold_seconds": crate::wallpaper::UNLOCK_SECONDS, "remaining_seconds": crate::wallpaper::UNLOCK_SECONDS, "custom": {"available": false}}),
+    }
+}
+
+fn wallpaper_json(shared: &Shared) -> Value {
+    json!({"ok": true, "wallpaper": wallpaper_status_response(shared)})
 }
 
 fn send_audio_action(
@@ -1405,6 +1422,37 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             let b: B = parse_json(&req)?;
             shared.set_tester_drag(b.active, b.vx, b.vy);
             send_json(stream, 200, &json!({"ok": true}));
+        }
+        ("POST", "/api/dev/wallpaper") => {
+            // QA-only: move the custom-wallpaper uptime counter directly so the
+            // 10-hour unlock can be tested without waiting.
+            if !dev_hooks_enabled() {
+                return Err((404, "Неизвестный метод API".into()));
+            }
+            #[derive(serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                reset: bool,
+                #[serde(default)]
+                used_seconds: Option<u64>,
+            }
+            let b: B = parse_json(&req)?;
+            let result = shared
+                .wallpaper
+                .lock()
+                .map_err(|_| "Хранилище обоев недоступно".to_string())
+                .map(|mut store| {
+                    if b.reset {
+                        store.dev_reset();
+                    } else if let Some(seconds) = b.used_seconds {
+                        store.dev_set_used(seconds);
+                    }
+                    store.status_json()
+                });
+            match result {
+                Ok(status) => send_json(stream, 200, &json!({"ok": true, "wallpaper": status})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
         }
         ("POST", "/api/dev/anticheat") => {
             // QA-only: simulate an anti-cheat detection (no TTL = until cleared).
@@ -1888,6 +1936,89 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     );
                 }
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", "/api/wallpaper/status") => {
+            send_json(stream, 200, &wallpaper_json(shared));
+        }
+        ("POST", "/api/wallpaper/unlock") => {
+            // Secret code on the About screen (↑↑↓↓←→←→△) calls this.
+            let result = shared
+                .wallpaper
+                .lock()
+                .map_err(|_| "Хранилище обоев недоступно".to_string())
+                .map(|mut store| {
+                    store.unlock_secret();
+                    store.status_json()
+                });
+            match result {
+                Ok(status) => send_json(stream, 200, &json!({"ok": true, "wallpaper": status})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/wallpaper/custom") => {
+            // Raw GIF/SVG/JPEG/PNG bytes in the body; optional percent-encoded
+            // display name in X-DSM-Wallpaper-Name. The type is detected by
+            // magic bytes, never by a client-supplied path or extension.
+            let raw_name = req
+                .headers
+                .get("x-dsm-wallpaper-name")
+                .map(|value| percent_decode(value))
+                .unwrap_or_else(|| "wallpaper".to_string());
+            let result = shared
+                .wallpaper
+                .lock()
+                .map_err(|_| "Хранилище обоев недоступно".to_string())
+                .and_then(|mut store| {
+                    store.store_custom(&raw_name, &req.body)?;
+                    Ok(store.status_json())
+                });
+            match result {
+                Ok(status) => send_json(stream, 200, &json!({"ok": true, "wallpaper": status})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("GET", "/api/wallpaper/custom") => {
+            let image: Option<(String, Vec<u8>)> = shared
+                .wallpaper
+                .lock()
+                .ok()
+                .and_then(|store| store.custom_image());
+            match image {
+                Some((mime, bytes)) => {
+                    // Even if opened directly in a tab, the SVG/HTML payload
+                    // must not run scripts; the UI loads it through a blob URL.
+                    let csp = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+                    send_response(
+                        stream,
+                        200,
+                        &mime,
+                        &bytes,
+                        &[
+                            ("Content-Security-Policy", csp),
+                            ("Content-Disposition", "inline"),
+                        ],
+                    );
+                }
+                None => send_json(
+                    stream,
+                    404,
+                    &json!({"ok": false, "error": "Своя картинка не загружена"}),
+                ),
+            }
+        }
+        ("DELETE", "/api/wallpaper/custom") => {
+            let result = shared
+                .wallpaper
+                .lock()
+                .map_err(|_| "Хранилище обоев недоступно".to_string())
+                .map(|mut store| {
+                    store.remove_custom();
+                    store.status_json()
+                });
+            match result {
+                Ok(status) => send_json(stream, 200, &json!({"ok": true, "wallpaper": status})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
             }
         }
         ("GET", "/api/audio/status") => {

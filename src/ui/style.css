@@ -336,7 +336,10 @@ h1, h2, h3, h4 { font-family: var(--font-display); }
 }
 .input::placeholder, .textarea::placeholder { color: var(--faint); }
 .input:hover, .select:hover, .textarea:hover { border-color: var(--border-strong); }
-.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-bg); background: var(--surface); }
+/* Focus must not reset background-repeat/size/image set by `.select` below:
+   `background` shorthand would tile the chevron across the whole control
+   while its dropdown is open. */
+.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-bg); background-color: var(--surface); }
 .input:disabled, .select:disabled, .textarea:disabled { opacity: 0.5; cursor: not-allowed; }
 .input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .select {
@@ -1392,24 +1395,25 @@ kbd { font: 600 11px/1 var(--mono); padding: 3px 6px; border-radius: 6px; backgr
 .pad-zone.is-pressed .xb-stick { stroke: var(--blue); }
 .pad-zone.is-pressed .xb-guide { stroke: var(--blue); }
 
-/* Xbox photo skin: tag pills follow the photo hotspot map (asymmetric sticks + ABXY diamond) */
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l2"] { left: 18.5%; top: 12.5%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r2"] { left: 81.5%; top: 12.5%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l1"] { left: 29.0%; top: 19.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r1"] { left: 71.0%; top: 19.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="ps"] { left: 49.6%; top: 28.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="create"] { left: 39.0%; top: 40.5%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="options"] { left: 61.0%; top: 40.5%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l3"] { left: 22.0%; top: 39.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r3"] { left: 66.0%; top: 68.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="triangle"] { left: 70.6%; top: 20.5%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="circle"] { left: 86.0%; top: 36.5%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="cross"] { left: 74.0%; top: 51.5%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="square"] { left: 60.5%; top: 27.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_up"] { left: 43.8%; top: 44.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_down"] { left: 43.8%; top: 64.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_left"] { left: 29.5%; top: 54.0%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_right"] { left: 54.5%; top: 54.0%; }
+/* Xbox photo skin: callouts live outside the photo, leader lines point at the real buttons */
+#pad-wrap[data-shape="xbox"] .pad-tag { max-width: 17cqw; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l2"] { left: 8.667%; top: 12.857%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r2"] { left: 91.333%; top: 12.857%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l1"] { left: 8.667%; top: 20.357%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r1"] { left: 91.333%; top: 20.357%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l3"] { left: 8.667%; top: 30%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_up"] { left: 8.667%; top: 39.286%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_left"] { left: 8.667%; top: 46.786%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_down"] { left: 8.667%; top: 54.286%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_right"] { left: 8.667%; top: 61.786%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="triangle"] { left: 91.333%; top: 28.929%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="circle"] { left: 91.333%; top: 36.429%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="square"] { left: 91.333%; top: 43.929%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="cross"] { left: 91.333%; top: 51.429%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r3"] { left: 91.333%; top: 60.714%; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="create"] { left: 33.333%; top: 5%; max-width: 15cqw; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="ps"] { left: 50%; top: 5%; max-width: 15cqw; }
+#pad-wrap[data-shape="xbox"] .pad-tag[data-source="options"] { left: 66.667%; top: 5%; max-width: 15cqw; }
 #pad-wrap[data-shape="xbox"] .pad-tag[data-source="touch_click"],
 #pad-wrap[data-shape="xbox"] .pad-tag[data-source="mute"] { display: none; }
 
@@ -1445,26 +1449,38 @@ kbd { font: 600 11px/1 var(--mono); padding: 3px 6px; border-radius: 6px; backgr
 .pad-shape-photo .pad-zone.zp.is-selected .zone-outline { stroke: var(--blue); filter: drop-shadow(0 0 4px rgba(96, 165, 250, 0.75)); }
 .pad-shape-photo .pad-zone.zp.is-pressed .zone-outline { stroke: var(--green); }
 
-/* DualSense photo skin: tag pills follow the photo hotspot map */
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l2"] { left: 19.1%; top: 13.0%; max-width: 13cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r2"] { left: 80.9%; top: 13.0%; max-width: 13cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l1"] { left: 23.0%; top: 17.5%; max-width: 13.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r1"] { left: 77.0%; top: 17.5%; max-width: 13.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="touch_click"] { left: 51.8%; top: 31.0%; max-width: 12cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="create"] { left: 31.5%; top: 21.5%; max-width: 9cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="options"] { left: 74.0%; top: 21.5%; max-width: 9cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_up"] { left: 27.1%; top: 27.5%; max-width: 11.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_down"] { left: 27.1%; top: 50.5%; max-width: 11.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_left"] { left: 11.5%; top: 37.4%; max-width: 9.2cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_right"] { left: 40.5%; top: 44.0%; max-width: 9.2cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="triangle"] { left: 87.0%; top: 24.5%; max-width: 11.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="square"] { left: 61.9%; top: 36.5%; max-width: 9.2cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="circle"] { left: 93.2%; top: 36.0%; max-width: 9.2cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="cross"] { left: 86.0%; top: 52.0%; max-width: 11.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="ps"] { left: 58.0%; top: 54.0%; max-width: 11.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="mute"] { left: 50.0%; top: 67.4%; max-width: 11.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l3"] { left: 36.0%; top: 77.4%; max-width: 12.5cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r3"] { left: 63.8%; top: 77.4%; max-width: 12.5cqw; }
+/* Photo skins: thin callout lines from each real button to its outside pill. */
+.pad-shape-photo .pad-leader { fill: none; stroke: color-mix(in srgb, var(--blue) 72%, var(--text)); stroke-width: 1.5; stroke-linecap: round; opacity: 0.62; pointer-events: none; transition: stroke var(--t-med) ease, opacity var(--t-med) ease; }
+.pad-shape-photo .pad-leader-dot { fill: var(--blue); stroke: var(--surface); stroke-width: 1.6; pointer-events: none; opacity: 0.9; transition: fill var(--t-med) ease; }
+:root[data-theme="light"] .pad-shape-photo .pad-leader { stroke: color-mix(in srgb, var(--blue) 78%, #0f172a); opacity: 0.72; }
+.pad-shape-photo .pad-zone.zp:hover .pad-leader,
+.pad-shape-photo .pad-zone.zp.is-selected .pad-leader { opacity: 1; stroke: var(--blue); }
+.pad-shape-photo .pad-zone.zp.is-pressed .pad-leader { opacity: 1; stroke: var(--green); }
+.pad-shape-photo .pad-zone.zp.is-pressed .pad-leader-dot { fill: var(--green); }
+
+
+/* DualSense photo skin: callouts live outside the photo, leader lines point at the real buttons */
+#pad-wrap[data-shape="dualsense"] .pad-tag { max-width: 17cqw; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l2"] { left: 8.667%; top: 12.857%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r2"] { left: 91.333%; top: 12.857%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l1"] { left: 8.667%; top: 20.357%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r1"] { left: 91.333%; top: 20.357%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_up"] { left: 8.667%; top: 29.286%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_left"] { left: 8.667%; top: 36.786%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_down"] { left: 8.667%; top: 44.286%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_right"] { left: 8.667%; top: 51.786%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="triangle"] { left: 91.333%; top: 28.929%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="circle"] { left: 91.333%; top: 36.429%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="square"] { left: 91.333%; top: 43.929%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="cross"] { left: 91.333%; top: 51.429%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="create"] { left: 27.778%; top: 5%; max-width: 16cqw; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="touch_click"] { left: 50%; top: 5%; max-width: 15cqw; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="options"] { left: 72.222%; top: 5%; max-width: 16cqw; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l3"] { left: 16.667%; top: 89.643%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="ps"] { left: 38.889%; top: 89.643%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="mute"] { left: 61.111%; top: 89.643%; }
+#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r3"] { left: 83.333%; top: 89.643%; }
+
 
 /* ==========================================================================
    ONBOARDING (first run): motivation + cable approach + live check
@@ -2872,6 +2888,28 @@ html[data-slot="11"] { --sky-top: rgba(22, 32, 84, .31); --sky-glow: rgba(72, 10
 }
 .simple-extra .steam-preview { max-width: 100%; }
 
+/* 0.2.11: custom wallpaper block (GIF/SVG/JPEG/PNG) with 10 h / secret unlock. */
+.cwp-slot { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+#sys-look-card .sys-cwp-field { margin-top: 12px; }
+.cwp-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cwp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cwp-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.cwp-state { display: inline-flex; align-items: center; min-height: 22px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .02em; }
+.cwp-block[data-unlocked="1"] .cwp-state { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, var(--border)); background: color-mix(in srgb, var(--green) 12%, var(--surface-2)); }
+.cwp-note { margin: 0; }
+.cwp-lock { display: flex; flex-direction: column; gap: 6px; max-width: 520px; }
+.cwp-progress { position: relative; height: 8px; border-radius: 999px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); }
+.cwp-progress > span { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--blue), var(--violet, #a78bfa)); transition: width var(--t-med) ease; }
+.cwp-progress-label { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cwp-controls { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cwp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.cwp-toggle-row { margin: 0; }
+.cwp-toggle-row .switch-copy b { font-size: 12.5px; }
+.cwp-format { margin: 0; }
+.cwp-msg { min-height: 16px; margin: 0; color: var(--text-2); }
+.cwp-preview { max-width: 440px; margin-top: 2px; }
+.simple-extra .cwp-preview { max-width: 100%; }
+
 @media (forced-colors: active) {
   .theme-toggle .seg-btn.is-active { border: 1px solid Highlight; color: Highlight; background: Canvas; }
 }
@@ -3030,6 +3068,7 @@ html { scroll-padding-top: 132px; }
 .about-meta dt { color: var(--muted); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
 .about-meta dd { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .about-error { margin: 8px 0; color: #f87171; font-size: 12.5px; }
+.about-unlock-note { margin: 8px 0 0; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--green) 45%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--green) 12%, var(--surface-2)); color: var(--text); font-size: 12.5px; line-height: 1.4; }
 .about-docs { display: grid; gap: 10px; }
 .about-doc { padding: 0; overflow: hidden; }
 .about-doc > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; padding: 14px 18px; cursor: pointer; user-select: none; }
@@ -3272,8 +3311,10 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 .clock-color-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 10.5px; font-weight: 600; color: var(--muted); }
 .clock-color-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clock-color-item input[type="color"][data-clock-source="palette"] { opacity: 0.82; }
+.sys-clock-preview { max-width: 580px; margin: 4px auto 14px; }
+.sys-clock-preview .dsm-clock--card { margin: 0 auto; }
 .sys-clock-palette-field { margin-top: 0; }
-.sys-clock-palette-field .clock-controls { max-width: 760px; }
+.sys-clock-palette-field .clock-controls { max-width: 760px; margin: 0 auto; }
 
 @media (max-width: 860px) {
   .dsm-clock--chip .dsm-clock-extra { display: none; }

@@ -1860,3 +1860,37 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Фото Xbox: зоны кликабельны с клавиатуры и мышью.": "Xbox photo: zones are clickable with keyboard and mouse.",
   "Эмуляция мыши и клавиатуры передана игре/Steam: курсор, колесо, клики и профильные кнопки отключены. Всегда работают только L3+R3 (Alt+Enter), стрелки + свайпы тачпада (↓+↑↓ — свернуть все окна, ↑+↑↓ — развернуть) и виртуальный HID-геймпад, если он включён.": "Mouse and keyboard emulation is handed over to the game/Steam: cursor, wheel, clicks and profile buttons are disabled. Only L3+R3 (Alt+Enter), arrows + touchpad swipes (↓+↑↓ — minimize all windows, ↑+↑↓ — restore) and the virtual HID gamepad (if enabled) always work."
 });
+
+// 0.2.11: custom wallpaper (GIF/SVG/JPEG/PNG) with 10 h / secret unlock,
+// clean About logo and the clock card moved to Settings -> Appearance.
+Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
+  "Логотип Just4Sense": "Just4Sense logo",
+  "Цвет и наклон цифр в шапке. Большое окно часов и тонкая настройка — в разделе «Настройки → Оформление».": "Clock colour and slant in the header. The large clock window and fine tuning live in “Settings → Appearance”.",
+  "Своя картинка": "Custom picture",
+  "Заблокировано": "Locked",
+  "Разблокировано": "Unlocked",
+  "Прогресс разблокировки своей картинки": "Custom picture unlock progress",
+  "Выбрать картинку": "Choose picture",
+  "Показывать фоном": "Show as background",
+  "Убрать": "Remove",
+  "GIF, SVG, JPEG, PNG или JPG · до 24 МиБ. Картинка затемняется и размывается, как обои Steam.": "GIF, SVG, JPEG, PNG or JPG · up to 24 MiB. The picture is dimmed and blurred like the Steam wallpaper.",
+  "GIF, SVG, JPEG, PNG или JPG — до 24 МиБ.": "GIF, SVG, JPEG, PNG or JPG — up to 24 MiB.",
+  "Своя картинка фона разблокирована. Откройте «Настройки → Оформление».": "Custom background picture unlocked. Open “Settings → Appearance”.",
+  "Своя картинка фона разблокирована — откройте «Настройки → Оформление».": "Custom background picture unlocked — open “Settings → Appearance”.",
+  "Своя картинка ещё заблокирована.": "Custom wallpaper is still locked.",
+  "Картинка установлена: ": "Picture set: ",
+  "Картинка удалена.": "Picture removed.",
+  "Загружаем…": "Uploading…",
+  "некорректное расширение": "invalid extension",
+  "Встроенный dsm-audio: WAV/FLAC/MIDI, воспроизведение и экспорт": "Built-in dsm-audio: WAV/FLAC/MIDI playback and export",
+  "Локальный WAV, FLAC или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».": "Local WAV, FLAC or MIDI through the built-in dsm-audio. The stream opens only after pressing Play.",
+  "Выбрать WAV, FLAC или MIDI": "Choose WAV, FLAC or MIDI",
+  "Поддерживаются только WAV (RIFF/WAVE), FLAC (fLaC) и MIDI (MThd)": "Only WAV (RIFF/WAVE), FLAC (fLaC) and MIDI (MThd) are supported"
+});
+window.DSM_I18N_PATTERNS = (window.DSM_I18N_PATTERNS || []).concat([
+  ['^не найден исполняемый файл расширения: (.+)$', 'extension executable not found: $1'],
+  ['^FLAC не прочитан: (.+)$', 'FLAC could not be read: $1'],
+  ['^FLAC не содержит аудиокадров$', 'The FLAC contains no audio frames'],
+  ['^Длительность FLAC ([\\d.,]+) с превышает лимит (\\d+) с$', 'FLAC duration $1 s exceeds the $2 s limit'],
+  ['^Частота FLAC (\\d+) Гц вне допустимого диапазона (\\d+)\\.\\.=(\\d+)$', 'FLAC sample rate $1 Hz is outside $2..=$3 Hz']
+]);

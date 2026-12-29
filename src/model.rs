@@ -637,6 +637,12 @@ impl Profile {
             }
         }
         p.bindings = bindings;
+        // Game profiles are handoff-only and × (Cross) belongs to the game:
+        // never hold/tap the left mouse button from a game profile. This also
+        // cleans existing configs where "games" still had × = LMB hold.
+        if p.kind == ProfileKind::Game {
+            p.bindings.insert("cross".into(), Action::Disabled);
+        }
         p
     }
 
@@ -1133,6 +1139,10 @@ pub struct AppSettings {
     /// Opt-in local Steam wallpaper in the lower layer: top games of the last
     /// 2 weeks from local Steam files only (no network). Default off.
     pub ui_steam_wallpaper: bool,
+    /// 0.2.11: show the user's own GIF/SVG/JPEG/PNG picture as wallpaper.
+    /// The picture itself lives in `<data>/wallpaper/custom.<ext>`; this flag
+    /// only remembers whether it is currently shown.
+    pub ui_custom_wallpaper: bool,
     /// Steam wallpaper blur radius in px (0..30; RC9.8 default 8).
     pub ui_wallpaper_blur: u8,
     /// Steam wallpaper brightness in percent (15..100; lower dims picture).
@@ -1216,6 +1226,7 @@ impl Default for AppSettings {
             ui_effects: UiEffectsMode::Auto,
             ui_effect_theme: UiEffectTheme::Auto,
             ui_steam_wallpaper: false,
+            ui_custom_wallpaper: false,
             ui_wallpaper_blur: 8,
             ui_wallpaper_brightness: 65,
             ui_wallpaper_fullscreen: true,
@@ -1649,6 +1660,12 @@ pub fn default_profiles() -> Vec<Profile> {
             p.scroll.mode = preset.scroll;
         }
     }
+    // Game profiles are handoff-only: × (Cross) belongs to the game and is
+    // never bound to a mouse hold/tap (also enforced for loaded configs in
+    // Profile::clamped).
+    for p in profiles.iter_mut().filter(|p| p.kind == ProfileKind::Game) {
+        p.bindings.insert("cross".into(), Action::Disabled);
+    }
     profiles
 }
 
@@ -1906,6 +1923,27 @@ mod tests {
         assert_eq!(c.profiles.len(), 50);
         assert_eq!(c.profiles[49].id, "extra-27");
         assert!(c.profiles.len() <= MAX_PROFILES);
+    }
+
+    #[test]
+    fn game_profiles_never_bind_cross_to_the_mouse() {
+        let cfg = ConfigV2::default();
+        let games = cfg.find_profile("games").unwrap();
+        assert_eq!(games.kind, ProfileKind::Game);
+        assert_eq!(games.binding("cross"), Action::Disabled);
+        // Existing configs with × = LMB hold in a Game profile are cleaned by clamped().
+        let mut old = Profile {
+            id: "my-game".into(),
+            name: "My game".into(),
+            kind: ProfileKind::Game,
+            ..Profile::default()
+        };
+        old.bindings.insert("cross".into(), Action::mouse(MouseButtonName::Left, MouseMode::Hold));
+        old.bindings.insert("circle".into(), Action::mouse(MouseButtonName::Right, MouseMode::Tap));
+        let clean = old.clamped();
+        assert_eq!(clean.binding("cross"), Action::Disabled);
+        // Other buttons in the profile are untouched.
+        assert_eq!(clean.binding("circle"), Action::mouse(MouseButtonName::Right, MouseMode::Tap));
     }
 
     #[test]

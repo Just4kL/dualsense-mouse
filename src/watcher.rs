@@ -157,6 +157,7 @@ fn target_from_hwnd(hwnd: HWND, skip_own: bool) -> Option<TargetInfo> {
                     path: String::new(),
                     title: window_title(hwnd),
                     fullscreen: false,
+                    game_hint: game_window_class_hint(&class_name(hwnd)),
                 });
             }
             (exe1, String::new())
@@ -173,6 +174,7 @@ fn target_from_hwnd(hwnd: HWND, skip_own: bool) -> Option<TargetInfo> {
     }
     let rect = window_rect(hwnd)?;
     let fullscreen = is_window_fullscreen(hwnd, &rect);
+    let game_hint = game_path_hint(&path) || game_window_class_hint(&class_name(hwnd));
     Some(TargetInfo {
         pid,
         hwnd: hwnd as isize,
@@ -180,7 +182,44 @@ fn target_from_hwnd(hwnd: HWND, skip_own: bool) -> Option<TargetInfo> {
         path,
         title: window_title(hwnd),
         fullscreen,
+        game_hint,
     })
+}
+
+/// Launcher/store folders where windowed games live. A windowed title from
+/// these folders still gets game handoff (× and the rest of the pad stay with
+/// the game; the program must not turn × into a mouse click).
+pub fn game_path_hint(path: &str) -> bool {
+    let p = norm_path(path);
+    if p.is_empty() {
+        return false;
+    }
+    [
+        "\\steamapps\\common\\",
+        "\\epic games\\",
+        "\\gog games\\",
+        "\\gog galaxy\\games\\",
+        "\\ea games\\",
+        "\\origin games\\",
+        "\\ubisoft game launcher\\games\\",
+        "\\battle.net\\",
+        "\\riot games\\",
+        "\\rockstar games\\",
+        "\\xboxgames\\",
+        "\\minecraft\\",
+        "\\games\\",
+    ]
+    .iter()
+    .any(|needle| p.contains(needle))
+}
+
+/// Window classes used by popular game engines: a windowed Unity/Unreal/SDL/
+/// GLFW/Godot title outside known store folders is still treated as a game.
+pub fn game_window_class_hint(class: &str) -> bool {
+    matches!(
+        class,
+        "UnityWndClass" | "UnrealWindow" | "SDL_app" | "GLFW30" | "Godot"
+    )
 }
 
 /// Heuristic: window covers its monitor (borderless/fullscreen) — used only as
@@ -577,8 +616,9 @@ fn game_profile_for(cfg: &ConfigV2, target: Option<&TargetInfo>, steam_game: boo
             return Some(g.id.clone());
         }
     }
-    // Optional heuristic: fullscreen/borderless non-browser window.
-    if t.fullscreen && !non_game_exe(&t.exe) && !t.exe.is_empty() {
+    // Heuristic: fullscreen/borderless non-browser window, plus windowed games
+    // from known launcher folders or engine window classes (Unity/Unreal/...).
+    if (t.fullscreen || t.game_hint) && !non_game_exe(&t.exe) && !t.exe.is_empty() {
         if let Some(g) = cfg.games_profile() {
             return Some(g.id.clone());
         }
@@ -909,5 +949,46 @@ mod tests {
         let unknown = TargetInfo { exe: "game.exe".into(), path: "C:\\Games\\game.exe".into(), hwnd: 2, ..TargetInfo::default() };
         assert_eq!(resolve_profile_id(&cfg, Some(&unknown), true), "games");
         assert_eq!(resolve_profile_id(&cfg, None, false), "desktop");
+    }
+
+    #[test]
+    fn windowed_games_from_launchers_and_engines_get_game_handoff() {
+        let cfg = ConfigV2::default();
+        // Windowed Steam/Epic/GOG title: folder hint even when fullscreen=false.
+        let windowed_steam = TargetInfo {
+            exe: "Game.exe".into(),
+            path: "D:\\SteamLibrary\\steamapps\\common\\MyGame\\Game.exe".into(),
+            fullscreen: false,
+            game_hint: true,
+            hwnd: 41,
+            ..TargetInfo::default()
+        };
+        assert!(game_path_hint(&windowed_steam.path));
+        assert_eq!(game_profile_for(&cfg, Some(&windowed_steam), false), Some("games".to_string()));
+        // Windowed engine title outside store folders (Unity/Unreal classes).
+        let unity = TargetInfo {
+            exe: "MyGame.exe".into(),
+            path: "C:\\Unknown\\MyGame.exe".into(),
+            game_hint: true,
+            hwnd: 42,
+            ..TargetInfo::default()
+        };
+        assert_eq!(game_profile_for(&cfg, Some(&unity), false), Some("games".to_string()));
+        // Known non-game apps stay with their own profiles even with a hint.
+        let notepad = TargetInfo {
+            exe: "notepad.exe".into(),
+            path: "C:\\Windows\\System32\\notepad.exe".into(),
+            game_hint: true,
+            hwnd: 43,
+            ..TargetInfo::default()
+        };
+        assert_eq!(game_profile_for(&cfg, Some(&notepad), false), None);
+        assert!(game_path_hint("C:\\Program Files (x86)\\GOG Galaxy\\Games\\Witcher\\game.exe"));
+        assert!(game_path_hint("C:\\Program Files\\Epic Games\\Fortnite\\Fortnite.exe"));
+        assert!(!game_path_hint("C:\\Windows\\explorer.exe"));
+        assert!(game_window_class_hint("UnityWndClass"));
+        assert!(game_window_class_hint("UnrealWindow"));
+        assert!(game_window_class_hint("GLFW30"));
+        assert!(!game_window_class_hint("Notepad"));
     }
 }

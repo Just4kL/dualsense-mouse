@@ -189,7 +189,7 @@
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
     system: { title: 'Настройки', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
-    audio: { title: 'Аудио', subtitle: 'Встроенный dsm-audio: WAV/MIDI, воспроизведение и экспорт' },
+    audio: { title: 'Аудио', subtitle: 'Встроенный dsm-audio: WAV/FLAC/MIDI, воспроизведение и экспорт' },
     electronika: { title: 'Электроника', subtitle: 'Карманные LCD-игры: Автослалом, Ну погоди!, Весёлый повар, Тайны океана' },
     about: { title: 'О программе', subtitle: 'Credit: версия, release notes, документы и сторонние компоненты' },
   };
@@ -335,6 +335,14 @@
     // 0.2.10-rc4: local Steam wallpaper (opt-in)
     steamWallpaper: null,
     _steamBusy: false,
+    // 0.2.11: custom wallpaper (GIF/SVG/JPEG/PNG) + 10 h / secret-code unlock
+    wallpaper: null,
+    cwpBusy: false,
+    _cwpBlobUrl: '',
+    _cwpUrlSig: '',
+    _cwpTimer: null,
+    _cwpMessage: '',
+    _cwpMessageAt: 0,
     // Entitlement provider status (edition-aware; default build is unlocked)
     license: null,
     // 0.2.10-rc8: About / Credit screen payload (bundled docs, offline)
@@ -583,6 +591,14 @@
 
   // RC9.8: pad mode status panel (localized directly so dynamic values stay clean in EN).
   function pmL(ru, en) { return uiLang() === 'en' ? en : ru; }
+  // Translate a short dynamic label (e.g. "ЛКМ удерж.") through the EN dictionary.
+  function enTr(s) {
+    const text = String(s == null ? '' : s);
+    if (uiLang() !== 'en') return text;
+    try {
+      return (window.DSM_I18N && typeof window.DSM_I18N.t === 'function') ? window.DSM_I18N.t(text) : text;
+    } catch (_) { return text; }
+  }
   function padShapeLabel(shape) {
     if (shape === 'xbox') return 'Xbox';
     if (shape === 'neutral') return pmL('Нейтральный', 'Neutral');
@@ -1167,7 +1183,15 @@
 
   function displayReasonText(d) {
     if (!d) return '';
-    return String(d.reason || d.mode_reason || '').trim();
+    const raw = String(d.reason || d.mode_reason || '').trim();
+    if (!raw) return '';
+    try {
+      if (uiLang() === 'en' && window.DSM_I18N && typeof window.DSM_I18N.t === 'function') {
+        const out = window.DSM_I18N.t(raw);
+        if (out && out !== raw) return out;
+      }
+    } catch (_) { /* fall back to the source text */ }
+    return raw;
   }
   // Windows input-block explanations. A secure desktop / elevated window is a
   // Windows limitation, not a failure: say what still works and what to do.
@@ -2331,6 +2355,7 @@
 
   function updateLiveDom() {
     if (state.booted && typeof syncPadModeUi === 'function') syncPadModeUi();
+    if (state.booted && typeof trackWallpaperSecret === 'function') trackWallpaperSecret();
     const l = state.live || { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [], touch: [], full: true };
     const p = activeProfile();
     const l2t = p ? clampInt(num(p.l2_threshold, 96), 1, 255) : 96;
@@ -3391,7 +3416,14 @@
       if (!isEditingProfileEditor()) { state.editorPending = false; renderProfileEditor(); } else { state.editorPending = true; }
     }
     if (state.screen === 'system') {
-      if (!isEditingSystemText()) renderSystemScreen(); else updateSystemDynamicDom();
+      // Own save (origin "save"): the controls already show the user's choice.
+      // Rebuilding the whole screen here used to drop focus from selects and
+      // replace the clock/colour inputs right after every change; only the
+      // dynamic status blocks need a refresh. External config changes still
+      // re-render the form.
+      if (opts && opts.origin === 'save') updateSystemDynamicDom();
+      else if (!isEditingSystemText()) renderSystemScreen();
+      else updateSystemDynamicDom();
     }
     refreshDriverCard();
   }
@@ -3481,6 +3513,9 @@
     if (data.locator && typeof data.locator === 'object') {
       state.locator = data.locator;
     }
+    if (data.wallpaper && typeof data.wallpaper === 'object') {
+      state.wallpaper = data.wallpaper;
+    }
     if (data.display) state.display = data.display;
     state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
     state._recSig = JSON.stringify(state.recommendations);
@@ -3495,6 +3530,7 @@
     refreshLocatorDom();
     applyEffectsSettings();
     refreshSteamWallpaper(false);
+    refreshCustomWallpaper(false);
 
     if (initial) {
       if (!state.selectedProfileId) {
@@ -3579,7 +3615,10 @@
     });
     if (window.DSM_I18N && window.DSM_I18N.getLang() !== lang) window.DSM_I18N.setLang(lang);
     applyClockPalette();
+    if (typeof updateCustomWallpaperDom === 'function') updateCustomWallpaperDom();
     if (typeof syncPadModeUi === 'function') syncPadModeUi();
+    if (state.booted && state.screen === 'gamepad' && typeof renderInspector === 'function') { try { renderInspector(); } catch (_) {} }
+    if (state.booted && state.screen === 'about') { const an = document.querySelector('#about-unlock-note'); if (an && !an.hidden) { try { showAboutUnlockNotice(); } catch (_) {} } }
     if (ob.active && typeof renderOnboarding === 'function') renderOnboarding();
     const obLive = $('#ob-live-status');
     if (obLive && ob.active) {
@@ -4479,16 +4518,15 @@
     }).join('');
     return '<div class="about-wrap">' +
       '<div class="card about-hero">' +
-        '<div class="about-splash"><img id="about-splash-img" src="/credit-splash.svg" alt="Just4Sense Mouse — заставка Credit" width="1200" height="480" decoding="async"></div>' +
+        '<div class="about-splash"><img id="about-splash-img" src="/credit-splash.svg" alt="Логотип Just4Sense" width="1200" height="480" decoding="async"></div>' +
         '<div class="about-hero-copy">' +
-          '<div class="eyebrow">Credit · О программе</div>' +
           '<h2 class="about-title">Just4Sense Mouse</h2>' +
-          '<p class="about-lead">DualSense Mouse v2 — геймпад, мышь, клавиатура и голосовой оператор в одном приложении.</p>' +
           '<dl class="about-meta">' +
             '<div><dt>Версия</dt><dd id="about-version">—</dd></div>' +
             '<div><dt>Редакция</dt><dd id="about-edition">—</dd></div>' +
             '<div><dt>Документы</dt><dd>Встроены в приложение · работают офлайн</dd></div>' +
           '</dl>' +
+          '<p class="about-unlock-note" id="about-unlock-note" role="status" hidden></p>' +
           '<p class="about-error" id="about-error" role="status" hidden></p>' +
           '<button type="button" class="btn btn-soft btn-sm" data-about-retry hidden>Повторить загрузку</button>' +
         '</div>' +
@@ -5856,11 +5894,20 @@
 
   function applySteamWallpaperDom() {
     syncWallpaperVisualSettings();
-    const enabled = !!(state.config && state.config.app && state.config.app.ui_steam_wallpaper);
+    const app = (state.config && state.config.app) || {};
+    const enabled = !!app.ui_steam_wallpaper;
     const under = $('#fx-under');
     const sw = state.steamWallpaper;
-    const wp = enabled && sw && sw.wallpaper && sw.wallpaper.data_url ? sw.wallpaper : null;
-    if (under && wp) {
+    const steamWp = enabled && sw && sw.wallpaper && sw.wallpaper.data_url ? sw.wallpaper : null;
+    // Custom picture has priority when it is switched on and unlocked.
+    const cwp = wallpaperState();
+    const custom = cwp.custom || {};
+    const cwpEnabled = !!app.ui_custom_wallpaper && !!cwp.unlocked && !!custom.available;
+    const customUrl = cwpEnabled && state._cwpBlobUrl ? state._cwpBlobUrl : '';
+    const activeUrl = customUrl || (steamWp ? steamWp.data_url : '');
+    const activeKind = customUrl ? 'custom' : (steamWp ? 'steam' : '');
+    const activeKey = customUrl ? ('custom|' + (state._cwpUrlSig || '')) : (steamWp ? ('steam|' + steamWp.appid) : '');
+    if (under && activeUrl) {
       let el = $('#fx-wallpaper');
       if (!el) {
         el = document.createElement('div');
@@ -5869,14 +5916,19 @@
         el.setAttribute('aria-hidden', 'true');
         under.insertBefore(el, under.firstChild);
       }
-      if (el.dataset.appid !== String(wp.appid)) {
-        el.dataset.appid = String(wp.appid);
-        el.style.backgroundImage = 'url("' + wp.data_url + '")';
+      if (el.dataset.wpKey !== activeKey) {
+        el.dataset.wpKey = activeKey;
+        el.dataset.appid = activeKind === 'steam' ? String(steamWp.appid) : 'custom';
+        el.style.backgroundImage = 'url("' + activeUrl + '")';
       }
     }
     const el = $('#fx-wallpaper');
-    if (el) el.classList.toggle('is-on', !!wp);
-    $$('.steam-preview').forEach(function (pv) {
+    if (el) {
+      el.classList.toggle('is-on', !!activeUrl);
+      el.dataset.wpKind = activeKind;
+    }
+    $$('.steam-preview:not(.cwp-preview)').forEach(function (pv) {
+      const wp = steamWp;
       if (wp) {
         pv.hidden = false;
         if (pv.dataset.appid !== String(wp.appid)) {
@@ -5891,10 +5943,296 @@
         setText(pv.querySelector('.steam-preview-name'), '');
       }
     });
-    document.documentElement.dataset.steamWallpaper = enabled ? (wp ? 'on' : 'empty') : 'off';
-    if (wp) document.documentElement.dataset.steamAppid = String(wp.appid);
+    document.documentElement.dataset.steamWallpaper = enabled ? (steamWp ? 'on' : 'empty') : 'off';
+    if (steamWp) document.documentElement.dataset.steamAppid = String(steamWp.appid);
     else delete document.documentElement.dataset.steamAppid;
+    document.documentElement.dataset.customWallpaper = cwpEnabled ? (customUrl ? 'on' : 'empty') : 'off';
     updateSteamWallpaperNote();
+    updateCustomWallpaperDom();
+  }
+
+  // ---- 0.2.11: custom wallpaper (GIF / SVG / JPEG / PNG), locked for 10 h ----
+  function wallpaperState() {
+    const w = state.wallpaper;
+    return (w && typeof w === 'object') ? w : {
+      unlocked: false, used_seconds: 0, threshold_seconds: 36000, remaining_seconds: 36000,
+      secret_unlocked: false, custom: { available: false },
+    };
+  }
+  function wallpaperUnlocked() { return !!wallpaperState().unlocked; }
+  function formatWallpaperRemaining(seconds) {
+    const totalMin = Math.max(0, Math.ceil((Number(seconds) || 0) / 60));
+    const h = Math.floor(totalMin / 60), m = totalMin % 60;
+    return pmL(h + ' ч ' + m + ' мин', h + ' h ' + m + ' min');
+  }
+  function customWallpaperFieldsHtml(scope) {
+    const p = 'cwp-' + scope;
+    return '<div class="cwp-block" data-cwp-scope="' + scope + '">' +
+      '<div class="cwp-head"><b class="cwp-title">Своя картинка</b><span class="cwp-state" data-cwp-state>Заблокировано</span></div>' +
+      '<p class="hint cwp-note" data-cwp-note></p>' +
+      '<div class="cwp-lock" data-cwp-lock>' +
+        '<div class="cwp-progress" data-cwp-progress role="progressbar" aria-label="Прогресс разблокировки своей картинки" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-cwp-bar></span></div>' +
+        '<span class="cwp-progress-label" data-cwp-progress-label></span>' +
+      '</div>' +
+      '<div class="cwp-controls" data-cwp-controls hidden>' +
+        '<input type="file" id="' + p + '-file" data-cwp-file accept=".gif,.svg,.jpeg,.jpg,.png,image/gif,image/svg+xml,image/jpeg,image/png" hidden>' +
+        '<div class="cwp-row">' +
+          '<button type="button" class="btn btn-soft btn-sm" data-cwp-pick>Выбрать картинку</button>' +
+          '<label class="switch-row cwp-toggle-row"><span class="switch"><input type="checkbox" data-cwp-toggle><span class="switch-track"></span></span><span class="switch-copy"><b>Показывать фоном</b></span></label>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-cwp-remove>Убрать</button>' +
+        '</div>' +
+        '<span class="hint cwp-format">GIF, SVG, JPEG, PNG или JPG · до 24 МиБ. Картинка затемняется и размывается, как обои Steam.</span>' +
+        '<div class="steam-preview cwp-preview" data-cwp-preview hidden><span class="steam-preview-name" data-cwp-preview-name></span></div>' +
+      '</div>' +
+      '<p class="hint cwp-msg" data-cwp-msg role="status"></p>' +
+    '</div>';
+  }
+  function updateCustomWallpaperDom() {
+    const w = wallpaperState();
+    const unlocked = !!w.unlocked;
+    const custom = w.custom || {};
+    const hasCustom = !!custom.available;
+    const app = (state.config && state.config.app) || {};
+    const enabled = !!app.ui_custom_wallpaper && hasCustom && unlocked;
+    const used = Math.max(0, Number(w.used_seconds) || 0);
+    const threshold = Math.max(1, Number(w.threshold_seconds) || 36000);
+    const pct = Math.max(0, Math.min(100, Math.round(used / threshold * 100)));
+    const remaining = formatWallpaperRemaining(w.remaining_seconds != null ? w.remaining_seconds : Math.max(0, threshold - used));
+    const msg = state._cwpMessage || '';
+    $$('[data-cwp-scope]').forEach(function (block) {
+      block.dataset.unlocked = unlocked ? '1' : '0';
+      block.dataset.hasCustom = hasCustom ? '1' : '0';
+      const set = function (sel, text) { const el = block.querySelector(sel); if (el && el.textContent !== text) el.textContent = text; };
+      set('[data-cwp-state]', unlocked ? pmL('Разблокировано', 'Unlocked') : pmL('Заблокировано', 'Locked'));
+      set('[data-cwp-note]', unlocked
+        ? (hasCustom ? pmL('Текущая картинка: ' + (custom.name || 'wallpaper'), 'Current picture: ' + (custom.name || 'wallpaper')) : pmL('GIF, SVG, JPEG, PNG или JPG — до 24 МиБ.', 'GIF, SVG, JPEG, PNG or JPG — up to 24 MiB.'))
+        : pmL('Откроется через ' + remaining + ' работы программы или секретным кодом в разделе «О программе».', 'Unlocks after ' + remaining + ' of running the program, or with the secret code on the About screen.'));
+      const lock = block.querySelector('[data-cwp-lock]');
+      if (lock) lock.hidden = unlocked;
+      const controls = block.querySelector('[data-cwp-controls]');
+      if (controls) controls.hidden = !unlocked;
+      const prog = block.querySelector('[data-cwp-progress]');
+      if (prog) prog.setAttribute('aria-valuenow', String(pct));
+      const bar = block.querySelector('[data-cwp-bar]');
+      if (bar) bar.style.width = pct + '%';
+      set('[data-cwp-progress-label]', pmL('Наработано ' + Math.floor(used / 3600) + ' ч ' + Math.floor((used % 3600) / 60) + ' мин из 10 ч', 'Elapsed ' + Math.floor(used / 3600) + ' h ' + Math.floor((used % 3600) / 60) + ' min of 10 h'));
+      const pick = block.querySelector('[data-cwp-pick]');
+      if (pick) pick.disabled = !!state.cwpBusy;
+      const remove = block.querySelector('[data-cwp-remove]');
+      if (remove) remove.disabled = !!state.cwpBusy || !hasCustom;
+      const toggle = block.querySelector('[data-cwp-toggle]');
+      if (toggle) { toggle.checked = enabled; toggle.disabled = !!state.cwpBusy || !hasCustom; }
+      const preview = block.querySelector('[data-cwp-preview]');
+      if (preview) {
+        const show = hasCustom && !!state._cwpBlobUrl;
+        preview.hidden = !show;
+        if (show) {
+          if (preview.dataset.cwpSig !== state._cwpUrlSig) {
+            preview.dataset.cwpSig = state._cwpUrlSig;
+            preview.style.backgroundImage = 'url("' + state._cwpBlobUrl + '")';
+          }
+          set('[data-cwp-preview-name]', custom.name || 'wallpaper');
+        } else {
+          preview.dataset.cwpSig = '';
+          preview.style.backgroundImage = '';
+          set('[data-cwp-preview-name]', '');
+        }
+      }
+      set('[data-cwp-msg]', msg);
+    });
+  }
+  function setCwpMessage(text) {
+    state._cwpMessage = text || '';
+    state._cwpMessageAt = Date.now();
+    updateCustomWallpaperDom();
+  }
+  async function ensureCustomWallpaperUrl(force) {
+    const w = wallpaperState();
+    const custom = w.custom || {};
+    if (!custom.available) {
+      if (state._cwpBlobUrl) { try { URL.revokeObjectURL(state._cwpBlobUrl); } catch (_) {} }
+      state._cwpBlobUrl = '';
+      state._cwpUrlSig = '';
+      return '';
+    }
+    const sig = [custom.name || '', custom.bytes || 0, custom.uploaded_at || 0].join('|');
+    if (!force && state._cwpBlobUrl && state._cwpUrlSig === sig) return state._cwpBlobUrl;
+    try {
+      const res = await fetch('/api/wallpaper/custom', {
+        headers: { 'X-DSM-Token': state.token || '' }, cache: 'no-store', credentials: 'omit',
+      });
+      if (res.status === 401) { sessionExpired(); return ''; }
+      if (!res.ok) return '';
+      const blob = await res.blob();
+      if (state._cwpBlobUrl) { try { URL.revokeObjectURL(state._cwpBlobUrl); } catch (_) {} }
+      state._cwpBlobUrl = URL.createObjectURL(blob);
+      state._cwpUrlSig = sig;
+      return state._cwpBlobUrl;
+    } catch (_) {
+      return '';
+    }
+  }
+  async function refreshCustomWallpaper(force) {
+    if (force || !state.wallpaper) {
+      try {
+        const data = await api('/api/wallpaper/status');
+        if (data && data.wallpaper) state.wallpaper = data.wallpaper;
+      } catch (err) {
+        if (err && err.unauthorized) return;
+      }
+    }
+    await ensureCustomWallpaperUrl(force);
+    applySteamWallpaperDom();
+  }
+  function startWallpaperPoll() {
+    if (state._cwpTimer) return;
+    state._cwpTimer = setInterval(function () {
+      if (!state.booted || state.sessionExpired) return;
+      if (!wallpaperUnlocked()) refreshCustomWallpaper(false);
+    }, 60000);
+  }
+  function setCustomWallpaperEnabled(on) {
+    if (!state.config) return;
+    const w = wallpaperState();
+    if (on && (!w.unlocked || !(w.custom && w.custom.available))) return;
+    const a = appCfgMut();
+    a.ui_custom_wallpaper = !!on;
+    if (on) a.ui_steam_wallpaper = false;
+    applySteamWallpaperDom();
+    scheduleSave();
+    if (on) ensureCustomWallpaperUrl(false).then(function () { applySteamWallpaperDom(); });
+  }
+  async function uploadCustomWallpaper(file) {
+    if (!file || state.cwpBusy) return;
+    if (!wallpaperUnlocked()) { setCwpMessage(pmL('Своя картинка ещё заблокирована.', 'Custom wallpaper is still locked.')); return; }
+    state.cwpBusy = true;
+    setCwpMessage(pmL('Загружаем…', 'Uploading…'));
+    try {
+      const res = await fetch('/api/wallpaper/custom', {
+        method: 'POST',
+        headers: { 'X-DSM-Token': state.token || '', 'X-DSM-Wallpaper-Name': encodeURIComponent(file.name || 'wallpaper') },
+        body: file, cache: 'no-store', credentials: 'omit',
+      });
+      if (res.status === 401) { sessionExpired(); return; }
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || (pmL('Не удалось загрузить картинку (HTTP ', 'Could not upload the picture (HTTP ') + res.status + ')'));
+      }
+      state.wallpaper = data.wallpaper || state.wallpaper;
+      const a = appCfgMut();
+      a.ui_custom_wallpaper = true;
+      a.ui_steam_wallpaper = false;
+      state._cwpMessage = '';
+      await ensureCustomWallpaperUrl(true);
+      scheduleSave();
+      state._cwpMessage = pmL('Картинка установлена: ' + (file.name || 'wallpaper'), 'Picture set: ' + (file.name || 'wallpaper'));
+    } catch (err) {
+      state._cwpMessage = err.message || pmL('Не удалось загрузить картинку', 'Failed to load the picture');
+    } finally {
+      state.cwpBusy = false;
+      applySteamWallpaperDom();
+    }
+  }
+  async function removeCustomWallpaper() {
+    if (state.cwpBusy) return;
+    state.cwpBusy = true;
+    updateCustomWallpaperDom();
+    try {
+      const data = await api('/api/wallpaper/custom', { method: 'DELETE' });
+      if (data && data.wallpaper) state.wallpaper = data.wallpaper;
+      if (state._cwpBlobUrl) { try { URL.revokeObjectURL(state._cwpBlobUrl); } catch (_) {} }
+      state._cwpBlobUrl = '';
+      state._cwpUrlSig = '';
+      const a = appCfgMut();
+      a.ui_custom_wallpaper = false;
+      scheduleSave();
+      state._cwpMessage = pmL('Картинка удалена.', 'Picture removed.');
+    } catch (err) {
+      state._cwpMessage = err.message || pmL('Не удалось удалить картинку', 'Could not remove the picture');
+    } finally {
+      state.cwpBusy = false;
+      applySteamWallpaperDom();
+    }
+  }
+  async function unlockWallpaperBySecret() {
+    try {
+      const data = await api('/api/wallpaper/unlock', { method: 'POST', body: { code: 'secret' } });
+      if (data && data.wallpaper) state.wallpaper = data.wallpaper;
+      applySteamWallpaperDom();
+      if (state.screen === 'about') showAboutUnlockNotice();
+      makeToast(pmL('Своя картинка фона разблокирована — откройте «Настройки → Оформление».', 'Custom background picture unlocked — open “Settings → Appearance”.'), 'success', 5200);
+    } catch (err) {
+      if (!err.unauthorized) makeToast(err.message || pmL('Не удалось разблокировать', 'Unlock failed'), 'error', 4200);
+    }
+  }
+  function showAboutUnlockNotice() {
+    const note = $('#about-unlock-note');
+    if (!note) return;
+    note.hidden = false;
+    note.textContent = pmL('Своя картинка фона разблокирована. Откройте «Настройки → Оформление».', 'Custom background picture unlocked. Open “Settings → Appearance”.');
+  }
+  // Secret code on the About screen: ↑ ↑ ↓ ↓ ← → ← → Triangle.
+  const WALLPAPER_SECRET_SEQ = ['dpad_up', 'dpad_up', 'dpad_down', 'dpad_down', 'dpad_left', 'dpad_right', 'dpad_left', 'dpad_right', 'triangle'];
+  function trackWallpaperSecret() {
+    const l = state.live || {};
+    const pressed = Array.isArray(l.pressed) ? l.pressed : [];
+    const nowSet = new Set(pressed);
+    const prev = state._wpPrevPressed || new Set();
+    state._wpPrevPressed = nowSet;
+    if (state.screen !== 'about' || wallpaperUnlocked() || document.visibilityState !== 'visible') {
+      state._wpSeq = null;
+      return;
+    }
+    let seq = state._wpSeq || { progress: 0, last: 0, start: 0, cooldown: 0 };
+    const now = Date.now();
+    const edges = [];
+    pressed.forEach(function (id) { if (!prev.has(id)) edges.push(id); });
+    if (!edges.length) { state._wpSeq = seq; return; }
+    if (seq.cooldown && now < seq.cooldown) { state._wpSeq = seq; return; }
+    edges.forEach(function (id) {
+      const timedOut = (seq.last && now - seq.last > 1500) || (seq.start && now - seq.start > 8000);
+      if (timedOut) { seq.progress = 0; seq.start = 0; }
+      const expected = WALLPAPER_SECRET_SEQ[Math.min(seq.progress, WALLPAPER_SECRET_SEQ.length - 1)];
+      if (id === expected) {
+        if (seq.progress === 0) seq.start = now;
+        seq.last = now;
+        seq.progress += 1;
+        if (seq.progress >= WALLPAPER_SECRET_SEQ.length) {
+          seq.progress = 0; seq.start = 0; seq.last = 0; seq.cooldown = now + 3000;
+          unlockWallpaperBySecret();
+        }
+      } else if (id === 'dpad_up') {
+        seq.progress = 1; seq.start = now; seq.last = now;
+      } else {
+        seq.progress = 0; seq.start = 0; seq.last = 0;
+      }
+    });
+    state._wpSeq = seq;
+  }
+  function onCwpClick(e) {
+    const el = e.target && e.target.closest ? e.target.closest('[data-cwp-pick],[data-cwp-remove]') : null;
+    if (!el) return;
+    const block = el.closest('[data-cwp-scope]');
+    if (!block) return;
+    if (el.hasAttribute('data-cwp-pick')) {
+      if (!wallpaperUnlocked() || state.cwpBusy) return;
+      const input = block.querySelector('[data-cwp-file]');
+      if (input) input.click();
+      return;
+    }
+    if (el.hasAttribute('data-cwp-remove')) removeCustomWallpaper();
+  }
+  function onCwpChange(e) {
+    const el = e.target;
+    if (!el || !el.matches) return;
+    if (el.matches('[data-cwp-file]')) {
+      const file = el.files && el.files[0];
+      if (file) uploadCustomWallpaper(file);
+      el.value = '';
+      return;
+    }
+    if (el.matches('[data-cwp-toggle]')) setCustomWallpaperEnabled(!!el.checked);
   }
 
   // ---- 0.2.10-rc3: SOS "Find gamepad" ----
@@ -6015,11 +6353,7 @@
       '<div class="simple-col simple-col-main">' +
       '<section class="card simple-clock" id="simple-clock-card">' +
         '<div class="card-head"><div><div class="eyebrow">Часы</div><h2 class="card-title">Ретро-часы</h2>' +
-          '<p class="card-desc">Семисегментный циферблат: часы, минуты, секунды, день недели и дата. Цветовая гамма настраивается и сразу применяется в шапке и на этой карточке.</p></div></div>' +
-        '<div class="dsm-clock dsm-clock--card" id="simple-clock" role="timer" aria-label="Часы">' +
-          '<div class="dsm-clock-digits" data-clock-digits aria-hidden="true"></div>' +
-          '<div class="dsm-clock-extra" aria-hidden="true"><span class="dsm-clock-day" data-clock-day>—</span><span class="dsm-clock-date" data-clock-date></span></div>' +
-        '</div>' +
+          '<p class="card-desc">Цвет и наклон цифр в шапке. Большое окно часов и тонкая настройка — в разделе «Настройки → Оформление».</p></div></div>' +
         '<div class="simple-clock-palette">' + clockControlsHtml('simple', app) + '</div>' +
       '</section>' +
       '<section class="card simple-hero">' +
@@ -6086,6 +6420,7 @@
           '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети.</small></span></label>' +
         '<p class="hint" id="simple-steam-wallpaper-note"></p>' +
         '<div class="steam-preview" id="simple-steam-preview" hidden><span class="steam-preview-name"></span></div>' +
+        '<div class="cwp-slot">' + customWallpaperFieldsHtml('simple') + '</div>' +
         '<details class="simple-help"><summary>Что умеют кнопки</summary><ul>' +
           '<li><b>×</b> — левая кнопка мыши, <b>○</b> — правая (в профиле «Рабочий стол»), <b>△</b> — Esc.</li>' +
           '<li><b>Левая ручка</b> двигает курсор, вторая ручка — прокрутка.</li>' +
@@ -6289,6 +6624,7 @@
       updateClock(true);
     }
     updateSimpleDom();
+    updateCustomWallpaperDom();
   }
   function onSimpleClick(e) {
     if (!state.config) return;
@@ -6354,6 +6690,7 @@
     if (el.matches('[data-simple-steam-wallpaper]')) {
       const a = appCfgMut();
       a.ui_steam_wallpaper = !!el.checked;
+      if (el.checked) a.ui_custom_wallpaper = false;
       applySteamWallpaperDom();
       refreshSteamWallpaper(false);
       updateSimpleDom();
@@ -6413,7 +6750,7 @@
             '<div>' +
               '<div class="eyebrow">dsm-audio</div>' +
               '<h2 class="card-title">Аудио</h2>' +
-              '<p class="card-desc">Локальный WAV или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».</p>' +
+              '<p class="card-desc">Локальный WAV, FLAC или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».</p>' +
             '</div>' +
             '<button type="button" class="btn btn-soft btn-sm" data-audio-refresh>Обновить статус</button>' +
           '</div>' +
@@ -6421,8 +6758,8 @@
             '<div class="audio-block">' +
               '<span class="audio-label">Источник</span>' +
               '<div class="audio-file">' +
-                '<input type="file" id="audio-file" accept=".wav,.mid,.midi,audio/wav,audio/midi" data-audio-file hidden>' +
-                '<button type="button" class="btn btn-soft btn-sm" data-audio-pick>Выбрать WAV или MIDI</button>' +
+                '<input type="file" id="audio-file" accept=".wav,.flac,.mid,.midi,audio/wav,audio/flac,audio/x-flac,audio/midi" data-audio-file hidden>' +
+                '<button type="button" class="btn btn-soft btn-sm" data-audio-pick>Выбрать WAV, FLAC или MIDI</button>' +
                 '<span class="audio-source-name" data-audio-out="name">Файл не загружен</span>' +
               '</div>' +
               '<span class="audio-label">Ленивый сервис: поток и WASAPI открываются только по Play; лимит 24 голоса.</span>' +
@@ -6541,7 +6878,11 @@
       const value = Number(pb.volume !== undefined ? pb.volume : 0.8);
       vol.value = String(Math.max(0, Math.min(1.5, value)));
     }
-    host.querySelectorAll('[data-audio-pick], [data-audio-export], [data-audio-render]').forEach(function (b) {
+    // Choosing a new source must stay possible before anything is loaded;
+    // only the export/render actions depend on a loaded source.
+    const pickBtn = host.querySelector('[data-audio-pick]');
+    if (pickBtn) pickBtn.disabled = busy;
+    host.querySelectorAll('[data-audio-export], [data-audio-render]').forEach(function (b) {
       b.disabled = busy || !loaded;
     });
     const playBtn = host.querySelector('[data-audio-play]');
@@ -7204,7 +7545,7 @@
     else if (type === 'mouse') body = mouseBodyHtml(action);
     else if (type === 'launch') body = launchBodyHtml(src, action);
     else if (type === 'system') body = systemBodyHtml(action);
-    else body = '<div class="insp-note">Зона отключена и ничего не делает. Нажмите «Записать» выше, чтобы назначить клавишу или сочетание, или выберите другой тип действия.</div>';
+    else body = '<div class="insp-note">' + pmL('Зона отключена и ничего не делает. Нажмите «Записать» выше, чтобы назначить клавишу или сочетание, или выберите другой тип действия.', 'This zone is disabled and does nothing. Press “Record” above to assign a key or shortcut, or choose another action type.') + '</div>';
     const typeOpts = ACTION_TYPES.map(function (t) {
       return '<option value="' + t[0] + '"' + (t[0] === type ? ' selected' : '') + '>' + t[1] + '</option>';
     }).join('');
@@ -7259,8 +7600,8 @@
       '<div class="insp-layer-head"><span class="insp-layer-tag">С □</span><b>' + esc(label) + '</b>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-goto-source="' + escAttr(chordId) + '">Настроить</button></div>' +
       '<p class="hint">' + (dis
-        ? 'Для «' + esc(label) + '» действие не задано — при зажатом □ сработает обычное действие этой кнопки (' + esc(shortAction(getBinding(p, src))) + ').'
-        : 'При зажатом □ вместо обычного действия сработает: <b>' + esc(describeAction(a)) + '</b>') + '</p></div>';
+        ? pmL('Для «' + label + '» действие не задано — при зажатом □ сработает обычное действие этой кнопки (' + shortAction(getBinding(p, src)) + ').', 'No action is assigned to “' + label + '” — while □ is held, this button’s usual action applies (' + enTr(shortAction(getBinding(p, src))) + ').')
+        : pmL('При зажатом □ вместо обычного действия сработает: <b>' + esc(describeAction(a)) + '</b>', 'While □ is held, this fires instead of the usual action: <b>' + esc(describeAction(a)) + '</b>')) + '</p></div>';
   }
 
   function squareHelpHtml() {
@@ -8933,6 +9274,12 @@
             '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
             '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
           '</div>' +
+          '<div class="sys-clock-preview">' +
+            '<div class="dsm-clock dsm-clock--card" id="sys-clock" role="timer" aria-label="Часы">' +
+              '<div class="dsm-clock-digits" data-clock-digits aria-hidden="true"></div>' +
+              '<div class="dsm-clock-extra" aria-hidden="true"><span class="dsm-clock-day" data-clock-day>—</span><span class="dsm-clock-date" data-clock-date></span></div>' +
+            '</div>' +
+          '</div>' +
           '<div class="sys-clock-palette-field sys-span2">' + clockControlsHtml('sys', app) + '</div>' +
 
             '<div class="form-grid sys-wp-tune">' +
@@ -8943,6 +9290,7 @@
           '<div class="mini-field sys-steam-field"><label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="ui_steam_wallpaper"' + (app.ui_steam_wallpaper ? ' checked' : '') + '><span class="switch-track"></span></span>' +
             '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.</small></span></label>' +
             '<span class="hint" id="sys-steam-wallpaper-note"></span><div class="steam-preview" id="sys-steam-preview" hidden><span class="steam-preview-name"></span></div></div>' +
+          '<div class="mini-field sys-cwp-field">' + customWallpaperFieldsHtml('sys') + '</div>' +
         '</div>' +
 
         '<div class="card sys-card" id="sys-autostart-card">' +
@@ -9038,6 +9386,8 @@
       '</div>';
     syncRanges(host);
     layoutSystemTabs(host);
+    applyClockPalette();
+    updateClock(true);
     applySteamWallpaperDom();
     updateEnergyDom();
     updateGameHapticsDom();
@@ -9614,6 +9964,7 @@
       if (el.dataset.appToggle === 'auto_update' || el.dataset.appToggle === 'hide_pin_from_capture' || el.dataset.appToggle === 'update_pin_required') refreshUpdatesDom(true);
       if (el.dataset.appToggle === 'energy_saver') updateEnergyDom();
       if (el.dataset.appToggle === 'ui_steam_wallpaper') {
+        if (el.checked) state.config.app.ui_custom_wallpaper = false;
         applySteamWallpaperDom();
         refreshSteamWallpaper(false);
       }
@@ -9892,6 +10243,9 @@
       audioHost.addEventListener('change', onAudioChange);
       audioHost.addEventListener('input', onAudioInput);
     }
+    // 0.2.11: custom wallpaper controls live in both Simple and Advanced cards.
+    document.addEventListener('click', onCwpClick);
+    document.addEventListener('change', onCwpChange);
     // 0.2.11 clock tuning (shared by the Home card and System -> Look):
     // Straight | Lean toggle, per-marker colour inputs, apply-to-all/reset.
     document.addEventListener('click', onClockControlClick);
@@ -10142,6 +10496,7 @@
     });
     updateDaypart();
     startClock();
+    startWallpaperPoll();
     if (state.config) applyEffectsSettings();
   }
 

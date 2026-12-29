@@ -19,10 +19,12 @@ Xbox Wireless Controller (Xbox One / Series X|S / Elite) работают как
 - **0.2.11 — Audio Engine (`dsm-audio 0.2.0-alpha.11`) в оболочке (на базе rc9.8):**
   workspace `crates/dsm-audio` (zero-dep; `windows-sys` только в `wasapi.rs`, `unsafe`
   только там) + ленивый `AudioService`. В «Продвинутом» режиме — карточка **«Аудио»**:
-  локальный WAV/MIDI, голоса ≤ 24, транспорт Play/Pause/Resume/Stop, перемотка и
-  громкость, проверка рендера и экспорт WAV `u8/i16/i32/f32` (44,1/48 кГц, моно/стерео),
-  сохранение исходного MIDI. API `GET /api/audio/status`, `POST /api/audio/load|play|pause|resume|stop|seek|volume|render|export|export-midi`
-  за loopback + bearer + Host/Origin; лимиты 16 МиБ / 120 с. WASAPI (shared,
+  локальный WAV, нативный **FLAC** (`fLaC`, декодер `dsm-audio`) или MIDI, голоса ≤ 24,
+  транспорт Play/Pause/Resume/Stop, перемотка и громкость, проверка рендера и экспорт
+  WAV `u8/i16/i32/f32` (44,1/48 кГц, моно/стерео), сохранение исходного MIDI.
+  Кнопка «Выбрать WAV, FLAC или MIDI» и «Обновить статус» активны сразу, до загрузки
+  файла. API `GET /api/audio/status`, `POST /api/audio/load|play|pause|resume|stop|seek|volume|render|export|export-midi`
+  за loopback + bearer + Host/Origin; лимиты 32 МиБ / 300 с. WASAPI (shared,
   event-driven) открывается только по Play и освобождается по Stop/закрытию UI
   (`memtrim::trim`); без устройства — понятная ошибка, офлайн-рендер работает.
   **SMF-совместимость:** chunk-длины и поля заголовка MIDI переведены на big-endian
@@ -504,7 +506,7 @@ powershell -File scripts\build-update-manifest.ps1
 
 ## Документация
 
-- `docs/AUDIO.md` — Audio Engine 0.2.11: `crates/dsm-audio` (alpha.11), ленивый `AudioService`, `/api/audio/*`, карточка «Аудио» в Advanced, WASAPI, лимиты/безопасность, SMF big-endian фикс, проверки и замеры.
+- `docs/AUDIO.md` — Audio Engine 0.2.11: `crates/dsm-audio` (alpha.11), ленивый `AudioService`, `/api/audio/*`, карточка «Аудио» в Advanced, WASAPI, FLAC, лимиты 32 МиБ / 300 с и безопасность, SMF big-endian фикс, проверки и замеры; исправление «мёртвой» кнопки выбора файла и полный UI-цикл транспорта.
 - `docs/CLOCK.md` — цифровые часы 0.2.11 «Фосфор»: единый стиль всех гамм (включая `violet`/«Ультрафиолет»), без второго цвета секунд, увеличенные интервалы, переключатель «Прямой | Наклонный» (`app.clock_lean`), цвета по маркерам (`app.clock_colors`), «Применить ко всему»/«Сбросить цвета», переименование «Система → Настройки» и «Задачи → Системные».
 - `docs/release-notes-0.2.10-beta-rc9.8.md` — текущие изменения RC9.8 (UI/UX-полировка, обои, «Неоновый фосфор», онбординг, авто-режим геймпада 1.2.0, отвязка DOOM от обновлений).
 - `docs/TRUST.md` — доверие и ограничения 0.2.10-beta-rc9.7: что подписано, что нет, сеть, драйвер 1.2.0/ABI 3 (RumblePad 2, HID PID FFB, OEMForceFeedback в реестре), PIN, приватность, батарея, лицензия, редакции/гейтинг, Credit (офлайн-документы и копирайт), управление DOOM, «Электроника» (локальный LCD-движок, управление с геймпада через live-поток и захват ввода с TTL 5 с), виртуальный геймпад, полная ENG-локализация, подготовка аудио/STT, эффекты оформления, локальные обои Steam, Xbox Wireless Controller, SOS-поиск геймпада, STT 0.2.7 (hotwords 128 + команды, запись «ВКЛ / ВЫКЛ» и до 300 с, необязательное кодовое слово, минимальное окно ожидания, голос только в RAM), цифровые часы (шапка + Главная, 6 гамм, «Авто»: серебро ночью / зелёный днём), встроенная иконка EXE и совместимость с оболочкой Smooth.
@@ -520,6 +522,7 @@ powershell -File scripts\build-update-manifest.ps1
 - `docs/AUDIO-STT-PREP.md` — подготовка (pre-prep) интеграции `dsm-audio` и языковой STT-модели без изменения внешней папки движка.
 - `docs/ROUNDTABLE-0.2.11.md` — стол переговоров 0.2.11: три самостоятельных ядра (Input Engine, Audio Engine, Command Engine / STT), Just4Sense как оболочка-координатор, план слияния `dsm-audio` 0.2.0-alpha.11/12, этапы/ворота, риски (RAM/DoS, разбиение `app.js`); этапы 1–2 Audio Engine (workspace, `AudioService`, `/api/audio/*`, карточка «Аудио», WASAPI, экспорт) реализованы на базе rc9.8.
 - `docs/ROUNDTABLE-0.2.11-APPJS-SPLIT.md` — решение стола: не дробить `app.js` до завершения merge/QA; вынос чистых таблиц — отдельной задачей после стабилизации.
+- `docs/ROUNDTABLE-0.2.11-AUDIO.md` — стол переговоров 2026-12-30: обратная связь владельца (починка Audio Engine: кнопка выбора WAV/FLAC/MIDI, FLAC, лимиты, полный UI-цикл; своя фоновая картинка с разблокировкой 10 ч/секретным кодом; чистый топпер и лого About; перенос большого окна часов в «Настройки → Оформление» и фикс шеврона select; выноски-подписи геймпада вне фото; приоритет × для игр и Handoff оконных игр), проверки, риски и релизные ворота.
 - `docs/ROUNDTABLE-0.2.11-REGRESSION.md` — стол переговоров и регрессия 2026-12-29: host-прогон 205/205 (188 + 15 проверок follow-up онбординга Шага 1: чистый экран с крупным Just4Sense, темы, motion-эффекты с лучами и реальными DualSense/Xbox, ожидание подтверждённой модели, стабильность RU/EN и фикс save-loop A→B→A + 2 проверки фото-скинов экрана «Геймпад»: фото распознанного DualSense/Xbox вместо векторной схемы) + unit/smoke, новые проверки (WASAPI-транспорт, онбординг-гейт, синхронизация часов в «Настройках»), релизные ворота (dist/VM/версия/ push `main`).
 - `docs/BATTERY.md` — батарея DualSense: что даёт HID (уровень 0–10 и статус), почему метод Chalmers недоступен через HID, формулы оценок, внешнее измерение остаточной ёмкости, API и формат `battery/telemetry.json`.
 - `docs/STEAM-LICENSE.md` — лицензии, офлайн-токены и архитектура будущей продажи через Steam.

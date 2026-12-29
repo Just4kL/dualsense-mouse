@@ -49,6 +49,7 @@ mod tray;
 mod updater;
 mod v2config;
 mod version;
+mod wallpaper;
 mod watcher;
 mod web;
 mod win;
@@ -298,6 +299,7 @@ fn main() {
     while shared.running.load(Ordering::Relaxed) {
         reporter::beat_main();
         shared.maybe_save();
+        shared.wallpaper_tick();
         memtrim::maybe_auto_trim(&shared);
         if last_mem_publish.elapsed() >= Duration::from_secs(2) {
             memtrim::publish_memory(&shared);
@@ -312,6 +314,7 @@ fn main() {
         let _ = h.join();
     }
     shared.flush_save(true);
+    shared.flush_wallpaper();
     unsafe {
         timeEndPeriod(1);
     }

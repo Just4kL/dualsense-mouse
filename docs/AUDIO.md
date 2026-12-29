@@ -1,10 +1,12 @@
 # Audio Engine (`dsm-audio`) в Just4Sense Mouse
 
 Статус: этапы 1–2 плана 0.2.11 (workspace + ленивый `AudioService`, `/api/audio/*`,
-карточка «Аудио» в «Продвинутом» режиме, WASAPI и офлайн-экспорт). Версия ядра —
-`dsm-audio 0.2.0-alpha.11`, версия оболочки — `0.2.10-beta-rc9.8` (рабочая база
-0.2.11). Звуковые события «Электроники», системные уведомления и haptic-intent в
-этот этап не входят.
+карточка «Аудио» в «Продвинутом» режиме, WASAPI и офлайн-экспорт) + исправление
+мёртвых кнопок UI, подключение штатного FLAC-декодера `dsm-audio` и подъём
+лимитов до 32 МиБ / 300 с. Версия ядра — `dsm-audio 0.2.0-alpha.11`, версия
+оболочки — `0.2.10-beta-rc9.8` (рабочая база 0.2.11). Звуковые события
+«Электроники», системные уведомления и haptic-intent в этот этап не входят.
+Итоги аудита и решения — `docs/ROUNDTABLE-0.2.11-AUDIO.md`.
 
 ## 1. Происхождение и границы
 
@@ -25,8 +27,9 @@
   туда отдельным согласованным изменением.
 - В `crates/dsm-audio` также лежат модули `command.rs`, `asr.rs`, `voice.rs`
   (по плану 0.2.11 они относятся к будущему Command Engine и не вызываются из
-  `/api/audio/*`) и `flac`/`ps1_spu` (не подключены к UI/API оболочки; их
-  поставка/feature-gate — отдельное решение, этап 5 плана).
+  `/api/audio/*`), `flac` (подключён к `AudioService`/UI/API: декодирование
+  нативного FLAC без внешних зависимостей) и `ps1_spu` (не подключён к
+  UI/API оболочки; его поставка/feature-gate — отдельное решение, этап 5 плана).
 - `src/audio.rs` (заставка скрытого DOOM через `PlaySoundW`) не изменён и не
   использует `dsm-audio`.
 - `ffmpeg`, ASR-модели, эмуляторы PS1 и ассеты Sony в поставку/ядро не входят.
@@ -39,12 +42,15 @@
 `src/audio_service.rs` (`AudioService`) — единственная точка входа оболочки:
 
 - **Загрузка:** WAV (RIFF/WAVE, PCM 8/16/32-bit, IEEE float 32, `WAVE_FORMAT_EXTENSIBLE`,
-  моно/стерео, частота 8–192 кГц) или MIDI SMF (format 0/1, PPQN; format 2 и
+  моно/стерео, частота 8–192 кГц), нативный FLAC (`fLaC`, 4–32 бит, моно/стерео,
+  декодер `dsm-audio`, проверка MD5) или MIDI SMF (format 0/1, PPQN; format 2 и
   SMPTE отклоняются). Формат определяется по magic-байтам, а не по расширению
-  или пути клиента.
-- **Лимиты:** тело загрузки ≤ 16 МиБ, длительность источника ≤ 120 с (WAV —
-  по кадрам, MIDI — по tempo map), при загрузке проверяются пустой файл, битый
-  WAV/MIDI, диапазон частоты, наличие note/channel событий. Неудачная загрузка
+  или пути клиента. FLAC идёт по тому же PCM-пути, что и WAV (Play/Pause/Seek/
+  Volume/Render/Export WAV).
+- **Лимиты:** тело загрузки ≤ 32 МиБ, длительность источника ≤ 300 с (WAV/FLAC —
+  по кадрам, MIDI — по tempo map; FLAC-декодер ограничен 30 Ми декодированных
+  сэмплов = 120 МиБ `f32`), при загрузке проверяются пустой файл, битый
+  WAV/FLAC/MIDI, диапазон частоты, наличие note/channel событий. Неудачная загрузка
   не затирает уже загруженный источник.
 - **Хранение:** один активный источник в памяти; имя очищается от управляющих
   символов и обрезается до 160 символов; время жизни — до замены/выхода.
@@ -66,7 +72,7 @@
   - MIDI: рендер встроенным синтезатором (`InstrumentBank::new()`, 48 кГц,
     хвост 1.5 с, лимит 24 голоса; статистика пика голосов попадает в статус);
     либо сохранение **исходных байт** загруженного MIDI (`POST /api/audio/export-midi`).
-    Для WAV-источника сохранение MIDI отклоняется.
+    Для WAV/FLAC-источника сохранение MIDI отклоняется.
 - **Статус:** `dsm.audio_service.v1` — `engine_version`, `available`, `lazy`,
   `loaded`, `source` (`kind`, `name`, `duration_seconds`, `sample_rate`,
   `channels`, `peak`, `lufs`, `voices.limit/peak_active`), `playback`
@@ -89,7 +95,7 @@
 | Метод | Путь | Тело | Ответ |
 |---|---|---|---|
 | GET | `/api/audio/status` | — | `{ok, audio: <статус>}` |
-| POST | `/api/audio/load` | сырые байты WAV/MIDI; имя в `X-DSM-Audio-Name` (percent-encoded UTF-8) | `{ok, audio}` или `{ok:false, error}` |
+| POST | `/api/audio/load` | сырые байты WAV/FLAC/MIDI; имя в `X-DSM-Audio-Name` (percent-encoded UTF-8) | `{ok, audio}` или `{ok:false, error}` |
 | POST | `/api/audio/play` | `{}` | `{ok, audio}` / `{ok:false, error}` |
 | POST | `/api/audio/pause` | `{}` | `{ok, audio}` / `{ok:false, error}` |
 | POST | `/api/audio/resume` | `{}` | `{ok, audio}` / `{ok:false, error}` |
@@ -102,7 +108,7 @@
 
 Значения по умолчанию для экспорта: `format=i16`, `rate=48000`, `channels=2`.
 Недопустимые `format/rate/channels` и битый JSON отклоняются с HTTP 400.
-`/api/audio/load` допускает тело до 16 МиБ (для остальных API действует общий
+`/api/audio/load` допускает тело до 32 МиБ (для остальных API действует общий
 `MAX_BODY_BYTES`); превышение — HTTP 413. Имя файла не используется как путь:
 экспортные имена строятся из очищенного ASCII-stem (`[A-Za-z0-9._-]`, ≤ 64
 символов) и параметров; загрузка пишется только в память. `X-DSM-Audio-Name`
@@ -113,11 +119,21 @@
 
 - Карточка/раздел **«Аудио»** в левом меню доступна только в режиме
   «Продвинутый» (в Simple меню содержит только «Главная / Электроника / О программе»).
-- В карточке: выбор локального WAV/MIDI (системный file picker), имя источника,
+- В карточке: выбор локального WAV/FLAC/MIDI (системный file picker; кнопка
+  «Выбрать WAV, FLAC или MIDI» доступна сразу, до загрузки файла — регрессия
+  «мёртвой» кнопки из первого пилота исправлена), имя источника,
   формат/длительность/состояние/частота/каналы/голоса (пик/лимит 24), транспорт
   Play/Pause/Resume/Stop, перемотка, громкость 0–1.5, выбор формата/частоты/каналов
   экспорта, кнопки «Проверить рендер», «Скачать WAV», «Сохранить MIDI» (последняя
   активна только для MIDI), строка статуса/ошибки.
+- Кнопка выбора файла и «Обновить статус» активны без загруженного источника;
+  Play/Pause/Resume/Stop, перемотка и экспорт — по состоянию (`loaded`, `busy`,
+  состояние воспроизведения). После `finished` Play снова активен и запускает
+  трек с начала; перемотка во время паузы обновляет позицию без звука.
+- UI-цикл целиком покрыт headless-проверкой
+  `edge_cdp_0211_audio_transport_play_pause_seek_resume_stop_volume_export_flac`:
+  загрузка WAV → Render → Export WAV → Play → Pause (позиция держится) → Seek →
+  Resume → Stop → Volume → загрузка FLAC → Render.
 - RU/EN: строки карточки, состояния и ошибки переведены в `src/ui/i18n-en.js`;
   полный EN-аудит (`rc96_english_ui_no_russian_leftovers`) проходит по всем
   экранам, включая «Аудио».
@@ -144,37 +160,38 @@
 
 ## 6. Проверки и метрики
 
-Проверено 2026-12-29 на хосте (Windows, GNU-тулчейн). Для QA использовался
-`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` (5 338 112 Б на
-момент аудио-прогона; после follow-up онбординга Шага 1, фото-скинов «Геймпада»
-и упрощения Шага 1 — 5 351 424 Б, SHA-256 `4c5bc0e6…f3d7`; сборка с Audio
-Engine, обновлёнными часами/вкладками и сохранёнными гаммами), размещённый в staging-папке вместе с
-`extensions/` и `update-manifest.json` из `dist/`; сам `dist/` (артефакты
-rc9.7) не перезаписывался.
+Проверено 2026-12-30 на хосте (Windows, GNU-тулчейн). Для QA использовался
+`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 420 544 Б**,
+SHA-256 `d1d364ac63c3315884962b12c790b48233e7c4f11557e107f9cc13dd7678de03`
+(сборка с починкой Audio Engine/FLAC и обратной связью владельца 2026-12-30;
+предыдущая контрольная точка — 5 351 424 Б, SHA-256 `4c5bc0e6…f3d7` после
+упрощения Шага 1 и фото-скинов). EXE размещён в
+staging-папке вместе с `extensions/` (действующие exe из `dist/extensions`) и
+`update-manifest.json` из `dist/`; сам `dist/` (артефакты rc9.7) не
+перезаписывался.
 
 - `cargo test --workspace --locked`:
   - `dsm-audio`: **318 passed, 0 failed** (249 unit + 69 integration);
   - `dsm-reporter`: **11 passed**;
-  - `dualsense-mouse`: **299 passed, 0 failed, 4 ignored** (включая 5 unit-тестов
-    `audio_service` и новые тесты `web.rs`);
+  - `dualsense-mouse`: **307 passed, 0 failed, 4 ignored** (включая 6 unit-тестов
+    `audio_service` с FLAC, новые тесты `wallpaper`, `watcher`, `model` и `web.rs`);
   - `dsm-security`: **16 passed, 0 failed, 1 ignored**.
 - `cargo build --release --locked --bin dualsense-mouse`: без предупреждений;
-  EXE **5 338 112 Б** против 3 668 480 Б у rc9.7 (+1 669 632 Б, ~+45.5%): в
-  бинарник вошёл код `dsm-audio` и UI-часы/настройки (LTO вырезает неиспользуемые
-  из оболочки пути, но библиотека остаётся в коде).
-- `tests/qa/suite-web-ui.ps1`: **205 PASS / 0 FAIL / 0 critical** (188 проверок
-  регрессионного прогона после слияния Audio Engine, часов «Фосфор» и
-  переименования вкладок — живой транспорт WASAPI, онбординг-гейт, синхронизация
-  настроек часов в «Настройках» с чипом шапки — плюс 15 проверок follow-up
-  онбординга Шага 1 (тёмная/светлая сцена, чистый Шаг 1 с крупным Just4Sense,
-  стартовый сегмент с радужным контуром, ожидание подтверждённой модели,
-  keynote-переход с лучами и emergence DualSense/Xbox, стабильность RU/EN и
-  сохранение последнего выбора при быстрых A→B→A переключениях) и 2 проверки
-  фото-скинов экрана «Геймпад» (фото DualSense/Xbox вместо векторной схемы,
-  кликабельные хотспоты и pressed-подсветка); см.
-  `docs/ROUNDTABLE-0.2.11-REGRESSION.md`, раздел 6). Включая:
-  `audio_status_lazy_defaults`, `audio_api_requires_token_host_origin_and_body_limit`
-  (401/403/413/200), `audio_upload_wav_remains_lazy`,
+  EXE **5 420 544 Б** (SHA-256 `d1d364ac…8de03`) против 3 668 480 Б у rc9.7
+  (+1 752 064 Б): в бинарник вошёл код `dsm-audio` (включая FLAC-декодер),
+  UI-часы/настройки/обои и выноски геймпада (LTO вырезает неиспользуемые из
+  оболочки пути, но библиотека остаётся в коде).
+- `tests/qa/suite-web-ui.ps1`: **224 PASS / 0 FAIL / 0 critical** (188 проверок
+  регрессионного прогона + 15 проверок follow-up онбординга Шага 1 + 2 проверки
+  фото-скинов «Геймпада» + **19 проверок раунда 2026-12-30**: выноски фото-
+  геймпада, часы в «Настройках»/шеврон select/кнопка выбора аудио, чистый About,
+  секретный код и 10-часовое разблокирование обоев, API/UI форматов GIF/SVG/
+  JPEG/PNG, FLAC-загрузка/рендер и полный UI-цикл Audio Engine; см.
+  `docs/ROUNDTABLE-0.2.11-AUDIO.md`). Включая:
+  `audio_status_lazy_defaults` (лимиты 32 МиБ / 300 с),
+  `audio_api_requires_token_host_origin_and_body_limit` (401/403/413/200),
+  `audio_upload_wav_remains_lazy`, `audio_upload_flac_decodes_and_stays_lazy`,
+  `audio_flac_render_and_wav_export`,
   `audio_invalid_upload_rejected_without_losing_source`,
   `audio_export_wav_matrix_4formats_2rates_2channels`,
   `audio_render_endpoint_returns_metadata_without_stream`,
@@ -187,14 +204,18 @@ rc9.7) не перезаписывался.
   (`played=playing`, пауза удерживает позицию, seek во время паузы → 2.0 с,
   resume → playing, stop → `idle/lazy=true`), `edge_cdp_audio_card_upload_render_lazy`
   (1440×900: file input → upload → Render, `lazy=true`),
-  `edge_cdp_audio_mobile_390_single_column_no_overflow` (390×844, одна колонка,
-  `scrollW=390`), `rc96_english_ui_no_russian_leftovers` (0 остатков, включая
-  экран «Аудио»). Обновлены под rc9.8: авто-нажатие `#ob-skip` в
-  `cdp-eval.ps1` при стартовом экране без геймпада, статические проверки
-  `rc7_xbox_simple_diagram_and_gyro_hidden_js` и `rc97_clock_ui_css_i18n_static`.
+  `edge_cdp_0211_audio_pick_enabled_before_load`,
+  `edge_cdp_0211_audio_transport_play_pause_seek_resume_stop_volume_export_flac`
+  (WAV: Render/Export/Play/Pause/Seek/Resume/Stop/Volume 0.45; затем FLAC:
+  upload/Render), `edge_cdp_audio_mobile_390_single_column_no_overflow`
+  (390×844, одна колонка, `scrollW=390`), `rc96_english_ui_no_russian_leftovers`
+  (0 остатков, включая экран «Аудио»).
 - `tests/qa/suite-unit.ps1`: **5 PASS / 0 FAIL** — host+helper (`16 passed, 1 ignored`,
-  `299 passed, 4 ignored`), `dsm-audio` (`318 passed`), `dsm-reporter` (`11 passed`),
+  `307 passed, 4 ignored`), `dsm-audio` (`318 passed`), `dsm-reporter` (`11 passed`),
   Swipe-KeyPad release (`2 + 65 passed`), STT release (`75 passed`).
+- Примечание по staging: в `stage/extensions` должны лежать собранные
+  `swipe-keypad.exe`/`stt.exe` (брались из `dist/extensions`); junction на
+  исходники `repo/extensions` даёт `valid=false` и валит extension-проверки.
 - `buttons-smoke` / `reporter-smoke` / `stt-smoke` (staged EXE): **10/10**,
   **13/13**, **45/45** PASS, 0 failed.
 - Артефактный слой (`suite-artifacts.ps1`) не запускался: `dist/` содержит
@@ -244,7 +265,9 @@ follow-up онбординга Шага 1 добавил ~20 КБ UI-строк/
 - Нет UI для тембра/режима синтеза, качества/режимов 8/16/32-бит как «тембра»:
   в карточке доступны только форматы экспорта; рендер MIDI использует
   встроенный банк по умолчанию.
-- PS1 SPU / FLAC / ASR / voice / command не подключены к API оболочки.
+- FLAC подключён к `AudioService`/UI/API (нативный `fLaC`, моно/стерео, предел
+  30 Ми декодированных сэмплов); PS1 SPU / ASR / voice / command к API оболочки
+  не подключены.
 - Нет постоянного хранения загруженного источника/громкости между запусками.
 - Composer (генерация паттернов/LLM) и real-time scheduler не входят в этот
   merge; их улучшения (средние, плотность, сложность планов) — отдельная задача.

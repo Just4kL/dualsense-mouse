@@ -51,6 +51,9 @@ pub struct TargetInfo {
     pub path: String,
     pub title: String,
     pub fullscreen: bool,
+    /// Game hint for windowed titles: launcher/store game folder or a known
+    /// game-engine window class (Unity/Unreal/SDL/GLFW/Godot).
+    pub game_hint: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +374,8 @@ pub struct Shared {
     pub locator: Mutex<crate::locator::LocatorState>,
     /// 0.2.11: lazy in-process Audio Engine service (`/api/audio/*`).
     pub audio: Mutex<AudioService>,
+    /// 0.2.11: custom wallpaper unlock progress + stored picture.
+    pub wallpaper: Mutex<crate::wallpaper::WallpaperStore>,
 }
 
 impl Shared {
@@ -445,6 +450,23 @@ impl Shared {
             battery: Mutex::new(crate::battery::BatteryMonitor::load(crate::battery::data_path())),
             locator: Mutex::new(crate::locator::LocatorState::default()),
             audio: Mutex::new(AudioService::new()),
+            wallpaper: Mutex::new(crate::wallpaper::WallpaperStore::load(
+                &crate::v2config::data_dir(),
+            )),
+        }
+    }
+
+    /// Main-loop tick for the custom-wallpaper uptime unlock.
+    pub fn wallpaper_tick(&self) {
+        if let Ok(mut store) = self.wallpaper.lock() {
+            store.tick();
+        }
+    }
+
+    /// Shutdown flush for the custom-wallpaper progress.
+    pub fn flush_wallpaper(&self) {
+        if let Ok(mut store) = self.wallpaper.lock() {
+            store.flush();
         }
     }
 
