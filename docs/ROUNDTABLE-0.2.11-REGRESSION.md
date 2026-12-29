@@ -3,10 +3,12 @@
 Дата: 2026-12-29. База: `main` HEAD `b1f9cdd` (5 коммитов после `f58b6f3` +
 добавленные в этой регрессии QA-тесты и документы; затем коммит `622c331` и
 follow-up по онбордингу Шага 1, см. раздел 6). Проверяемая сборка:
-`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 358 592 Б**,
-SHA-256 `dc1d5ce8a0d839e8264df896d9f7dd3fac0ad171a8b9453346446f54f514788f`
+`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 354 496 Б**,
+SHA-256 `391b80dabfa82c2eb36d0207af95b8dc70b32a38f91c5f87da30d1e4aeb56bfd`
 (первый прогон 188/188 был на сборке 5 338 112 Б,
-SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 проверок → **202/202**).
+SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 проверок) — 202/202 на
+5 358 592 Б, SHA-256 `dc1d5ce8…788f`; после фото-скинов «Геймпада» (2 проверки)
+— **204/204**).
 Для QA EXE размещён в staging-папке с `extensions/` и `update-manifest.json` из
 `dist/`; сам `dist/` (подписанные артефакты rc9.7) не изменялся.
 
@@ -15,7 +17,7 @@ SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 прове
 | Роль | Что проверяла | Позиция |
 | --- | --- | --- |
 | **Release manager / председатель** | Версия, `dist/`, git-состояние, границы релиза | Host-регрессия зелёная, но **релизные ворота — HOLD**: в `Cargo.toml` всё ещё `0.2.10-beta-rc9.8`, подписанный `dist/` — rc9.7, `main` впереди `origin/main` на 5 коммитов |
-| **QA lead (host)** | `suite-unit`, `suite-web-ui`, `buttons/reporter/stt-smoke`, новые проверки | **PASS**: 202/202 web-ui (188 + 14 проверок онбординга Шага 1), 5/5 unit, smoke 10/10, 13/13, 45/45; EN-аудит 0 остатков (включая живые баннеры handoff/UIPI при подключённом геймпаде) |
+| **QA lead (host)** | `suite-unit`, `suite-web-ui`, `buttons/reporter/stt-smoke`, новые проверки | **PASS**: 204/204 web-ui (188 + 14 проверок онбординга Шага 1 + 2 проверки фото-скинов «Геймпада»), 5/5 unit, smoke 10/10, 13/13, 45/45; EN-аудит 0 остатков (включая живые баннеры handoff/UIPI при подключённом геймпаде) |
 | **Audio engineer** | `dsm-audio`, WASAPI, ленивый сервис, экспорт, SMF | **PASS** на хосте: живой транспорт play/pause/seek/resume/stop/конец; API-лимиты и экспорт; SMF big-endian исправлен локально |
 | **UI/UX (часы «Фосфор»)** | Единый стиль, отступы, сохранённые гаммы, маркеры, наклон | **PASS**: одобренная `violet`-комбинация встроена, добавлены `sunset` (тёмная) и `aurora` (светлая), чип и карточка синхронизированы; карточка стала выше — принятый UX-компромисс |
 | **Backend / config & migrations** | Аддитивные поля `clock_lean`, `clock_colors`, `ClockPalette` | **PASS**: старые конфиги получают `auto/lean=true/empty`; `#rrggbb` валидируется на сервере и клиенте; схема остаётся v11 |
@@ -28,9 +30,9 @@ SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 прове
 | Слой | Команда / сьют | Результат | Детали |
 | --- | --- | --- | --- |
 | Rust workspace | `cargo test --workspace --locked` | **PASS**, 0 failed | `dsm-audio` 318 (249 unit + 69 integration), `dsm-reporter` 11, `dualsense-mouse` 299 + 4 ignored, `dsm-security` 16 + 1 ignored |
-| Release build | `cargo build --release --locked --bin dualsense-mouse` | **PASS**, без предупреждений | EXE 5 358 592 Б, SHA-256 `dc1d5ce8…788f` (после follow-up онбординга) |
+| Release build | `cargo build --release --locked --bin dualsense-mouse` | **PASS**, без предупреждений | EXE 5 354 496 Б, SHA-256 `391b80da…bfd` (после follow-up онбординга и фото-скинов «Геймпада») |
 | QA unit | `suite-unit.ps1` | **PASS 5/5** | host+helper, `dsm-audio`, `dsm-reporter`, Swipe-KeyPad release, STT release |
-| QA web-ui | `suite-web-ui.ps1` (staged EXE = финальный target) | **PASS 202/202**, 0 failed, 0 critical | EN-аудит 0; CDP 1440×900 и 390×844; аудио, часы, онбординг (14 новых проверок Шага 1), «Электроника», обновления, батарея |
+| QA web-ui | `suite-web-ui.ps1` (staged EXE = финальный target) | **PASS 204/204**, 0 failed, 0 critical | EN-аудит 0; CDP 1440×900 и 390×844; аудио, часы, онбординг (14 новых проверок Шага 1), фото-скины «Геймпада» (2 проверки), «Электроника», обновления, батарея |
 | QA buttons-smoke | `suite-buttons-smoke.ps1` | **PASS 10/10** | пауза/возобновление, профиль, античит-предохранитель, watchdog |
 | QA reporter-smoke | `suite-reporter-smoke.ps1` | **PASS 13/13** | payload, редакция путей/токенов, дедупликация, очередь без токена |
 | QA stt-smoke | `suite-stt-smoke.ps1` | **PASS 45/45** | discovery, config roundtrip/restart, selftest, хост-запуск |
@@ -55,7 +57,7 @@ SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 прове
   ко всему», «Сбросить цвета») синхронизирует наклон, `d0`, все пять CSS-переменных
   и возврат к `auto/lean` с чипом `#hdr-clock`; после теста состояние восстановлено.
 
-### Follow-up проверки онбординга Шага 1 (14, suite-web-ui 188 → 202)
+### Follow-up проверки онбординга Шага 1 (14) и фото-скинов «Геймпада» (2), suite-web-ui 188 → 204
 
 - `edge_cdp_0211_onboarding_dark_start_reference_scene` — стартовый сегмент до
   распознавания: тёмная сцена, `dark`-силуэт (без зелёного X-ray), радужный
@@ -105,6 +107,17 @@ SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 прове
 - `edge_cdp_0211_onboarding_step1_mobile_390_no_overflow` — 390×844: сцена Шага 1
   без горизонтального переполнения (`scrollW ≤ 390`), сцена 358 px, aurora
   520 px, `rim` видим.
+
+### Проверки фото-скинов экрана «Геймпад» (2, suite-web-ui 202 → 204)
+
+- `edge_cdp_0211_pad_photo_skins_dualsense_xbox_neutral` — на экране «Геймпад»
+  для `dualsense` показывается фото `/dualsense-reference.png` (19 хотспотов,
+  19 тегов, `image.pad-photo` 616×412), для `xbox` — `/xbox-reference.png`
+  (17 хотспотов, 17 тегов), для `neutral` — прежняя векторная схема без фото;
+  клик по хотспоту `circle` через `elementFromPoint` выбирает зону `circle`.
+- `edge_cdp_0211_pad_photo_pressed_glow` — при `live.pressed=["cross"]` зона
+  `cross` на фото-скине получает `.is-pressed`, слой `.zp-press` проявляется
+  (opacity 1), контур `.zone-outline` становится зелёным `rgb(52, 211, 153)`.
 
 ## 3. Ревизии ролей: находки и решения
 
@@ -164,9 +177,10 @@ SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 прове
 ## 4. Решение стола
 
 - **Регрессия текущего дерева на хосте: PASS.** Все доступные host-слои
-  (`cargo test --workspace`, release build, `suite-unit`, `suite-web-ui` 202/202
-  включая follow-up онбординга из раздела 6, `buttons-smoke`, `reporter-smoke`,
-  `stt-smoke`) зелёные; новых дефектов приложения в финальном прогоне не выявлено.
+  (`cargo test --workspace`, release build, `suite-unit`, `suite-web-ui` 204/204
+  включая follow-up онбординга и фото-скины «Геймпада» из раздела 6,
+  `buttons-smoke`, `reporter-smoke`, `stt-smoke`) зелёные; новых дефектов
+  приложения в финальном прогоне не выявлено.
 - **Релизные ворота: HOLD.** Текущее дерево — проверенный кандидат, а не релиз.
   До публикации нужны: версия/ release notes 0.2.11 → сборка и подпись `dist/`
   → `suite-artifacts` → VM QA → решение о push `main`.
@@ -176,16 +190,16 @@ SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 прове
 
 ## 5. Ссылки
 
-- `docs/AUDIO.md` — Audio Engine, API, лимиты, замеры, SMF-фикс, 202 QA-проверки.
+- `docs/AUDIO.md` — Audio Engine, API, лимиты, замеры, SMF-фикс, 204 QA-проверки.
 - `docs/CLOCK.md` — часы «Фосфор», сохранённые гаммы, маркеры, наклон, QA.
 - `docs/ROUNDTABLE-0.2.11-APPJS-SPLIT.md` — решение не дробить `app.js` сейчас.
 - `tests/qa/suite-web-ui.ps1`, `tests/qa/README.md` — актуальный QA-контур.
-- Локальные JSON-отчёты прогонов: `%TEMP%\opencode\ob-qa-webui4.json` (финальный
-  202/202), `ob-qa-unit.json`, `ob-qa-buttons-smoke.json`,
-  `ob-qa-reporter-smoke.json`, `ob-qa-stt-smoke.json`; предыдущий прогон 188/188 —
-  `audio-qa-webui9.json`.
+- Локальные JSON-отчёты прогонов: `%TEMP%\opencode\ob-qa-webui5.json` (финальный
+  204/204), `ob-qa-unit.json`, `ob-qa-buttons-smoke.json`,
+  `ob-qa-reporter-smoke.json`, `ob-qa-stt-smoke.json`; предыдущие прогоны —
+  `ob-qa-webui4.json` (202/202) и `audio-qa-webui9.json` (188/188).
 
-## 6. Follow-up 2026-12-29: онбординг Шага 1 (темы, motion-эффекты, RU/EN)
+## 6. Follow-up 2026-12-29: онбординг Шага 1 (темы, motion, RU/EN) и фото распознанного геймпада на экране «Геймпад»
 
 Замечания владельца после живой проверки RC9.8 и внесённые исправления:
 
@@ -256,11 +270,27 @@ SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 прове
    карточки, чей левый край внутри вьюпорта (`r.left >= 0`), а в detail
    добавлен `scr=` — прежде проверка изредка падала (`elementFromPoint` → null),
    если первой в DOM оказывалась карточка, обрезанная за левым краем.
-7. **Проверки follow-up:** `cargo test --workspace --locked` — без изменений
+7. **Экран «Геймпад»: вместо «неизвестной» векторной схемы — фото
+   распознанного контроллера.** В `#pad-wrap` скины `data-shape="dualsense"` и
+   `data-shape="xbox"` переведены на реальные эталонные изображения
+   (`/dualsense-reference.png`, `/xbox-reference.png` — те же PNG, что в
+   онбординге, уже вшиты в EXE). В режиме «Авто» `pad_mode.effective` берёт
+   семейство из HID-идентификатора подключённого устройства (DualSense/Edge →
+   фото DualSense, Xbox Wireless → фото Xbox); «Нейтральная» сохраняет прежнюю
+   универсальную векторную схему, ручной выбор DualSense/Xbox показывает
+   соответствующее фото. Интерактивность сохранена: зоны
+   (`g.pad-zone.zp`, 19 для DualSense и 17 для Xbox) — прозрачные хотспоты
+   поверх фото с `.zp-hit`, подсветкой `.zp-press` при наведении/выборе/нажатии
+   и контуром `.zone-outline` (синий выбор, зелёный pressed); клик/клавиатурный
+   выбор и живая подсветка работают как раньше; подписи-теги
+   (`#pad-tags .pad-tag`) переставлены под карту хотспотов фото для обеих тем.
+   Добавлены 2 QA-проверки (`edge_cdp_0211_pad_photo_skins_dualsense_xbox_neutral`,
+   `edge_cdp_0211_pad_photo_pressed_glow`).
+8. **Проверки follow-up:** `cargo test --workspace --locked` — без изменений
    (318 + 11 + 299 (+4 ignored) + 16 (+1 ignored), 0 failed); release-сборка без
-   предупреждений (5 358 592 Б, SHA-256 `dc1d5ce8…788f`); `suite-web-ui.ps1` —
-   **202/202 PASS** (188 + 14 новых проверок онбординга, список выше), EN-аудит
-   0; `suite-unit` 5/5, `buttons-smoke` 10/10, `reporter-smoke` 13/13,
-   `stt-smoke` 45/45; `git diff --check` чистый. `dist/`, `suite-artifacts`, VM
-   и `docs/ROUNDTABLE-AUDIO-ENGINE.md` не трогались — релизные ворота остаются
-   HOLD.
+   предупреждений (5 354 496 Б, SHA-256 `391b80da…bfd`); `suite-web-ui.ps1` —
+   **204/204 PASS** (188 + 14 новых проверок онбординга + 2 проверки фото-скинов,
+   списки выше), EN-аудит 0; `suite-unit` 5/5, `buttons-smoke` 10/10,
+   `reporter-smoke` 13/13, `stt-smoke` 45/45; `git diff --check` чистый.
+   `dist/`, `suite-artifacts`, VM и `docs/ROUNDTABLE-AUDIO-ENGINE.md` не
+   трогались — релизные ворота остаются HOLD.

@@ -369,280 +369,118 @@
                     <rect class="zone-outline" x="323.5" y="280.5" width="33" height="18" rx="8"/>
                   </g>
                 </svg>
-                <svg class="pad-svg pad-shape" data-shape="dualsense" viewBox="0 0 680 460" role="group" aria-label="Схема DualSense в реалистичном внешнем виде. Зоны кликабельны с клавиатуры и мышью.">
-                  <defs>
-                    <linearGradient id="dsShell" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#FCFDFF"/><stop offset="0.48" stop-color="#EEF2F8"/><stop offset="1" stop-color="#CDD6E5"/>
-                    </linearGradient>
-                    <linearGradient id="dsBlack" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#2B3342"/><stop offset="0.45" stop-color="#171D28"/><stop offset="1" stop-color="#0B1017"/>
-                    </linearGradient>
-                    <linearGradient id="dsTrigger" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#FAFCFF"/><stop offset="1" stop-color="#C9D3E3"/>
-                    </linearGradient>
-                    <linearGradient id="dsBumper" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#D6DFED"/>
-                    </linearGradient>
-                    <radialGradient id="dsStick" cx="0.36" cy="0.3" r="0.85">
-                      <stop offset="0" stop-color="#4A5466"/><stop offset="0.55" stop-color="#252D3A"/><stop offset="1" stop-color="#0C1017"/>
-                    </radialGradient>
-                    <radialGradient id="dsStickInner" cx="0.4" cy="0.35" r="0.8">
-                      <stop offset="0" stop-color="#303A4B"/><stop offset="1" stop-color="#10151D"/>
-                    </radialGradient>
-                    <linearGradient id="dsTouch" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#293140"/><stop offset="1" stop-color="#111720"/>
-                    </linearGradient>
-                    <pattern id="dsDots" width="8" height="8" patternUnits="userSpaceOnUse">
-                      <circle cx="1.5" cy="1.5" r="0.8" fill="rgba(255,255,255,0.10)"/>
-                    </pattern>
-                  </defs>
-
-                  <ellipse class="ds-shadow" cx="340" cy="448" rx="250" ry="9"/>
-
-                  <g class="pad-zone" data-source="l2" tabindex="0" role="button" aria-label="L2 — выбрать зону">
-                    <path class="ds-trigger" d="M 62 126 C 52 80 70 36 110 28 C 148 22 170 50 172 92 L 170 134 Z"/>
-                    <path class="zone-outline" d="M 62 126 C 52 80 70 36 110 28 C 148 22 170 50 172 92 L 170 134 Z"/>
+<svg class="pad-svg pad-shape pad-shape-photo" data-shape="dualsense" viewBox="0 0 680 460" role="group" aria-label="Фото DualSense: зоны кликабельны с клавиатуры и мышью.">
+                  <image class="pad-photo" href="/dualsense-reference.png" x="40" y="45" width="600" height="401.4" preserveAspectRatio="xMidYMid meet"/>
+                  <g class="pad-zone zp" data-source="l2" tabindex="0" role="button" aria-label="L2 — выбрать зону">
+                    <g transform="rotate(-18 130 60)"><rect class="zp-hit" x="78" y="42" width="104" height="36" rx="18"/><rect class="zp-press" x="78" y="42" width="104" height="36" rx="18"/><rect class="zone-outline" x="78" y="42" width="104" height="36" rx="18"/></g>
                   </g>
-                  <g class="pad-zone" data-source="r2" tabindex="0" role="button" aria-label="R2 — выбрать зону">
-                    <path class="ds-trigger" d="M 618 126 C 628 80 610 36 570 28 C 532 22 510 50 508 92 L 510 134 Z"/>
-                    <path class="zone-outline" d="M 618 126 C 628 80 610 36 570 28 C 532 22 510 50 508 92 L 510 134 Z"/>
+                  <g class="pad-zone zp" data-source="r2" tabindex="0" role="button" aria-label="R2 — выбрать зону">
+                    <g transform="rotate(18 550 60)"><rect class="zp-hit" x="498" y="42" width="104" height="36" rx="18"/><rect class="zp-press" x="498" y="42" width="104" height="36" rx="18"/><rect class="zone-outline" x="498" y="42" width="104" height="36" rx="18"/></g>
                   </g>
-                  <g class="pad-zone" data-source="l1" tabindex="0" role="button" aria-label="L1 — выбрать зону">
-                    <path class="ds-bumper" d="M 82 152 C 86 112 128 88 214 96 L 224 130 C 164 122 124 138 106 166 Z"/>
-                    <path class="zone-outline" d="M 82 152 C 86 112 128 88 214 96 L 224 130 C 164 122 124 138 106 166 Z"/>
+                  <g class="pad-zone zp" data-source="l1" tabindex="0" role="button" aria-label="L1 — выбрать зону">
+                    <g transform="rotate(-10 204 86)"><rect class="zp-hit" x="145" y="66" width="118" height="40" rx="20"/><rect class="zp-press" x="145" y="66" width="118" height="40" rx="20"/><rect class="zone-outline" x="145" y="66" width="118" height="40" rx="20"/></g>
                   </g>
-                  <g class="pad-zone" data-source="r1" tabindex="0" role="button" aria-label="R1 — выбрать зону">
-                    <path class="ds-bumper" d="M 598 152 C 594 112 552 88 466 96 L 456 130 C 516 122 556 138 574 166 Z"/>
-                    <path class="zone-outline" d="M 598 152 C 594 112 552 88 466 96 L 456 130 C 516 122 556 138 574 166 Z"/>
+                  <g class="pad-zone zp" data-source="r1" tabindex="0" role="button" aria-label="R1 — выбрать зону">
+                    <g transform="rotate(10 476 86)"><rect class="zp-hit" x="417" y="66" width="118" height="40" rx="20"/><rect class="zp-press" x="417" y="66" width="118" height="40" rx="20"/><rect class="zone-outline" x="417" y="66" width="118" height="40" rx="20"/></g>
                   </g>
-
-                  <path class="ds-body" d="M 340 104 C 392 100 452 102 502 112 C 552 122 592 146 618 186 C 646 230 662 290 660 344 C 658 396 634 438 594 440 C 558 442 532 414 522 372 C 512 330 492 308 456 300 C 424 306 386 326 340 330 C 294 326 256 306 224 300 C 188 308 168 330 158 372 C 148 414 122 442 86 440 C 46 438 22 396 20 344 C 18 290 34 230 62 186 C 88 146 128 122 178 112 C 228 102 288 100 340 104 Z"/>
-                  <path class="ds-sheen" d="M 150 132 C 212 114 276 110 340 110 C 404 110 468 114 530 132"/>
-                  <path class="ds-black" d="M 196 260 C 206 236 228 218 262 204 C 286 196 394 196 418 204 C 452 218 474 236 484 260 C 502 284 514 312 514 342 C 506 372 478 388 450 380 C 424 372 406 352 388 334 C 370 316 356 304 340 304 C 324 304 310 316 292 334 C 274 352 256 372 230 380 C 202 388 174 372 166 342 C 166 312 178 284 196 260 Z"/>
-                  <path class="ds-seam" d="M 196 260 C 222 240 260 228 340 228 C 420 228 458 240 484 260"/>
-
-                  <g class="pad-zone" data-source="touch_click" tabindex="0" role="button" aria-label="Тачпад, клик — выбрать зону">
-                    <rect class="ds-touch" x="290" y="120" width="100" height="104" rx="14"/>
-                    <rect class="ds-touch-pattern" x="299" y="129" width="82" height="86" rx="9" fill="url(#dsDots)"/>
-                    <rect class="ds-light-halo" x="272" y="128" width="12" height="84" rx="6"/>
-                    <rect class="ds-light-halo" x="396" y="128" width="12" height="84" rx="6"/>
-                    <rect class="ds-lightbar" x="276.5" y="132" width="3" height="76" rx="1.5"/>
-                    <rect class="ds-lightbar" x="400.5" y="132" width="3" height="76" rx="1.5"/>
-                    <rect class="zone-outline" x="287" y="117" width="106" height="110" rx="17"/>
+                  <g class="pad-zone zp" data-source="touch_click" tabindex="0" role="button" aria-label="Тачпад, клик — выбрать зону">
+                    <rect class="zp-hit" x="250" y="76" width="204" height="142" rx="18"/><rect class="zp-press" x="250" y="76" width="204" height="142" rx="18"/><rect class="zone-outline" x="250" y="76" width="204" height="142" rx="18"/>
                   </g>
-
-                  <g class="pad-zone" data-source="create" tabindex="0" role="button" aria-label="Create — выбрать зону">
-                    <rect class="zone-hit" x="222" y="133" width="36" height="30" rx="12"/>
-                    <rect class="ds-pill" x="229" y="143" width="22" height="10" rx="5" transform="rotate(-20 240 148)"/>
-                    <rect class="ds-pill-dot" x="236.5" y="146.5" width="7" height="3" rx="1.5" transform="rotate(-20 240 148)"/>
-                    <rect class="zone-outline" x="224" y="133" width="32" height="30" rx="12"/>
+                  <g class="pad-zone zp" data-source="create" tabindex="0" role="button" aria-label="Create — выбрать зону">
+                    <rect class="zp-hit" x="193" y="76" width="50" height="56" rx="19"/><rect class="zp-press" x="198" y="81" width="40" height="46" rx="15"/><rect class="zone-outline" x="198" y="81" width="40" height="46" rx="15"/>
                   </g>
-                  <g class="pad-zone" data-source="options" tabindex="0" role="button" aria-label="Options — выбрать зону">
-                    <rect class="zone-hit" x="422" y="133" width="36" height="30" rx="12"/>
-                    <rect class="ds-pill" x="429" y="143" width="22" height="10" rx="5" transform="rotate(20 440 148)"/>
-                    <rect class="ds-pill-dot" x="436.5" y="146.5" width="7" height="3" rx="1.5" transform="rotate(20 440 148)"/>
-                    <rect class="zone-outline" x="424" y="133" width="32" height="30" rx="12"/>
+                  <g class="pad-zone zp" data-source="options" tabindex="0" role="button" aria-label="Options — выбрать зону">
+                    <rect class="zp-hit" x="493" y="76" width="50" height="56" rx="19"/><rect class="zp-press" x="498" y="81" width="40" height="46" rx="15"/><rect class="zone-outline" x="498" y="81" width="40" height="46" rx="15"/>
                   </g>
-
-                  <g class="pad-zone" data-source="l3" tabindex="0" role="button" aria-label="L3, нажатие левого стика — выбрать зону">
-                    <circle class="ds-well" cx="246" cy="300" r="40"/>
-                    <circle class="ds-stick-ring" cx="246" cy="300" r="33"/>
-                    <circle class="ds-stick" cx="246" cy="300" r="29"/>
-                    <circle class="ds-stick-inner" cx="246" cy="300" r="19"/>
-                    <path class="ds-stick-glint" d="M 230 297 A 17 17 0 0 1 243 283"/>
-                    <circle class="zone-outline" cx="246" cy="300" r="45"/>
+                  <g class="pad-zone zp" data-source="l3" tabindex="0" role="button" aria-label="L3, нажатие левого стика — выбрать зону">
+                    <circle class="zp-hit" cx="264" cy="256" r="47"/><circle class="zp-press" cx="264" cy="256" r="42"/><circle class="zone-outline" cx="264" cy="256" r="47"/>
                   </g>
-                  <g class="pad-zone" data-source="r3" tabindex="0" role="button" aria-label="R3, нажатие правого стика — выбрать зону">
-                    <circle class="ds-well" cx="434" cy="300" r="40"/>
-                    <circle class="ds-stick-ring" cx="434" cy="300" r="33"/>
-                    <circle class="ds-stick" cx="434" cy="300" r="29"/>
-                    <circle class="ds-stick-inner" cx="434" cy="300" r="19"/>
-                    <path class="ds-stick-glint" d="M 418 297 A 17 17 0 0 1 431 283"/>
-                    <circle class="zone-outline" cx="434" cy="300" r="45"/>
+                  <g class="pad-zone zp" data-source="r3" tabindex="0" role="button" aria-label="R3, нажатие правого стика — выбрать зону">
+                    <circle class="zp-hit" cx="450" cy="256" r="47"/><circle class="zp-press" cx="450" cy="256" r="42"/><circle class="zone-outline" cx="450" cy="256" r="47"/>
                   </g>
-
-                  <g class="ds-dpad" aria-hidden="true">
-                    <rect class="ds-dpad-hub" x="152" y="192" width="32" height="32" rx="9"/>
-                    <circle class="ds-dpad-dot" cx="168" cy="208" r="5"/>
+                  <g class="pad-zone zp" data-source="dpad_up" tabindex="0" role="button" aria-label="D-pad вверх — выбрать зону">
+                    <rect class="zp-hit" x="163" y="119" width="42" height="44" rx="14"/><rect class="zp-press" x="166" y="122" width="36" height="38" rx="12"/><rect class="zone-outline" x="166" y="122" width="36" height="38" rx="12"/>
                   </g>
-                  <g class="pad-zone" data-source="dpad_up" tabindex="0" role="button" aria-label="D-pad вверх — выбрать зону">
-                    <rect class="ds-dpad-arm" x="153" y="158" width="30" height="44" rx="10"/>
-                    <path class="ds-chevron" d="M 161.5 176 L 168 169 L 174.5 176"/>
-                    <rect class="zone-outline" x="148" y="154" width="40" height="46" rx="12"/>
+                  <g class="pad-zone zp" data-source="dpad_down" tabindex="0" role="button" aria-label="D-pad вниз — выбрать зону">
+                    <rect class="zp-hit" x="163" y="181" width="42" height="44" rx="14"/><rect class="zp-press" x="166" y="184" width="36" height="38" rx="12"/><rect class="zone-outline" x="166" y="184" width="36" height="38" rx="12"/>
                   </g>
-                  <g class="pad-zone" data-source="dpad_down" tabindex="0" role="button" aria-label="D-pad вниз — выбрать зону">
-                    <rect class="ds-dpad-arm" x="153" y="214" width="30" height="44" rx="10"/>
-                    <path class="ds-chevron" d="M 161.5 240 L 168 247 L 174.5 240"/>
-                    <rect class="zone-outline" x="148" y="208" width="40" height="48" rx="12"/>
+                  <g class="pad-zone zp" data-source="dpad_left" tabindex="0" role="button" aria-label="D-pad влево — выбрать зону">
+                    <rect class="zp-hit" x="121" y="151" width="44" height="42" rx="14"/><rect class="zp-press" x="124" y="154" width="38" height="36" rx="12"/><rect class="zone-outline" x="124" y="154" width="38" height="36" rx="12"/>
                   </g>
-                  <g class="pad-zone" data-source="dpad_left" tabindex="0" role="button" aria-label="D-pad влево — выбрать зону">
-                    <rect class="ds-dpad-arm" x="122" y="193" width="44" height="30" rx="10"/>
-                    <path class="ds-chevron" d="M 140 201.5 L 133 208 L 140 214.5"/>
-                    <rect class="zone-outline" x="118" y="188" width="46" height="40" rx="12"/>
+                  <g class="pad-zone zp" data-source="dpad_right" tabindex="0" role="button" aria-label="D-pad вправо — выбрать зону">
+                    <rect class="zp-hit" x="205" y="151" width="44" height="42" rx="14"/><rect class="zp-press" x="208" y="154" width="38" height="36" rx="12"/><rect class="zone-outline" x="208" y="154" width="38" height="36" rx="12"/>
                   </g>
-                  <g class="pad-zone" data-source="dpad_right" tabindex="0" role="button" aria-label="D-pad вправо — выбрать зону">
-                    <rect class="ds-dpad-arm" x="170" y="193" width="44" height="30" rx="10"/>
-                    <path class="ds-chevron" d="M 196 201.5 L 203 208 L 196 214.5"/>
-                    <rect class="zone-outline" x="168" y="188" width="46" height="40" rx="12"/>
+                  <g class="pad-zone zp" data-source="triangle" tabindex="0" role="button" aria-label="Треугольник — выбрать зону">
+                    <circle class="zp-hit" cx="543" cy="124" r="25"/><circle class="zp-press" cx="543" cy="124" r="22"/><circle class="zone-outline" cx="543" cy="124" r="25"/>
                   </g>
-
-                  <g class="pad-zone" data-source="triangle" tabindex="0" role="button" aria-label="Треугольник — выбрать зону">
-                    <circle class="ds-face" cx="516" cy="164" r="17"/>
-                    <path class="ds-glyph" d="M 516 158.5 L 523.5 171.5 L 508.5 171.5 Z"/>
-                    <circle class="zone-outline" cx="516" cy="164" r="21"/>
+                  <g class="pad-zone zp" data-source="circle" tabindex="0" role="button" aria-label="Круг — выбрать зону">
+                    <circle class="zp-hit" cx="586" cy="165" r="25"/><circle class="zp-press" cx="586" cy="165" r="22"/><circle class="zone-outline" cx="586" cy="165" r="25"/>
                   </g>
-                  <g class="pad-zone" data-source="circle" tabindex="0" role="button" aria-label="Круг — выбрать зону">
-                    <circle class="ds-face" cx="560" cy="208" r="17"/>
-                    <circle class="ds-glyph" cx="560" cy="208" r="6.5"/>
-                    <circle class="zone-outline" cx="560" cy="208" r="21"/>
+                  <g class="pad-zone zp" data-source="cross" tabindex="0" role="button" aria-label="Крест — выбрать зону">
+                    <circle class="zp-hit" cx="548" cy="207" r="25"/><circle class="zp-press" cx="548" cy="207" r="22"/><circle class="zone-outline" cx="548" cy="207" r="25"/>
                   </g>
-                  <g class="pad-zone" data-source="cross" tabindex="0" role="button" aria-label="Крест — выбрать зону">
-                    <circle class="ds-face" cx="516" cy="252" r="17"/>
-                    <path class="ds-glyph" d="M 510.5 246.5 L 521.5 257.5 M 521.5 246.5 L 510.5 257.5"/>
-                    <circle class="zone-outline" cx="516" cy="252" r="21"/>
+                  <g class="pad-zone zp" data-source="square" tabindex="0" role="button" aria-label="Квадрат — выбрать зону">
+                    <circle class="zp-hit" cx="507" cy="164" r="25"/><circle class="zp-press" cx="507" cy="164" r="22"/><circle class="zone-outline" cx="507" cy="164" r="25"/>
                   </g>
-                  <g class="pad-zone" data-source="square" tabindex="0" role="button" aria-label="Квадрат — выбрать зону">
-                    <circle class="ds-face" cx="472" cy="208" r="17"/>
-                    <rect class="ds-glyph" x="465.8" y="201.8" width="12.4" height="12.4" rx="1.8"/>
-                    <circle class="zone-outline" cx="472" cy="208" r="21"/>
+                  <g class="pad-zone zp" data-source="ps" tabindex="0" role="button" aria-label="PS — выбрать зону">
+                    <circle class="zp-hit" cx="351" cy="244" r="27"/><circle class="zp-press" cx="351" cy="244" r="23"/><circle class="zone-outline" cx="351" cy="244" r="27"/>
                   </g>
-
-                  <g class="pad-zone" data-source="ps" tabindex="0" role="button" aria-label="PS — выбрать зону">
-                    <circle class="ds-sysbtn" cx="340" cy="246" r="13"/>
-                    <text class="ds-sysglyph" x="340" y="249.4" text-anchor="middle">PS</text>
-                    <circle class="zone-outline" cx="340" cy="246" r="17"/>
-                  </g>
-                  <g class="pad-zone" data-source="mute" tabindex="0" role="button" aria-label="Mute, выключение микрофона — выбрать зону">
-                    <rect class="zone-hit" x="320" y="278" width="40" height="24" rx="10"/>
-                    <rect class="ds-pill" x="328" y="285" width="24" height="10" rx="5"/>
-                    <path class="ds-mic" d="M 338.3 287.2 v 3.2 a 1.7 1.7 0 0 0 3.4 0 V 287.2 Z M 336.7 289.7 a 4.1 4.1 0 0 0 8.2 0 M 340.7 293.8 v 1.6"/>
-                    <rect class="zone-outline" x="323.5" y="280.5" width="33" height="18" rx="8"/>
+                  <g class="pad-zone zp" data-source="mute" tabindex="0" role="button" aria-label="Mute, выключение микрофона — выбрать зону">
+                    <rect class="zp-hit" x="315" y="270" width="50" height="30" rx="13"/><rect class="zp-press" x="319" y="274" width="42" height="22" rx="10"/><rect class="zone-outline" x="319" y="274" width="42" height="22" rx="10"/>
                   </g>
                 </svg>
-                <svg class="pad-svg pad-shape" data-shape="xbox" viewBox="0 0 680 460" role="group" aria-label="Схема геймпада Xbox. Зоны кликабельны с клавиатуры и мышью.">
-                  <defs>
-                    <linearGradient id="xbBody" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#3B4456"/><stop offset="0.42" stop-color="#222A38"/><stop offset="1" stop-color="#10151E"/>
-                    </linearGradient>
-                    <linearGradient id="xbTrigger" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#4A556A"/><stop offset="1" stop-color="#1E2634"/>
-                    </linearGradient>
-                    <linearGradient id="xbBumper" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stop-color="#566278"/><stop offset="1" stop-color="#262F3E"/>
-                    </linearGradient>
-                    <radialGradient id="xbStick" cx="0.36" cy="0.3" r="0.85">
-                      <stop offset="0" stop-color="#566176"/><stop offset="0.55" stop-color="#29313F"/><stop offset="1" stop-color="#0C1017"/>
-                    </radialGradient>
-                    <radialGradient id="xbStickInner" cx="0.4" cy="0.35" r="0.8">
-                      <stop offset="0" stop-color="#333D4E"/><stop offset="1" stop-color="#11161F"/>
-                    </radialGradient>
-                    <radialGradient id="xbFace" cx="0.36" cy="0.3" r="0.85">
-                      <stop offset="0" stop-color="#3E485C"/><stop offset="1" stop-color="#161C27"/>
-                    </radialGradient>
-                  </defs>
-
-                  <ellipse class="xb-shadow" cx="340" cy="448" rx="248" ry="9"/>
-
-                  <g class="pad-zone" data-source="l2" tabindex="0" role="button" aria-label="L2 — выбрать зону">
-                    <path class="xb-trigger" d="M 92 132 C 78 102 86 68 112 50 C 132 36 158 46 172 68 L 190 120 Z"/>
-                    <path class="zone-outline" d="M 92 132 C 78 102 86 68 112 50 C 132 36 158 46 172 68 L 190 120 Z"/>
+<svg class="pad-svg pad-shape pad-shape-photo" data-shape="xbox" viewBox="0 0 680 460" role="group" aria-label="Фото Xbox: зоны кликабельны с клавиатуры и мышью.">
+                  <image class="pad-photo pad-photo-xbox" href="/xbox-reference.png" x="50" y="40" width="580" height="412.4" preserveAspectRatio="xMidYMid meet"/>
+                  <g class="pad-zone zp" data-source="l2" tabindex="0" role="button" aria-label="L2 — выбрать зону">
+                    <g transform="rotate(-18 126 56)"><rect class="zp-hit" x="76" y="39" width="100" height="34" rx="17"/><rect class="zp-press" x="76" y="39" width="100" height="34" rx="17"/><rect class="zone-outline" x="76" y="39" width="100" height="34" rx="17"/></g>
                   </g>
-                  <g class="pad-zone" data-source="r2" tabindex="0" role="button" aria-label="R2 — выбрать зону">
-                    <path class="xb-trigger" d="M 588 132 C 602 102 594 68 568 50 C 548 36 522 46 508 68 L 490 120 Z"/>
-                    <path class="zone-outline" d="M 588 132 C 602 102 594 68 568 50 C 548 36 522 46 508 68 L 490 120 Z"/>
+                  <g class="pad-zone zp" data-source="r2" tabindex="0" role="button" aria-label="R2 — выбрать зону">
+                    <g transform="rotate(18 554 56)"><rect class="zp-hit" x="504" y="39" width="100" height="34" rx="17"/><rect class="zp-press" x="504" y="39" width="100" height="34" rx="17"/><rect class="zone-outline" x="504" y="39" width="100" height="34" rx="17"/></g>
                   </g>
-                  <g class="pad-zone" data-source="l1" tabindex="0" role="button" aria-label="L1 — выбрать зону">
-                    <path class="xb-bumper" d="M 112 150 C 112 128 140 114 186 114 C 204 114 214 124 214 138 L 198 154 C 172 146 144 148 124 158 Z"/>
-                    <path class="zone-outline" d="M 112 150 C 112 128 140 114 186 114 C 204 114 214 124 214 138 L 198 154 C 172 146 144 148 124 158 Z"/>
+                  <g class="pad-zone zp" data-source="l1" tabindex="0" role="button" aria-label="L1 — выбрать зону">
+                    <g transform="rotate(-12 204 82)"><rect class="zp-hit" x="148" y="63" width="112" height="38" rx="19"/><rect class="zp-press" x="148" y="63" width="112" height="38" rx="19"/><rect class="zone-outline" x="148" y="63" width="112" height="38" rx="19"/></g>
                   </g>
-                  <g class="pad-zone" data-source="r1" tabindex="0" role="button" aria-label="R1 — выбрать зону">
-                    <path class="xb-bumper" d="M 568 150 C 568 128 540 114 494 114 C 476 114 466 124 466 138 L 482 154 C 508 146 536 148 556 158 Z"/>
-                    <path class="zone-outline" d="M 568 150 C 568 128 540 114 494 114 C 476 114 466 124 466 138 L 482 154 C 508 146 536 148 556 158 Z"/>
+                  <g class="pad-zone zp" data-source="r1" tabindex="0" role="button" aria-label="R1 — выбрать зону">
+                    <g transform="rotate(12 476 82)"><rect class="zp-hit" x="420" y="63" width="112" height="38" rx="19"/><rect class="zp-press" x="420" y="63" width="112" height="38" rx="19"/><rect class="zone-outline" x="420" y="63" width="112" height="38" rx="19"/></g>
                   </g>
-
-                  <path class="xb-body" d="M 340 110 C 390 104 448 104 500 112 C 552 120 596 144 624 190 C 652 236 666 296 662 344 C 658 392 632 426 594 424 C 556 422 530 392 516 350 C 504 318 482 300 452 294 C 420 288 388 300 340 326 C 292 300 260 288 228 294 C 198 300 176 318 164 350 C 150 392 124 422 86 424 C 48 426 22 392 18 344 C 14 296 28 236 56 190 C 84 144 128 120 180 112 C 232 104 290 104 340 110 Z"/>
-                  <path class="xb-sheen" d="M 166 134 C 224 118 282 114 340 114 C 398 114 456 118 514 134"/>
-                  <path class="xb-seam" d="M 196 332 C 238 310 292 300 340 326 C 388 300 442 310 484 332"/>
-
-                  <g class="pad-zone" data-source="l3" tabindex="0" role="button" aria-label="L3, нажатие левого стика — выбрать зону">
-                    <circle class="xb-well" cx="224" cy="226" r="38"/>
-                    <circle class="xb-stick-ring" cx="224" cy="226" r="32"/>
-                    <circle class="xb-stick" cx="224" cy="226" r="27"/>
-                    <circle class="xb-stick-inner" cx="224" cy="226" r="18"/>
-                    <path class="xb-stick-glint" d="M 209 223 A 16 16 0 0 1 221 210"/>
-                    <circle class="zone-outline" cx="224" cy="226" r="43"/>
+                  <g class="pad-zone zp" data-source="l3" tabindex="0" role="button" aria-label="L3, нажатие левого стика — выбрать зону">
+                    <circle class="zp-hit" cx="219" cy="160" r="34"/><circle class="zp-press" cx="219" cy="160" r="30"/><circle class="zone-outline" cx="219" cy="160" r="34"/>
                   </g>
-                  <g class="pad-zone" data-source="r3" tabindex="0" role="button" aria-label="R3, нажатие правого стика — выбрать зону">
-                    <circle class="xb-well" cx="486" cy="306" r="38"/>
-                    <circle class="xb-stick-ring" cx="486" cy="306" r="32"/>
-                    <circle class="xb-stick" cx="486" cy="306" r="27"/>
-                    <circle class="xb-stick-inner" cx="486" cy="306" r="18"/>
-                    <path class="xb-stick-glint" d="M 471 303 A 16 16 0 0 1 483 290"/>
-                    <circle class="zone-outline" cx="486" cy="306" r="43"/>
+                  <g class="pad-zone zp" data-source="r3" tabindex="0" role="button" aria-label="R3, нажатие правого стика — выбрать зону">
+                    <circle class="zp-hit" cx="424" cy="246" r="39"/><circle class="zp-press" cx="424" cy="246" r="35"/><circle class="zone-outline" cx="424" cy="246" r="39"/>
                   </g>
-
-                  <circle class="xb-dpad-base" cx="158" cy="308" r="48"/>
-                  <g class="pad-zone" data-source="dpad_up" tabindex="0" role="button" aria-label="D-pad вверх — выбрать зону">
-                    <rect class="xb-dpad-arm" x="143" y="270" width="30" height="42" rx="9"/>
-                    <path class="xb-chevron" d="M 151 292 L 158 284 L 165 292"/>
-                    <rect class="zone-outline" x="138" y="266" width="40" height="46" rx="11"/>
+                  <g class="pad-zone zp" data-source="dpad_up" tabindex="0" role="button" aria-label="D-pad вверх — выбрать зону">
+                    <rect class="zp-hit" x="283" y="207" width="30" height="34" rx="10"/><rect class="zp-press" x="286" y="210" width="24" height="28" rx="8"/><rect class="zone-outline" x="286" y="210" width="24" height="28" rx="8"/>
                   </g>
-                  <g class="pad-zone" data-source="dpad_down" tabindex="0" role="button" aria-label="D-pad вниз — выбрать зону">
-                    <rect class="xb-dpad-arm" x="143" y="304" width="30" height="42" rx="9"/>
-                    <path class="xb-chevron" d="M 151 324 L 158 332 L 165 324"/>
-                    <rect class="zone-outline" x="138" y="300" width="40" height="46" rx="11"/>
+                  <g class="pad-zone zp" data-source="dpad_down" tabindex="0" role="button" aria-label="D-pad вниз — выбрать зону">
+                    <rect class="zp-hit" x="283" y="251" width="30" height="34" rx="10"/><rect class="zp-press" x="286" y="254" width="24" height="28" rx="8"/><rect class="zone-outline" x="286" y="254" width="24" height="28" rx="8"/>
                   </g>
-                  <g class="pad-zone" data-source="dpad_left" tabindex="0" role="button" aria-label="D-pad влево — выбрать зону">
-                    <rect class="xb-dpad-arm" x="120" y="293" width="42" height="30" rx="9"/>
-                    <path class="xb-chevron" d="M 133 300.5 L 125 307.5 L 133 314.5"/>
-                    <rect class="zone-outline" x="116" y="288" width="46" height="40" rx="11"/>
+                  <g class="pad-zone zp" data-source="dpad_left" tabindex="0" role="button" aria-label="D-pad влево — выбрать зону">
+                    <rect class="zp-hit" x="255" y="232" width="36" height="30" rx="10"/><rect class="zp-press" x="258" y="235" width="30" height="24" rx="8"/><rect class="zone-outline" x="258" y="235" width="30" height="24" rx="8"/>
                   </g>
-                  <g class="pad-zone" data-source="dpad_right" tabindex="0" role="button" aria-label="D-pad вправо — выбрать зону">
-                    <rect class="xb-dpad-arm" x="154" y="293" width="42" height="30" rx="9"/>
-                    <path class="xb-chevron" d="M 183 300.5 L 191 307.5 L 183 314.5"/>
-                    <rect class="zone-outline" x="150" y="288" width="46" height="40" rx="11"/>
+                  <g class="pad-zone zp" data-source="dpad_right" tabindex="0" role="button" aria-label="D-pad вправо — выбрать зону">
+                    <rect class="zp-hit" x="303" y="232" width="36" height="30" rx="10"/><rect class="zp-press" x="306" y="235" width="30" height="24" rx="8"/><rect class="zone-outline" x="306" y="235" width="30" height="24" rx="8"/>
                   </g>
-                  <circle class="xb-dpad-hub" cx="158" cy="308" r="10" aria-hidden="true"/>
-
-                  <g class="pad-zone" data-source="ps" tabindex="0" role="button" aria-label="PS — выбрать зону">
-                    <circle class="xb-guide" cx="340" cy="186" r="17"/>
-                    <path class="xb-guide-x" d="M 332 178 L 348 194 M 348 178 L 332 194"/>
-                    <circle class="zone-outline" cx="340" cy="186" r="21"/>
+                  <g class="pad-zone zp" data-source="ps" tabindex="0" role="button" aria-label="PS — выбрать зону">
+                    <circle class="zp-hit" cx="337" cy="98" r="28"/><circle class="zp-press" cx="337" cy="98" r="24"/><circle class="zone-outline" cx="337" cy="98" r="28"/>
                   </g>
-                  <g class="pad-zone" data-source="create" tabindex="0" role="button" aria-label="Create / View — выбрать зону">
-                    <rect class="zone-hit" x="274" y="214" width="36" height="30" rx="12"/>
-                    <rect class="xb-mini" x="281" y="224" width="22" height="11" rx="5.5"/>
-                    <rect class="xb-mini-dot" x="287" y="228" width="4" height="3" rx="1"/>
-                    <rect class="xb-mini-dot" x="293" y="228" width="4" height="3" rx="1"/>
-                    <rect class="zone-outline" x="276" y="216" width="32" height="26" rx="11"/>
+                  <g class="pad-zone zp" data-source="create" tabindex="0" role="button" aria-label="Create / View — выбрать зону">
+                    <circle class="zp-hit" cx="297" cy="158" r="23"/><circle class="zp-press" cx="297" cy="158" r="18"/><circle class="zone-outline" cx="297" cy="158" r="23"/>
                   </g>
-                  <g class="pad-zone" data-source="options" tabindex="0" role="button" aria-label="Options / Menu — выбрать зону">
-                    <rect class="zone-hit" x="370" y="214" width="36" height="30" rx="12"/>
-                    <rect class="xb-mini" x="377" y="224" width="22" height="11" rx="5.5"/>
-                    <rect class="xb-mini-dot" x="382" y="227.5" width="12" height="1.8" rx="0.9"/>
-                    <rect class="xb-mini-dot" x="382" y="231" width="8" height="1.8" rx="0.9"/>
-                    <rect class="zone-outline" x="372" y="216" width="32" height="26" rx="11"/>
+                  <g class="pad-zone zp" data-source="options" tabindex="0" role="button" aria-label="Options / Menu — выбрать зону">
+                    <circle class="zp-hit" cx="376" cy="158" r="23"/><circle class="zp-press" cx="376" cy="158" r="18"/><circle class="zone-outline" cx="376" cy="158" r="23"/>
                   </g>
-
-                  <g class="pad-zone" data-source="triangle" tabindex="0" role="button" aria-label="Треугольник / Y — выбрать зону">
-                    <circle class="xb-face" cx="510" cy="170" r="19"/>
-                    <text class="xb-glyph xb-y" x="510" y="176" text-anchor="middle">Y</text>
-                    <circle class="zone-outline" cx="510" cy="170" r="23"/>
+                  <g class="pad-zone zp" data-source="triangle" tabindex="0" role="button" aria-label="Треугольник / Y — выбрать зону">
+                    <circle class="zp-hit" cx="480" cy="119" r="25"/><circle class="zp-press" cx="480" cy="119" r="21"/><circle class="zone-outline" cx="480" cy="119" r="25"/>
                   </g>
-                  <g class="pad-zone" data-source="circle" tabindex="0" role="button" aria-label="Круг / B — выбрать зону">
-                    <circle class="xb-face" cx="552" cy="212" r="19"/>
-                    <text class="xb-glyph xb-b" x="552" y="218" text-anchor="middle">B</text>
-                    <circle class="zone-outline" cx="552" cy="212" r="23"/>
+                  <g class="pad-zone zp" data-source="circle" tabindex="0" role="button" aria-label="Круг / B — выбрать зону">
+                    <circle class="zp-hit" cx="514" cy="158" r="25"/><circle class="zp-press" cx="514" cy="158" r="21"/><circle class="zone-outline" cx="514" cy="158" r="25"/>
                   </g>
-                  <g class="pad-zone" data-source="cross" tabindex="0" role="button" aria-label="Крест / A — выбрать зону">
-                    <circle class="xb-face" cx="510" cy="254" r="19"/>
-                    <text class="xb-glyph xb-a" x="510" y="260" text-anchor="middle">A</text>
-                    <circle class="zone-outline" cx="510" cy="254" r="23"/>
+                  <g class="pad-zone zp" data-source="cross" tabindex="0" role="button" aria-label="Крест / A — выбрать зону">
+                    <circle class="zp-hit" cx="485" cy="195" r="25"/><circle class="zp-press" cx="485" cy="195" r="21"/><circle class="zone-outline" cx="485" cy="195" r="25"/>
                   </g>
-                  <g class="pad-zone" data-source="square" tabindex="0" role="button" aria-label="Квадрат / X — выбрать зону">
-                    <circle class="xb-face" cx="468" cy="212" r="19"/>
-                    <text class="xb-glyph xb-x" x="468" y="218" text-anchor="middle">X</text>
-                    <circle class="zone-outline" cx="468" cy="212" r="23"/>
+                  <g class="pad-zone zp" data-source="square" tabindex="0" role="button" aria-label="Квадрат / X — выбрать зону">
+                    <circle class="zp-hit" cx="435" cy="157" r="25"/><circle class="zp-press" cx="435" cy="157" r="21"/><circle class="zone-outline" cx="435" cy="157" r="25"/>
                   </g>
                 </svg>
                 </div>

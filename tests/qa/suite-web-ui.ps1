@@ -1859,6 +1859,93 @@ JSON.stringify((function () {
                     } catch {}
                 }
             }
+            # 0.2.11: Gamepad screen — the recognized controller (DualSense / Xbox) is
+            # shown as its real reference photo; zones stay clickable hotspots with
+            # hover/selected/pressed glow; Neutral keeps the generic vector scheme.
+            try {
+                $padCfgB = Invoke-QaApi -App $app -Path '/api/bootstrap'
+                $padCfg = $padCfgB.config
+                $padCfg.app.onboarding = 'done'; $padCfg.app.ui_mode = 'advanced'; $padCfg.app.ui_lang = 'ru'; $padCfg.app.ui_theme = 'dark'; $padCfg.app.pad_auto_mode = $true
+                [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $padCfg)
+                Start-Sleep -Milliseconds 450
+                Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ display = @{ connected = $true; has_state = $true; full_mode = $true; transport = 'usb'; controller_kind = 'dualsense' }; live = @{ has_state = $true; full = $true; pressed = @() } } | Out-Null
+                Start-Sleep -Milliseconds 350
+                $padExpr = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const nav = document.querySelector('#nav [data-nav="gamepad"]'); if (nav) nav.click();
+  await sleep(800);
+  const clickShape = async v => { const b = document.querySelector('#pad-shape-seg [data-pad-shape="' + v + '"]'); if (b) b.click(); await sleep(600); };
+  const visibleShape = () => [...document.querySelectorAll('#pad-art .pad-shape')].find(s => getComputedStyle(s).display !== 'none') || null;
+  const snap = () => {
+    const svg = visibleShape();
+    const img = svg ? svg.querySelector('image.pad-photo') : null;
+    const zones = svg ? [...svg.querySelectorAll('.pad-zone')] : [];
+    const r = img ? img.getBoundingClientRect() : null;
+    const tags = [...document.querySelectorAll('#pad-tags .pad-tag')].filter(t => getComputedStyle(t).display !== 'none');
+    return {
+      wrapShape: document.getElementById('pad-wrap').dataset.shape, svgShape: svg ? svg.dataset.shape : '', photo: !!img,
+      href: img ? (img.getAttribute('href') || '') : '', photoW: r ? Math.round(r.width) : 0, photoH: r ? Math.round(r.height) : 0,
+      zones: zones.length, sources: zones.map(z => z.dataset.source).sort(), tags: tags.length, lightbar: svg ? svg.querySelectorAll('.pad-lightbar, .ds-lightbar, .xb-lightbar').length : 0
+    };
+  };
+  const out = {};
+  await clickShape('dualsense'); out.dualsense = snap();
+  await clickShape('xbox'); out.xbox = snap();
+  await clickShape('neutral'); out.neutral = snap();
+  await clickShape('dualsense');
+  const svg = visibleShape();
+  const zc = svg ? svg.querySelector('.pad-zone[data-source="circle"] .zp-hit') : null;
+  if (zc) {
+    const rc = zc.getBoundingClientRect();
+    const hit = document.elementFromPoint(rc.left + rc.width / 2, rc.top + rc.height / 2);
+    const zone = hit && hit.closest ? hit.closest('.pad-zone') : null;
+    if (zone) zone.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await sleep(500);
+    out.clicked = { hitSource: zone ? zone.dataset.source : '', selected: (document.querySelector('#pad-wrap .pad-zone.is-selected[data-source]') || { dataset: {} }).dataset.source || '' };
+  }
+  res(JSON.stringify(out));
+})
+'@
+                $padUi = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4300 -Expression $padExpr).Value | ConvertFrom-Json
+                $padDsSources = 'circle,create,cross,dpad_down,dpad_left,dpad_right,dpad_up,l1,l2,l3,mute,options,ps,r1,r2,r3,square,touch_click,triangle'
+                $padXbSources = 'circle,create,cross,dpad_down,dpad_left,dpad_right,dpad_up,l1,l2,l3,options,ps,r1,r2,r3,square,triangle'
+                $padOk = ($padUi.dualsense.wrapShape -eq 'dualsense') -and ($padUi.dualsense.svgShape -eq 'dualsense') -and ($padUi.dualsense.photo -eq $true) -and ($padUi.dualsense.href -eq '/dualsense-reference.png') -and ([int]$padUi.dualsense.photoW -gt 300) -and ([int]$padUi.dualsense.photoH -gt 200) -and ((@($padUi.dualsense.sources) -join ',') -eq $padDsSources) -and ([int]$padUi.dualsense.tags -eq 19) -and ($padUi.xbox.wrapShape -eq 'xbox') -and ($padUi.xbox.svgShape -eq 'xbox') -and ($padUi.xbox.photo -eq $true) -and ($padUi.xbox.href -eq '/xbox-reference.png') -and ([int]$padUi.xbox.photoW -gt 300) -and ((@($padUi.xbox.sources) -join ',') -eq $padXbSources) -and ([int]$padUi.xbox.tags -eq 17) -and ($padUi.neutral.wrapShape -eq 'neutral') -and ($padUi.neutral.svgShape -eq 'neutral') -and ($padUi.neutral.photo -eq $false) -and ($padUi.neutral.lightbar -gt 0) -and ($padUi.clicked.hitSource -eq 'circle') -and ($padUi.clicked.selected -eq 'circle')
+                Assert-Qa -Name 'edge_cdp_0211_pad_photo_skins_dualsense_xbox_neutral' -Condition $padOk -Detail ("ds=" + $padUi.dualsense.wrapShape + "/" + $padUi.dualsense.href + " photo=" + $padUi.dualsense.photo + " " + $padUi.dualsense.photoW + "x" + $padUi.dualsense.photoH + " zones=" + $padUi.dualsense.zones + " tags=" + $padUi.dualsense.tags + " | xb=" + $padUi.xbox.wrapShape + "/" + $padUi.xbox.href + " zones=" + $padUi.xbox.zones + " tags=" + $padUi.xbox.tags + " | neutral=" + $padUi.neutral.svgShape + "/photo=" + $padUi.neutral.photo + "/lightbar=" + $padUi.neutral.lightbar + " | click=" + $padUi.clicked.hitSource + "->" + $padUi.clicked.selected) -Severity 'severe' -Category 'ui'
+                # Live pressed state over the photo hotspot: cross pressed via dev link -> glow overlay visible.
+                Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ display = @{ connected = $true; has_state = $true; full_mode = $true; transport = 'usb'; controller_kind = 'dualsense' }; live = @{ has_state = $true; full = $true; pressed = @('cross') } } | Out-Null
+                $padPressPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const nav = document.querySelector('#nav [data-nav="gamepad"]'); if (nav) nav.click();
+  await sleep(1500);
+  const z = document.querySelector('#pad-wrap[data-shape="dualsense"] .pad-shape[data-shape="dualsense"] .pad-zone[data-source="cross"]');
+  const p = z ? z.querySelector('.zp-press') : null;
+  let op = 0;
+  for (let i = 0; i < 25; i++) {
+    await sleep(45);
+    op = p ? parseFloat(getComputedStyle(p).opacity) : 0;
+    if (op > 0.8) break;
+  }
+  window.__padPressed = JSON.stringify({
+    shape: document.getElementById('pad-wrap').dataset.shape,
+    hasZone: !!z, isPressed: z ? z.classList.contains('is-pressed') : false,
+    pressedOp: op, hasPress: !!p, outline: z ? getComputedStyle(z.querySelector('.zone-outline')).stroke : ''
+  });
+  res(1);
+})
+'@
+                $padPr = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3800 -PreExpression $padPressPre -Expression 'window.__padPressed').Value | ConvertFrom-Json
+                $padPrOk = ($padPr.shape -eq 'dualsense') -and ($padPr.hasZone -eq $true) -and ($padPr.isPressed -eq $true) -and ($padPr.hasPress -eq $true) -and ([double]$padPr.pressedOp -gt 0.8) -and ([string]$padPr.outline -match 'rgb\(52, 211, 153\)')
+                Assert-Qa -Name 'edge_cdp_0211_pad_photo_pressed_glow' -Condition $padPrOk -Detail ("shape=" + $padPr.shape + " zone=" + $padPr.hasZone + " pressed=" + $padPr.isPressed + " op=" + $padPr.pressedOp + " hasPress=" + $padPr.hasPress + " outline=" + $padPr.outline) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_pad_photo_skins_dualsense_xbox_neutral' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ clear = $true }) } catch {}
+            try {
+                $padRest = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+                $padRest.app.pad_auto_mode = $true
+                [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $padRest)
+                Start-Sleep -Milliseconds 300
+            } catch {}
             # 0.2.11 regression: clock controls in Settings -> Appearance share state with
             # the header chip (lean/colours/apply-all/reset), and restore auto/lean/defaults.
             $clkSysPre = 'new Promise(res => { const n=document.querySelector("#nav [data-nav=\"system\"]"); if(n) n.click(); setTimeout(() => { const t=document.querySelector("#sys-tab-look"); if(t) t.click(); setTimeout(res, 1000); }, 650); })'

@@ -1855,5 +1855,8 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Только что был открыт запрос UAC или экран блокировки — Windows временно изолировала ввод. Сейчас ввод снова работает.": "A UAC prompt or lock screen was open just now — Windows temporarily isolated input. Input works again.",
   "Только что Windows отклоняла синтетический ввод (UIPI или защита ввода). Сейчас ввод снова доставляется.": "Windows rejected synthetic input just now (UIPI or input protection). Input is delivered again.",
   "Игровой режим активен": "Game mode active",
+  // 0.2.11: photo pad skins for the recognized controller on the Gamepad screen.
+  "Фото DualSense: зоны кликабельны с клавиатуры и мышью.": "DualSense photo: zones are clickable with keyboard and mouse.",
+  "Фото Xbox: зоны кликабельны с клавиатуры и мышью.": "Xbox photo: zones are clickable with keyboard and mouse.",
   "Эмуляция мыши и клавиатуры передана игре/Steam: курсор, колесо, клики и профильные кнопки отключены. Всегда работают только L3+R3 (Alt+Enter), стрелки + свайпы тачпада (↓+↑↓ — свернуть все окна, ↑+↑↓ — развернуть) и виртуальный HID-геймпад, если он включён.": "Mouse and keyboard emulation is handed over to the game/Steam: cursor, wheel, clicks and profile buttons are disabled. Only L3+R3 (Alt+Enter), arrows + touchpad swipes (↓+↑↓ — minimize all windows, ↑+↑↓ — restore) and the virtual HID gamepad (if enabled) always work."
 });
