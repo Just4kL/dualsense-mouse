@@ -715,6 +715,8 @@ pub enum ClockPalette {
     Red,
     Neon,
     Violet,
+    Sunset,
+    Aurora,
 }
 
 impl Default for ClockPalette {
@@ -735,6 +737,8 @@ impl ClockPalette {
             Self::Red => "red",
             Self::Neon => "neon",
             Self::Violet => "violet",
+            Self::Sunset => "sunset",
+            Self::Aurora => "aurora",
         }
     }
 }

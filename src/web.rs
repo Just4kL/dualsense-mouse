@@ -2451,6 +2451,8 @@ mod tests {
         assert!(html.contains("<span>Настройки</span>") && !html.contains("<span>Система</span>"), "left nav must say Настройки");
         assert!(app.contains("function clockControlsHtml") && app.contains("clock_colors") && app.contains("clock_lean"), "clock tuning renderer missing in app.js");
         assert!(dict.contains("\"Ультрафиолет\": \"Ultraviolet\""), "violet palette missing in EN dictionary");
+        assert!(dict.contains("\"Закат\": \"Sunset\"") && dict.contains("\"Аврора\": \"Aurora\""), "saved clock presets missing in EN dictionary");
+        assert!(dict.contains("\"Курсор вне фокуса\": \"Cursor out of focus\""), "live mismatch label missing in EN dictionary");
         assert!(dict.contains("\"Применить ко всему\": \"Apply to all\""), "apply-to-all caption missing in EN dictionary");
         assert!(dict.contains("\"Системные\": \"System\""), "renamed System tab missing in EN dictionary");
     }

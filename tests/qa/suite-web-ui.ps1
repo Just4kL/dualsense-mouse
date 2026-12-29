@@ -414,9 +414,9 @@ try {
         Assert-Qa -Name 'rc97_clock_ui_css_i18n_static' -Condition $hasRc97ClockUi -Detail ("hdr=" + ($page.Content -match 'id="hdr-clock"') + " card=" + ($js.Content -match 'simple-clock-card') + " css=" + ($css.Content -match '\.dsm-clock') + " en=" + ($i18nEn.Content -match 'Clock colour palette')) -Severity 'severe' -Category 'ui'
         # 0.2.11: unified phosphor clock (all palettes, no second seconds colour), per-marker
         # custom colours with apply-to-all/reset, Straight | Lean toggle and the extra violet variant.
-        $hasClockUnifiedCss = ($css.Content -match 'data-clock-palette="violet"') -and ($css.Content -match 'data-clock-lean="straight"') -and ($css.Content -match '--ck-u0') -and ($css.Content -match '--ck-u5') -and ($css.Content -match '--ck-usep') -and ($css.Content -match '--ck-uday') -and ($css.Content -match '--ck-udate') -and ($css.Content -match 'justify-content: center') -and ($css.Content -match '0\.18') -and ($css.Content -notmatch '--ck-second') -and ($css.Content -notmatch 'is-seconds \.ck-seg\.is-on::after')
-        $hasClockUnifiedJs = ($js.Content -match 'function clockControlsHtml') -and ($js.Content -match "clockControlsHtml\('simple', app\)") -and ($js.Content -match "clockControlsHtml\('sys', app\)") -and ($js.Content -match 'data-clock-lean') -and ($js.Content -match 'data-clock-color-all') -and ($js.Content -match 'data-clock-apply-all') -and ($js.Content -match 'data-clock-reset-colors') -and ($js.Content -match 'clock_lean') -and ($js.Content -match 'clock_colors') -and ($js.Content -match 'Ультрафиолет')
-        $hasClockUnifiedEn = ($i18nEn.Content -match '"Ультрафиолет": "Ultraviolet"') -and ($i18nEn.Content -match '"Прямой": "Straight"') -and ($i18nEn.Content -match '"Наклонный": "Lean"') -and ($i18nEn.Content -match '"Применить ко всему": "Apply to all"') -and ($i18nEn.Content -match '"Сбросить цвета": "Reset colours"') -and ($i18nEn.Content -match 'Цвета цифр и надписей')
+        $hasClockUnifiedCss = ($css.Content -match 'data-clock-palette="violet"') -and ($css.Content -match 'data-clock-palette="sunset"') -and ($css.Content -match 'data-clock-palette="aurora"') -and ($css.Content -match 'data-clock-lean="straight"') -and ($css.Content -match '--ck-u0') -and ($css.Content -match '--ck-u5') -and ($css.Content -match '--ck-usep') -and ($css.Content -match '--ck-uday') -and ($css.Content -match '--ck-udate') -and ($css.Content -match 'justify-content: center') -and ($css.Content -match '0\.18') -and ($css.Content -notmatch '--ck-second') -and ($css.Content -notmatch 'is-seconds \.ck-seg\.is-on::after')
+        $hasClockUnifiedJs = ($js.Content -match 'function clockControlsHtml') -and ($js.Content -match "clockControlsHtml\('simple', app\)") -and ($js.Content -match "clockControlsHtml\('sys', app\)") -and ($js.Content -match 'data-clock-lean') -and ($js.Content -match 'data-clock-color-all') -and ($js.Content -match 'data-clock-apply-all') -and ($js.Content -match 'data-clock-reset-colors') -and ($js.Content -match 'clock_lean') -and ($js.Content -match 'clock_colors') -and ($js.Content -match 'Ультрафиолет') -and ($js.Content -match 'Закат') -and ($js.Content -match 'Аврора') -and ($js.Content -match 'markers:')
+        $hasClockUnifiedEn = ($i18nEn.Content -match '"Ультрафиолет": "Ultraviolet"') -and ($i18nEn.Content -match '"Закат": "Sunset"') -and ($i18nEn.Content -match '"Аврора": "Aurora"') -and ($i18nEn.Content -match 'signature palette: pink hours, violet minutes, cyan seconds') -and ($i18nEn.Content -match '"Прямой": "Straight"') -and ($i18nEn.Content -match '"Наклонный": "Lean"') -and ($i18nEn.Content -match '"Применить ко всему": "Apply to all"') -and ($i18nEn.Content -match '"Сбросить цвета": "Reset colours"') -and ($i18nEn.Content -match 'Цвета цифр и надписей')
         Assert-Qa -Name 'rc98_clock_unified_phosphor_custom_colors_lean_static' -Condition ($hasClockUnifiedCss -and $hasClockUnifiedJs -and $hasClockUnifiedEn) -Detail ("css=" + $hasClockUnifiedCss + " js=" + $hasClockUnifiedJs + " en=" + $hasClockUnifiedEn) -Severity 'severe' -Category 'ui'
         $tabRenameOk = ($page.Content -match '<span>Настройки</span>') -and ($page.Content -notmatch '<span>Система</span>') -and ($page.Content -match 'id="screen-system"[^>]*aria-label="Настройки"') -and ($js.Content -match "system: \{ title: 'Настройки'") -and ($js.Content -match "id: 'system', label: 'Системные'") -and ($js.Content -notmatch "id: 'system', label: 'Задачи'") -and ($i18nEn.Content -match '"Настройки": "Settings"') -and ($i18nEn.Content -match '"Системные": "System"')
         Assert-Qa -Name 'rc98_nav_settings_and_system_tab_renamed_static' -Condition $tabRenameOk -Detail ("nav=" + ($page.Content -match '<span>Настройки</span>') + " jsTitle=" + ($js.Content -match "system: \{ title: 'Настройки'") + " tab=" + ($js.Content -match "id: 'system', label: 'Системные'")) -Severity 'severe' -Category 'ui'
@@ -874,12 +874,26 @@ new Promise(async res => {
       const colorOf = s => { const e = card.querySelector(s); return e ? getComputedStyle(e).backgroundColor : ''; };
       const segColor = n => { const e = card.querySelector('.ck-digit[data-ck-digit="' + n + '"] .ck-seg.is-on'); return e ? getComputedStyle(e, '::after').backgroundColor : ''; };
       const combos = {};
-      for (const p of ['silver', 'green', 'neon', 'amber', 'ice', 'red', 'violet']) {
+      for (const p of ['silver', 'green', 'neon', 'amber', 'ice', 'red']) {
         sel.value = p; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(160);
         const d0 = segColor(0), sec = segColor(4), colon = colorOf('.ck-colon i');
         combos[p] = { d0: d0, sec: sec, colon: colon, resolved: card.dataset.clockPalette, uniform: (d0 === sec && d0 === colon) };
       }
       out.combos = combos;
+      const presets = {};
+      for (const p of ['violet', 'sunset', 'aurora']) {
+        sel.value = p; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(180);
+        const inputs = [...controls.querySelectorAll('[data-clock-color]')];
+        presets[p] = {
+          resolved: card.dataset.clockPalette,
+          vals: inputs.map(i => i.value.toLowerCase()),
+          srcs: inputs.map(i => i.dataset.clockSource),
+          d0: segColor(0), min: segColor(2), sec: segColor(4), colon: colorOf('.ck-colon i'),
+          day: getComputedStyle(card.querySelector('.dsm-clock-day')).color,
+          date: getComputedStyle(card.querySelector('.dsm-clock-date')).color
+        };
+      }
+      out.presets = presets;
       sel.value = 'auto'; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(180);
       out.autoResolved = card.dataset.clockPalette;
       straightBtn.click(); await sleep(200);
@@ -914,13 +928,29 @@ new Promise(async res => {
                 $ctBtns = ((@($ct.leanButtons) -join ',') -eq 'straight,lean') -and ($ct.initialLean -eq 'lean')
                 $ctGeo = ([double]$ct.digitGap -ge 5.0) -and ([double]$ct.groupGap -ge 30.0) -and ([double]$ct.between -ge 16.0) -and ([double]$ct.between -le 34.0) -and ([int]$ct.cardW -le 582) -and ([math]::Abs([int]$ct.leftPad - [int]$ct.rightPad) -le 3)
                 $ctPalettes = $true; $ctPalDetail = @()
-                foreach ($p in @('silver', 'green', 'neon', 'amber', 'ice', 'red', 'violet')) {
+                foreach ($p in @('silver', 'green', 'neon', 'amber', 'ice', 'red')) {
                     $c = $ct.combos.$p
                     $okP = ($null -ne $c) -and ($c.resolved -eq $p) -and ($c.uniform -eq $true) -and (-not [string]::IsNullOrWhiteSpace([string]$c.d0))
                     if (-not $okP) { $ctPalettes = $false }
                     $ctPalDetail += ($p + '=' + $c.resolved + '/' + $c.uniform)
                 }
-                $ctOpts = (@($ct.paletteOptions) -join ',') -eq 'auto,silver,green,neon,amber,ice,red,violet'
+                $ctOpts = (@($ct.paletteOptions) -join ',') -eq 'auto,silver,green,neon,amber,ice,red,violet,sunset,aurora'
+                # Saved signature presets: violet (approved pink/violet/cyan), sunset (dark
+                # theme), aurora (light theme). Exact marker values + computed colours.
+                $ctPresetSpecs = @(
+                    @{ id = 'violet'; vals = '#ff7ad9,#ff7ad9,#c9a2ff,#c9a2ff,#7be7ff,#7be7ff,#e2d0ff,#ffd1f3,#9fe8ff'; d0 = 'rgb(255, 122, 217)'; min = 'rgb(201, 162, 255)'; sec = 'rgb(123, 231, 255)'; colon = 'rgb(226, 208, 255)'; day = 'rgb(255, 209, 243)'; date = 'rgb(159, 232, 255)' },
+                    @{ id = 'sunset'; vals = '#ff8f5c,#ff8f5c,#ff5f9e,#ff5f9e,#ffd166,#ffd166,#ffb38a,#ffe0d2,#ffc37a'; d0 = 'rgb(255, 143, 92)'; min = 'rgb(255, 95, 158)'; sec = 'rgb(255, 209, 102)'; colon = 'rgb(255, 179, 138)'; day = 'rgb(255, 224, 210)'; date = 'rgb(255, 195, 122)' },
+                    @{ id = 'aurora'; vals = '#5eead4,#5eead4,#38bdf8,#38bdf8,#a78bfa,#a78bfa,#99f6e4,#d7fff8,#7dd3fc'; d0 = 'rgb(94, 234, 212)'; min = 'rgb(56, 189, 248)'; sec = 'rgb(167, 139, 250)'; colon = 'rgb(153, 246, 228)'; day = 'rgb(215, 255, 248)'; date = 'rgb(125, 211, 252)' }
+                )
+                $ctPresetsOk = $true; $ctPresetDetail = @()
+                foreach ($spec in $ctPresetSpecs) {
+                    $prop = $ct.presets.PSObject.Properties[$spec.id]
+                    $pr = if ($prop) { $prop.Value } else { $null }
+                    $srcOk = ($null -ne $pr) -and (@($pr.srcs).Count -eq 9) -and (@($pr.srcs | Where-Object { $_ -ne 'palette' }).Count -eq 0)
+                    $okPr = ($null -ne $pr) -and ($pr.resolved -eq $spec.id) -and ((@($pr.vals) -join ',') -eq $spec.vals) -and $srcOk -and ($pr.d0 -eq $spec.d0) -and ($pr.min -eq $spec.min) -and ($pr.sec -eq $spec.sec) -and ($pr.colon -eq $spec.colon) -and ($pr.day -eq $spec.day) -and ($pr.date -eq $spec.date)
+                    if (-not $okPr) { $ctPresetsOk = $false }
+                    $ctPresetDetail += ($spec.id + '=' + $okPr)
+                }
                 $ctStraight = ($ct.straight.root -eq 'straight') -and ($ct.straight.html -eq 'straight') -and ($ct.straight.straightPressed -eq 'true') -and ($ct.straight.leanPressed -eq 'false') -and ($ct.straight.transform -eq 'none') -and ($ct.savedLeanOff -eq $false)
                 $ctLean = ($ct.lean.root -eq 'lean') -and ($ct.lean.html -eq 'lean') -and ($ct.lean.straightPressed -eq 'false') -and ($ct.lean.leanPressed -eq 'true') -and ([string]$ct.lean.transform -ne 'none') -and ($ct.savedLeanOn -eq $true)
                 $ctD0 = ($ct.d0Color -eq 'rgb(255, 0, 170)') -and ($ct.d0Source -eq 'custom')
@@ -929,9 +959,9 @@ new Promise(async res => {
                 $ctAllVars = ($ct.allVars.d0 -eq '#00c8ff') -and ($ct.allVars.d5 -eq '#00c8ff') -and ($ct.allVars.sep -eq '#00c8ff') -and ($ct.allVars.day -eq '#00c8ff') -and ($ct.allVars.date -eq '#00c8ff')
                 $ctAllCalc = ($ct.allComputed.d0 -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.sec -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.colon -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.day -eq 'rgb(0, 200, 255)') -and ($ct.allComputed.date -eq 'rgb(0, 200, 255)')
                 $ctSavedAll = ($ct.savedAll.palette -eq 'auto') -and ($ct.savedAll.d0 -eq '#00c8ff') -and ($ct.savedAll.day -eq '#00c8ff') -and ($ct.savedAll.date -eq '#00c8ff') -and ($ct.savedAll.sep -eq '#00c8ff')
-                $ctReset = ((@($ct.resetValues) -join ',') -eq '#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#c4ffda,#6fbf92') -and ([int]$ct.resetCustom -eq 0) -and ([string]::IsNullOrEmpty([string]$ct.resetVars.d0)) -and ([string]::IsNullOrEmpty([string]$ct.resetVars.day)) -and ([string]::IsNullOrEmpty([string]$ct.savedReset.d0)) -and ([string]::IsNullOrEmpty([string]$ct.savedReset.day))
-                $ctOk = ($null -eq $ct.error) -and ($ct.controls -eq $true) -and $ctBtns -and $ctGeo -and $ctPalettes -and $ctOpts -and $ctStraight -and $ctLean -and $ctD0 -and $ctAllInputs -and $ctAllVars -and $ctAllCalc -and $ctSavedAll -and $ctReset
-                Assert-Qa -Name 'edge_cdp_rc98_clock_phosphor_geometry_palettes_lean_colors' -Condition $ctOk -Detail ("geo=" + $ct.digitGap + "/" + $ct.groupGap + "/" + $ct.between + " card=" + $ct.cardW + " pads=" + $ct.leftPad + "/" + $ct.rightPad + " opts=" + $ctOpts + " palettes=" + ($ctPalDetail -join ',') + " straight=" + $ctStraight + " lean=" + $ctLean + " d0=" + $ct.d0Color + " allInputs=" + $ctAllInputs + " allVars=" + $ctAllVars + " allCalc=" + $ctAllCalc + " savedAll=" + $ctSavedAll + " reset=" + $ctReset + " resetValues=" + (@($ct.resetValues) -join ',') + " err=" + $ct.error) -Severity 'severe' -Category 'ui'
+                $ctReset = ((@($ct.resetValues) -join ',') -eq '#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#8dffae,#c4ffda,#6fbf92') -and ([int]$ct.resetCustom -eq 0) -and ($ct.resetVars.d0 -eq '#8dffae') -and ($ct.resetVars.day -eq '#c4ffda') -and ([int]$ct.resetCustom -eq 0) -and ([string]::IsNullOrEmpty([string]$ct.savedReset.d0)) -and ([string]::IsNullOrEmpty([string]$ct.savedReset.day))
+                $ctOk = ($null -eq $ct.error) -and ($ct.controls -eq $true) -and $ctBtns -and $ctGeo -and $ctPalettes -and $ctPresetsOk -and $ctOpts -and $ctStraight -and $ctLean -and $ctD0 -and $ctAllInputs -and $ctAllVars -and $ctAllCalc -and $ctSavedAll -and $ctReset
+                Assert-Qa -Name 'edge_cdp_rc98_clock_phosphor_geometry_palettes_lean_colors' -Condition $ctOk -Detail ("geo=" + $ct.digitGap + "/" + $ct.groupGap + "/" + $ct.between + " card=" + $ct.cardW + " pads=" + $ct.leftPad + "/" + $ct.rightPad + " opts=" + $ctOpts + " palettes=" + ($ctPalDetail -join ',') + " presets=" + ($ctPresetDetail -join ',') + " straight=" + $ctStraight + " lean=" + $ctLean + " d0=" + $ct.d0Color + " allInputs=" + $ctAllInputs + " allVars=" + $ctAllVars + " allCalc=" + $ctAllCalc + " savedAll=" + $ctSavedAll + " reset=" + $ctReset + " err=" + $ct.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_rc98_clock_phosphor_geometry_palettes_lean_colors' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # 0.2.10-beta-rc6: exact 390x844 viewport via CDP (no horizontal
             # overflow, theme switch inside viewport, wallpaper/effects layers

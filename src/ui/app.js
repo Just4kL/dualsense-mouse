@@ -5121,7 +5121,7 @@
     '0': 'abcdef', '1': 'bc', '2': 'abdeg', '3': 'abcdg', '4': 'bcfg',
     '5': 'acdfg', '6': 'acdefg', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg'
   };
-  const CLOCK_PALETTES = ['auto', 'silver', 'green', 'neon', 'amber', 'ice', 'red', 'violet'];
+  const CLOCK_PALETTES = ['auto', 'silver', 'green', 'neon', 'amber', 'ice', 'red', 'violet', 'sunset', 'aurora'];
   const CLOCK_PALETTE_OPTIONS = [
     ['auto', 'Авто: серебро ночью, зелёный днём'],
     ['silver', 'Серебро'],
@@ -5130,7 +5130,9 @@
     ['amber', 'Янтарный'],
     ['ice', 'Ледяной'],
     ['red', 'Красный'],
-    ['violet', 'Ультрафиолет']
+    ['violet', 'Ультрафиолет'],
+    ['sunset', 'Закат'],
+    ['aurora', 'Аврора']
   ];
   const CLOCK_COLOR_KEYS = ['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'separators', 'day', 'date'];
   const CLOCK_COLOR_MARKERS = [
@@ -5143,6 +5145,9 @@
     d0: '--ck-u0', d1: '--ck-u1', d2: '--ck-u2', d3: '--ck-u3', d4: '--ck-u4', d5: '--ck-u5',
     separators: '--ck-usep', day: '--ck-uday', date: '--ck-udate'
   };
+  // `markers` holds built-in multi-colour presets (saved signature schemes).
+  // violet = approved pink-hours / violet-minutes / cyan-seconds combination;
+  // sunset is tuned for the dark theme, aurora for the light theme.
   const CLOCK_PALETTE_COLORS = {
     silver: { digit: '#edf3fd', ink: '#dde8fa', inkSoft: '#94a6c2' },
     green: { digit: '#8dffae', ink: '#c4ffda', inkSoft: '#6fbf92' },
@@ -5150,7 +5155,27 @@
     amber: { digit: '#ffc66d', ink: '#ffe1a4', inkSoft: '#d1a05b' },
     ice: { digit: '#8cecff', ink: '#d5faff', inkSoft: '#78bfd3' },
     red: { digit: '#ff7373', ink: '#ffb3b3', inkSoft: '#d67b7b' },
-    violet: { digit: '#c9a2ff', ink: '#e2d0ff', inkSoft: '#a78bdb' }
+    violet: {
+      digit: '#c9a2ff', ink: '#e2d0ff', inkSoft: '#a78bdb',
+      markers: {
+        d0: '#ff7ad9', d1: '#ff7ad9', d2: '#c9a2ff', d3: '#c9a2ff', d4: '#7be7ff', d5: '#7be7ff',
+        separators: '#e2d0ff', day: '#ffd1f3', date: '#9fe8ff'
+      }
+    },
+    sunset: {
+      digit: '#ff8f5c', ink: '#ffe0d2', inkSoft: '#f2a58e',
+      markers: {
+        d0: '#ff8f5c', d1: '#ff8f5c', d2: '#ff5f9e', d3: '#ff5f9e', d4: '#ffd166', d5: '#ffd166',
+        separators: '#ffb38a', day: '#ffe0d2', date: '#ffc37a'
+      }
+    },
+    aurora: {
+      digit: '#5eead4', ink: '#d7fff8', inkSoft: '#7fd8d0',
+      markers: {
+        d0: '#5eead4', d1: '#5eead4', d2: '#38bdf8', d3: '#38bdf8', d4: '#a78bfa', d5: '#a78bfa',
+        separators: '#99f6e4', day: '#d7fff8', date: '#7dd3fc'
+      }
+    }
   };
   const CLOCK_WEEKDAYS = {
     ru: {
@@ -5176,7 +5201,9 @@
       amber: 'Сейчас: янтарный.',
       ice: 'Сейчас: ледяной.',
       red: 'Сейчас: красный.',
-      violet: 'Сейчас: ультрафиолет.'
+      violet: 'Сейчас: ультрафиолет — авторская гамма: розовые часы, фиолетовые минуты, циан-секунды.',
+      sunset: 'Сейчас: закат — тёплая гамма для тёмной темы.',
+      aurora: 'Сейчас: аврора — прохладная гамма для светлой темы.'
     },
     en: {
       'auto:dark': 'Now: pure silver — night theme.',
@@ -5187,7 +5214,9 @@
       amber: 'Now: amber.',
       ice: 'Now: ice.',
       red: 'Now: red.',
-      violet: 'Now: ultraviolet.'
+      violet: 'Now: ultraviolet — signature palette: pink hours, violet minutes, cyan seconds.',
+      sunset: 'Now: sunset — warm palette for the dark theme.',
+      aurora: 'Now: aurora — cool palette for the light theme.'
     }
   };
   function normalizeClockPalette(v) {
@@ -5232,6 +5261,7 @@
   }
   function clockDefaultColor(resolved, key) {
     const meta = clockPaletteMeta(resolved);
+    if (meta.markers && clockHexColor(meta.markers[key])) return meta.markers[key];
     if (key === 'day') return meta.ink;
     if (key === 'date') return meta.inkSoft;
     return meta.digit;
@@ -5303,7 +5333,6 @@
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    const meta = clockPaletteMeta(resolved);
     $$('[data-clock-color]').forEach(function (inp) {
       const key = inp.dataset.clockColor;
       if (CLOCK_COLOR_KEYS.indexOf(key) < 0) return;
@@ -5314,7 +5343,7 @@
       if (inp.title !== title) inp.title = title;
     });
     $$('[data-clock-color-all]').forEach(function (inp) {
-      const val = clockHexColor(state.clockAllColor) || colors.d0 || meta.digit;
+      const val = clockHexColor(state.clockAllColor) || colors.d0 || clockDefaultColor(resolved, 'd0');
       if (inp.value.toLowerCase() !== val) inp.value = val;
     });
   }
@@ -5334,9 +5363,12 @@
       if (el.dataset.clockPref !== pref) el.dataset.clockPref = pref;
       if (el.dataset.clockLean !== leanKey) el.dataset.clockLean = leanKey;
       CLOCK_COLOR_KEYS.forEach(function (key) {
-        const hex = colors[key];
-        if (hex) el.style.setProperty(CLOCK_COLOR_VARS[key], hex);
-        else el.style.removeProperty(CLOCK_COLOR_VARS[key]);
+        // Built-in multi-colour presets (violet/sunset/aurora) resolve their
+        // marker colours here; explicit clock_colors overrides win.
+        const hex = colors[key] || clockDefaultColor(resolved, key);
+        if (el.style.getPropertyValue(CLOCK_COLOR_VARS[key]).toLowerCase() !== hex) {
+          el.style.setProperty(CLOCK_COLOR_VARS[key], hex);
+        }
       });
     });
     updateClockPaletteNote(pref, resolved, theme);

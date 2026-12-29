@@ -1782,15 +1782,25 @@ window.DSM_I18N_PATTERNS = (window.DSM_I18N_PATTERNS || []).concat([
   ['^MIDI не содержит note/channel события$', 'MIDI contains no note/channel events'],
   ['^Файл (\\d+) байт превышает лимит (\\d+) МиБ$', 'File of $1 bytes exceeds the $2 MiB limit'],
   ['^Длительность WAV ([\\d.,]+) с превышает лимит (\\d+) с$', 'WAV duration $1 s exceeds the $2 s limit'],
-  ['^Длительность MIDI ([\\d.,]+) с вне диапазона 0\\.\\.=(\\d+) с$', 'MIDI duration $1 s is outside 0..=$2 s']
+  ['^Длительность MIDI ([\\d.,]+) с вне диапазона 0\\.\\.=(\\d+) с$', 'MIDI duration $1 s is outside 0..=$2 s'],
+  ['^Курсор над (.+), фокус в (.+): работают движение курсора, клики мыши и системные слоты; клавиатурные бинды ждут активации окна$', 'Cursor over $1, focus in $2: cursor movement, mouse clicks and system slots work; keyboard bindings wait for the window to be activated']
 ]);
 
 // 0.2.11: unified phosphor clock tuning + "Настройки / Системные" tabs.
 Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Настройки": "Settings",
   "Системные": "System",
+  "Курсор вне фокуса": "Cursor out of focus",
+  "Игра: управление у игры": "Game: game keeps control",
+  "Игра: управление у игры (handoff)": "Game: game keeps control (handoff)",
+  "DOOM: управление с геймпада": "DOOM: gamepad controls",
   "Ультрафиолет": "Ultraviolet",
+  "Закат": "Sunset",
+  "Аврора": "Aurora",
   "Сейчас: ультрафиолет.": "Now: ultraviolet.",
+  "Сейчас: ультрафиолет — авторская гамма: розовые часы, фиолетовые минуты, циан-секунды.": "Now: ultraviolet — signature palette: pink hours, violet minutes, cyan seconds.",
+  "Сейчас: закат — тёплая гамма для тёмной темы.": "Now: sunset — warm palette for the dark theme.",
+  "Сейчас: аврора — прохладная гамма для светлой темы.": "Now: aurora — cool palette for the light theme.",
   "Наклон цифр": "Digit slant",
   "Прямой": "Straight",
   "Наклонный": "Lean",

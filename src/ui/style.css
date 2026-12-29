@@ -3099,6 +3099,16 @@ html[data-clock-palette="violet"] .dsm-clock {
   --ck-digit: #c9a2ff; --ck-rim: #8f63ef; --ck-soft: #2a1b49;
   --ck-glow: rgba(168, 110, 255, 0.52); --ck-ink: #e2d0ff; --ck-ink-soft: #a78bdb;
 }
+html[data-clock-palette="sunset"] .dsm-clock {
+  --ck-bg: #15070f; --ck-bezel: #2d0e20;
+  --ck-digit: #ff8f5c; --ck-rim: #d95f8f; --ck-soft: #3b1528;
+  --ck-glow: rgba(255, 120, 140, 0.46); --ck-ink: #ffe0d2; --ck-ink-soft: #f2a58e;
+}
+html[data-clock-palette="aurora"] .dsm-clock {
+  --ck-bg: #05131c; --ck-bezel: #0b2838;
+  --ck-digit: #5eead4; --ck-rim: #3dd6c6; --ck-soft: #0e3340;
+  --ck-glow: rgba(80, 225, 210, 0.46); --ck-ink: #d7fff8; --ck-ink-soft: #7fd8d0;
+}
 
 .dsm-clock-digits { display: inline-flex; align-items: center; gap: calc(var(--ck-h) * 0.11); flex: none; line-height: 0; }
 .ck-digit {

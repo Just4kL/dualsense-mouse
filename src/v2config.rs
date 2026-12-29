@@ -842,6 +842,10 @@ mod tests {
         assert_eq!(ClockPalette::Ice.as_str(), "ice");
         assert_eq!(ClockPalette::Red.as_str(), "red");
         assert_eq!(ClockPalette::Violet.as_str(), "violet");
+        assert_eq!(ClockPalette::Sunset.as_str(), "sunset");
+        assert_eq!(ClockPalette::Aurora.as_str(), "aurora");
+        assert_eq!(serde_json::to_value(ClockPalette::Sunset).unwrap(), "sunset");
+        assert_eq!(serde_json::to_value(ClockPalette::Aurora).unwrap(), "aurora");
 
         let d = temp_dir("clockpal");
         let p = d.join("config.json");
