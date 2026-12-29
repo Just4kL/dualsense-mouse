@@ -822,33 +822,12 @@
   </div>
   <canvas class="ob-code-canvas" id="ob-code-canvas" aria-hidden="true"></canvas>
   <header class="ob-top">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M7.5 8h9a4 4 0 0 1 3.9 3.1l1.1 5.2A2.7 2.7 0 0 1 18.9 19.5c-1 0-1.8-.5-2.5-1.3L14.9 16.5H9.1L7.6 18.2c-.7.8-1.5 1.3-2.5 1.3a2.7 2.7 0 0 1-2.6-3.2l1.1-5.2A4 4 0 0 1 7.5 8Z"/>
-          <path d="M7.6 11.3v3.2M6 12.9h3.2"/>
-          <circle cx="15.4" cy="11.8" r=".8" fill="currentColor" stroke="none"/>
-          <circle cx="17.4" cy="13.9" r=".8" fill="currentColor" stroke="none"/>
-        </svg>
-      </span>
-      <span class="brand-copy">
-        <span class="brand-name">Just4Sense Mouse</span>
-        <span class="brand-sub">DualSense Mouse v2 · панель управления</span>
-      </span>
-    </div>
-    <button type="button" class="btn btn-ghost ob-skip" id="ob-skip">Пропустить</button>
+    <div class="ob-wordmark">Just4Sense</div>
   </header>
 
   <main class="ob-main">
     <section class="ob-copy" aria-labelledby="ob-title">
-      <div class="ob-kicker" id="ob-kicker">ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ</div>
       <h1 class="ob-title" id="ob-title">Подключите геймпад</h1>
-      <p class="ob-lead" id="ob-lead">DualSense, DualShock 4 или Xbox Wireless Controller — по USB-кабелю или Bluetooth. Курсор, прокрутка и шорткаты — без программ-посредников.</p>
-      <ul class="ob-values" id="ob-values">
-        <li>Курсор и клики</li>
-        <li>Прокрутка и тачпад</li>
-        <li>Автопрофили под окно</li>
-      </ul>
       <div class="ob-theme" id="ob-theme">
         <span class="ob-theme-label">Тема оформления</span>
         <div class="seg" id="ob-theme-seg" role="group" aria-label="Тема оформления">
@@ -860,8 +839,8 @@
       </div>
       <p class="ob-hint" id="ob-hint">Вставьте кабель в геймпад и компьютер. Автопоиск уже идёт.</p>
       <div class="ob-actions">
-        <button type="button" class="btn btn-primary ob-primary" id="ob-primary">Проверить подключение</button>
         <button type="button" class="btn btn-ghost ob-secondary" id="ob-secondary">Настроить без геймпада</button>
+        <button type="button" class="btn btn-primary ob-primary" id="ob-primary" hidden>Открыть настройки</button>
       </div>
       <div class="ob-echo" id="ob-echo" hidden role="status" aria-live="polite">
         <span class="ob-echo-dot" aria-hidden="true"></span>

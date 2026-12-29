@@ -80,14 +80,15 @@ function Invoke-EdgeCdp {
         Start-Sleep -Milliseconds $WaitMs
         # RC9.8: without live gamepad data the app shows the connect-gate over #app
         # (even for a finished onboarding). QA scenarios exercise the app surface, so
-        # dismiss it through the same "set up without gamepad" button a user clicks.
+        # dismiss it through the same "set up without gamepad" button a user clicks
+        # (the separate "Skip" button was removed from Step 1 in 0.2.11).
         if (-not $NoSkipOnboarding) {
             $skipOnboardingExpr = @'
 (function(){
   var app = document.getElementById('app');
   var ob = document.getElementById('onboarding');
-  var skip = document.getElementById('ob-skip');
-  if (app && app.hidden && ob && !ob.hidden && skip && !skip.hidden) { skip.click(); return 'skipped'; }
+  var sec = document.getElementById('ob-secondary');
+  if (app && app.hidden && ob && !ob.hidden && sec && !sec.hidden) { sec.click(); return 'skipped'; }
   return 'visible';
 })()
 '@

@@ -3,12 +3,13 @@
 Дата: 2026-12-29. База: `main` HEAD `b1f9cdd` (5 коммитов после `f58b6f3` +
 добавленные в этой регрессии QA-тесты и документы; затем коммит `622c331` и
 follow-up по онбордингу Шага 1, см. раздел 6). Проверяемая сборка:
-`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 354 496 Б**,
-SHA-256 `391b80dabfa82c2eb36d0207af95b8dc70b32a38f91c5f87da30d1e4aeb56bfd`
+`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 351 424 Б**,
+SHA-256 `4c5bc0e6a2865bccaae22b9babd73b622eacf35166cbfe2c5adfc723879f3d7`
 (первый прогон 188/188 был на сборке 5 338 112 Б,
 SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 проверок) — 202/202 на
 5 358 592 Б, SHA-256 `dc1d5ce8…788f`; после фото-скинов «Геймпада» (2 проверки)
-— **204/204**).
+— 204/204 на 5 354 496 Б, SHA-256 `391b80da…bfd`; после упрощения Шага 1 и
+подтверждения модели (15-я проверка онбординга) — **205/205**).
 Для QA EXE размещён в staging-папке с `extensions/` и `update-manifest.json` из
 `dist/`; сам `dist/` (подписанные артефакты rc9.7) не изменялся.
 
@@ -17,7 +18,7 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
 | Роль | Что проверяла | Позиция |
 | --- | --- | --- |
 | **Release manager / председатель** | Версия, `dist/`, git-состояние, границы релиза | Host-регрессия зелёная, но **релизные ворота — HOLD**: в `Cargo.toml` всё ещё `0.2.10-beta-rc9.8`, подписанный `dist/` — rc9.7, `main` впереди `origin/main` на 5 коммитов |
-| **QA lead (host)** | `suite-unit`, `suite-web-ui`, `buttons/reporter/stt-smoke`, новые проверки | **PASS**: 204/204 web-ui (188 + 14 проверок онбординга Шага 1 + 2 проверки фото-скинов «Геймпада»), 5/5 unit, smoke 10/10, 13/13, 45/45; EN-аудит 0 остатков (включая живые баннеры handoff/UIPI при подключённом геймпаде) |
+| **QA lead (host)** | `suite-unit`, `suite-web-ui`, `buttons/reporter/stt-smoke`, новые проверки | **PASS**: 205/205 web-ui (188 + 15 проверок онбординга Шага 1 + 2 проверки фото-скинов «Геймпада»), 5/5 unit, smoke 10/10, 13/13, 45/45; EN-аудит 0 остатков (включая живые баннеры handoff/UIPI при подключённом геймпаде) |
 | **Audio engineer** | `dsm-audio`, WASAPI, ленивый сервис, экспорт, SMF | **PASS** на хосте: живой транспорт play/pause/seek/resume/stop/конец; API-лимиты и экспорт; SMF big-endian исправлен локально |
 | **UI/UX (часы «Фосфор»)** | Единый стиль, отступы, сохранённые гаммы, маркеры, наклон | **PASS**: одобренная `violet`-комбинация встроена, добавлены `sunset` (тёмная) и `aurora` (светлая), чип и карточка синхронизированы; карточка стала выше — принятый UX-компромисс |
 | **Backend / config & migrations** | Аддитивные поля `clock_lean`, `clock_colors`, `ClockPalette` | **PASS**: старые конфиги получают `auto/lean=true/empty`; `#rrggbb` валидируется на сервере и клиенте; схема остаётся v11 |
@@ -30,9 +31,9 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
 | Слой | Команда / сьют | Результат | Детали |
 | --- | --- | --- | --- |
 | Rust workspace | `cargo test --workspace --locked` | **PASS**, 0 failed | `dsm-audio` 318 (249 unit + 69 integration), `dsm-reporter` 11, `dualsense-mouse` 299 + 4 ignored, `dsm-security` 16 + 1 ignored |
-| Release build | `cargo build --release --locked --bin dualsense-mouse` | **PASS**, без предупреждений | EXE 5 354 496 Б, SHA-256 `391b80da…bfd` (после follow-up онбординга и фото-скинов «Геймпада») |
+| Release build | `cargo build --release --locked --bin dualsense-mouse` | **PASS**, без предупреждений | EXE 5 351 424 Б, SHA-256 `4c5bc0e6…f3d7` (после упрощения Шага 1 и подтверждения модели) |
 | QA unit | `suite-unit.ps1` | **PASS 5/5** | host+helper, `dsm-audio`, `dsm-reporter`, Swipe-KeyPad release, STT release |
-| QA web-ui | `suite-web-ui.ps1` (staged EXE = финальный target) | **PASS 204/204**, 0 failed, 0 critical | EN-аудит 0; CDP 1440×900 и 390×844; аудио, часы, онбординг (14 новых проверок Шага 1), фото-скины «Геймпада» (2 проверки), «Электроника», обновления, батарея |
+| QA web-ui | `suite-web-ui.ps1` (staged EXE = финальный target) | **PASS 205/205**, 0 failed, 0 critical | EN-аудит 0; CDP 1440×900 и 390×844; аудио, часы, онбординг (15 новых проверок Шага 1), фото-скины «Геймпада» (2 проверки), «Электроника», обновления, батарея |
 | QA buttons-smoke | `suite-buttons-smoke.ps1` | **PASS 10/10** | пауза/возобновление, профиль, античит-предохранитель, watchdog |
 | QA reporter-smoke | `suite-reporter-smoke.ps1` | **PASS 13/13** | payload, редакция путей/токенов, дедупликация, очередь без токена |
 | QA stt-smoke | `suite-stt-smoke.ps1` | **PASS 45/45** | discovery, config roundtrip/restart, selftest, хост-запуск |
@@ -57,17 +58,20 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
   ко всему», «Сбросить цвета») синхронизирует наклон, `d0`, все пять CSS-переменных
   и возврат к `auto/lean` с чипом `#hdr-clock`; после теста состояние восстановлено.
 
-### Follow-up проверки онбординга Шага 1 (14) и фото-скинов «Геймпада» (2), suite-web-ui 188 → 204
+### Follow-up проверки онбординга Шага 1 (15) и фото-скинов «Геймпада» (2), suite-web-ui 188 → 205
 
 - `edge_cdp_0211_onboarding_dark_start_reference_scene` — стартовый сегмент до
   распознавания: тёмная сцена, `dark`-силуэт (без зелёного X-ray), радужный
   контур (`#ob-svg-rim` opacity 1, `obPrismHueLoop`), matrix-дождь (зелёные
   глифы), кольцевая aurora с радиальной маской без центральной точки и центр
-  на силуэте (`dx=dy=0`), HUD-сцена и `translate="no"` + `notranslate`.
+  на силуэте (`dx=dy=0`), HUD-сцена и `translate="no"` + `notranslate`;
+  Шаг 1 чистый: крупный `Just4Sense` (≥ 26 px) в левом верхнем углу, нет
+  kicker/lead/values/«Пропустить», `#ob-primary` скрыт, видна одна кнопка
+  «Настроить без геймпада», `data-ob-step="1"`, подсказка видима.
 - `edge_cdp_0211_onboarding_step1_light_theme_differs` — переключатель «Светлая»
-  на Шаге 1 реально меняет сцену: светлый фон, тёмные чернила заголовка/лида,
-  синяя primary-кнопка, синий matrix-дождь, конфиг `ui_theme=light` сохранён;
-  возврат на «Тёмная».
+  на Шаге 1 реально меняет сцену: светлый фон, тёмные чернила заголовка и
+  `Just4Sense`, тёмная secondary-кнопка, синяя primary-кнопка (для Шага 2), синий
+  matrix-дождь, конфиг `ui_theme=light` сохранён; возврат на «Тёмная».
 - `edge_cdp_0211_onboarding_step1_ru_stable_no_flip` — 5+ с на Шаге 1 с
   live-потоком, таймером подсказки и переключением темы: `lang=ru`, ни одного
   вызова `DSM_I18N.setLang`, ни одной лишней записи `<html lang>`, заголовок
@@ -90,12 +94,17 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
   всплывает из него (opacity 0.15–0.92, filter brightness/saturate), светлый
   keynote-фон с `::before`-переходом, лучи/кольца/блик позади геймпада.
 - `edge_cdp_0211_onboarding_ds_reveal_timeline_and_step2_bloom_behind_pad` —
-  тайминги `rainbow→light` 700–1100 мс и `rainbow→model` 1380–1750 мс, флип
-  `0.333s/obFlip20Frame`, HUD boot; на Шаге 2 фото opacity 1, силуэт/контур 0,
-  aurora/лучи центрированы на геймпаде (`dx=dy=0`).
+  тайминги `rainbow→light` 850–1350 мс (≈1000 мс) и `rainbow→model`
+  2350–3050 мс (≈2600 мс), флип `0.333s/obFlip20Frame`, HUD boot; на Шаге 2 фото
+  opacity 1, силуэт/контур 0, aurora/лучи центрированы на геймпаде (`dx=dy=0`).
 - `edge_cdp_0211_onboarding_link_lost_returns_to_centred_dark_step1` — потеря
   связи возвращает на Шаг 1 (`dark`), aurora остаётся на месте (не уезжает
-  во время обратного флипа).
+  во время обратного флипа), недоигранный reveal отменяется.
+- `edge_cdp_0211_onboarding_reveal_waits_for_confirmed_kind` — если первый
+  live-кадр пришёл без подтверждённой модели (`controller_kind=""`), reveal не
+  стартует (фаза `dark`, подсказка видна); после подтверждения
+  `controller_kind="dualsense"` сразу начинается `rainbow` с моделью
+  `dualsense` (без подсказки), потеря связи возвращает на тёмный Шаг 1.
 - `edge_cdp_0211_onboarding_xbox_reveal_in_light_theme` — Xbox
   (`/xbox-reference.png`) выходит из силуэта в светлой теме; на Шаге 2
   сохраняются `data-theme=light`, светлая сцена, тёмные чернила и центр aurora.
@@ -177,7 +186,7 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
 ## 4. Решение стола
 
 - **Регрессия текущего дерева на хосте: PASS.** Все доступные host-слои
-  (`cargo test --workspace`, release build, `suite-unit`, `suite-web-ui` 204/204
+  (`cargo test --workspace`, release build, `suite-unit`, `suite-web-ui` 205/205
   включая follow-up онбординга и фото-скины «Геймпада» из раздела 6,
   `buttons-smoke`, `reporter-smoke`, `stt-smoke`) зелёные; новых дефектов
   приложения в финальном прогоне не выявлено.
@@ -190,14 +199,15 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
 
 ## 5. Ссылки
 
-- `docs/AUDIO.md` — Audio Engine, API, лимиты, замеры, SMF-фикс, 204 QA-проверки.
+- `docs/AUDIO.md` — Audio Engine, API, лимиты, замеры, SMF-фикс, 205 QA-проверок.
 - `docs/CLOCK.md` — часы «Фосфор», сохранённые гаммы, маркеры, наклон, QA.
 - `docs/ROUNDTABLE-0.2.11-APPJS-SPLIT.md` — решение не дробить `app.js` сейчас.
 - `tests/qa/suite-web-ui.ps1`, `tests/qa/README.md` — актуальный QA-контур.
-- Локальные JSON-отчёты прогонов: `%TEMP%\opencode\ob-qa-webui5.json` (финальный
-  204/204), `ob-qa-unit.json`, `ob-qa-buttons-smoke.json`,
+- Локальные JSON-отчёты прогонов: `%TEMP%\opencode\ob-qa-webui7.json` (финальный
+  205/205), `ob-qa-unit.json`, `ob-qa-buttons-smoke.json`,
   `ob-qa-reporter-smoke.json`, `ob-qa-stt-smoke.json`; предыдущие прогоны —
-  `ob-qa-webui4.json` (202/202) и `audio-qa-webui9.json` (188/188).
+  `ob-qa-webui5.json` (204/204), `ob-qa-webui4.json` (202/202) и
+  `audio-qa-webui9.json` (188/188).
 
 ## 6. Follow-up 2026-12-29: онбординг Шага 1 (темы, motion, RU/EN) и фото распознанного геймпада на экране «Геймпад»
 
@@ -286,10 +296,33 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
    (`#pad-tags .pad-tag`) переставлены под карту хотспотов фото для обеих тем.
    Добавлены 2 QA-проверки (`edge_cdp_0211_pad_photo_skins_dualsense_xbox_neutral`,
    `edge_cdp_0211_pad_photo_pressed_glow`).
-8. **Проверки follow-up:** `cargo test --workspace --locked` — без изменений
+8. **Шаг 1 без лишних надписей и кнопок; переход на Шаг 2 — только после
+   подтверждения модели.** По разметке владельца экран Шага 1 упрощён: в левом
+   верхнем углу вместо иконки, «Just4Sense Mouse» и подзаголовка — крупный
+   `Just4Sense` (`.ob-wordmark`, 26–40 px, адаптивные цвета тем); убраны
+   kicker «ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ», lead-абзац, чипы преимуществ, верхняя
+   кнопка «Пропустить» (дублировала «Настроить без геймпада») и ручная кнопка
+   «Проверить подключение» (геймпад и так ловит live-смотритель). Остались:
+   заголовок «Подключите геймпад», блок «Тема оформления» (сегмент + подсказка
+   о системной теме), подсказка о подключении и единственная кнопка «Настроить
+   без геймпада»; на Шаге 2 — заголовок, тема, подсказка, echo-карточка и
+   «Открыть настройки» (`#ob-primary` скрыт на Шаге 1, kicker/lead убраны и на
+   Шаге 2, шаг помечается `data-ob-step="1|2"`). Во время reveal подсказка
+   скрывается — «надписи больше не будет». Хореография: геймпад ON → программа
+   подтверждает модель (`controller_kind`: DualSense/Edge → DualSense,
+   Xbox → Xbox; при неуказанной модели reveal ждёт до `OB_KIND_CONFIRM_MS=650` мс,
+   а позднее подтверждение подменяет арт в фазе `rainbow`) → `rainbow` 1,0 с
+   (радужный контур) → `light` 1,6 с (замедленный zoom-in from shadow: фото из
+   scale 0.76 / brightness 0.24 / saturate 0.5 → 1 / normal за 1,55 с, силуэт и
+   контур растворяются) → флип 20 кадров (333 мс) на Шаг 2; суммарно ~2,93 с.
+   При потере связи на Шаге 1 недоигранный reveal отменяется. `cdp-eval.ps1`
+   и гейт-тест используют `#ob-secondary` вместо удалённой `#ob-skip`; статическая
+   проверка `rc6_xbox_wireless_controller_copy_present` обновлена под новый
+   статический HTML (Xbox-копия проверяется по JS и `Xbox Wireless` в разметке).
+9. **Проверки follow-up:** `cargo test --workspace --locked` — без изменений
    (318 + 11 + 299 (+4 ignored) + 16 (+1 ignored), 0 failed); release-сборка без
-   предупреждений (5 354 496 Б, SHA-256 `391b80da…bfd`); `suite-web-ui.ps1` —
-   **204/204 PASS** (188 + 14 новых проверок онбординга + 2 проверки фото-скинов,
+   предупреждений (5 351 424 Б, SHA-256 `4c5bc0e6…f3d7`); `suite-web-ui.ps1` —
+   **205/205 PASS** (188 + 15 новых проверок онбординга + 2 проверки фото-скинов,
    списки выше), EN-аудит 0; `suite-unit` 5/5, `buttons-smoke` 10/10,
    `reporter-smoke` 13/13, `stt-smoke` 45/45; `git diff --check` чистый.
    `dist/`, `suite-artifacts`, VM и `docs/ROUNDTABLE-AUDIO-ENGINE.md` не

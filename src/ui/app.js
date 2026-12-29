@@ -17,10 +17,14 @@
   // Onboarding + HUD timing (ms)
   const ONBOARDING_PROBE_MS = 900;
   const ONBOARDING_HINT_MS = 3600;
-  const ONBOARDING_CHECK_MS = 1600;
   const HUD_BOOT_MS = 1500;
-  const OB_REVEAL_RAINBOW_MS = 1500; // Full iridescent reveal window before the flip
-  const OB_REVEAL_LIGHT_AT_MS = 850; // Model starts emerging into light inside 1.5 s
+  // Step 1 reveal choreography: the reveal starts only after the program has
+  // confirmed which controller connected (controller_kind), then shows the
+  // iridescent rim/silhouette (rainbow), the zoom-in from shadow into keynote
+  // light with the real photo (light) and only then flips to Step 2.
+  const OB_KIND_CONFIRM_MS = 650;      // fallback wait if the first live frame carries no specific kind
+  const OB_REVEAL_LIGHT_AT_MS = 1000;  // rainbow / identification window before the model emerges
+  const OB_REVEAL_RAINBOW_MS = 2600;   // full reveal window before the flip (1.6 s zoom-in from shadow)
   const OB_FLIP_20F_MS = Math.round(20 * 1000 / 60); // 20 frames at 60 fps = 333 ms (<0.5 s)
   const HUD_SHUTDOWN_MS = 700;
   const HUD_IDLE_MS = 3500;
@@ -2553,21 +2557,61 @@
     if (l2) l2.setAttribute('d', d);
     positionObAurora();
   }
+  function cancelObKindWait() {
+    clearTimeout(ob.kindTimer); ob.kindTimer = null;
+  }
   function cancelObReveal(resetPhase) {
     ob.revealToken = (ob.revealToken || 0) + 1;
     clearTimeout(ob.rainbowTimer); ob.rainbowTimer = null;
     clearTimeout(ob.revealTimer); ob.revealTimer = null;
+    cancelObKindWait();
     ob.revealing = false;
     if (resetPhase) { setObPhase('dark'); obPrepareArt('neutral'); } else { obCodeStop(); }
+  }
+  // Step 1 reveal waits until the program has confirmed WHICH controller is
+  // connected (display.controller_kind -> DualSense / Xbox family). If the first
+  // live frame does not carry a specific kind yet, wait briefly for the next
+  // frames and fall back to the neutral silhouette afterwards.
+  function startObRevealWhenConfirmed(transport) {
+    cancelObKindWait();
+    if (onboardingModelKind() !== 'neutral') { startObRevealSequence(transport); return; }
+    const token = ++ob.revealToken;
+    ob.revealing = false;
+    ob.kindTimer = setTimeout(function () {
+      ob.kindTimer = null;
+      if (token !== ob.revealToken) return;
+      if (!ob.active || ob.step !== 1 || !isLinkReady()) return;
+      startObRevealSequence(transport);
+    }, OB_KIND_CONFIRM_MS);
+  }
+  function maybeCompleteObKindConfirm(tr) {
+    if (!ob.kindTimer || !ob.active || ob.step !== 1) return;
+    if (onboardingModelKind() === 'neutral') return;
+    cancelObKindWait();
+    startObRevealSequence(tr);
+  }
+  // A later live frame can confirm the kind after the fallback kick-off: swap
+  // the silhouette/photo while the reveal is still in its rainbow window.
+  function syncObRevealKind() {
+    if (!ob.revealing) return;
+    const art = $('#ob-art-host');
+    if (!art || art.dataset.obPhase !== 'rainbow') return;
+    const k = onboardingModelKind();
+    if (k === 'neutral' || k === ob._revealKind) return;
+    ob._revealKind = k;
+    obPrepareArt(k);
+    renderOnboarding();
   }
   function startObRevealSequence(transport) {
     if (ob.revealing) return;
     if (!ob.active || ob.step !== 1) showConnectStep1({ instant: true, noFocus: true });
     stopOnboardingTimers();
+    cancelObKindWait();
     ob.revealing = true;
-    ob.checking = false;
     ob.hintWarn = false;
-    obPrepareArt(onboardingModelKind());
+    const kind = onboardingModelKind();
+    ob._revealKind = kind;
+    obPrepareArt(kind);
     const token = ++ob.revealToken;
     setObPhase('rainbow');
     renderOnboarding();
@@ -2585,7 +2629,7 @@
       if (!ob.active || ob.step !== 1 || !isLinkReady()) { cancelObReveal(true); if (ob.active && ob.step === 1) renderOnboarding(); return; }
       ob.revealing = false;
       setObPhase('model');
-      // 20-frame flip to Step 2 (333 ms); total sequence 1.5 s + 0.333 s = ~1.83 s.
+      // 20-frame flip to Step 2 (333 ms); total sequence 2.6 s + 0.333 s = ~2.93 s.
       applyLinkDestination('verify', transport);
       const box = $('#onboarding');
       if (box && box.classList.contains('is-flip-20f')) box.classList.remove('is-flip-20f');
@@ -2617,7 +2661,7 @@
   function stopOnboardingTimers() {
     clearTimeout(ob.probeTimer); ob.probeTimer = null;
     clearTimeout(ob.hintTimer); ob.hintTimer = null;
-    clearTimeout(ob.checkTimer); ob.checkTimer = null;
+    cancelObKindWait();
     cancelObReveal(false);
   }
   function onboardingFinished() {
@@ -2662,7 +2706,7 @@
       if (document.visibilityState === 'visible' && document.hasFocus() && !prefersReducedMotion()) {
         showConnectStep1({ instant: true, noFocus: true });
         startHudBoot(tr);
-        startObRevealSequence(tr);
+        startObRevealWhenConfirmed(tr);
       } else {
         showVerifyStep2(tr, { instant: true });
       }
@@ -2687,8 +2731,11 @@
     }, ONBOARDING_HINT_MS);
   }
   function focusObPrimary() {
-    const p = $('#ob-primary');
-    if (p && !p.disabled) {
+    // Step 1 has a single visible action ("Настроить без геймпада"); Step 2's
+    // primary ("Открыть настройки") is hidden on Step 1.
+    const sec = $('#ob-secondary');
+    const p = (sec && !sec.hidden) ? sec : $('#ob-primary');
+    if (p && !p.hidden && !p.disabled) {
       try { p.focus({ preventScroll: true }); } catch (_) { try { p.focus(); } catch (__) {} }
     }
   }
@@ -2840,10 +2887,9 @@
   function renderOnboarding() {
     if (!ob.active) return;
     const box = $('#onboarding');
-    const kicker = $('#ob-kicker'), title = $('#ob-title'), lead = $('#ob-lead');
-    const hint = $('#ob-hint'), values = $('#ob-values'), primary = $('#ob-primary'), secondary = $('#ob-secondary');
+    const title = $('#ob-title'), hint = $('#ob-hint'), primary = $('#ob-primary'), secondary = $('#ob-secondary');
     const echo = $('#ob-echo'), echoTitle = $('#ob-echo-title'), echoText = $('#ob-echo-text'), echoChips = $('#ob-echo-chips');
-    if (!title || !primary || !secondary || !hint || !lead || !kicker) return;
+    if (!title || !hint || !primary || !secondary) return;
     const paused = isPaused();
     const themePref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
     $$('#ob-theme-seg [data-ob-theme]').forEach(function (b) {
@@ -2855,27 +2901,24 @@
     if (obThemeHint) obThemeHint.textContent = obT(
       'В системе сейчас ' + (darkMq.matches ? 'тёмная' : 'светлая') + ' тема — «Как в системе» следует за Windows',
       'Windows is currently ' + (darkMq.matches ? 'dark' : 'light') + ' theme — Auto follows Windows');
+    if (box) box.dataset.obStep = ob.step === 1 ? '1' : '2';
     if (ob.step === 1) {
       if (echo) echo.hidden = true;
-      if (values) values.hidden = false;
+      primary.hidden = true;
       secondary.hidden = false;
-      if (box) { box.classList.remove('is-usb', 'is-bt'); box.classList.toggle('is-checking', !!ob.checking); }
-      setText(kicker, obT('ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ', 'STEP 1 OF 2 · CONNECTION'));
+      if (box) box.classList.remove('is-usb', 'is-bt', 'is-checking');
       setText(title, obT('Подключите геймпад', 'Connect a gamepad'));
-      setText(lead, obT('DualSense, DualShock 4 или Xbox Wireless Controller — по USB-кабелю или Bluetooth. Курсор, прокрутка и шорткаты — без программ-посредников.', 'DualSense, DualShock 4 or Xbox Wireless Controller — over USB cable or Bluetooth. Cursor, scrolling and shortcuts — with no middleware.'));
-      let h;
-      if (ob.revealing) h = obT('Связь поймана — радужная подсветка и выход модели на свет. Шаг 2 откроется через мгновение…', 'Connected — rainbow backlight and model reveal. Step 2 opens in a moment…');
-      else if (ob.checking) h = obT('Ищем DualSense, DualShock 4 или Xbox…', 'Searching for DualSense, DualShock 4 or Xbox…');
-      else if (ob.hintWarn) h = obT('Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.', 'No gamepad detected yet. Check that the cable is fully inserted and supports data transfer, not just charging. You can also connect via Bluetooth.');
-      else h = obT('Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.', 'Plug the cable into the gamepad and computer or turn on Bluetooth. As soon as data arrives, the interface comes alive.');
-      setText(hint, h);
-      setText(primary, ob.revealing ? obT('Подключаем…', 'Connecting…')
-        : (ob.checking ? obT('Проверяем…', 'Checking…')
-          : (ob.hintWarn ? obT('Проверить ещё раз', 'Check again') : obT('Проверить подключение', 'Check connection'))));
-      primary.disabled = !!ob.checking || !!ob.revealing;
+      // During the reveal the scene speaks for itself: no caption text.
+      hint.hidden = !!ob.revealing;
+      if (!ob.revealing) {
+        const h = ob.hintWarn
+          ? obT('Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.', 'No gamepad detected yet. Check that the cable is fully inserted and supports data transfer, not just charging. You can also connect via Bluetooth.')
+          : obT('Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.', 'Plug the cable into the gamepad and computer or turn on Bluetooth. As soon as data arrives, the interface comes alive.');
+        setText(hint, h);
+      }
       setText(secondary, obT('Настроить без геймпада', 'Configure without a gamepad'));
       if (ob.revealing) setObStatus('bt', linkTransport() === 'usb' ? obT('USB-C · модель определена', 'USB-C · model detected') : obT('Bluetooth · модель определена', 'Bluetooth · model detected'));
-      else setObStatus('wait', ob.checking ? obT('Поиск геймпада…', 'Finding gamepad…') : obT('Ожидание геймпада', 'Waiting for gamepad'));
+      else setObStatus('wait', obT('Ожидание геймпада', 'Waiting for gamepad'));
       return;
     }
 
@@ -2888,13 +2931,12 @@
       box.classList.toggle('is-bt', ob.via === 'bt');
       box.classList.toggle('is-responded', !!ob.responded);
     }
-    if (values) values.hidden = true;
+    hint.hidden = false;
+    primary.hidden = false;
     secondary.hidden = true;
     if (echo) echo.hidden = false;
-    setText(kicker, obT('ШАГ 2 ИЗ 2 · ПРОВЕРКА', 'STEP 2 OF 2 · LIVE CHECK'));
     setText(title, ob.responded ? obT('Отклик есть. Всё работает', 'Response received. Everything works')
       : (online ? obT('Геймпад на связи', 'Gamepad connected') : obT('Связь потеряна', 'Connection lost')));
-    setText(lead, obT('Проверим, что ввод действительно доходит с геймпада до интерфейса.', 'We will verify that input actually reaches the interface from the gamepad.'));
     let h;
     if (!online) {
       h = obT('Подключите геймпад снова — проверка продолжится автоматически.', 'Reconnect the gamepad — the check will continue automatically.');
@@ -3004,24 +3046,10 @@
       }
     }
   }
+  // Step 1 has no manual "check connection" action anymore: the live watcher
+  // detects the controller on its own. Only Step 2's primary finishes onboarding.
   function onObPrimaryClick() {
     if (!ob.active) return;
-    if (ob.step === 1) {
-      if (ob.checking || ob.revealing) return;
-      if (isLinkReady()) { onLinkEstablished(linkTransport()); return; }
-      ob.checking = true;
-      ob.hintWarn = false;
-      renderOnboarding();
-      clearTimeout(ob.checkTimer);
-      ob.checkTimer = setTimeout(function () {
-        ob.checkTimer = null;
-        if (!ob.active || ob.step !== 1) return;
-        ob.checking = false;
-        renderOnboarding();
-      }, ONBOARDING_CHECK_MS);
-      startObHintTimer();
-      return;
-    }
     if (ob.step === 2 && ob.online && ob.responded && !ob.flipping) finishOnboarding();
   }
   function onObSecondaryClick() {
@@ -3037,6 +3065,7 @@
     clearTimeout(ob.linkTimer); ob.linkTimer = null;
     clearTimeout(ob.flipTimer); ob.flipTimer = null;
     clearTimeout(ob.flipTimer2); ob.flipTimer2 = null;
+    cancelObKindWait();
     ob.flipping = false;
   }
   function hideHudNow() {
@@ -3145,7 +3174,9 @@
     }
     startHudBoot(transport);
     if (dest === 'verify') {
-      startObRevealSequence(transport);
+      // Wait for the confirmed controller kind before the reveal (gamepad ON ->
+      // program confirms the model -> motion effect -> flip to Step 2).
+      startObRevealWhenConfirmed(transport);
       return;
     }
     ob.linkTimer = setTimeout(function () {
@@ -3192,6 +3223,7 @@
   // power-down of the HUD, and at 50% of it return to step 1 through a literal
   // reverse flip-over (the opposite rotation direction of the boot flip).
   function onLinkLost(transport) {
+    const obWasAnimating = !!(ob.kindTimer || ob.revealing);
     cancelLinkFlow();
     clearFlipClasses();
     // "Save the last settings snapshot": push pending edits via PUT and then
@@ -3204,6 +3236,14 @@
     const alreadyStep1 = ob.active && ob.step === 1;
     const animate = document.visibilityState === 'visible' && document.hasFocus() && !prefersReducedMotion();
     if (alreadyStep1) {
+      // Link dropped mid-reveal / while waiting for the confirmed kind: rewind
+      // to the dark Step 1 scene and show the hint again.
+      if (obWasAnimating) {
+        cancelObReveal(true);
+        ob.hintWarn = false;
+        renderOnboarding();
+        startObHintTimer();
+      }
       if (animate) startHudShutdown(transport); else hideHudNow();
       return;
     }
@@ -3267,6 +3307,10 @@
     }
     if (!prev && ready) onLinkEstablished(tr);
     else if (prev && !ready) onLinkLost(state._lastTransport || 'usb');
+    else if (ready) {
+      if (ob.kindTimer) maybeCompleteObKindConfirm(tr);
+      if (ob.revealing) syncObRevealKind();
+    }
   }
 
   /// Called on blur/hide: cancel any in-flight animation immediately (no sound
@@ -9937,8 +9981,6 @@
       renderOnboarding();
       scheduleSave();
     });
-    const obSkip = $('#ob-skip');
-    if (obSkip) obSkip.addEventListener('click', bypassOnboarding);
     window.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && ob.active && !state.keyCapture) {
         e.preventDefault();

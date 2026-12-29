@@ -1481,7 +1481,10 @@ body.is-onboarding { overflow: hidden; }
     var(--bg);
 }
 .ob-top { max-width: 1280px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.ob-skip { min-height: 40px; padding: 0 16px; border-radius: 999px; flex: none; }
+.ob-wordmark {
+  font: 800 clamp(26px, 2.9vw, 40px)/1 var(--font-display); letter-spacing: -0.02em;
+  color: var(--text);
+}
 .ob-main {
   max-width: 1220px; margin: clamp(26px, 5.5vh, 68px) auto 0;
   display: grid; grid-template-columns: minmax(0, 1.03fr) minmax(0, 0.97fr);
@@ -1489,24 +1492,10 @@ body.is-onboarding { overflow: hidden; }
   min-height: min(640px, calc(100vh - 190px));
 }
 .ob-copy { max-width: 610px; min-width: 0; }
-.ob-kicker {
-  display: inline-flex; align-items: center; gap: 9px; margin-bottom: 18px;
-  font: 700 12px/1.2 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--blue-ink);
-}
-.ob-kicker::before { content: ""; width: 26px; height: 1px; background: currentColor; opacity: 0.75; }
 .ob-title {
-  margin: 0 0 18px; font: 750 clamp(34px, 4.3vw, 56px)/1.04 var(--font-display);
+  margin: 0 0 22px; font: 750 clamp(34px, 4.3vw, 56px)/1.04 var(--font-display);
   letter-spacing: -0.035em; text-wrap: balance; color: var(--text);
 }
-.ob-lead { margin: 0 0 18px; max-width: 31em; font-size: clamp(16px, 1.3vw, 19px); line-height: 1.5; color: var(--text-2); }
-.ob-values { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 20px; padding: 0; }
-.ob-values[hidden] { display: none; }
-.ob-values li {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px;
-  border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border);
-  color: var(--text-2); font-size: 12.5px; font-weight: 600;
-}
-.ob-values li::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 3px var(--blue-bg); flex: none; }
 .ob-hint { margin: 0 0 22px; min-height: 44px; max-width: 37em; font-size: 14px; line-height: 1.55; color: var(--muted); }
 .ob-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-bottom: 20px; }
 .ob-primary { min-height: 52px; padding: 0 24px; border-radius: 14px; font-size: 14.5px; font-weight: 700; }
@@ -3379,7 +3368,7 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 /* The keynote light fades in over whatever scene is on screen (no hard cut). */
 #onboarding::before {
   content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
-  background: var(--ob-scene-light); opacity: 0; transition: opacity 0.5s ease;
+  background: var(--ob-scene-light); opacity: 0; transition: opacity 0.7s ease;
 }
 #onboarding[data-ob-phase="light"]::before,
 #onboarding[data-ob-phase="model"]::before { opacity: 1; }
@@ -3407,7 +3396,7 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 }
 .ob-aurora > i {
   position: absolute; inset: 0; display: block; border-radius: 50%; pointer-events: none;
-  transition: opacity 0.55s ease, transform 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: opacity 0.7s ease, transform 1.3s cubic-bezier(0.16, 0.84, 0.24, 1);
 }
 .ob-aura-bloom { background: var(--ob-bloom-rest); filter: blur(22px); opacity: 0.85; transform: scale(0.96); }
 .ob-aura-ring {
@@ -3473,16 +3462,16 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 .ob-layer-abs { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #ob-svg-specific image { filter: drop-shadow(0 16px 24px rgba(2, 8, 24, 0.42)); }
 #ob-svg, #ob-svg-specific, #ob-svg-dark {
-  transition: opacity 0.62s ease, transform 0.86s cubic-bezier(0.2, 0.85, 0.2, 1), filter 0.62s ease;
+  transition: opacity 0.95s ease, transform 1.55s cubic-bezier(0.16, 0.84, 0.24, 1), filter 0.95s ease;
 }
-#ob-svg-rim { transition: opacity 0.55s ease; }
+#ob-svg-rim { transition: opacity 0.8s ease; }
 
 /* Before recognition: dark neutral silhouette + iridescent rim, no real model. */
 #ob-art-host[data-ob-phase="dark"] #ob-svg,
 #ob-art-host[data-ob-phase="dark"] #ob-svg-specific,
 #ob-art-host[data-ob-phase="rainbow"] #ob-svg,
 #ob-art-host[data-ob-phase="rainbow"] #ob-svg-specific {
-  opacity: 0; transform: translateY(16px) scale(0.9); filter: brightness(0.4) saturate(0.7);
+  opacity: 0; transform: translateY(30px) scale(0.76); filter: brightness(0.24) saturate(0.5);
 }
 #ob-art-host[data-ob-phase="dark"] #ob-svg-dark,
 #ob-art-host[data-ob-phase="rainbow"] #ob-svg-dark { opacity: 1; transform: translateY(0) scale(1); }
@@ -3499,7 +3488,7 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 /* Apple-keynote reveal: the dark silhouette dissolves into light while the
    real controller photo floats out of it; the bloom/rays stay BEHIND it. */
 #ob-art-host[data-ob-phase="light"] #ob-svg-dark,
-#ob-art-host[data-ob-phase="model"] #ob-svg-dark { opacity: 0; transform: translateY(-8px) scale(1.05); }
+#ob-art-host[data-ob-phase="model"] #ob-svg-dark { opacity: 0; transform: translateY(-4px) scale(1.1); }
 #ob-art-host[data-ob-phase="light"] #ob-svg-rim,
 #ob-art-host[data-ob-phase="model"] #ob-svg-rim { opacity: 0; }
 #ob-art-host[data-ob-phase="light"] #ob-stage-wrap[data-model="neutral"] #ob-svg,
@@ -3514,16 +3503,9 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 }
 
 /* Text & controls sit ABOVE effects and read cleanly over the stage (dark theme). */
-#onboarding .brand-name, #onboarding .ob-title { color: #F4F9FF; }
-#onboarding .brand-sub { color: rgba(206, 226, 255, 0.74); }
-#onboarding .brand-mark { background: rgba(255, 255, 255, 0.14); color: #EAF4FF; border-color: rgba(170, 214, 255, 0.30); }
-#onboarding .ob-kicker { color: #92D6FF; }
-#onboarding .ob-lead { color: rgba(228, 239, 255, 0.88); text-shadow: 0 1px 12px rgba(3, 14, 34, 0.35); }
+#onboarding .ob-title, #onboarding .ob-wordmark { color: #F4F9FF; }
 #onboarding .ob-title { text-shadow: 0 2px 18px rgba(3, 14, 34, 0.32); }
-#onboarding .ob-values li {
-  background: rgba(255, 255, 255, 0.09); border: 1px solid rgba(160, 210, 255, 0.22); color: #EAF4FF;
-}
-#onboarding .ob-values li::before { background: #7BD8FF; box-shadow: 0 0 0 3px rgba(123, 216, 255, 0.16); }
+#onboarding .ob-wordmark { text-shadow: 0 2px 18px rgba(3, 14, 34, 0.32); }
 #onboarding .ob-theme-label { color: rgba(190, 220, 255, 0.82); }
 #onboarding .ob-theme-hint { color: rgba(202, 224, 255, 0.72); }
 #onboarding .ob-theme .seg { background: rgba(4, 18, 44, 0.38); border: 1px solid rgba(150, 205, 255, 0.24); }
@@ -3554,21 +3536,10 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 #onboarding .ob-art .ob-status[data-state="bt"] .ob-status-dot { background: #63C8FF; box-shadow: 0 0 0 3px rgba(99, 200, 255, 0.22); }
 
 /* Light theme: dark ink typography, paper-glass controls, blue primary CTA. */
-:root[data-theme="light"] #onboarding .brand-name,
-:root[data-theme="light"] #onboarding .ob-title { color: #0C1A33; }
-:root[data-theme="light"] #onboarding .brand-sub { color: rgba(20, 40, 80, 0.66); }
-:root[data-theme="light"] #onboarding .brand-mark {
-  background: rgba(255, 255, 255, 0.78); color: #14408C; border-color: rgba(20, 64, 140, 0.18);
-  box-shadow: 0 4px 14px rgba(31, 61, 120, 0.12);
-}
-:root[data-theme="light"] #onboarding .ob-kicker { color: #1B5FBF; }
+:root[data-theme="light"] #onboarding .ob-title,
+:root[data-theme="light"] #onboarding .ob-wordmark { color: #0C1A33; }
 :root[data-theme="light"] #onboarding .ob-title { text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7); }
-:root[data-theme="light"] #onboarding .ob-lead { color: #2B3D5E; text-shadow: none; }
-:root[data-theme="light"] #onboarding .ob-values li {
-  background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(25, 70, 140, 0.14); color: #1E3357;
-  box-shadow: 0 2px 10px rgba(31, 61, 120, 0.07);
-}
-:root[data-theme="light"] #onboarding .ob-values li::before { background: #2563EB; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14); }
+:root[data-theme="light"] #onboarding .ob-wordmark { text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7); }
 :root[data-theme="light"] #onboarding .ob-theme-label { color: #3A4C6E; }
 :root[data-theme="light"] #onboarding .ob-theme-hint { color: #566887; }
 :root[data-theme="light"] #onboarding .ob-theme .seg {
@@ -3639,7 +3610,7 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 @media (forced-colors: active) {
   #onboarding, #onboarding[data-ob-phase] { background: Canvas; }
   #onboarding::before { display: none; }
-  #onboarding .brand-name, #onboarding .ob-title, #onboarding .ob-lead, #onboarding .ob-hint, #onboarding .ob-kicker { color: CanvasText; text-shadow: none; }
+  #onboarding .ob-title, #onboarding .ob-wordmark, #onboarding .ob-hint { color: CanvasText; text-shadow: none; }
   .ob-art, #ob-art-host { background: transparent; border: 0; box-shadow: none; }
   .ob-aurora, .ob-code-canvas { display: none; }
 }
