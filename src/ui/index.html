@@ -1,10 +1,13 @@
 <!doctype html>
-<html lang="ru" data-theme="dark" data-daypart="day" data-slot="6">
+<html lang="ru" translate="no" data-theme="dark" data-daypart="day" data-slot="6">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <meta name="referrer" content="no-referrer">
+  <!-- The UI ships its own RU/EN runtime dictionary (app.ui_lang): browser
+       machine-translation must never toggle the interface language on its own. -->
+  <meta name="google" content="notranslate">
   <title>Just4Sense Mouse — панель управления</title>
   <script src="/theme-early.js"></script>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
@@ -973,7 +976,12 @@
 
 <!-- ============================== ONBOARDING ============================== -->
 <div id="onboarding" class="onboarding" data-ob-phase="dark" hidden>
-  <div class="ob-aurora" id="ob-aurora" aria-hidden="true"></div>
+  <div class="ob-aurora" id="ob-aurora" aria-hidden="true">
+    <i class="ob-aura-bloom"></i>
+    <i class="ob-aura-ring"></i>
+    <i class="ob-aura-rays"></i>
+    <i class="ob-aura-rings"></i>
+  </div>
   <canvas class="ob-code-canvas" id="ob-code-canvas" aria-hidden="true"></canvas>
   <header class="ob-top">
     <div class="brand">

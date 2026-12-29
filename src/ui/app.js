@@ -938,13 +938,16 @@
       state.saving = false;
       if (resp.save) state.save = mergeSave(state.save, resp.save);
       if (typeof resp.cfg_seq === 'number') state._cfgSeq = resp.cfg_seq;
+      // The response describes what the server now stores, even if the user
+      // edited again while this request was in flight. Track it on every
+      // response so the "cancelled out" shortcut below compares against the
+      // real server state: otherwise a quick A->B->A toggle (Light->Dark,
+      // EN->RU) sees local == pre-request snapshot, skips the follow-up PUT
+      // and leaves B on disk — the next reload/external sync then flips the
+      // UI back to B (this was a real A->B->A save loss and a RU<->EN flip).
+      state.lastSyncedJSON = resp.config ? JSON.stringify(resp.config) : payload;
       if (seq === state.editSeq) {
-        if (resp.config) {
-          state.config = resp.config;
-          state.lastSyncedJSON = JSON.stringify(resp.config);
-        } else {
-          state.lastSyncedJSON = payload;
-        }
+        if (resp.config) state.config = resp.config;
         state.ackedSeq = seq;
         state.saveError = null;
         if (resp.config) onServerConfigAdopted({ origin: 'save' });
@@ -1048,7 +1051,12 @@
   }
   function onSystemThemeChange() {
     const pref = (state.config && state.config.app && state.config.app.ui_theme) || 'auto';
-    if (pref === 'auto') { applyTheme(); updateOverlayPreview(); }
+    if (pref === 'auto') {
+      applyTheme();
+      updateOverlayPreview();
+      // Keep the Step 1 theme hint and scene in sync with the resolved theme.
+      if (ob.active && typeof renderOnboarding === 'function') renderOnboarding();
+    }
   }
 
   /* ---------------------------------------------------------------------- *
@@ -2436,6 +2444,12 @@
       lastTick = ts;
       if (Date.now() - (ob._codeLastResize || 0) > 2000) { ob._codeLastResize = Date.now(); resize(); }
       const stepY = 17 * dpr;
+      // Theme-aware rain: luminous green on the dark stage, deep ink-blue glyphs
+      // on the light ice stage (kept cheap: one attribute read per frame).
+      const lightStage = document.documentElement.dataset.theme === 'light';
+      const headInk = lightStage ? 'rgba(18, 96, 196, 0.82)' : 'rgba(196, 255, 216, 0.92)';
+      const tailInk = lightStage ? 'rgba(20, 104, 210, ' : 'rgba(42, 236, 120, ';
+      const tailPeak = lightStage ? 0.42 : 0.55;
       ctx.clearRect(0, 0, w, h);
       ctx.font = (13 * dpr) + 'px monospace';
       ctx.textAlign = 'center';
@@ -2448,9 +2462,9 @@
           if (yy < -stepY || yy > h + stepY) continue;
           const fade = 1 - (k / len);
           if (k === 0) {
-            ctx.fillStyle = 'rgba(196, 255, 216, 0.92)';
+            ctx.fillStyle = headInk;
           } else {
-            ctx.fillStyle = 'rgba(42, 236, 120, ' + (0.55 * fade).toFixed(3) + ')';
+            ctx.fillStyle = tailInk + (tailPeak * fade).toFixed(3) + ')';
           }
           const idx = Math.floor((c * 7 + Math.floor(ts / 140) * (k % 2 ? 1 : 3) + k * 3)) % glyphs.length;
           ctx.fillText(glyphs[(idx + glyphs.length) % glyphs.length], x, yy);
@@ -2469,6 +2483,12 @@
       ob._auroraResizeBound = true;
       window.addEventListener('resize', positionObAurora);
     }
+    // While a flip-over animation runs, the stage is 3D-transformed and
+    // getBoundingClientRect()/getScreenCTM() return projected coordinates:
+    // keep the last layout-true position and refresh once the flip is over.
+    const appEl = $('#app');
+    const appFlipping = !!(appEl && !appEl.hidden && /\bis-flip/.test(appEl.className));
+    if (/\bis-flip/.test(onb.className) || appFlipping) return;
     const svg = $('#ob-svg-rim') || $('#ob-svg');
     const rim = $('#obRimLine');
     const wrap = $('#ob-stage-wrap');
@@ -2497,7 +2517,10 @@
     } catch (_) {}
     const scaleX = wr && wr.width > 10 ? (wr.width / 560) : 1;
     const wScreen = wSvg * scaleX;
-    const pxSize = Math.max(460, Math.min(wScreen * 2.2, window.innerWidth * 1.15));
+    // The ambient square holds the annular aurora + keynote rays: it reaches
+    // beyond the silhouette (mask fades out at 84% of the half-size) without
+    // flooding the copy column on 1440 px and still fits a 390 px phone.
+    const pxSize = Math.max(520, Math.min(wScreen * 2.5, window.innerWidth * 1.2));
     au.style.left = Math.round(sx) + 'px';
     au.style.top = Math.round(sy) + 'px';
     au.style.width = Math.round(pxSize) + 'px';
@@ -2522,11 +2545,9 @@
     }
     const dark = $('#ob-svg-dark');
     if (dark && dark.dataset.rendered !== '1') { dark.innerHTML = OB_DARK_ART; dark.dataset.rendered = '1'; }
-    if (!ob._neutralOutline) {
-      const bp = document.querySelector('#ob-svg .ob-pad-body');
-      ob._neutralOutline = (bp && bp.getAttribute('d')) || OB_DARK_OUTLINE;
-    }
-    const d = k === 'dualsense' ? OB_DS_OUTLINE : k === 'xbox' ? OB_XB_OUTLINE : ob._neutralOutline;
+    // The unknown controller rim follows the dark silhouette contour exactly
+    // (same path as OB_DARK_ART), so the iridescent line hugs the silhouette.
+    const d = k === 'dualsense' ? OB_DS_OUTLINE : k === 'xbox' ? OB_XB_OUTLINE : OB_DARK_OUTLINE;
     const l1 = $('#obRimLine'), l2 = $('#obRimSoft');
     if (l1) l1.setAttribute('d', d);
     if (l2) l2.setAttribute('d', d);
@@ -2571,7 +2592,11 @@
       if (box) {
         void box.offsetWidth;
         box.classList.add('is-flip-20f');
-        setTimeout(function () { const b = $('#onboarding'); if (b) b.classList.remove('is-flip-20f'); }, OB_FLIP_20F_MS + 80);
+        setTimeout(function () {
+          const b = $('#onboarding');
+          if (b) b.classList.remove('is-flip-20f');
+          positionObAurora();
+        }, OB_FLIP_20F_MS + 80);
       }
     }, OB_REVEAL_RAINBOW_MS);
   }
@@ -2706,6 +2731,7 @@
         ob.reverseTimer = setTimeout(function () {
           ob.reverseTimer = null;
           if (box) box.classList.remove('is-flip-back-in');
+          positionObAurora();
         }, FLIP_BACK_IN_MS + 80);
       }
     }
@@ -2714,7 +2740,7 @@
     setObPhase('dark');
     obPrepareArt('neutral');
     renderOnboarding();
-    obAnnounce('Шаг 1 из 2. Подключение геймпада.');
+    obAnnounce(obT('Шаг 1 из 2. Подключение геймпада.', 'Step 1 of 2. Connect a gamepad.'));
     if (!opts.noFocus) focusObPrimary();
     startObHintTimer();
   }
@@ -2779,7 +2805,7 @@
     clearFlipClasses();
     ob.bypassed = false;
     go('gamepad', { keepScroll: true, initial: false });
-    obAnnounce('Геймпад готов. Открыты настройки.');
+    obAnnounce(obT('Геймпад готов. Открыты настройки.', 'Gamepad ready. Settings are open.'));
     focusActiveNav();
   }
 
@@ -2803,6 +2829,14 @@
     if (el) el.dataset.state = stateName;
     setText($('#ob-status-text'), text);
   }
+  // Onboarding localization: every onboarding string is produced in the final
+  // language synchronously (no reliance on the async DOM translator), so Step 1
+  // can never flicker or mix RU/EN while live frames and timers re-render it.
+  function obT(ru, en) {
+    if (uiLang() !== 'en') return ru;
+    if (en != null) return en;
+    try { return (window.DSM_I18N && typeof window.DSM_I18N.t === 'function') ? window.DSM_I18N.t(ru) : ru; } catch (_) { return ru; }
+  }
   function renderOnboarding() {
     if (!ob.active) return;
     const box = $('#onboarding');
@@ -2818,26 +2852,30 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     const obThemeHint = $('#ob-theme-hint');
-    if (obThemeHint) obThemeHint.textContent = uiLang() === 'en' ? ('Windows is currently ' + (darkMq.matches ? 'dark' : 'light') + ' theme — Auto follows Windows') : ('В системе сейчас ' + (darkMq.matches ? 'тёмная' : 'светлая') + ' тема — «Как в системе» следует за Windows');
+    if (obThemeHint) obThemeHint.textContent = obT(
+      'В системе сейчас ' + (darkMq.matches ? 'тёмная' : 'светлая') + ' тема — «Как в системе» следует за Windows',
+      'Windows is currently ' + (darkMq.matches ? 'dark' : 'light') + ' theme — Auto follows Windows');
     if (ob.step === 1) {
       if (echo) echo.hidden = true;
       if (values) values.hidden = false;
       secondary.hidden = false;
       if (box) { box.classList.remove('is-usb', 'is-bt'); box.classList.toggle('is-checking', !!ob.checking); }
-      setText(kicker, 'ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ');
-      setText(title, 'Подключите геймпад');
-      setText(lead, 'DualSense, DualShock 4 или Xbox Wireless Controller — по USB-кабелю или Bluetooth. Курсор, прокрутка и шорткаты — без программ-посредников.');
+      setText(kicker, obT('ШАГ 1 ИЗ 2 · ПОДКЛЮЧЕНИЕ', 'STEP 1 OF 2 · CONNECTION'));
+      setText(title, obT('Подключите геймпад', 'Connect a gamepad'));
+      setText(lead, obT('DualSense, DualShock 4 или Xbox Wireless Controller — по USB-кабелю или Bluetooth. Курсор, прокрутка и шорткаты — без программ-посредников.', 'DualSense, DualShock 4 or Xbox Wireless Controller — over USB cable or Bluetooth. Cursor, scrolling and shortcuts — with no middleware.'));
       let h;
-      if (ob.revealing) h = uiLang() === 'en' ? 'Connected — rainbow backlight and model reveal. Step 2 opens in a moment…' : 'Связь поймана — радужная подсветка и выход модели на свет. Шаг 2 откроется через мгновение…';
-      else if (ob.checking) h = 'Ищем DualSense, DualShock 4 или Xbox…';
-      else if (ob.hintWarn) h = 'Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.';
-      else h = 'Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.';
+      if (ob.revealing) h = obT('Связь поймана — радужная подсветка и выход модели на свет. Шаг 2 откроется через мгновение…', 'Connected — rainbow backlight and model reveal. Step 2 opens in a moment…');
+      else if (ob.checking) h = obT('Ищем DualSense, DualShock 4 или Xbox…', 'Searching for DualSense, DualShock 4 or Xbox…');
+      else if (ob.hintWarn) h = obT('Пока не видим геймпад. Проверьте, что кабель вставлен до щелчка и поддерживает передачу данных, а не только зарядку. Можно подключиться и по Bluetooth.', 'No gamepad detected yet. Check that the cable is fully inserted and supports data transfer, not just charging. You can also connect via Bluetooth.');
+      else h = obT('Вставьте кабель в геймпад и компьютер или включите Bluetooth. Как только пойдут данные, интерфейс оживёт.', 'Plug the cable into the gamepad and computer or turn on Bluetooth. As soon as data arrives, the interface comes alive.');
       setText(hint, h);
-      setText(primary, ob.revealing ? (uiLang() === 'en' ? 'Connecting…' : 'Подключаем…') : (ob.checking ? 'Проверяем…' : (ob.hintWarn ? 'Проверить ещё раз' : 'Проверить подключение')));
+      setText(primary, ob.revealing ? obT('Подключаем…', 'Connecting…')
+        : (ob.checking ? obT('Проверяем…', 'Checking…')
+          : (ob.hintWarn ? obT('Проверить ещё раз', 'Check again') : obT('Проверить подключение', 'Check connection'))));
       primary.disabled = !!ob.checking || !!ob.revealing;
-      setText(secondary, 'Настроить без геймпада');
-      if (ob.revealing) setObStatus('bt', linkTransport() === 'usb' ? (uiLang() === 'en' ? 'USB-C · модель определена' : 'USB-C · модель определена') : (uiLang() === 'en' ? 'Bluetooth · модель определена' : 'Bluetooth · модель определена'));
-      else setObStatus('wait', ob.checking ? 'Поиск геймпада…' : 'Ожидание геймпада');
+      setText(secondary, obT('Настроить без геймпада', 'Configure without a gamepad'));
+      if (ob.revealing) setObStatus('bt', linkTransport() === 'usb' ? obT('USB-C · модель определена', 'USB-C · model detected') : obT('Bluetooth · модель определена', 'Bluetooth · model detected'));
+      else setObStatus('wait', ob.checking ? obT('Поиск геймпада…', 'Finding gamepad…') : obT('Ожидание геймпада', 'Waiting for gamepad'));
       return;
     }
 
@@ -2853,39 +2891,40 @@
     if (values) values.hidden = true;
     secondary.hidden = true;
     if (echo) echo.hidden = false;
-    setText(kicker, 'ШАГ 2 ИЗ 2 · ПРОВЕРКА');
-    setText(title, ob.responded ? 'Отклик есть. Всё работает' : (online ? 'Геймпад на связи' : 'Связь потеряна'));
-    setText(lead, 'Проверим, что ввод действительно доходит с геймпада до интерфейса.');
+    setText(kicker, obT('ШАГ 2 ИЗ 2 · ПРОВЕРКА', 'STEP 2 OF 2 · LIVE CHECK'));
+    setText(title, ob.responded ? obT('Отклик есть. Всё работает', 'Response received. Everything works')
+      : (online ? obT('Геймпад на связи', 'Gamepad connected') : obT('Связь потеряна', 'Connection lost')));
+    setText(lead, obT('Проверим, что ввод действительно доходит с геймпада до интерфейса.', 'We will verify that input actually reaches the interface from the gamepad.'));
     let h;
     if (!online) {
-      h = 'Подключите геймпад снова — проверка продолжится автоматически.';
+      h = obT('Подключите геймпад снова — проверка продолжится автоматически.', 'Reconnect the gamepad — the check will continue automatically.');
     } else if (paused) {
-      h = 'Ввод на паузе. Нажмите «Продолжить» в приложении или проверьте отклик после возобновления.';
+      h = obT('Ввод на паузе. Нажмите «Продолжить» в приложении или проверьте отклик после возобновления.', 'Input is paused. Press “Resume” in the app or check the response after resuming.');
     } else if (ob.responded) {
-      h = 'Ввод приходит с геймпада. Можно переходить к настройке.';
+      h = obT('Ввод приходит с геймпада. Можно переходить к настройке.', 'Input is coming from the gamepad. You can proceed to setup.');
     } else if (ob.via === 'bt' && state.display && state.display.full_mode === false) {
-      h = 'Bluetooth, простой режим: доступны кнопки и стики. Тачпад и заряд — по кабелю.';
+      h = obT('Bluetooth, простой режим: доступны кнопки и стики. Тачпад и заряд — по кабелю.', 'Bluetooth, simple mode: buttons and sticks are available. Touchpad and charging require a cable.');
     } else {
-      h = 'Нажмите × или сдвиньте любой стик — отклик появится здесь.';
+      h = obT('Нажмите × или сдвиньте любой стик — отклик появится здесь.', 'Press × or move either stick — the response will appear here.');
     }
     setText(hint, h);
     if (echoTitle && echoText) {
-      if (!online) { setText(echoTitle, 'Связь потеряна'); setText(echoText, 'Ждём восстановления подключения…'); }
-      else if (ob.responded) { setText(echoTitle, 'Отклик есть. Всё работает'); setText(echoText, 'Получено: ' + ob.responseSummary); }
-      else { setText(echoTitle, 'Ждём отклик…'); setText(echoText, 'Нажмите × или сдвиньте любой стик.'); }
+      if (!online) { setText(echoTitle, obT('Связь потеряна', 'Connection lost')); setText(echoText, obT('Ждём восстановления подключения…', 'Waiting for the connection to return…')); }
+      else if (ob.responded) { setText(echoTitle, obT('Отклик есть. Всё работает', 'Response received. Everything works')); setText(echoText, obT('Получено: ', 'Received: ') + ob.responseSummary); }
+      else { setText(echoTitle, obT('Ждём отклик…', 'Waiting for response…')); setText(echoText, obT('Нажмите × или сдвиньте любой стик.', 'Press × or move either stick.')); }
     }
     if (echoChips) {
       const chips = ob.responded ? ob.responseSummary.split(' · ').filter(Boolean) : [];
       const sig = chips.join('|');
       if (echoChips.dataset.sig !== sig) {
         echoChips.dataset.sig = sig;
-        echoChips.innerHTML = chips.map(function (c) { return '<span class="ob-chip">' + esc(c) + '</span>'; }).join('');
+        echoChips.innerHTML = chips.map(function (c) { return '<span class="ob-chip">' + esc(obT(c)) + '</span>'; }).join('');
       }
     }
-    setText(primary, 'Открыть настройки');
+    setText(primary, obT('Открыть настройки', 'Open settings'));
     primary.disabled = !(online && ob.responded);
-    if (ob.via === 'bt') setObStatus(online ? 'bt' : 'off', online ? 'Bluetooth · связь установлена' : 'Bluetooth · отключён');
-    else setObStatus(online ? 'ok' : 'off', online ? 'USB-C · связь установлена' : 'USB-C · отключён');
+    if (ob.via === 'bt') setObStatus(online ? 'bt' : 'off', online ? obT('Bluetooth · связь установлена', 'Bluetooth · connected') : obT('Bluetooth · отключён', 'Bluetooth · disconnected'));
+    else setObStatus(online ? 'ok' : 'off', online ? obT('USB-C · связь установлена', 'USB-C · connected') : obT('USB-C · отключён', 'USB-C · disconnected'));
   }
   function captureObBaseline(l) {
     return {
@@ -2901,15 +2940,15 @@
     const baseSet = {};
     (b.pressed || []).forEach(function (x) { baseSet[x] = true; });
     const fresh = pressed.filter(function (x) { return !baseSet[x]; });
-    if (fresh.length) return fresh.slice(0, 3).map(sourceLabel).join(' · ');
-    if (Math.abs(num(l.lx, 128) - b.lx) >= 28 || Math.abs(num(l.ly, 128) - b.ly) >= 28) return 'Левый стик';
-    if (Math.abs(num(l.rx, 128) - b.rx) >= 28 || Math.abs(num(l.ry, 128) - b.ry) >= 28) return 'Правый стик';
+    if (fresh.length) return fresh.slice(0, 3).map(function (x) { return obT(sourceLabel(x)); }).join(' · ');
+    if (Math.abs(num(l.lx, 128) - b.lx) >= 28 || Math.abs(num(l.ly, 128) - b.ly) >= 28) return obT('Левый стик', 'Left stick');
+    if (Math.abs(num(l.rx, 128) - b.rx) >= 28 || Math.abs(num(l.ry, 128) - b.ry) >= 28) return obT('Правый стик', 'Right stick');
     if (Math.abs(num(l.l2, 0) - b.l2) >= 36) return 'L2 · ' + Math.round(num(l.l2, 0) / 255 * 100) + '%';
     if (Math.abs(num(l.r2, 0) - b.r2) >= 36) return 'R2 · ' + Math.round(num(l.r2, 0) / 255 * 100) + '%';
     const ta = (l.touch && l.touch[0]) || { active: false, x: 0, y: 0 };
     const ba = (b.touch && b.touch[0]) || { active: false, x: 0, y: 0 };
-    if (!!ta.active !== !!ba.active) return 'Тачпад';
-    if (ta.active && (Math.abs(num(ta.x, 0) - ba.x) > 180 || Math.abs(num(ta.y, 0) - ba.y) > 110)) return 'Тачпад';
+    if (!!ta.active !== !!ba.active) return obT('Тачпад', 'Touchpad');
+    if (ta.active && (Math.abs(num(ta.x, 0) - ba.x) > 180 || Math.abs(num(ta.y, 0) - ba.y) > 110)) return obT('Тачпад', 'Touchpad');
     return '';
   }
   function onboardingOnLive() {
@@ -2961,7 +3000,7 @@
         ob.responded = true;
         ob.responseSummary = ev;
         renderOnboarding();
-        obAnnounce('Отклик есть. Всё работает. Можно открыть настройки.');
+        obAnnounce(obT('Отклик есть. Всё работает. Можно открыть настройки.', 'Response received. Everything works. You can open settings.'));
       }
     }
   }
@@ -3081,6 +3120,7 @@
           ob.flipTimer2 = null;
           if (tgtEl) tgtEl.classList.remove('is-flip-in');
           ob.flipping = false;
+          positionObAurora();
         }, FLIP_IN_MS + 80);
       } else {
         ob.flipping = false;
@@ -3482,13 +3522,18 @@
   }
   function applyUiLang() {
     const lang = uiLang();
-    document.documentElement.lang = lang;
+    // Idempotent: never rewrite <html lang> or re-run the whole-document
+    // translator when the language did not change. A redundant lang-attribute
+    // write can wake up browser page-translation / accessibility tooling and
+    // make the interface look like it switches RU<->EN on its own.
+    const root = document.documentElement;
+    if (root.lang !== lang) root.lang = lang;
     $$('#hdr-lang-seg [data-lang]').forEach(function (b) {
       const on = b.dataset.lang === lang;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    if (window.DSM_I18N) window.DSM_I18N.setLang(lang);
+    if (window.DSM_I18N && window.DSM_I18N.getLang() !== lang) window.DSM_I18N.setLang(lang);
     applyClockPalette();
     if (typeof syncPadModeUi === 'function') syncPadModeUi();
     if (ob.active && typeof renderOnboarding === 'function') renderOnboarding();

@@ -3309,35 +3309,105 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 @media (prefers-reduced-motion: reduce) { .fx-wallpaper { transition: opacity 420ms ease; } }
 @media (forced-colors: active) { .fx-wallpaper { display: none; } }
 
+
 /* ==========================================================================
-   RC9.8: Full-window Step 1 scene. No boxed art card: the whole onboarding window
-   is the stage; Matrix code rain + aurora span the full window BELOW the text
-   layers (text sits above effects, rain is masked down over the copy column).
-   Iron-Man HUD boot still runs alongside as a perimeter layer.
+   0.2.11: Full-window Step 1 scene (RC9.8 base, restored motion + themes).
+   The whole onboarding window is the stage: Matrix code rain + annular
+   aurora/rays + iridescent silhouette rim + Apple-keynote light reveal.
+   Text layers sit above (z-index 3); ambient FX sit below and BEHIND the pad.
+   Dark and Light themes have their own scene palettes (CSS custom props).
    ========================================================================== */
+
 #onboarding {
-  background: radial-gradient(120% 105% at 68% 44%, #123F82 0%, #0A2858 46%, #05142E 100%);
+  /* Scene palettes: dark (default) */
+  --ob-scene-bg: radial-gradient(120% 105% at 68% 44%, #123F82 0%, #0A2858 46%, #05142E 100%);
+  --ob-scene-rainbow: radial-gradient(120% 105% at 68% 44%, #1D56AE 0%, #0E367C 46%, #061838 100%);
+  --ob-scene-light: radial-gradient(118% 108% at 68% 40%, #A8D2FF 0%, #5C9FF2 24%, #2A6AD8 52%, #123F96 82%, #071F4E 100%);
+  --ob-bloom-rest: radial-gradient(closest-side, rgba(76, 178, 255, 0.50) 0%, rgba(40, 118, 236, 0.26) 44%, rgba(28, 88, 208, 0.10) 64%, transparent 82%);
+  --ob-bloom-light: radial-gradient(closest-side, rgba(236, 246, 255, 0.95) 0%, rgba(160, 210, 255, 0.72) 40%, rgba(110, 165, 255, 0.38) 62%, transparent 82%);
+  background: var(--ob-scene-bg);
   scrollbar-width: none;
 }
 #onboarding::-webkit-scrollbar { display: none; width: 0; height: 0; }
+#onboarding[data-ob-phase="rainbow"] { background: var(--ob-scene-rainbow); }
 #onboarding[data-ob-phase="light"],
-#onboarding[data-ob-phase="model"] {
-  background: radial-gradient(118% 108% at 68% 42%, #3E88EC 0%, #1658BE 38%, #0B347A 74%, #061D47 100%);
+#onboarding[data-ob-phase="model"] { background: var(--ob-scene-light); }
+/* The keynote light fades in over whatever scene is on screen (no hard cut). */
+#onboarding::before {
+  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: var(--ob-scene-light); opacity: 0; transition: opacity 0.5s ease;
 }
-#onboarding[data-ob-phase="rainbow"] {
-  background: radial-gradient(120% 105% at 68% 44%, #1D56AE 0%, #0E367C 46%, #061838 100%);
-}
+#onboarding[data-ob-phase="light"]::before,
+#onboarding[data-ob-phase="model"]::before { opacity: 1; }
 #onboarding .ob-top,
 #onboarding .ob-main { position: relative; z-index: 3; }
 
-/* Window-spanning ambient layers (below text, no box) */
+/* Light theme palette: pale ice scene, dark ink typography. */
+:root[data-theme="light"] #onboarding {
+  --ob-scene-bg: radial-gradient(120% 105% at 68% 44%, #FFFFFF 0%, #E9F3FF 36%, #CFE2FB 68%, #B4D0F4 100%);
+  --ob-scene-rainbow: radial-gradient(120% 105% at 68% 44%, #EAF4FF 0%, #CFE4FF 40%, #B3D0F5 72%, #9DC0EC 100%);
+  --ob-scene-light: radial-gradient(118% 108% at 68% 40%, #FFFFFF 0%, #F0F7FF 28%, #D6E8FF 56%, #B3D2F8 82%, #93BCEF 100%);
+  --ob-bloom-rest: radial-gradient(closest-side, rgba(120, 175, 255, 0.55) 0%, rgba(110, 165, 255, 0.32) 44%, rgba(150, 190, 255, 0.12) 64%, transparent 82%);
+  --ob-bloom-light: radial-gradient(closest-side, rgba(255, 255, 255, 0.98) 0%, rgba(214, 236, 255, 0.85) 40%, rgba(150, 195, 255, 0.45) 62%, transparent 82%);
+  color: #0E1B33;
+}
+
+/* Window-spanning ambient FX (below text, no box). One square stage element is
+   centred on the controller silhouette by positionObAurora(): it carries an
+   annular mask, so nothing ever glows in the middle (no bright central dot). */
 .ob-aurora {
   position: fixed; left: 68%; top: 50%; width: min(980px, 90vw); aspect-ratio: 1; z-index: 0;
-  transform: translate(-50%, -50%) scale(1); border-radius: 50%; pointer-events: none; filter: blur(26px);
-  background: radial-gradient(closest-side, rgba(76, 178, 255, 0.42) 0%, rgba(36, 112, 228, 0.18) 52%, transparent 78%);
-  opacity: 0.95;
-  transition: opacity 0.55s ease, transform 0.75s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
+  -webkit-mask-image: radial-gradient(closest-side, transparent 30%, rgba(0, 0, 0, 0.55) 44%, rgba(0, 0, 0, 0.92) 55%, rgba(0, 0, 0, 0.46) 69%, transparent 84%);
+  mask-image: radial-gradient(closest-side, transparent 30%, rgba(0, 0, 0, 0.55) 44%, rgba(0, 0, 0, 0.92) 55%, rgba(0, 0, 0, 0.46) 69%, transparent 84%);
 }
+.ob-aurora > i {
+  position: absolute; inset: 0; display: block; border-radius: 50%; pointer-events: none;
+  transition: opacity 0.55s ease, transform 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ob-aura-bloom { background: var(--ob-bloom-rest); filter: blur(22px); opacity: 0.85; transform: scale(0.96); }
+.ob-aura-ring {
+  background: conic-gradient(from 20deg, rgba(255, 159, 214, 0.88), rgba(143, 216, 255, 0.92), rgba(182, 245, 212, 0.86), rgba(255, 210, 160, 0.82), rgba(199, 181, 255, 0.90), rgba(255, 159, 214, 0.88));
+  filter: blur(24px); opacity: 0.76;
+}
+.ob-aura-rays {
+  background:
+    repeating-conic-gradient(from 0deg, rgba(255, 255, 255, 0) 0deg 6.5deg, rgba(255, 255, 255, 0.52) 8deg 9.2deg, rgba(255, 255, 255, 0) 10.8deg 17deg),
+    conic-gradient(from 14deg, rgba(255, 255, 255, 0) 0deg, rgba(255, 240, 215, 0.36) 26deg, rgba(255, 255, 255, 0) 58deg, rgba(186, 232, 255, 0.40) 104deg, rgba(255, 255, 255, 0) 150deg, rgba(255, 206, 240, 0.34) 198deg, rgba(255, 255, 255, 0) 246deg, rgba(204, 246, 232, 0.34) 298deg, rgba(255, 255, 255, 0) 344deg, rgba(255, 255, 255, 0) 360deg);
+  filter: blur(2.4px); opacity: 0.14;
+  animation: obAuraSpin 28s linear infinite reverse;
+}
+.ob-aura-rings {
+  background:
+    radial-gradient(closest-side, transparent 55.5%, rgba(255, 255, 255, 0.46) 56.4%, rgba(255, 255, 255, 0.46) 57.2%, transparent 58.4%),
+    radial-gradient(closest-side, transparent 68.5%, rgba(186, 224, 255, 0.34) 69.4%, rgba(186, 224, 255, 0.34) 70.2%, transparent 71.6%);
+  opacity: 0.42;
+}
+
+/* Phase: dark — the reference start segment (before recognition):
+   dark silhouette + iridescent rim + annular ring + Matrix rain. */
+#onboarding[data-ob-phase="dark"] .ob-aura-bloom { opacity: 0.8; transform: scale(0.96); }
+#onboarding[data-ob-phase="dark"] .ob-aura-ring { opacity: 0.74; transform: scale(1); }
+#onboarding[data-ob-phase="dark"] .ob-aura-rays { opacity: 0.14; }
+#onboarding[data-ob-phase="dark"] .ob-aura-rings { opacity: 0.4; }
+/* Phase: rainbow — recognition flare: the glare blooms out of the silhouette. */
+#onboarding[data-ob-phase="rainbow"] .ob-aura-bloom { opacity: 1; transform: scale(1.1); }
+#onboarding[data-ob-phase="rainbow"] .ob-aura-ring {
+  opacity: 1;
+  animation: obAuroraBloom 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+#onboarding[data-ob-phase="rainbow"] .ob-aura-rays { opacity: 0.62; }
+#onboarding[data-ob-phase="rainbow"] .ob-aura-rings { opacity: 0.72; }
+/* Phase: light / model — Apple-keynote light: white-hot bloom + rays behind the pad. */
+#onboarding[data-ob-phase="light"] .ob-aura-bloom,
+#onboarding[data-ob-phase="model"] .ob-aura-bloom { opacity: 1; transform: scale(1.16); background: var(--ob-bloom-light); }
+#onboarding[data-ob-phase="light"] .ob-aura-ring,
+#onboarding[data-ob-phase="model"] .ob-aura-ring { opacity: 0.9; transform: scale(1.12); filter: blur(28px) saturate(1.15) brightness(1.1); }
+#onboarding[data-ob-phase="light"] .ob-aura-rays,
+#onboarding[data-ob-phase="model"] .ob-aura-rays { opacity: 0.95; }
+#onboarding[data-ob-phase="light"] .ob-aura-rings,
+#onboarding[data-ob-phase="model"] .ob-aura-rings { opacity: 0.86; }
+
 .ob-code-canvas {
   position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; z-index: 1;
   pointer-events: none; opacity: 0; transition: opacity 0.6s ease;
@@ -3345,7 +3415,8 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
   mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.16) 30%, rgba(0, 0, 0, 0.45) 44%, #000 56%);
 }
 #onboarding[data-ob-phase="dark"] .ob-code-canvas { opacity: 1; }
-#onboarding[data-ob-phase="rainbow"] .ob-code-canvas { opacity: 0.55; }
+#onboarding[data-ob-phase="rainbow"] .ob-code-canvas { opacity: 0.5; }
+:root[data-theme="light"] #onboarding[data-ob-phase="dark"] .ob-code-canvas { opacity: 0.8; }
 
 /* Transparent layout slot for the controller: no card, border, fill or shadow */
 .ob-art, #ob-art-host {
@@ -3356,71 +3427,49 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 .ob-stage-wrap { position: relative; z-index: 2; width: 100%; max-width: 620px; margin: 0 auto; }
 .ob-stage-wrap .ob-svg { width: 100%; height: auto; display: block; }
 .ob-layer-abs { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-#ob-svg-specific image { filter: drop-shadow(0 16px 24px rgba(2, 8, 24, 0.45)); }
-#ob-svg, #ob-svg-specific, #ob-svg-dark { transition: opacity 0.52s ease, transform 0.68s cubic-bezier(0.2, 0.85, 0.2, 1); }
-#ob-svg-rim { transition: opacity 0.32s ease; }
+#ob-svg-specific image { filter: drop-shadow(0 16px 24px rgba(2, 8, 24, 0.42)); }
+#ob-svg, #ob-svg-specific, #ob-svg-dark {
+  transition: opacity 0.62s ease, transform 0.86s cubic-bezier(0.2, 0.85, 0.2, 1), filter 0.62s ease;
+}
+#ob-svg-rim { transition: opacity 0.55s ease; }
 
+/* Before recognition: dark neutral silhouette + iridescent rim, no real model. */
 #ob-art-host[data-ob-phase="dark"] #ob-svg,
 #ob-art-host[data-ob-phase="dark"] #ob-svg-specific,
 #ob-art-host[data-ob-phase="rainbow"] #ob-svg,
 #ob-art-host[data-ob-phase="rainbow"] #ob-svg-specific {
-  opacity: 0; transform: translateY(14px) scale(0.965);
+  opacity: 0; transform: translateY(16px) scale(0.9); filter: brightness(0.4) saturate(0.7);
 }
 #ob-art-host[data-ob-phase="dark"] #ob-svg-dark,
 #ob-art-host[data-ob-phase="rainbow"] #ob-svg-dark { opacity: 1; transform: translateY(0) scale(1); }
-#ob-art-host[data-ob-phase="dark"] #ob-svg-rim { opacity: 0; }
-
-#ob-art-host[data-ob-phase="rainbow"] #ob-svg-dark { opacity: 0.96; }
+#ob-art-host[data-ob-phase="dark"] #ob-svg-rim,
 #ob-art-host[data-ob-phase="rainbow"] #ob-svg-rim { opacity: 1; }
+#ob-art-host[data-ob-phase="dark"] #obRimLine { animation: obPrismHueLoop 8s ease-in-out infinite; }
+#ob-art-host[data-ob-phase="dark"] #obRimSoft { animation: obRimSoftBreath 4.8s ease-in-out infinite; }
 #ob-art-host[data-ob-phase="rainbow"] #obRimLine {
   stroke-dasharray: 2400; stroke-dashoffset: 2400;
-  animation: obRimTrace 0.8s cubic-bezier(0.25, 0.7, 0.25, 1) forwards, obPrismHue 2.4s linear infinite;
+  animation: obRimTrace 0.8s cubic-bezier(0.25, 0.7, 0.25, 1) forwards, obPrismHueLoop 2.6s ease-in-out infinite;
 }
 #ob-art-host[data-ob-phase="rainbow"] #obRimSoft { animation: obRimSoftPulse 0.8s ease-in-out both; }
-#ob-art-host[data-ob-phase="rainbow"] .ob-aurora { opacity: 0.95; }
 
-#onboarding[data-ob-phase="rainbow"] .ob-aurora {
-  filter: blur(24px);
-  background: conic-gradient(from 20deg, rgba(255, 159, 214, 0.50), rgba(143, 216, 255, 0.56), rgba(182, 245, 212, 0.46), rgba(255, 210, 160, 0.44), rgba(199, 181, 255, 0.50), rgba(255, 159, 214, 0.50));
-  -webkit-mask-image: radial-gradient(closest-side, transparent 32%, rgba(0, 0, 0, 0.78) 55%, transparent 77%);
-  mask-image: radial-gradient(closest-side, transparent 32%, rgba(0, 0, 0, 0.78) 55%, transparent 77%);
-  animation: obAuroraBloom 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-}
-
+/* Apple-keynote reveal: the dark silhouette dissolves into light while the
+   real controller photo floats out of it; the bloom/rays stay BEHIND it. */
 #ob-art-host[data-ob-phase="light"] #ob-svg-dark,
-#ob-art-host[data-ob-phase="model"] #ob-svg-dark {
-  opacity: 0; transform: translateY(-6px) scale(0.985);
-}
+#ob-art-host[data-ob-phase="model"] #ob-svg-dark { opacity: 0; transform: translateY(-8px) scale(1.05); }
 #ob-art-host[data-ob-phase="light"] #ob-svg-rim,
 #ob-art-host[data-ob-phase="model"] #ob-svg-rim { opacity: 0; }
 #ob-art-host[data-ob-phase="light"] #ob-stage-wrap[data-model="neutral"] #ob-svg,
 #ob-art-host[data-ob-phase="model"] #ob-stage-wrap[data-model="neutral"] #ob-svg,
 #ob-art-host[data-ob-phase="light"] #ob-stage-wrap:not([data-model="neutral"]) #ob-svg-specific,
 #ob-art-host[data-ob-phase="model"] #ob-stage-wrap:not([data-model="neutral"]) #ob-svg-specific {
-  opacity: 1; transform: translateY(0) scale(1);
+  opacity: 1; transform: translateY(0) scale(1); filter: none;
 }
 #ob-art-host[data-ob-phase="light"] #ob-stage-wrap:not([data-model="neutral"]) #ob-svg,
 #ob-art-host[data-ob-phase="model"] #ob-stage-wrap:not([data-model="neutral"]) #ob-svg {
-  opacity: 0; transform: translateY(14px) scale(0.965);
-}
-#ob-art-host[data-ob-phase="light"] .ob-aurora,
-#ob-art-host[data-ob-phase="model"] .ob-aurora { opacity: 0.9; }
-
-/* X-ray green treatment on the hidden silhouette */
-#ob-art-host[data-ob-phase="dark"] #ob-svg-dark {
-  opacity: 0.88;
-  filter: drop-shadow(0 0 14px rgba(40, 255, 125, 0.30));
-  -webkit-mask-image: repeating-linear-gradient(180deg, #000 0 3px, rgba(0, 0, 0, 0.52) 3px 5px);
-  mask-image: repeating-linear-gradient(180deg, #000 0 3px, rgba(0, 0, 0, 0.52) 3px 5px);
-}
-#ob-art-host[data-ob-phase="dark"] #ob-svg-dark path[fill^="url"] {
-  fill: rgba(18, 92, 46, 0.22); stroke: rgba(86, 255, 146, 0.52);
-}
-#ob-art-host[data-ob-phase="dark"] #ob-svg-dark path[fill="none"] {
-  stroke: rgba(130, 255, 176, 0.78); filter: drop-shadow(0 0 4px rgba(70, 255, 130, 0.45));
+  opacity: 0; transform: translateY(16px) scale(0.96);
 }
 
-/* Text & controls sit ABOVE effects and read cleanly over the stage */
+/* Text & controls sit ABOVE effects and read cleanly over the stage (dark theme). */
 #onboarding .brand-name, #onboarding .ob-title { color: #F4F9FF; }
 #onboarding .brand-sub { color: rgba(206, 226, 255, 0.74); }
 #onboarding .brand-mark { background: rgba(255, 255, 255, 0.14); color: #EAF4FF; border-color: rgba(170, 214, 255, 0.30); }
@@ -3460,13 +3509,64 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 #onboarding .ob-art .ob-status[data-state="bt"] { background: rgba(16, 62, 110, 0.72); color: #CBE9FF; border-color: rgba(120, 200, 255, 0.38); }
 #onboarding .ob-art .ob-status[data-state="bt"] .ob-status-dot { background: #63C8FF; box-shadow: 0 0 0 3px rgba(99, 200, 255, 0.22); }
 
+/* Light theme: dark ink typography, paper-glass controls, blue primary CTA. */
+:root[data-theme="light"] #onboarding .brand-name,
+:root[data-theme="light"] #onboarding .ob-title { color: #0C1A33; }
+:root[data-theme="light"] #onboarding .brand-sub { color: rgba(20, 40, 80, 0.66); }
+:root[data-theme="light"] #onboarding .brand-mark {
+  background: rgba(255, 255, 255, 0.78); color: #14408C; border-color: rgba(20, 64, 140, 0.18);
+  box-shadow: 0 4px 14px rgba(31, 61, 120, 0.12);
+}
+:root[data-theme="light"] #onboarding .ob-kicker { color: #1B5FBF; }
+:root[data-theme="light"] #onboarding .ob-title { text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7); }
+:root[data-theme="light"] #onboarding .ob-lead { color: #2B3D5E; text-shadow: none; }
+:root[data-theme="light"] #onboarding .ob-values li {
+  background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(25, 70, 140, 0.14); color: #1E3357;
+  box-shadow: 0 2px 10px rgba(31, 61, 120, 0.07);
+}
+:root[data-theme="light"] #onboarding .ob-values li::before { background: #2563EB; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14); }
+:root[data-theme="light"] #onboarding .ob-theme-label { color: #3A4C6E; }
+:root[data-theme="light"] #onboarding .ob-theme-hint { color: #566887; }
+:root[data-theme="light"] #onboarding .ob-theme .seg {
+  background: rgba(255, 255, 255, 0.66); border: 1px solid rgba(25, 70, 140, 0.15);
+  box-shadow: 0 2px 10px rgba(31, 61, 120, 0.06);
+}
+:root[data-theme="light"] #onboarding .ob-theme .seg-btn { color: #33486E; }
+:root[data-theme="light"] #onboarding .ob-theme .seg-btn:hover { color: #0C1A33; background: rgba(255, 255, 255, 0.72); }
+:root[data-theme="light"] #onboarding .ob-theme .seg-btn.is-active { background: #FFFFFF; color: #0B2C60; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16); }
+:root[data-theme="light"] #onboarding .ob-hint { color: #36496A; }
+:root[data-theme="light"] #onboarding .btn-primary.ob-primary {
+  background: linear-gradient(180deg, #2F74E8 0%, #1F5BD0 100%); color: #FFFFFF;
+  box-shadow: 0 10px 24px rgba(31, 91, 208, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+:root[data-theme="light"] #onboarding .ob-secondary,
+:root[data-theme="light"] #onboarding .ob-skip {
+  background: rgba(255, 255, 255, 0.72); color: #16305C; border-color: rgba(25, 70, 140, 0.20);
+  backdrop-filter: blur(8px);
+}
+:root[data-theme="light"] #onboarding .ob-secondary:hover,
+:root[data-theme="light"] #onboarding .ob-skip:hover { background: rgba(255, 255, 255, 0.94); color: #0C1A33; }
+:root[data-theme="light"] #onboarding .ob-echo { background: rgba(255, 255, 255, 0.76); border-color: rgba(25, 70, 140, 0.16); }
+:root[data-theme="light"] #onboarding .ob-echo-copy b { color: #0C1A33; }
+:root[data-theme="light"] #onboarding .ob-echo-copy small { color: #4A5B7A; }
+:root[data-theme="light"] #onboarding .ob-art .ob-status {
+  background: rgba(255, 255, 255, 0.80); color: #16305C; border-color: rgba(25, 70, 140, 0.18);
+  box-shadow: 0 8px 22px rgba(31, 61, 120, 0.12);
+}
+:root[data-theme="light"] #onboarding .ob-art .ob-status[data-state="ok"] { background: rgba(232, 250, 244, 0.92); color: #0B5F4A; border-color: rgba(11, 120, 95, 0.28); }
+:root[data-theme="light"] #onboarding .ob-art .ob-status[data-state="ok"] .ob-status-dot { background: #10B981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2); }
+:root[data-theme="light"] #onboarding .ob-art .ob-status[data-state="bt"] { background: rgba(232, 242, 255, 0.92); color: #14408C; border-color: rgba(37, 99, 235, 0.28); }
+:root[data-theme="light"] #onboarding .ob-art .ob-status[data-state="bt"] .ob-status-dot { background: #2563EB; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2); }
+
 @keyframes obRimTrace { from { stroke-dashoffset: 2400; } to { stroke-dashoffset: 0; } }
-@keyframes obPrismHue { from { filter: hue-rotate(0deg); } to { filter: hue-rotate(50deg); } }
+@keyframes obPrismHueLoop { 0%, 100% { filter: hue-rotate(0deg); } 50% { filter: hue-rotate(46deg); } }
 @keyframes obRimSoftPulse { 0% { opacity: 0.15; } 45% { opacity: 0.85; } 100% { opacity: 0.55; } }
+@keyframes obRimSoftBreath { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.8; } }
+@keyframes obAuraSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @keyframes obAuroraBloom {
-  0% { transform: translate(-50%, -50%) scale(0.68) rotate(0deg); opacity: 0.35; }
-  48% { transform: translate(-50%, -50%) scale(1.22) rotate(22deg); opacity: 1; }
-  100% { transform: translate(-50%, -50%) scale(1.08) rotate(38deg); opacity: 0.88; }
+  0% { transform: scale(0.72); opacity: 0.35; }
+  48% { transform: scale(1.22); opacity: 1; }
+  100% { transform: scale(1.08); opacity: 0.9; }
 }
 
 .onboarding.is-flip-20f {
@@ -3486,13 +3586,15 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #ob-svg, #ob-svg-specific, #ob-svg-dark, #ob-svg-rim, .ob-aurora, .ob-code-canvas { transition: none !important; }
-  #ob-art-host[data-ob-phase="rainbow"] #obRimLine, #ob-art-host[data-ob-phase="rainbow"] #obRimSoft, #onboarding[data-ob-phase="rainbow"] .ob-aurora { animation: none !important; }
+  #onboarding::before,
+  #ob-svg, #ob-svg-specific, #ob-svg-dark, #ob-svg-rim, .ob-aurora > i, .ob-code-canvas { transition: none !important; }
+  #obRimLine, #obRimSoft, .ob-aura-ring, .ob-aura-rays { animation: none !important; }
   .ob-code-canvas { display: none; }
   .onboarding.is-flip-20f { animation: none !important; }
 }
 @media (forced-colors: active) {
   #onboarding, #onboarding[data-ob-phase] { background: Canvas; }
+  #onboarding::before { display: none; }
   #onboarding .brand-name, #onboarding .ob-title, #onboarding .ob-lead, #onboarding .ob-hint, #onboarding .ob-kicker { color: CanvasText; text-shadow: none; }
   .ob-art, #ob-art-host { background: transparent; border: 0; box-shadow: none; }
   .ob-aurora, .ob-code-canvas { display: none; }

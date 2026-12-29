@@ -1298,6 +1298,10 @@
       ['^Steam: найдено игровых папок: (\\d+)$', 'Steam: game folders found: $1'],
       ['^DualSense Mouse (.+) запускается \\((.+)\\), настройки: (.+)$', function (m, v, st, path) { return 'DualSense Mouse ' + v + ' starting (' + st.replace(/профилей=/g, 'profiles=') + '), settings: ' + path; }],
       ['^(.+?) · (Идёт игра|Пауза|Игра окончена|Готово) · счёт (\\d+) · рекорд (\\d+)$', function (m, g, md, s, b) { return trGame(g) + ' · ' + (E_MODES[md] || md) + ' · score ' + s + ' · best ' + b; }],
+      // 0.2.11: live game-mode reason + handoff banner (contain ': ', so they must
+      // run before the generic binding-title rule below).
+      ['^Игровой режим: мышь и клавиатура у игры/Steam \\((.+)\\); работают системные слоты \\(L3\\+R3, стрелки\\+свайпы\\) и виртуальный HID-геймпад, если он включён$', function (m, g) { return 'Game mode: mouse and keyboard belong to the game/Steam (' + (Object.prototype.hasOwnProperty.call(D, g) ? D[g] : g) + '); system slots (L3+R3, arrows + swipes) and the virtual HID gamepad work when enabled'; }],
+      ['^Эмуляция мыши и клавиатуры выключена, (.+?) остаётся доступен игре; виртуальный HID-геймпад \\(если включён\\) продолжает работать\\. Работают только системные слоты: L3\\+R3 и стрелки \\+ свайпы\\.$', 'Mouse and keyboard emulation is off, $1 stays available to the game; the virtual HID gamepad (if enabled) keeps working. Only system slots work: L3+R3 and arrows + swipes.'],
       ['^(.+?): (.+)$', function (m) { var r = trBindingTitle(m); return r == null ? m : r; }]
     ];
     var extraPats = [
@@ -1823,4 +1827,33 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Каждый маркер можно окрасить отдельно; «Применить ко всему» задаёт один цвет для всех цифр, двоеточий, дня и даты. Смена гаммы сбрасывает индивидуальные цвета.": "Each marker can be coloured separately; “Apply to all” sets one colour for all digits, colons, weekday and date. Changing the palette resets individual colours.",
   "Драйвер мыши отключён в настройках — используется SendInput": "Mouse driver is disabled in settings — using SendInput",
   "Это необязательно: всё работает через SendInput. Включить можно в «Настройки → Ввод → Драйвер мыши и безопасность» продвинутого режима.": "This is optional: everything works via SendInput. Enable it in “Settings → Input → Mouse driver and security” of Advanced mode."
+});
+
+// 0.2.11: onboarding Step 1/2 live states (synchronous via DSM_I18N.t and the
+// DOM observer for any late re-render).
+Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
+  "Ищем DualSense, DualShock 4 или Xbox…": "Searching for DualSense, DualShock 4 or Xbox…",
+  "USB-C · модель определена": "USB-C · model detected",
+  "Bluetooth · модель определена": "Bluetooth · model detected",
+  "Ждём восстановления подключения…": "Waiting for the connection to return…",
+  "Ввод на паузе. Нажмите «Продолжить» в приложении или проверьте отклик после возобновления.": "Input is paused. Press “Resume” in the app or check the response after resuming.",
+  "Bluetooth, простой режим: доступны кнопки и стики. Тачпад и заряд — по кабелю.": "Bluetooth, simple mode: buttons and sticks are available. Touchpad and charging require a cable.",
+  "Получено:": "Received:",
+  // Live input-block explanations (UIPI / elevated foreground / UAC) and the
+  // game-mode recommendation: these banners are driven by the real Windows
+  // foreground state, so they must be localized like the rest of the UI.
+  "Windows не пропускает ввод в это окно.": "Windows blocks input to this window.",
+  "Активное окно запущено от имени администратора — Windows (UIPI) блокирует в него синтетический ввод. Настройки, оверлей и геймпад работают. Перейдите в обычное окно или запустите программу без прав администратора.": "The active window is running as administrator — Windows (UIPI) blocks synthetic input into it. Settings, overlay and gamepad keep working. Switch to a regular window or start the app without administrator rights.",
+  "Что делать:": "What to do:",
+  "перейдите в окно, запущенное без прав администратора; если программе права нужны — запустите DualSense Mouse от имени администратора (в окнах того же уровня ввод заработает, но не на экране UAC). Запрос UAC подтверждайте физической мышью или клавиатурой — после ответа управление вернётся само.": "switch to a window running without administrator rights; if the app needs elevation, start DualSense Mouse as administrator (input works in windows of the same level, but not on the UAC screen). Confirm the UAC prompt with a physical mouse or keyboard — control returns automatically afterwards.",
+  "Защищённый рабочий стол Windows": "Windows secure desktop",
+  "Открыт запрос UAC или экран блокировки: Windows изолирует ввод, поэтому геймпад сейчас не управляет курсором. Физическая мышь и клавиатура работают. Закройте запрос — управление вернётся само.": "A UAC prompt or lock screen is open: Windows isolates input, so the gamepad does not control the cursor right now. A physical mouse and keyboard still work. Close the prompt — control returns automatically.",
+  "Ввод отклонён Windows": "Input rejected by Windows",
+  "SendInput не доставлен (код ошибки — в журнале). Обычно это окно с правами администратора или защита ввода; сервис не обходит ограничение и повторит попытку при следующем действии.": "SendInput was not delivered (error code in the log). This is usually an elevated window or input protection; the service does not bypass the restriction and retries on the next action.",
+  "Ввод был временно заблокирован Windows": "Input was temporarily blocked by Windows",
+  "Только что активно было окно от имени администратора — Windows (UIPI) временно не пропускала ввод. Сейчас ввод снова работает.": "An administrator window was active just now — Windows (UIPI) temporarily blocked input. Input works again.",
+  "Только что был открыт запрос UAC или экран блокировки — Windows временно изолировала ввод. Сейчас ввод снова работает.": "A UAC prompt or lock screen was open just now — Windows temporarily isolated input. Input works again.",
+  "Только что Windows отклоняла синтетический ввод (UIPI или защита ввода). Сейчас ввод снова доставляется.": "Windows rejected synthetic input just now (UIPI or input protection). Input is delivered again.",
+  "Игровой режим активен": "Game mode active",
+  "Эмуляция мыши и клавиатуры передана игре/Steam: курсор, колесо, клики и профильные кнопки отключены. Всегда работают только L3+R3 (Alt+Enter), стрелки + свайпы тачпада (↓+↑↓ — свернуть все окна, ↑+↑↓ — развернуть) и виртуальный HID-геймпад, если он включён.": "Mouse and keyboard emulation is handed over to the game/Steam: cursor, wheel, clicks and profile buttons are disabled. Only L3+R3 (Alt+Enter), arrows + touchpad swipes (↓+↑↓ — minimize all windows, ↑+↑↓ — restore) and the virtual HID gamepad (if enabled) always work."
 });

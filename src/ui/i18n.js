@@ -186,7 +186,10 @@
     disconnect();
     lang = target;
     if (document.documentElement) {
-      document.documentElement.lang = target;
+      // applyUiLang() already sets <html lang>; only touch the attribute when
+      // it really differs so browser translation heuristics never see a
+      // redundant language change.
+      if (document.documentElement.lang !== target) document.documentElement.lang = target;
       applySubtree(document.documentElement);
     }
     if (target === 'en') connect();

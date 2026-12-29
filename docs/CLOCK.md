@@ -127,8 +127,10 @@ UI (одинаково на Главной и в «Настройки → Офо
   - `rc96_english_ui_no_russian_leftovers` — EN-аудит всех экранов, включая
     новые подписи и «Настройки → Оформление»;
   - `edge_cdp_mobile_390_no_horizontal_overflow` — 390×844 без переполнения.
-- Итог регрессионного прогона `suite-web-ui.ps1`: **188 PASS / 0 FAIL / 0 critical**,
-  EN-аудит — 0 остатков (включая динамические подписи режима «Курсор вне фокуса»).
+- Итог регрессионного прогона `suite-web-ui.ps1`: **202 PASS / 0 FAIL / 0 critical**
+  (188 базовых проверок + 14 проверок follow-up онбординга Шага 1: темы, motion
+  и стабильность RU/EN), EN-аудит — 0 остатков (включая динамические подписи
+  режима «Курсор вне фокуса» и живые баннеры handoff/UIPI).
   `cargo test --workspace --locked`: `dsm-audio` 318, `dsm-reporter` 11,
   `dualsense-mouse` 299 (+4 ignored), `dsm-security` 16 (+1 ignored) — 0 failed;
   `cargo build --release --locked` без предупреждений.

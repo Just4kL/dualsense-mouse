@@ -1022,7 +1022,10 @@ JSON.stringify((function(){
   let hitCard = null;
   for (const card of document.querySelectorAll('.screen.is-active .card')) {
     const r = card.getBoundingClientRect();
-    if (r.width > 20 && r.height > 20 && r.top >= 0 && r.top < innerHeight - 12) {
+    // Probe only cards whose probe point is inside the viewport: a card clipped
+    // off-screen (left < 0) makes elementFromPoint() return null and used to
+    // fail this check depending on which card happened to be first in the DOM.
+    if (r.width > 20 && r.height > 20 && r.top >= 0 && r.top < innerHeight - 12 && r.left >= 0 && r.left < vw - 14) {
       hitCard = document.elementFromPoint(Math.min(vw - 2, r.left + 14), Math.min(innerHeight - 2, r.top + 14));
       break;
     }
@@ -1049,7 +1052,8 @@ JSON.stringify((function(){
     hitCardInApp: !!(hitCard && hitCard.closest('.app')),
     hitCardTag: hitCard ? (hitCard.tagName + '.' + String(hitCard.className || '').split(' ')[0]) : null,
     steamPreviewVisible: !!preview,
-    steamState: de.dataset.steamWallpaper || ''
+    steamState: de.dataset.steamWallpaper || '',
+    activeScreen: (document.querySelector('.screen.is-active') || {}).id || ''
   };
 })())
 '@
@@ -1060,7 +1064,7 @@ JSON.stringify((function(){
                 # RC9.4: particles float above the app (z-index 40, pointer-events:none)
                 # so they are visible over the top bar/sidebar while clicks still hit the app.
                 $layersOk = ($m.hitSegInApp -eq $true) -and ($m.hitCardInApp -eq $true) -and ($m.fxOverPointer -eq 'none') -and ($m.wallpaperPointer -eq 'none') -and ($m.appZ -eq '1') -and ($m.fxOverZ -eq '40') -and ($m.wallpaperOn -eq $true) -and ($m.steamPreviewVisible -eq $true) -and ($m.steamState -eq 'on')
-                Assert-Qa -Name 'edge_cdp_layers_and_wallpaper_hit_test' -Condition $layersOk -Detail ("hitSeg=" + $m.hitSegInApp + "/" + $m.hitSegTag + " hitCard=" + $m.hitCardInApp + "/" + $m.hitCardTag + " appZ=" + $m.appZ + " fxOverZ=" + $m.fxOverZ + " wpOn=" + $m.wallpaperOn + " preview=" + $m.steamPreviewVisible + " state=" + $m.steamState) -Severity 'severe' -Category 'ui'
+                Assert-Qa -Name 'edge_cdp_layers_and_wallpaper_hit_test' -Condition $layersOk -Detail ("scr=" + $m.activeScreen + " hitSeg=" + $m.hitSegInApp + "/" + $m.hitSegTag + " hitCard=" + $m.hitCardInApp + "/" + $m.hitCardTag + " appZ=" + $m.appZ + " fxOverZ=" + $m.fxOverZ + " wpOn=" + $m.wallpaperOn + " preview=" + $m.steamPreviewVisible + " state=" + $m.steamState) -Severity 'severe' -Category 'ui'
             } catch {
                 Assert-Qa -Name 'edge_cdp_mobile_390_no_horizontal_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
             }
@@ -1508,11 +1512,353 @@ JSON.stringify((function(){
   return { before: before, after: { onbHidden: onb ? onb.hidden : null, appHidden: app ? app.hidden : null, active: (document.querySelector('.screen.is-active') || {}).id || '', navVisible: [...document.querySelectorAll('#nav [data-nav]')].filter(b => getComputedStyle(b).display !== 'none' && b.getBoundingClientRect().width > 0).length } };
 })())
 '@
+            # QA determinism: mask a physical controller attached to the host — the gate is
+            # defined for "no live gamepad data" and the dev-link override does exactly that.
+            try { Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ display = @{ connected = $false; has_state = $false; full_mode = $false; transport = 'usb'; controller_kind = '' }; live = @{ has_state = $false; full = $false; pressed = @() } } | Out-Null } catch {}
+            Start-Sleep -Milliseconds 300
             try {
                 $onb = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4300 -NoSkipOnboarding -Expression $onbExpr).Value | ConvertFrom-Json
                 $onbOk = ($onb.before.onbHidden -eq $false) -and ($onb.before.appHidden -eq $true) -and ($onb.before.bodyOnb -eq $true) -and (-not [string]::IsNullOrWhiteSpace([string]$onb.before.skipText)) -and ([int]$onb.before.skipW -gt 20) -and ($null -ne $onb.before.stage) -and ([int]$onb.before.stage[0] -gt 300) -and ([int]$onb.before.stage[1] -gt 200) -and ($onb.after.onbHidden -eq $true) -and ($onb.after.appHidden -eq $false) -and ($onb.after.active -eq 'screen-gamepad') -and ([int]$onb.after.navVisible -ge 8)
                 Assert-Qa -Name 'edge_cdp_rc98_onboarding_gate_and_skip' -Condition $onbOk -Detail ("before onb=" + $onb.before.onbHidden + " app=" + $onb.before.appHidden + " skip='" + $onb.before.skipText + "'/" + $onb.before.skipW + " stage=" + (@($onb.before.stage) -join 'x') + " after onb=" + $onb.after.onbHidden + " app=" + $onb.after.appHidden + " active=" + $onb.after.active + " nav=" + $onb.after.navVisible) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_rc98_onboarding_gate_and_skip' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ clear = $true }) } catch {}
+            # 0.2.11: Step 1 scene — restored motion + separate Dark/Light palettes
+            # + lock-stable RU/EN. Dedicated headless Edge CDP session: theme clicks,
+            # dev link (DualSense/Xbox), timings, layer states and click-returns.
+            $obSess = $null
+            $obEdgeProc = $null
+            $obProfile = $null
+            try {
+                $obBase = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+                $obSavedLang = [string]$obBase.app.ui_lang
+                $obSavedTheme = [string]$obBase.app.ui_theme
+                $obSavedStage = [string]$obBase.app.onboarding
+                $obCfg = $obBase
+                $obCfg.app.onboarding = 'not_started'
+                $obCfg.app.ui_lang = 'ru'
+                $obCfg.app.ui_theme = 'dark'
+                [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $obCfg)
+                Start-Sleep -Milliseconds 450
+                Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ display = @{ connected = $false; has_state = $false; full_mode = $false; transport = 'usb'; controller_kind = '' }; live = @{ has_state = $false; full = $false; pressed = @() } } | Out-Null
+
+                $obPort = Get-FreeTcpPort
+                $obProfile = Join-Path $env:TEMP ("dsm-edge-onscene-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+                $obEdgeArgs = @('--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', "--remote-debugging-port=$obPort", "--user-data-dir=$obProfile", '--window-size=1440,900', 'about:blank')
+                $obEdgeProc = Start-Process -FilePath $edge -ArgumentList $obEdgeArgs -PassThru -WindowStyle Hidden
+                $obTargets = $null
+                for ($i = 0; $i -lt 80; $i++) {
+                    Start-Sleep -Milliseconds 200
+                    try { $obTargets = Invoke-RestMethod -Uri ("http://127.0.0.1:{0}/json" -f $obPort) -TimeoutSec 2; if (@($obTargets | Where-Object { $_.type -eq 'page' }).Count -gt 0) { break } } catch {}
+                }
+                $obPage = @($obTargets | Where-Object { $_.type -eq 'page' })[0]
+                if (-not $obPage) { throw 'Edge CDP: нет page-цели' }
+                $obWs = [System.Net.WebSockets.ClientWebSocket]::new()
+                $obWs.ConnectAsync([Uri]$obPage.webSocketDebuggerUrl, [System.Threading.CancellationToken]::None).Wait()
+                $obSess = @{ Ws = $obWs; NextId = 0 }
+                [void](Send-CdpCommand $obSess 'Page.enable' @{})
+                [void](Send-CdpCommand $obSess 'Runtime.enable' @{})
+                [void](Send-CdpCommand $obSess 'Emulation.setDeviceMetricsOverride' @{ width = 1440; height = 900; deviceScaleFactor = 1; mobile = $false })
+                [void](Send-CdpCommand $obSess 'Emulation.setFocusEmulationEnabled' @{ enabled = $true })
+
+                function Invoke-ObJs([string]$Expr) {
+                    $r = Send-CdpCommand $obSess 'Runtime.evaluate' @{ expression = $Expr; returnByValue = $true; awaitPromise = $true }
+                    if ($r.PSObject.Properties.Name -contains 'exceptionDetails') { throw ("JS exception: " + ($r.exceptionDetails | ConvertTo-Json -Compress -Depth 4)) }
+                    if ($r.PSObject.Properties.Name -contains 'result') { return $r.result.value }
+                    return $null
+                }
+                function Test-ObJs([string]$Expr, [int]$TimeoutMs = 6000) {
+                    $sw = [Diagnostics.Stopwatch]::StartNew()
+                    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+                        try { if (Invoke-ObJs $Expr) { return $true } } catch {}
+                        Start-Sleep -Milliseconds 35
+                    }
+                    return $false
+                }
+                function Set-ObLink([bool]$On, [string]$Kind = 'dualsense', [string[]]$Pressed = @()) {
+                    if ($On) {
+                        Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ display = @{ connected = $true; has_state = $true; full_mode = $true; transport = 'usb'; controller_kind = $Kind }; live = @{ has_state = $true; full = $true; pressed = $Pressed } } | Out-Null
+                    } else {
+                        Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ display = @{ connected = $false; has_state = $false; full_mode = $false; transport = 'usb'; controller_kind = '' }; live = @{ has_state = $false; full = $false; pressed = @() } } | Out-Null
+                    }
+                }
+                function Open-ObStep1 {
+                    Set-ObLink $false
+                    [void](Invoke-ObJs 'location.reload(); 1')
+                    Start-Sleep -Milliseconds 4300
+                }
+                $obSceneExpr = @'
+JSON.stringify((function(){
+  const onb = document.getElementById('onboarding'), art = document.getElementById('ob-art-host');
+  const rim = document.getElementById('ob-svg-rim'), dark = document.getElementById('ob-svg-dark');
+  const specific = document.getElementById('ob-svg-specific'), cv = document.getElementById('ob-code-canvas');
+  const au = document.getElementById('ob-aurora'), wrap = document.getElementById('ob-stage-wrap');
+  const cs = getComputedStyle(onb), cvs = getComputedStyle(cv);
+  const a = au.getBoundingClientRect();
+  const svgR = rim.getBoundingClientRect();
+  let expX = svgR.left + svgR.width / 2, expY = svgR.top + svgR.height / 2;
+  try {
+    const bb = document.getElementById('obRimLine').getBBox();
+    if (bb && bb.width > 10) {
+      expX = svgR.left + ((bb.x + bb.width / 2) / 560) * svgR.width;
+      expY = svgR.top + ((bb.y + bb.height / 2) / 430) * svgR.height;
+    }
+  } catch (_) {}
+  const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+  let green = 0, blue = 0, ink = 0;
+  for (let i = 0; i < d.length; i += 16) { if (d[i+3] > 24) { ink++; if (d[i+1] > d[i] + 12 && d[i+1] > d[i+2] + 12 && d[i+1] > 58) green++; if (d[i+2] > d[i+1] + 12 && d[i+2] > d[i] + 12 && d[i+2] > 58) blue++; } }
+  const layerOp = sel => parseFloat(getComputedStyle(au.querySelector(sel)).opacity);
+  const img = specific.querySelector('image');
+  return {
+    visible: !onb.hidden, appHidden: document.getElementById('app').hidden,
+    phase: art.dataset.obPhase, onbPhase: onb.dataset.obPhase, model: wrap.dataset.model, rendered: specific.dataset.rendered || '',
+    theme: document.documentElement.dataset.theme, lang: document.documentElement.lang,
+    title: document.getElementById('ob-title').textContent, hint: document.getElementById('ob-hint').textContent,
+    activeTheme: (document.querySelector('#ob-theme-seg .is-active') || { dataset: {} }).dataset.obTheme || '',
+    notranslate: document.documentElement.getAttribute('translate') === 'no' && !!document.querySelector('meta[name="google"][content="notranslate"]'),
+    bg: cs.backgroundImage, beforeOp: parseFloat(getComputedStyle(onb, '::before').opacity),
+    titleColor: getComputedStyle(document.getElementById('ob-title')).color,
+    leadColor: getComputedStyle(document.getElementById('ob-lead')).color,
+    primaryColor: getComputedStyle(document.getElementById('ob-primary')).color,
+    rimOp: parseFloat(getComputedStyle(rim).opacity), darkOp: parseFloat(getComputedStyle(dark).opacity),
+    darkMask: getComputedStyle(dark).maskImage || getComputedStyle(dark).webkitMaskImage || 'none',
+    rimLineAnim: getComputedStyle(document.getElementById('obRimLine')).animationName,
+    specOp: parseFloat(getComputedStyle(specific).opacity), specFilter: getComputedStyle(specific).filter,
+    imgHref: img ? (img.getAttribute('href') || '') : '', imgW: img ? Math.round(img.getBoundingClientRect().width) : 0,
+    cvOp: parseFloat(cvs.opacity), green: green, blue: blue, ink: ink,
+    auMask: getComputedStyle(au).maskImage || getComputedStyle(au).webkitMaskImage || '',
+    auDx: Math.round((a.left + a.width / 2) - expX), auDy: Math.round((a.top + a.height / 2) - expY), auW: Math.round(a.width),
+    bloomOp: layerOp('.ob-aura-bloom'), ringOp: layerOp('.ob-aura-ring'), raysOp: layerOp('.ob-aura-rays'), ringsOp: layerOp('.ob-aura-rings')
+  };
+})())
+'@
+
+                # --- A. Dark theme start segment (reference ob_03_gallery_ds_rainbow_rim) ---
+                [void](Send-CdpCommand $obSess 'Page.navigate' @{ url = $app.Url })
+                Start-Sleep -Milliseconds 4300
+                $obDark = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obDarkOk = ($obDark.visible -eq $true) -and ($obDark.appHidden -eq $true) -and ($obDark.phase -eq 'dark') -and ($obDark.onbPhase -eq 'dark') -and ($obDark.theme -eq 'dark') -and ($obDark.lang -eq 'ru') -and ($obDark.title -eq 'Подключите геймпад') -and ($obDark.notranslate -eq $true) -and ($obDark.activeTheme -eq 'dark') -and ($obDark.rimOp -gt 0.95) -and ($obDark.darkOp -gt 0.95) -and ($obDark.darkMask -eq 'none') -and ([string]$obDark.rimLineAnim -match 'obPrismHueLoop') -and ($obDark.cvOp -gt 0.95) -and ([int]$obDark.green -gt 40) -and ([int]$obDark.green -gt [int]$obDark.blue) -and ([string]$obDark.auMask -match 'radial-gradient') -and ([string]$obDark.auMask -match '30%') -and ([math]::Abs([int]$obDark.auDx) -le 6) -and ([math]::Abs([int]$obDark.auDy) -le 6) -and ($obDark.ringOp -gt 0.6) -and ($obDark.bloomOp -gt 0.6) -and ($obDark.raysOp -lt 0.3) -and ([string]$obDark.bg -match 'rgb\(18, 63, 130\)') -and ([string]$obDark.titleColor -eq 'rgb(244, 249, 255)')
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_dark_start_reference_scene' -Condition $obDarkOk -Detail ("phase=" + $obDark.phase + "/" + $obDark.onbPhase + " theme=" + $obDark.theme + " rim=" + $obDark.rimOp + " dark=" + $obDark.darkOp + " mask=" + $obDark.darkMask + " rimAnim=" + $obDark.rimLineAnim + " rain=" + $obDark.green + "g/" + $obDark.blue + "b cvOp=" + $obDark.cvOp + " auMask=" + $obDark.auMask + " bloom=" + $obDark.bloomOp + " dx=" + $obDark.auDx + " dy=" + $obDark.auDy + " ring=" + $obDark.ringOp + " rays=" + $obDark.raysOp + " bg=" + $obDark.bg + " titleColor=" + $obDark.titleColor) -Severity 'severe' -Category 'ui'
+
+                # --- B. Light theme really differs on Step 1 (scene + ink + rain + controls) ---
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"light\"]").click(); 1')
+                Start-Sleep -Milliseconds 1100
+                $obLight = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obCfgLight = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+                $obLightOk = ($obLight.theme -eq 'light') -and ($obLight.activeTheme -eq 'light') -and ($obLight.phase -eq 'dark') -and ($obLight.rimOp -gt 0.95) -and ($obLight.darkOp -gt 0.95) -and ([string]$obLight.bg -match 'rgb\(255, 255, 255\)') -and ([string]$obLight.bg -ne [string]$obDark.bg) -and ([string]$obLight.titleColor -eq 'rgb(12, 26, 51)') -and ([string]$obLight.titleColor -ne [string]$obDark.titleColor) -and ([string]$obLight.leadColor -eq 'rgb(43, 61, 94)') -and ([string]$obLight.primaryColor -eq 'rgb(255, 255, 255)') -and ($obLight.cvOp -gt 0.7) -and ([int]$obLight.blue -gt 20) -and ([int]$obLight.blue -gt [int]$obLight.green) -and ([string]$obCfgLight.app.ui_theme -eq 'light')
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step1_light_theme_differs' -Condition $obLightOk -Detail ("theme=" + $obLight.theme + "/" + $obLight.activeTheme + " bgLight=" + [bool]($obLight.bg -match 'rgb\(255, 255, 255\)') + " title=" + $obLight.titleColor + " lead=" + $obLight.leadColor + " primary=" + $obLight.primaryColor + " rim=" + $obLight.rimOp + " dark=" + $obLight.darkOp + " rain=" + $obLight.blue + "b/" + $obLight.green + "g cfgTheme=" + $obCfgLight.app.ui_theme) -Severity 'severe' -Category 'ui'
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"dark\"]").click(); 1')
+                Start-Sleep -Milliseconds 900
+                $obBackDark = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+
+                # --- C. RU/EN lock on Step 1: no spontaneous language flip ---
+                [void](Invoke-ObJs @'
+(function () {
+  window.__obLang = { set: [], html: 0, titles: [] };
+  try {
+    const eng = window.DSM_I18N;
+    if (eng && !eng.__traced) {
+      const orig = eng.setLang;
+      eng.setLang = function (next) { window.__obLang.set.push(String(next)); return orig.apply(this, arguments); };
+      eng.__traced = true;
+    }
+  } catch (_) {}
+  try {
+    new MutationObserver(function () { window.__obLang.html++; }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+  } catch (_) {}
+  window.__obLangTimer = setInterval(function () {
+    const t = (document.getElementById('ob-title') || {}).textContent || '';
+    const l = window.__obLang.titles;
+    if (!l.length || l[l.length - 1] !== t) l.push(t);
+  }, 80);
+  return 1;
+})()
+'@)
+                Start-Sleep -Milliseconds 4600
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"light\"]").click(); 1')
+                Start-Sleep -Milliseconds 350
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"dark\"]").click(); 1')
+                Start-Sleep -Milliseconds 1500
+                $obRuTrace = (Invoke-ObJs 'JSON.stringify({ trace: window.__obLang, lang: document.documentElement.lang, hint: document.getElementById("ob-hint").textContent, activeLang: (document.querySelector("#hdr-lang-seg .is-active") || { dataset: {} }).dataset.lang })') | ConvertFrom-Json
+                $obRuOk = ([string]$obRuTrace.lang -eq 'ru') -and ([string]$obRuTrace.activeLang -eq 'ru') -and (@($obRuTrace.trace.set).Count -eq 0) -and ([int]$obRuTrace.trace.html -eq 0) -and (@($obRuTrace.trace.titles) -join '|') -eq 'Подключите геймпад' -and ([string]$obRuTrace.hint -match 'Пока не видим геймпад')
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step1_ru_stable_no_flip' -Condition $obRuOk -Detail ("lang=" + $obRuTrace.lang + "/" + $obRuTrace.activeLang + " setLang=" + (@($obRuTrace.trace.set) -join ',') + " htmlMutations=" + $obRuTrace.trace.html + " titles=" + (@($obRuTrace.trace.titles) -join ' / ') + " hintWarn=" + [bool]($obRuTrace.hint -match 'Пока не видим геймпад')) -Severity 'severe' -Category 'ui'
+
+                # Rapid A->B->A toggles (RU->EN->RU, Dark->Light->Dark) must persist the
+                # LAST choice: the save loop once skipped the follow-up PUT while the first
+                # request was in flight and left the intermediate value on disk.
+                [void](Invoke-ObJs 'window.__obLang = { set: [], html: 0, titles: [] }; 1')
+                [void](Invoke-ObJs 'document.querySelector("#hdr-lang-seg [data-lang=\"en\"]").click(); 1')
+                Start-Sleep -Milliseconds 350
+                [void](Invoke-ObJs 'document.querySelector("#hdr-lang-seg [data-lang=\"ru\"]").click(); 1')
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"light\"]").click(); 1')
+                Start-Sleep -Milliseconds 350
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"dark\"]").click(); 1')
+                Start-Sleep -Milliseconds 1700
+                $obAbaCfg = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+                $obAba = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obAbaOk = ([string]$obAbaCfg.app.ui_lang -eq 'ru') -and ([string]$obAbaCfg.app.ui_theme -eq 'dark') -and ([string]$obAba.theme -eq 'dark') -and ([string]$obAba.lang -eq 'ru') -and ([string]$obAba.title -eq 'Подключите геймпад') -and ([string]$obAba.bg -match 'rgb\(18, 63, 130\)')
+                Assert-Qa -Name 'edge_cdp_0211_rapid_aba_toggle_persists_last_choice' -Condition $obAbaOk -Detail ("cfg=" + $obAbaCfg.app.ui_lang + "/" + $obAbaCfg.app.ui_theme + " ui=" + $obAba.lang + "/" + $obAba.theme + " title=" + $obAba.title + " bgDark=" + [bool]($obAba.bg -match 'rgb\(18, 63, 130\)')) -Severity 'severe' -Category 'ui'
+                # Explicit RU -> EN switch on Step 1: exactly one engine switch, no extra <html lang> writes.
+                [void](Invoke-ObJs 'window.__obLang = { set: [], html: 0, titles: [] }; 1')
+                [void](Invoke-ObJs 'document.querySelector("#hdr-lang-seg [data-lang=\"en\"]").click(); 1')
+                Start-Sleep -Milliseconds 1300
+                $obEnTrace = (Invoke-ObJs 'JSON.stringify({ trace: window.__obLang, lang: document.documentElement.lang, hint: document.getElementById("ob-hint").textContent, activeLang: (document.querySelector("#hdr-lang-seg .is-active") || { dataset: {} }).dataset.lang })') | ConvertFrom-Json
+                Start-Sleep -Milliseconds 4200
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"light\"]").click(); 1')
+                Start-Sleep -Milliseconds 350
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"dark\"]").click(); 1')
+                Start-Sleep -Milliseconds 1400
+                $obEnTrace2 = (Invoke-ObJs @'
+JSON.stringify((function () {
+  const ob = document.getElementById('onboarding');
+  const text = ob.textContent + ' ' + [...ob.querySelectorAll('[aria-label],[title]')].map(e => (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).join(' ');
+  const cyr = text.match(/[\u0400-\u04FF]+/g) || [];
+  return { trace: window.__obLang, lang: document.documentElement.lang, title: document.getElementById('ob-title').textContent, hint: document.getElementById('ob-hint').textContent, cyr: [...new Set(cyr)].slice(0, 8), activeLang: (document.querySelector('#hdr-lang-seg .is-active') || { dataset: {} }).dataset.lang };
+})())
+'@) | ConvertFrom-Json
+                $obEnOk = ([string]$obEnTrace.lang -eq 'en') -and ([string]$obEnTrace.activeLang -eq 'en') -and (@($obEnTrace.trace.set) -join ',') -eq 'en' -and ([int]$obEnTrace.trace.html -eq 1) -and ([string]$obEnTrace.hint -match 'No gamepad detected yet') -and ([string]$obEnTrace2.lang -eq 'en') -and ([string]$obEnTrace2.activeLang -eq 'en') -and (@($obEnTrace2.trace.set) -join ',') -eq 'en' -and ([int]$obEnTrace2.trace.html -eq 1) -and ([string]$obEnTrace2.title -eq 'Connect a gamepad') -and ([string]$obEnTrace2.hint -match 'No gamepad detected yet') -and (@($obEnTrace2.cyr).Count -eq 0) -and (@($obEnTrace2.trace.titles | Where-Object { $_ -eq 'Connect a gamepad' }).Count -ge 1)
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step1_en_stable_and_no_cyrillic' -Condition $obEnOk -Detail ("lang=" + $obEnTrace2.lang + "/" + $obEnTrace2.activeLang + " setLang=" + (@($obEnTrace2.trace.set) -join ',') + " htmlMutations=" + $obEnTrace2.trace.html + " title=" + $obEnTrace2.title + " hintEn=" + [bool]($obEnTrace2.hint -match 'No gamepad detected yet') + " cyr=" + (@($obEnTrace2.cyr) -join ',') + " titles=" + (@($obEnTrace2.trace.titles) -join ' / ')) -Severity 'severe' -Category 'ui'
+                # EN must survive a reload on Step 1: app.ui_lang=en is applied at boot and no
+                # Russian source string leaks before/without the translator.
+                Open-ObStep1
+                $obEnReload = (Invoke-ObJs @'
+JSON.stringify((function () {
+  const ob = document.getElementById('onboarding');
+  const text = ob.textContent + ' ' + [...ob.querySelectorAll('[aria-label],[title]')].map(e => (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).join(' ');
+  const cyr = text.match(/[\u0400-\u04FF]+/g) || [];
+  return { lang: document.documentElement.lang, title: document.getElementById('ob-title').textContent, hint: document.getElementById('ob-hint').textContent, live: document.getElementById('ob-live-status').textContent, cyr: [...new Set(cyr)].slice(0, 8), activeLang: (document.querySelector('#hdr-lang-seg .is-active') || { dataset: {} }).dataset.lang };
+})())
+'@) | ConvertFrom-Json
+                $obEnReloadOk = ([string]$obEnReload.lang -eq 'en') -and ([string]$obEnReload.activeLang -eq 'en') -and ([string]$obEnReload.title -eq 'Connect a gamepad') -and ([string]$obEnReload.hint -match 'Plug the cable|No gamepad detected') -and ([string]$obEnReload.live -match 'Step 1 of 2\. Connect a gamepad\.') -and (@($obEnReload.cyr).Count -eq 0)
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step1_en_survives_reload' -Condition $obEnReloadOk -Detail ("lang=" + $obEnReload.lang + "/" + $obEnReload.activeLang + " title=" + $obEnReload.title + " hintEn=" + [bool]($obEnReload.hint -match 'Plug the cable|No gamepad detected') + " live=" + $obEnReload.live + " cyr=" + (@($obEnReload.cyr) -join ',')) -Severity 'severe' -Category 'ui'
+                [void](Invoke-ObJs 'clearInterval(window.__obLangTimer); 1')
+
+                # --- D. DualSense reveal: rainbow flare -> keynote light (photo emerges from the dark silhouette) -> Step 2 ---
+                [void](Invoke-ObJs 'document.querySelector("#hdr-lang-seg [data-lang=\"ru\"]").click(); 1')
+                Start-Sleep -Milliseconds 700
+                Open-ObStep1
+                [void](Invoke-ObJs @'
+(function () {
+  if (window.__obTlTimer) clearInterval(window.__obTlTimer);
+  const tl = window.__obTl = { events: [], sawHud: false, flip: '', sawFlip: false };
+  const push = ph => { const last = tl.events.length ? tl.events[tl.events.length - 1] : null; if (!last || last.ph !== ph) tl.events.push({ ph: ph, t: Math.round(performance.now()) }); };
+  window.__obTlTimer = setInterval(function () {
+    const art = document.getElementById('ob-art-host');
+    const hud = document.getElementById('hud-layer');
+    const onb = document.getElementById('onboarding');
+    if (hud && /is-booting|is-idle|is-done/.test(hud.className)) tl.sawHud = true;
+    if (onb && onb.classList.contains('is-flip-20f') && !tl.sawFlip) {
+      tl.sawFlip = true;
+      const cs = getComputedStyle(onb);
+      tl.flip = cs.animationDuration + '|' + cs.animationName;
+    }
+    if (art) push(art.dataset.obPhase);
+  }, 10);
+  return 1;
+})()
+'@)
+                Set-ObLink $true 'dualsense'
+                $obSawRainbow = Test-ObJs 'document.getElementById("ob-art-host").dataset.obPhase === "rainbow"' 3000
+                # Force style recalcs by polling the live layer opacities (headless has no steady frame pump).
+                [void](Test-ObJs 'document.getElementById("ob-art-host").dataset.obPhase === "rainbow" && parseFloat(getComputedStyle(document.querySelector(".ob-aura-rays")).opacity) > 0.35 && parseFloat(getComputedStyle(document.getElementById("ob-svg-rim")).opacity) > 0.95' 3000)
+                $obRainbow = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obSawLight = Test-ObJs 'document.getElementById("ob-art-host").dataset.obPhase === "light" && parseFloat(getComputedStyle(document.getElementById("ob-svg-specific")).opacity) > 0.15 && parseFloat(getComputedStyle(document.getElementById("ob-svg-specific")).opacity) < 0.92 && parseFloat(getComputedStyle(document.getElementById("ob-svg-dark")).opacity) < 0.95' 3000
+                $obLightPhase = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obSawStep2 = Test-ObJs 'document.getElementById("ob-kicker").textContent.indexOf("ШАГ 2") >= 0' 4000
+                Start-Sleep -Milliseconds 900
+                $obDsEnd = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obDsTl = (Invoke-ObJs 'JSON.stringify(window.__obTl)') | ConvertFrom-Json
+                $obEvR = @($obDsTl.events | Where-Object { $_.ph -eq 'rainbow' })[0]
+                $obEvL = @($obDsTl.events | Where-Object { $_.ph -eq 'light' -and $obEvR -and $_.t -gt $obEvR.t })[0]
+                $obEvM = @($obDsTl.events | Where-Object { $_.ph -eq 'model' -and $obEvR -and $_.t -gt $obEvR.t })[0]
+                $obMsRl = if ($obEvR -and $obEvL) { [int]$obEvL.t - [int]$obEvR.t } else { -1 }
+                $obMsRm = if ($obEvR -and $obEvM) { [int]$obEvM.t - [int]$obEvR.t } else { -1 }
+                $obRainbowOk = $obSawRainbow -and ($obRainbow.phase -eq 'rainbow') -and ($obRainbow.rimOp -gt 0.95) -and ($obRainbow.darkOp -gt 0.9) -and ([string]$obRainbow.rimLineAnim -match 'obRimTrace') -and ($obRainbow.ringOp -gt 0.6) -and ($obRainbow.raysOp -gt 0.35) -and ([string]$obRainbow.bg -match 'rgb\(29, 86, 174\)') -and ($obRainbow.cvOp -lt 0.92)
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step1_rainbow_flare' -Condition $obRainbowOk -Detail ("phase=" + $obRainbow.phase + " rim=" + $obRainbow.rimOp + " dark=" + $obRainbow.darkOp + " rimAnim=" + $obRainbow.rimLineAnim + " ring=" + $obRainbow.ringOp + " rays=" + $obRainbow.raysOp + " bloom=" + $obRainbow.bloomOp + " cvOp=" + $obRainbow.cvOp + " bg=" + $obRainbow.bg) -Severity 'severe' -Category 'ui'
+                $obLightPhaseOk = $obSawLight -and ($obLightPhase.phase -eq 'light') -and ($obLightPhase.beforeOp -gt 0.15) -and ([string]$obLightPhase.bg -match 'rgb\(168, 210, 255\)') -and ([string]$obLightPhase.rendered -eq 'dualsense') -and ([string]$obLightPhase.imgHref -eq '/dualsense-reference.png') -and ($obLightPhase.specOp -gt 0.15) -and ($obLightPhase.darkOp -lt 0.95) -and ($obLightPhase.raysOp -gt 0.65) -and ($obLightPhase.ringsOp -gt 0.5) -and ($obLightPhase.bloomOp -gt 0.9) -and ([string]$obLightPhase.specFilter -ne 'none')
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_keynote_light_emerges_from_silhouette' -Condition $obLightPhaseOk -Detail ("phase=" + $obLightPhase.phase + "/" + $obLightPhase.rendered + " src=" + $obLightPhase.imgHref + " photoOp=" + $obLightPhase.specOp + " photoFilter=" + $obLightPhase.specFilter + " darkOp=" + $obLightPhase.darkOp + " beforeOp=" + $obLightPhase.beforeOp + " rays=" + $obLightPhase.raysOp + " rings=" + $obLightPhase.ringsOp + " bloom=" + $obLightPhase.bloomOp + " bgLight=" + [bool]($obLightPhase.bg -match 'rgb\(168, 210, 255\)')) -Severity 'severe' -Category 'ui'
+                $obDsEndOk = $obSawStep2 -and ($obDsEnd.phase -eq 'model') -and ($obDsEnd.onbPhase -eq 'model') -and ($obDsEnd.model -eq 'dualsense') -and ($obDsEnd.specOp -gt 0.98) -and ($obDsEnd.darkOp -lt 0.03) -and ($obDsEnd.rimOp -lt 0.03) -and ($obDsEnd.raysOp -gt 0.8) -and ($obDsEnd.beforeOp -gt 0.98) -and ($obDsEnd.ringsOp -gt 0.75) -and ([math]::Abs([int]$obDsEnd.auDx) -le 6) -and ([math]::Abs([int]$obDsEnd.auDy) -le 6) -and ([string]$obDsEnd.imgHref -eq '/dualsense-reference.png') -and ($obDsTl.sawHud -eq $true) -and ([int]$obMsRl -ge 700) -and ([int]$obMsRl -le 1100) -and ([int]$obMsRm -ge 1380) -and ([int]$obMsRm -le 1750) -and ([string]$obDsTl.flip -eq '0.333s|obFlip20Frame')
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_ds_reveal_timeline_and_step2_bloom_behind_pad' -Condition $obDsEndOk -Detail ("phase=" + $obDsEnd.phase + "/" + $obDsEnd.onbPhase + " model=" + $obDsEnd.model + " photoOp=" + $obDsEnd.specOp + " darkOp=" + $obDsEnd.darkOp + " rim=" + $obDsEnd.rimOp + " rays=" + $obDsEnd.raysOp + " dx=" + $obDsEnd.auDx + " dy=" + $obDsEnd.auDy + " lightAt=" + $obMsRl + "ms modelAt=" + $obMsRm + "ms flip=" + $obDsTl.flip + " hud=" + $obDsTl.sawHud + " events=" + ((@($obDsTl.events) | ForEach-Object { $_.ph + '@' + $_.t }) -join ',')) -Severity 'severe' -Category 'ui'
+
+                # Link lost -> reverse flip back to Step 1; aurora must stay centred on the silhouette.
+                Set-ObLink $false
+                $obBackStep1 = Test-ObJs '!document.getElementById("onboarding").hidden && document.getElementById("ob-art-host").dataset.obPhase === "dark" && document.getElementById("ob-kicker").textContent.indexOf("ШАГ 1") >= 0' 5000
+                Start-Sleep -Milliseconds 900
+                $obAfterLost = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obAfterLostOk = $obBackStep1 -and ($obAfterLost.phase -eq 'dark') -and ($obAfterLost.rimOp -gt 0.95) -and ($obAfterLost.darkOp -gt 0.95) -and ($obAfterLost.specOp -lt 0.05) -and ([math]::Abs([int]$obAfterLost.auDx) -le 6) -and ([math]::Abs([int]$obAfterLost.auDy) -le 6) -and ([math]::Abs([int]$obAfterLost.auW - [int]$obDark.auW) -le 4)
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_link_lost_returns_to_centred_dark_step1' -Condition $obAfterLostOk -Detail ("phase=" + $obAfterLost.phase + " rim=" + $obAfterLost.rimOp + " dark=" + $obAfterLost.darkOp + " photoOp=" + $obAfterLost.specOp + " dx=" + $obAfterLost.auDx + " dy=" + $obAfterLost.auDy + " auW=" + $obAfterLost.auW + "/" + $obDark.auW) -Severity 'severe' -Category 'ui'
+
+                # --- E. Xbox reveal uses the real Xbox photo + light theme stays light through the reveal ---
+                Open-ObStep1
+                [void](Invoke-ObJs 'document.querySelector("#ob-theme-seg [data-ob-theme=\"light\"]").click(); 1')
+                Start-Sleep -Milliseconds 800
+                Set-ObLink $true 'xbox_wireless'
+                $obSawLightX = Test-ObJs 'document.getElementById("ob-art-host").dataset.obPhase === "light" && parseFloat(getComputedStyle(document.getElementById("ob-svg-specific")).opacity) > 0.15 && parseFloat(getComputedStyle(document.getElementById("ob-svg-specific")).opacity) < 0.92 && parseFloat(getComputedStyle(document.getElementById("ob-svg-dark")).opacity) < 0.95' 3000
+                $obXbLight = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obSawStep2X = Test-ObJs 'document.getElementById("ob-kicker").textContent.indexOf("ШАГ 2") >= 0' 4000
+                Start-Sleep -Milliseconds 900
+                $obXbEnd = (Invoke-ObJs $obSceneExpr) | ConvertFrom-Json
+                $obXbOk = $obSawLightX -and $obSawStep2X -and ($obXbLight.rendered -eq 'xbox') -and ([string]$obXbLight.imgHref -eq '/xbox-reference.png') -and ($obXbLight.specOp -gt 0.15) -and ($obXbLight.raysOp -gt 0.6) -and ($obXbEnd.theme -eq 'light') -and ($obXbEnd.phase -eq 'model') -and ($obXbEnd.model -eq 'xbox') -and ($obXbEnd.specOp -gt 0.98) -and ($obXbEnd.darkOp -lt 0.03) -and ($obXbEnd.rimOp -lt 0.03) -and ($obXbEnd.beforeOp -gt 0.98) -and ([string]$obXbEnd.bg -match 'rgb\(255, 255, 255\)') -and ([string]$obXbEnd.titleColor -eq 'rgb(12, 26, 51)') -and ([math]::Abs([int]$obXbEnd.auDx) -le 6) -and ([math]::Abs([int]$obXbEnd.auDy) -le 6) -and ([string]$obXbEnd.imgHref -eq '/xbox-reference.png')
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_xbox_reveal_in_light_theme' -Condition $obXbOk -Detail ("light=" + $obXbLight.phase + "/" + $obXbLight.rendered + " src=" + $obXbLight.imgHref + " photoOp=" + $obXbLight.specOp + " end=" + $obXbEnd.phase + "/" + $obXbEnd.model + "/" + $obXbEnd.theme + " endPhoto=" + $obXbEnd.specOp + " dark=" + $obXbEnd.darkOp + " rim=" + $obXbEnd.rimOp + " rays=" + $obXbEnd.raysOp + " bgLight=" + [bool]($obXbEnd.bg -match 'rgb\(255, 255, 255\)') + " titleColor=" + $obXbEnd.titleColor + " dx=" + $obXbEnd.auDx + " dy=" + $obXbEnd.auDy) -Severity 'severe' -Category 'ui'
+
+                # --- F. Step 2 EN audit incl. a live response (echo + chips + hint) ---
+                [void](Invoke-ObJs 'document.querySelector("#hdr-lang-seg [data-lang=\"en\"]").click(); 1')
+                Start-Sleep -Milliseconds 900
+                $obStep2En = (Invoke-ObJs @'
+JSON.stringify((function () {
+  const ob = document.getElementById('onboarding');
+  const text = ob.textContent + ' ' + [...ob.querySelectorAll('[aria-label],[title]')].map(e => (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).join(' ');
+  const cyr = text.match(/[\u0400-\u04FF]+/g) || [];
+  return { lang: document.documentElement.lang, title: document.getElementById('ob-title').textContent, cyr: [...new Set(cyr)].slice(0, 8), primary: document.getElementById('ob-primary').textContent, status: document.getElementById('ob-status-text').textContent };
+})())
+'@) | ConvertFrom-Json
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step2_english_zero_cyrillic' -Condition (($obStep2En.lang -eq 'en') -and (@($obStep2En.cyr).Count -eq 0) -and ([string]$obStep2En.primary -eq 'Open settings')) -Detail ("lang=" + $obStep2En.lang + " primary=" + $obStep2En.primary + " status=" + $obStep2En.status + " cyr=" + (@($obStep2En.cyr) -join ',')) -Severity 'severe' -Category 'ui'
+                Set-ObLink $true 'xbox_wireless' @('cross')
+                $obResponded = Test-ObJs 'document.getElementById("ob-kicker").textContent.indexOf("STEP 2") >= 0 && document.getElementById("ob-echo-title").textContent.indexOf("Response received") === 0' 4000
+                Start-Sleep -Milliseconds 500
+                $obRespEn = (Invoke-ObJs @'
+JSON.stringify((function () {
+  const ob = document.getElementById('onboarding');
+  const text = ob.textContent + ' ' + [...ob.querySelectorAll('[aria-label],[title]')].map(e => (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).join(' ');
+  const cyr = text.match(/[\u0400-\u04FF]+/g) || [];
+  return { echoTitle: document.getElementById('ob-echo-title').textContent, echoText: document.getElementById('ob-echo-text').textContent, chips: [...ob.querySelectorAll('.ob-chip')].map(c => c.textContent), primaryDisabled: document.getElementById('ob-primary').disabled, cyr: [...new Set(cyr)].slice(0, 8), lang: document.documentElement.lang };
+})())
+'@) | ConvertFrom-Json
+                $obRespOk = $obResponded -and ($obRespEn.primaryDisabled -eq $false) -and ([string]$obRespEn.echoTitle -match '^Response received') -and ([string]$obRespEn.echoText -match '^Received: ') -and (@($obRespEn.chips).Count -ge 1) -and (@($obRespEn.cyr).Count -eq 0)
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step2_english_response_echo' -Condition $obRespOk -Detail ("title=" + $obRespEn.echoTitle + " text=" + $obRespEn.echoText + " chips=" + (@($obRespEn.chips) -join ',') + " primaryDisabled=" + $obRespEn.primaryDisabled + " cyr=" + (@($obRespEn.cyr) -join ',')) -Severity 'severe' -Category 'ui'
+                # Mobile 390: the Step 1 scene (rain + annular aurora + silhouette) never
+                # overflows horizontally and keeps the dark start state.
+                Set-ObLink $false
+                [void](Send-CdpCommand $obSess 'Emulation.setDeviceMetricsOverride' @{ width = 390; height = 844; deviceScaleFactor = 1; mobile = $true })
+                [void](Invoke-ObJs 'location.reload(); 1')
+                Start-Sleep -Milliseconds 4300
+                $obMob = (Invoke-ObJs @'
+JSON.stringify((function () {
+  const onb = document.getElementById('onboarding'), art = document.getElementById('ob-art-host'), au = document.getElementById('ob-aurora');
+  const a = au.getBoundingClientRect();
+  return { sw: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth), iw: window.innerWidth, artW: Math.round(art.getBoundingClientRect().width), phase: art.dataset.obPhase, rimOp: parseFloat(getComputedStyle(document.getElementById('ob-svg-rim')).opacity), auW: Math.round(a.width), visible: !onb.hidden };
+})())
+'@) | ConvertFrom-Json
+                $obMobOk = ($obMob.visible -eq $true) -and ($obMob.phase -eq 'dark') -and ($obMob.rimOp -gt 0.95) -and ([int]$obMob.sw -le ([int]$obMob.iw + 1)) -and ([int]$obMob.artW -le 366) -and ([int]$obMob.auW -ge 480)
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_step1_mobile_390_no_overflow' -Condition $obMobOk -Detail ("scrollW=" + $obMob.sw + "/" + $obMob.iw + " artW=" + $obMob.artW + " auW=" + $obMob.auW + " phase=" + $obMob.phase + " rim=" + $obMob.rimOp) -Severity 'severe' -Category 'ui'
+            } catch {
+                Assert-Qa -Name 'edge_cdp_0211_onboarding_scene_suite_runtime' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+            } finally {
+                try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/dev/link' -Body @{ clear = $true }) } catch {}
+                if ($obSess) { try { $obSess.Ws.Dispose() } catch {} }
+                if ($obEdgeProc -and -not $obEdgeProc.HasExited) { try { $obEdgeProc.Kill() } catch {} }
+                Start-Sleep -Milliseconds 250
+                if ($obProfile -and (Test-Path -LiteralPath $obProfile)) { Remove-QaTemp $obProfile }
+                if ($obSavedLang -or $obSavedTheme -or $obSavedStage) {
+                    try {
+                        $obRestore = (Invoke-QaApi -App $app -Path '/api/bootstrap').config
+                        if ($obSavedLang) { $obRestore.app.ui_lang = $obSavedLang }
+                        if ($obSavedTheme) { $obRestore.app.ui_theme = $obSavedTheme }
+                        if ($obSavedStage) { $obRestore.app.onboarding = $obSavedStage }
+                        [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $obRestore)
+                        Start-Sleep -Milliseconds 350
+                    } catch {}
+                }
+            }
             # 0.2.11 regression: clock controls in Settings -> Appearance share state with
             # the header chip (lean/colours/apply-all/reset), and restore auto/lean/defaults.
             $clkSysPre = 'new Promise(res => { const n=document.querySelector("#nav [data-nav=\"system\"]"); if(n) n.click(); setTimeout(() => { const t=document.querySelector("#sys-tab-look"); if(t) t.click(); setTimeout(res, 1000); }, 650); })'

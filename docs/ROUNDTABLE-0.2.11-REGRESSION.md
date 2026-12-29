@@ -1,9 +1,12 @@
 # Стол переговоров 0.2.11 — регрессия после Audio Engine, часов «Фосфор» и «Настроек»
 
 Дата: 2026-12-29. База: `main` HEAD `b1f9cdd` (5 коммитов после `f58b6f3` +
-добавленные в этой регрессии QA-тесты и документы). Проверяемая сборка:
-`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 338 112 Б**,
-SHA-256 `b23c7a41e50bfb3eeae434f00d04fef26eaa47f2db4e1dc50735878ad683919e`.
+добавленные в этой регрессии QA-тесты и документы; затем коммит `622c331` и
+follow-up по онбордингу Шага 1, см. раздел 6). Проверяемая сборка:
+`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 358 592 Б**,
+SHA-256 `dc1d5ce8a0d839e8264df896d9f7dd3fac0ad171a8b9453346446f54f514788f`
+(первый прогон 188/188 был на сборке 5 338 112 Б,
+SHA-256 `b23c7a41…919e`; после follow-up добавлено 14 проверок → **202/202**).
 Для QA EXE размещён в staging-папке с `extensions/` и `update-manifest.json` из
 `dist/`; сам `dist/` (подписанные артефакты rc9.7) не изменялся.
 
@@ -12,7 +15,7 @@ SHA-256 `b23c7a41e50bfb3eeae434f00d04fef26eaa47f2db4e1dc50735878ad683919e`.
 | Роль | Что проверяла | Позиция |
 | --- | --- | --- |
 | **Release manager / председатель** | Версия, `dist/`, git-состояние, границы релиза | Host-регрессия зелёная, но **релизные ворота — HOLD**: в `Cargo.toml` всё ещё `0.2.10-beta-rc9.8`, подписанный `dist/` — rc9.7, `main` впереди `origin/main` на 5 коммитов |
-| **QA lead (host)** | `suite-unit`, `suite-web-ui`, `buttons/reporter/stt-smoke`, новые проверки | **PASS**: 188/188 web-ui, 5/5 unit, smoke 10/10, 13/13, 45/45; EN-аудит 0 остатков |
+| **QA lead (host)** | `suite-unit`, `suite-web-ui`, `buttons/reporter/stt-smoke`, новые проверки | **PASS**: 202/202 web-ui (188 + 14 проверок онбординга Шага 1), 5/5 unit, smoke 10/10, 13/13, 45/45; EN-аудит 0 остатков (включая живые баннеры handoff/UIPI при подключённом геймпаде) |
 | **Audio engineer** | `dsm-audio`, WASAPI, ленивый сервис, экспорт, SMF | **PASS** на хосте: живой транспорт play/pause/seek/resume/stop/конец; API-лимиты и экспорт; SMF big-endian исправлен локально |
 | **UI/UX (часы «Фосфор»)** | Единый стиль, отступы, сохранённые гаммы, маркеры, наклон | **PASS**: одобренная `violet`-комбинация встроена, добавлены `sunset` (тёмная) и `aurora` (светлая), чип и карточка синхронизированы; карточка стала выше — принятый UX-компромисс |
 | **Backend / config & migrations** | Аддитивные поля `clock_lean`, `clock_colors`, `ClockPalette` | **PASS**: старые конфиги получают `auto/lean=true/empty`; `#rrggbb` валидируется на сервере и клиенте; схема остаётся v11 |
@@ -25,9 +28,9 @@ SHA-256 `b23c7a41e50bfb3eeae434f00d04fef26eaa47f2db4e1dc50735878ad683919e`.
 | Слой | Команда / сьют | Результат | Детали |
 | --- | --- | --- | --- |
 | Rust workspace | `cargo test --workspace --locked` | **PASS**, 0 failed | `dsm-audio` 318 (249 unit + 69 integration), `dsm-reporter` 11, `dualsense-mouse` 299 + 4 ignored, `dsm-security` 16 + 1 ignored |
-| Release build | `cargo build --release --locked --bin dualsense-mouse` | **PASS**, без предупреждений | EXE 5 338 112 Б, SHA-256 `b23c7a41…919e` |
+| Release build | `cargo build --release --locked --bin dualsense-mouse` | **PASS**, без предупреждений | EXE 5 358 592 Б, SHA-256 `dc1d5ce8…788f` (после follow-up онбординга) |
 | QA unit | `suite-unit.ps1` | **PASS 5/5** | host+helper, `dsm-audio`, `dsm-reporter`, Swipe-KeyPad release, STT release |
-| QA web-ui | `suite-web-ui.ps1` (staged EXE = финальный target) | **PASS 188/188**, 0 failed, 0 critical | EN-аудит 0; CDP 1440×900 и 390×844; аудио, часы, онбординг, «Электроника», обновления, батарея |
+| QA web-ui | `suite-web-ui.ps1` (staged EXE = финальный target) | **PASS 202/202**, 0 failed, 0 critical | EN-аудит 0; CDP 1440×900 и 390×844; аудио, часы, онбординг (14 новых проверок Шага 1), «Электроника», обновления, батарея |
 | QA buttons-smoke | `suite-buttons-smoke.ps1` | **PASS 10/10** | пауза/возобновление, профиль, античит-предохранитель, watchdog |
 | QA reporter-smoke | `suite-reporter-smoke.ps1` | **PASS 13/13** | payload, редакция путей/токенов, дедупликация, очередь без токена |
 | QA stt-smoke | `suite-stt-smoke.ps1` | **PASS 45/45** | discovery, config roundtrip/restart, selftest, хост-запуск |
@@ -51,6 +54,57 @@ SHA-256 `b23c7a41e50bfb3eeae434f00d04fef26eaa47f2db4e1dc50735878ad683919e`.
   Оформление»: панель `sys` (9 цветовых маркеров, `Straight | Lean`, «Применить
   ко всему», «Сбросить цвета») синхронизирует наклон, `d0`, все пять CSS-переменных
   и возврат к `auto/lean` с чипом `#hdr-clock`; после теста состояние восстановлено.
+
+### Follow-up проверки онбординга Шага 1 (14, suite-web-ui 188 → 202)
+
+- `edge_cdp_0211_onboarding_dark_start_reference_scene` — стартовый сегмент до
+  распознавания: тёмная сцена, `dark`-силуэт (без зелёного X-ray), радужный
+  контур (`#ob-svg-rim` opacity 1, `obPrismHueLoop`), matrix-дождь (зелёные
+  глифы), кольцевая aurora с радиальной маской без центральной точки и центр
+  на силуэте (`dx=dy=0`), HUD-сцена и `translate="no"` + `notranslate`.
+- `edge_cdp_0211_onboarding_step1_light_theme_differs` — переключатель «Светлая»
+  на Шаге 1 реально меняет сцену: светлый фон, тёмные чернила заголовка/лида,
+  синяя primary-кнопка, синий matrix-дождь, конфиг `ui_theme=light` сохранён;
+  возврат на «Тёмная».
+- `edge_cdp_0211_onboarding_step1_ru_stable_no_flip` — 5+ с на Шаге 1 с
+  live-потоком, таймером подсказки и переключением темы: `lang=ru`, ни одного
+  вызова `DSM_I18N.setLang`, ни одной лишней записи `<html lang>`, заголовок
+  не менялся.
+- `edge_cdp_0211_rapid_aba_toggle_persists_last_choice` — быстрые A→B→A
+  переключения RU→EN→RU и Тёмная→Светлая→Тёмная (350 мс между кликами):
+  на сервере и в UI остаётся последний выбор (регрессия бага save-loop,
+  раздел 6).
+- `edge_cdp_0211_onboarding_step1_en_stable_and_no_cyrillic` — явный переход
+  RU→EN: ровно один вызов `setLang('en')` и одна запись `<html lang>`,
+  EN-подсказка и ноль кириллицы в тексте/атрибутах онбординга после смены темы.
+- `edge_cdp_0211_onboarding_step1_en_survives_reload` — EN сохраняется после
+  перезагрузки Шага 1 (включая sr-only live-region: `Step 1 of 2. Connect a
+  gamepad.`), ноль кириллицы.
+- `edge_cdp_0211_onboarding_step1_rainbow_flare` — фаза `rainbow`: радужный
+  контур с `obRimTrace`, усиление кольца/лучей/блика, фон `#1D56AE`,
+  дождь приглушён.
+- `edge_cdp_0211_onboarding_keynote_light_emerges_from_silhouette` — фаза
+  `light`: тёмный силуэт растворяется, фото DualSense (`/dualsense-reference.png`)
+  всплывает из него (opacity 0.15–0.92, filter brightness/saturate), светлый
+  keynote-фон с `::before`-переходом, лучи/кольца/блик позади геймпада.
+- `edge_cdp_0211_onboarding_ds_reveal_timeline_and_step2_bloom_behind_pad` —
+  тайминги `rainbow→light` 700–1100 мс и `rainbow→model` 1380–1750 мс, флип
+  `0.333s/obFlip20Frame`, HUD boot; на Шаге 2 фото opacity 1, силуэт/контур 0,
+  aurora/лучи центрированы на геймпаде (`dx=dy=0`).
+- `edge_cdp_0211_onboarding_link_lost_returns_to_centred_dark_step1` — потеря
+  связи возвращает на Шаг 1 (`dark`), aurora остаётся на месте (не уезжает
+  во время обратного флипа).
+- `edge_cdp_0211_onboarding_xbox_reveal_in_light_theme` — Xbox
+  (`/xbox-reference.png`) выходит из силуэта в светлой теме; на Шаге 2
+  сохраняются `data-theme=light`, светлая сцена, тёмные чернила и центр aurora.
+- `edge_cdp_0211_onboarding_step2_english_zero_cyrillic` — Шаг 2 в EN: ноль
+  кириллицы, primary «Open settings».
+- `edge_cdp_0211_onboarding_step2_english_response_echo` — живой отклик
+  (`× Cross`) в EN: `Response received. Everything works`, `Received: × Cross`,
+  чип `× Cross`, кнопка активна, ноль кириллицы.
+- `edge_cdp_0211_onboarding_step1_mobile_390_no_overflow` — 390×844: сцена Шага 1
+  без горизонтального переполнения (`scrollW ≤ 390`), сцена 358 px, aurora
+  520 px, `rim` видим.
 
 ## 3. Ревизии ролей: находки и решения
 
@@ -110,9 +164,9 @@ SHA-256 `b23c7a41e50bfb3eeae434f00d04fef26eaa47f2db4e1dc50735878ad683919e`.
 ## 4. Решение стола
 
 - **Регрессия текущего дерева на хосте: PASS.** Все доступные host-слои
-  (`cargo test --workspace`, release build, `suite-unit`, `suite-web-ui` 188/188,
-  `buttons-smoke`, `reporter-smoke`, `stt-smoke`) зелёные; новых дефектов
-  приложения в финальном прогоне не выявлено.
+  (`cargo test --workspace`, release build, `suite-unit`, `suite-web-ui` 202/202
+  включая follow-up онбординга из раздела 6, `buttons-smoke`, `reporter-smoke`,
+  `stt-smoke`) зелёные; новых дефектов приложения в финальном прогоне не выявлено.
 - **Релизные ворота: HOLD.** Текущее дерево — проверенный кандидат, а не релиз.
   До публикации нужны: версия/ release notes 0.2.11 → сборка и подпись `dist/`
   → `suite-artifacts` → VM QA → решение о push `main`.
@@ -122,10 +176,91 @@ SHA-256 `b23c7a41e50bfb3eeae434f00d04fef26eaa47f2db4e1dc50735878ad683919e`.
 
 ## 5. Ссылки
 
-- `docs/AUDIO.md` — Audio Engine, API, лимиты, замеры, SMF-фикс, 188 QA-проверок.
+- `docs/AUDIO.md` — Audio Engine, API, лимиты, замеры, SMF-фикс, 202 QA-проверки.
 - `docs/CLOCK.md` — часы «Фосфор», сохранённые гаммы, маркеры, наклон, QA.
 - `docs/ROUNDTABLE-0.2.11-APPJS-SPLIT.md` — решение не дробить `app.js` сейчас.
 - `tests/qa/suite-web-ui.ps1`, `tests/qa/README.md` — актуальный QA-контур.
-- Локальные JSON-отчёты прогонов: `%TEMP%\opencode\audio-qa-webui9.json`,
-  `audio-qa-unit.json`, `audio-qa-buttons-smoke.json`, `audio-qa-reporter-smoke.json`,
-  `audio-qa-stt-smoke.json`.
+- Локальные JSON-отчёты прогонов: `%TEMP%\opencode\ob-qa-webui4.json` (финальный
+  202/202), `ob-qa-unit.json`, `ob-qa-buttons-smoke.json`,
+  `ob-qa-reporter-smoke.json`, `ob-qa-stt-smoke.json`; предыдущий прогон 188/188 —
+  `audio-qa-webui9.json`.
+
+## 6. Follow-up 2026-12-29: онбординг Шага 1 (темы, motion-эффекты, RU/EN)
+
+Замечания владельца после живой проверки RC9.8 и внесённые исправления:
+
+1. **Тёмная и светлая темы Шага 1 теперь реально различаются.** Сцена
+   онбординга переведена на CSS-переменные `--ob-scene-*`/`--ob-bloom-*`:
+   тёмная тема — глубокий синий фон, светлые чернила, зелёный matrix-дождь,
+   тёмное стекло; светлая тема (`:root[data-theme="light"] #onboarding`) —
+   ледяной светлый фон, тёмные чернила (`#0C1A33`/`#2B3D5E`), синий matrix-дождь,
+   бумажное стекло и синяя primary-кнопка. Переключатель «Как в системе /
+   Светлая / Тёмная» сохраняется в `app.ui_theme` (включая `auto`-реакцию на
+   смену темы Windows), сцена и дождь читают разрешённую тему на лету.
+2. **Возвращён стартовый сегмент до распознавания геймпада** (референс
+   `ob_03_gallery_ds_rainbow_rim`): тёмный нейтральный силуэт (`#ob-svg-dark`,
+   без зелёного X-ray и scanlines), радужный контур по его же пути
+   (`OB_DARK_OUTLINE`, медленный `obPrismHueLoop` + дыхание `#obRimSoft`),
+   кольцевая aurora с радиальной маской (центр прозрачен — **без яркой
+   центральной точки**), matrix-дождь. В фазе `rainbow` контур обводится заново
+   (`obRimTrace`), кольцо/лучи/блик вспыхивают (`obAuroraBloom`).
+3. **Возвращён motion-переход «неизвестный → реальный геймпад» в стиле Apple
+   keynote.** В фазе `light` тёмный силуэт и радужный контур растворяются, а
+   настоящее фото (`/dualsense-reference.png` или `/xbox-reference.png`,
+   непрозрачное — эффект остаётся позади) всплывает из силуэта: opacity
+   0 → 1, scale 0.9 → 1, `brightness(0.4) saturate(0.7)` → normal; позади —
+   бело-голубой блик, радужное кольцо, тонкие концентрические кольца и
+   вращающиеся световые лучи (`.ob-aura-bloom/-ring/-rays/-rings` внутри
+   `#ob-aurora`), плюс плавный `#onboarding::before` кроссфейд светлой сцены.
+   `positionObAurora()` центрирует весь блок эффектов по bbox контура; во время
+   3D-флипа позиция не пересчитывается по искажённой проекции (исправлен уезд
+   aurora влево на Шаге 2 — прежде `rAF`-вызов во время `is-flip-20f` парковал
+   кольцо в центре текстовой колонки), а после флипа/обратного перехода
+   обновляется. Тайминги сохранены: `rainbow` → `light` на ~850 мс, `model` +
+   флип 20 кадров (333 мс) на ~1500 мс, суммарно ~1.83 с.
+4. **Устранено спонтанное переключение RU↔EN на Шаге 1.** Найдены и закрыты
+   три причины:
+   - **Потеря последнего выбора при быстром A→B→A (реальный баг save-loop).**
+     `runSaveLoop()` сравнивал локальный конфиг с `lastSyncedJSON` (снимком до
+     запроса) и при совпадении пропускал повторный PUT. Если пользователь менял
+     тему/язык и быстро возвращал прежнее значение, пока первый PUT был в полёте,
+     на сервере оставался промежуточный вариант (например `ui_theme=light` или
+     `ui_lang=en`); после перезагрузки или внешней синхронизации `cfg_seq` UI
+     «сам» возвращался к нему. Теперь `lastSyncedJSON` обновляется по каждому
+     ответу PUT (реальное состояние сервера), и follow-up PUT уходит всегда.
+     Воспроизведено и проверено: быстрый Light→Dark ранее оставлял в конфиге
+     `light`; теперь сохраняется `dark`.
+   - **Асинхронный перевод онбординга.** Строки Шага 1/2 теперь формируются
+     сразу на нужном языке (`obT(ru, en)` + `DSM_I18N.t`), без записи русского
+     текста в DOM в EN-режиме и без надежды на MutationObserver; `obAnnounce`
+     также локализован; добавлены недостающие ключи словаря (живые статусы
+     Шага 1/2, echo-подтверждение) и правила для динамических строк.
+   - **Лишние записи `<html lang>` и авто-перевод браузера.** `applyUiLang()`
+     стал идемпотентным (не трогает `lang` и не перезапускает переводчик без
+     смены языка), `DSM_I18N.setLang()` не переписывает атрибут повторно;
+     в `<html>` добавлены `translate="no"` и `<meta name="google"
+     content="notranslate">`, чтобы встроенный перевод браузера не мог
+     самовольно переключать язык страницы (вторая вероятная причина «живого»
+     RU↔EN на Шаге 1).
+5. **EN-аудит живых баннеров.** В EN-режиме не переводились баннеры игрового
+   режима (handoff), UIPI/повышенного окна и рекомендация «Игровой режим
+   активен» — они всплыли в EN-аудите при подключённом физическом DualSense и
+   повышенном окне в фореграунде. Добавлены переводы (словарь + правила до
+   общего `^(.+?): (.+)$`), EN-аудит снова даёт 0 остатков и в этом состоянии.
+6. **Детерминированность QA.** `edge_cdp_rc98_onboarding_gate_and_skip` теперь
+   сам выставляет dev-link override «нет живого геймпада» (и очищает его после),
+   поэтому проверка не зависит от физически подключённого контроллера на машине
+   QA; `DSM_INSTANCE_MUTEX_NAME` для прогонов на машине с запущенным
+   `dist\DualSenseMouse.exe` задаётся отдельным именем. В
+   `edge_cdp_layers_and_wallpaper_hit_test` probe-точка теперь берётся только у
+   карточки, чей левый край внутри вьюпорта (`r.left >= 0`), а в detail
+   добавлен `scr=` — прежде проверка изредка падала (`elementFromPoint` → null),
+   если первой в DOM оказывалась карточка, обрезанная за левым краем.
+7. **Проверки follow-up:** `cargo test --workspace --locked` — без изменений
+   (318 + 11 + 299 (+4 ignored) + 16 (+1 ignored), 0 failed); release-сборка без
+   предупреждений (5 358 592 Б, SHA-256 `dc1d5ce8…788f`); `suite-web-ui.ps1` —
+   **202/202 PASS** (188 + 14 новых проверок онбординга, список выше), EN-аудит
+   0; `suite-unit` 5/5, `buttons-smoke` 10/10, `reporter-smoke` 13/13,
+   `stt-smoke` 45/45; `git diff --check` чистый. `dist/`, `suite-artifacts`, VM
+   и `docs/ROUNDTABLE-AUDIO-ENGINE.md` не трогались — релизные ворота остаются
+   HOLD.
