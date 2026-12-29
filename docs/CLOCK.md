@@ -116,12 +116,18 @@ UI (одинаково на Главной и в «Настройки → Офо
     `aurora` — точные значения маркеров и вычисленные цвета), `Straight | Lean`,
     цвет `d0`, «Применить ко всему», «Сбросить цвета» (возврат к цветам гаммы),
     сохранение в конфиг;
+  - `edge_cdp_rc98_clock_settings_controls_and_chip_sync` — «Настройки →
+    Оформление»: панель `sys` синхронизирует наклон, цвет `d0`, «Применить ко
+    всему» и «Сбросить цвета» с чипом `#hdr-clock`;
+  - `edge_cdp_rc98_onboarding_gate_and_skip` (`-NoSkipOnboarding`) — при
+    отсутствии геймпада показывается онбординг-гейт, кнопка «Настроить без
+    геймпада» возвращает поверхность приложения;
   - `edge_cdp_rc97_clock_digits_auto_theme_and_palette_switch` — прежний
     контракт `auto`/`silver`/`green`/`amber` и подписи;
   - `rc96_english_ui_no_russian_leftovers` — EN-аудит всех экранов, включая
     новые подписи и «Настройки → Оформление»;
   - `edge_cdp_mobile_390_no_horizontal_overflow` — 390×844 без переполнения.
-- Итог финального прогона `suite-web-ui.ps1`: **185 PASS / 0 FAIL / 0 critical**,
+- Итог регрессионного прогона `suite-web-ui.ps1`: **188 PASS / 0 FAIL / 0 critical**,
   EN-аудит — 0 остатков (включая динамические подписи режима «Курсор вне фокуса»).
   `cargo test --workspace --locked`: `dsm-audio` 318, `dsm-reporter` 11,
   `dualsense-mouse` 299 (+4 ignored), `dsm-security` 16 (+1 ignored) — 0 failed;

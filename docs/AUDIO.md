@@ -160,9 +160,10 @@
   EXE **5 338 112 Б** против 3 668 480 Б у rc9.7 (+1 669 632 Б, ~+45.5%): в
   бинарник вошёл код `dsm-audio` и UI-часы/настройки (LTO вырезает неиспользуемые
   из оболочки пути, но библиотека остаётся в коде).
-- `tests/qa/suite-web-ui.ps1`: **185 PASS / 0 FAIL / 0 critical** (финальный
-  прогон после добавления сохранённых гамм часов `violet`/`sunset`/`aurora`).
-  Включая:
+- `tests/qa/suite-web-ui.ps1`: **188 PASS / 0 FAIL / 0 critical** (регрессионный
+  прогон после слияния Audio Engine, часов «Фосфор» и переименования вкладок;
+  добавлены проверки живого транспорта WASAPI, онбординг-гейта и синхронизации
+  настроек часов в «Настройках» с чипом шапки). Включая:
   `audio_status_lazy_defaults`, `audio_api_requires_token_host_origin_and_body_limit`
   (401/403/413/200), `audio_upload_wav_remains_lazy`,
   `audio_invalid_upload_rejected_without_losing_source`,
@@ -173,7 +174,9 @@
   `audio_export_midi_download_roundtrip` (45/45 байт),
   `audio_transport_errors_volume_and_export_validation`,
   `audio_live_play_or_clean_no_device_degradation` (`mode=wasapi`, `playOk=true`,
-  `stopped=idle/lazy=true`), `edge_cdp_audio_card_upload_render_lazy`
+  `stopped=idle/lazy=true`), `audio_live_transport_pause_seek_resume_stop`
+  (`played=playing`, пауза удерживает позицию, seek во время паузы → 2.0 с,
+  resume → playing, stop → `idle/lazy=true`), `edge_cdp_audio_card_upload_render_lazy`
   (1440×900: file input → upload → Render, `lazy=true`),
   `edge_cdp_audio_mobile_390_single_column_no_overflow` (390×844, одна колонка,
   `scrollW=390`), `rc96_english_ui_no_russian_leftovers` (0 остатков, включая

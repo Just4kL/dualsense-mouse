@@ -535,6 +535,44 @@ try {
             $stopResp = Invoke-QaApi -App $app -Method POST -Path '/api/audio/stop' -Body @{}
             $liveOk = $liveOk -and ($stopResp.ok -eq $true) -and ($stopResp.audio.lazy -eq $true) -and ([string]$stopResp.audio.playback.state -eq 'idle')
             Assert-Qa -Name 'audio_live_play_or_clean_no_device_degradation' -Condition $liveOk -Detail ("mode=" + $liveMode + " playOk=" + $playResp.ok + " error=" + $playResp.error + " stopped=" + $stopResp.ok + "/" + $stopResp.audio.playback.state + " lazy=" + $stopResp.audio.lazy) -Severity 'severe' -Category 'audio'
+
+            # Live WASAPI transport: 3 s silent clip -> play -> pause (position holds) ->
+            # seek while paused (settles at 2.0) -> resume -> stop (idle, lazy=true).
+            # Without a device the play call must fail cleanly and stay lazy.
+            $transWav = New-QaAudioWavBytes -Rate 48000 -DurationMs 3000 -Silent
+            $trUpResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = 'qa-transport.wav' } -ContentType 'application/octet-stream' -Body $transWav -TimeoutSec 20
+            $trUp = ([Text.Encoding]::UTF8.GetString($trUpResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            [void](Invoke-QaApi -App $app -Method POST -Path '/api/audio/volume' -Body @{ volume = 0.05 })
+            $trPlay = Invoke-QaApi -App $app -Method POST -Path '/api/audio/play' -Body @{} -TimeoutSec 25
+            $trOk = $false; $trMode = 'none'; $trDetail = ''
+            if ($trPlay.ok -eq $true) {
+                $trMode = 'wasapi'
+                Start-Sleep -Milliseconds 350
+                $trPlaying = Invoke-QaApi -App $app -Path '/api/audio/status'
+                $trPause = Invoke-QaApi -App $app -Method POST -Path '/api/audio/pause' -Body @{}
+                Start-Sleep -Milliseconds 120
+                $trP1 = Invoke-QaApi -App $app -Path '/api/audio/status'
+                Start-Sleep -Milliseconds 300
+                $trP2 = Invoke-QaApi -App $app -Path '/api/audio/status'
+                $trHeld = [math]::Abs([double]$trP2.audio.playback.position_seconds - [double]$trP1.audio.playback.position_seconds) -lt 0.05
+                $trSeek = Invoke-QaApi -App $app -Method POST -Path '/api/audio/seek' -Body @{ seconds = 2.0 }
+                Start-Sleep -Milliseconds 260
+                $trSeekStatus = Invoke-QaApi -App $app -Path '/api/audio/status'
+                $trSeekPos = [double]$trSeekStatus.audio.playback.position_seconds
+                $trResume = Invoke-QaApi -App $app -Method POST -Path '/api/audio/resume' -Body @{}
+                Start-Sleep -Milliseconds 300
+                $trAfterResume = Invoke-QaApi -App $app -Path '/api/audio/status'
+                $trStop = Invoke-QaApi -App $app -Method POST -Path '/api/audio/stop' -Body @{}
+                $trOk = ($trUp.ok -eq $true) -and ($trUp.audio.lazy -eq $true) -and ($trPlaying.audio.playback.state -eq 'playing') -and ($trPlaying.audio.lazy -eq $false) -and ($trPause.ok -eq $true) -and ($trPause.audio.playback.state -eq 'paused') -and ($trP1.audio.playback.state -eq 'paused') -and $trHeld -and ($trSeek.ok -eq $true) -and ($trSeekStatus.audio.playback.state -eq 'paused') -and ($trSeekPos -ge 1.95) -and ($trSeekPos -le 2.15) -and ($trResume.ok -eq $true) -and ($trResume.audio.playback.state -eq 'playing') -and ($trAfterResume.audio.playback.state -eq 'playing') -and ([double]$trAfterResume.audio.playback.position_seconds -ge 2.0) -and ($trStop.ok -eq $true) -and ($trStop.audio.playback.state -eq 'idle') -and ($trStop.audio.lazy -eq $true)
+                $trDetail = ("played=" + $trPlaying.audio.playback.state + " paused=" + $trPause.audio.playback.state + " held=" + $trHeld + " seek=" + $trSeekPos + " resumed=" + $trResume.audio.playback.state + " pos=" + $trAfterResume.audio.playback.position_seconds + " stopped=" + $trStop.audio.playback.state + "/lazy=" + $trStop.audio.lazy)
+            } else {
+                $trMode = 'no-device'
+                $trAfterFail = Invoke-QaApi -App $app -Path '/api/audio/status'
+                $trStop = Invoke-QaApi -App $app -Method POST -Path '/api/audio/stop' -Body @{}
+                $trOk = (-not [string]::IsNullOrWhiteSpace([string]$trPlay.error)) -and ($trAfterFail.ok -eq $true) -and ($trAfterFail.audio.lazy -eq $true) -and ($trStop.audio.playback.state -eq 'idle')
+                $trDetail = ("error=" + $trPlay.error + " lazy=" + $trAfterFail.audio.lazy)
+            }
+            Assert-Qa -Name 'audio_live_transport_pause_seek_resume_stop' -Condition $trOk -Detail ("mode=" + $trMode + " " + $trDetail) -Severity 'severe' -Category 'audio'
         } catch {
             Assert-Qa -Name 'audio_api_and_export_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
         }
@@ -1457,6 +1495,67 @@ new Promise(async res => {
                 $amOk = ($am.active -eq 'screen-audio') -and ([int]$am.scrollW -le [int]$am.innerW) -and ($null -ne $am.card) -and ([int]$am.card[0] -ge 0) -and ([int]$am.card[1] -le [int]$am.innerW) -and ([int]$am.card[2] -gt 280) -and ([string]$am.gridCols -notmatch '\s') -and ([string]$am.name -eq 'ui-tone.wav')
                 Assert-Qa -Name 'edge_cdp_audio_mobile_390_single_column_no_overflow' -Condition $amOk -Detail ("active=" + $am.active + " scroll=" + $am.scrollW + "/" + $am.innerW + " card=" + (@($am.card) -join '..') + " cols=" + $am.gridCols + " name=" + $am.name) -Severity 'severe' -Category 'audio'
             } catch { Assert-Qa -Name 'edge_cdp_audio_mobile_390_single_column_no_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio' }
+            # 0.2.11 regression: without live gamepad data the connect gate must cover
+            # #app (even when onboarding=done), and "set up without gamepad" returns the
+            # app surface. -NoSkipOnboarding disables the cdp-eval auto-dismiss.
+            $onbExpr = @'
+JSON.stringify((function(){
+  const onb = document.getElementById('onboarding'), app = document.getElementById('app');
+  const skip = document.getElementById('ob-skip'), stage = document.getElementById('ob-stage-wrap');
+  const skipRect = skip ? skip.getBoundingClientRect() : null;
+  const before = { onbHidden: onb ? onb.hidden : null, appHidden: app ? app.hidden : null, bodyOnb: document.body.classList.contains('is-onboarding'), skipText: skip ? (skip.textContent || '').trim() : '', skipW: skipRect ? Math.round(skipRect.width) : 0, stage: stage ? [Math.round(stage.getBoundingClientRect().width), Math.round(stage.getBoundingClientRect().height)] : null };
+  if (skip && skipRect && skipRect.width > 0) skip.click();
+  return { before: before, after: { onbHidden: onb ? onb.hidden : null, appHidden: app ? app.hidden : null, active: (document.querySelector('.screen.is-active') || {}).id || '', navVisible: [...document.querySelectorAll('#nav [data-nav]')].filter(b => getComputedStyle(b).display !== 'none' && b.getBoundingClientRect().width > 0).length } };
+})())
+'@
+            try {
+                $onb = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4300 -NoSkipOnboarding -Expression $onbExpr).Value | ConvertFrom-Json
+                $onbOk = ($onb.before.onbHidden -eq $false) -and ($onb.before.appHidden -eq $true) -and ($onb.before.bodyOnb -eq $true) -and (-not [string]::IsNullOrWhiteSpace([string]$onb.before.skipText)) -and ([int]$onb.before.skipW -gt 20) -and ($null -ne $onb.before.stage) -and ([int]$onb.before.stage[0] -gt 300) -and ([int]$onb.before.stage[1] -gt 200) -and ($onb.after.onbHidden -eq $true) -and ($onb.after.appHidden -eq $false) -and ($onb.after.active -eq 'screen-gamepad') -and ([int]$onb.after.navVisible -ge 8)
+                Assert-Qa -Name 'edge_cdp_rc98_onboarding_gate_and_skip' -Condition $onbOk -Detail ("before onb=" + $onb.before.onbHidden + " app=" + $onb.before.appHidden + " skip='" + $onb.before.skipText + "'/" + $onb.before.skipW + " stage=" + (@($onb.before.stage) -join 'x') + " after onb=" + $onb.after.onbHidden + " app=" + $onb.after.appHidden + " active=" + $onb.after.active + " nav=" + $onb.after.navVisible) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_rc98_onboarding_gate_and_skip' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            # 0.2.11 regression: clock controls in Settings -> Appearance share state with
+            # the header chip (lean/colours/apply-all/reset), and restore auto/lean/defaults.
+            $clkSysPre = 'new Promise(res => { const n=document.querySelector("#nav [data-nav=\"system\"]"); if(n) n.click(); setTimeout(() => { const t=document.querySelector("#sys-tab-look"); if(t) t.click(); setTimeout(res, 1000); }, 650); })'
+            $clkSysExpr = @'
+JSON.stringify((function(){
+  const q = s => document.querySelector(s);
+  const host = q('#screen-system'), controls = host ? host.querySelector('[data-clock-controls="sys"]') : null;
+  const chip = q('#hdr-clock');
+  const out = { active: (q('.screen.is-active') || {}).id || '', tab: q('#screen-system .sys-tab.is-active') ? q('#screen-system .sys-tab.is-active').dataset.sysTab : '', controls: !!controls, err: null };
+  try {
+    if (!controls || !chip) throw new Error('missing controls or chip');
+    const sel = controls.querySelector('[data-clock-palette-select]');
+    const straight = controls.querySelector('button[data-clock-lean="straight"]');
+    const lean = controls.querySelector('button[data-clock-lean="lean"]');
+    out.paletteBefore = sel ? sel.value : '';
+    out.inputs = controls.querySelectorAll('[data-clock-color]').length;
+    out.leanButtons = [...controls.querySelectorAll('button[data-clock-lean]')].map(b => b.dataset.clockLean);
+    if (straight) straight.click();
+    const chipColor0 = () => { const e = chip.querySelector('.ck-digit[data-ck-digit="0"] .ck-seg.is-on'); return e ? getComputedStyle(e, '::after').backgroundColor : ''; };
+    out.straight = { chipLean: chip.dataset.clockLean, chipTransform: getComputedStyle(chip.querySelector('.ck-digit')).transform, pressed: straight ? straight.getAttribute('aria-pressed') : null };
+    const d0 = controls.querySelector('[data-clock-color="d0"]');
+    if (d0) { d0.value = '#00ff00'; d0.dispatchEvent(new Event('input', { bubbles: true })); d0.dispatchEvent(new Event('change', { bubbles: true })); }
+    out.d0 = { chipVar: chip.style.getPropertyValue('--ck-u0'), color: chipColor0() };
+    const all = controls.querySelector('[data-clock-color-all]');
+    if (all) { all.value = '#ff8800'; all.dispatchEvent(new Event('input', { bubbles: true })); }
+    const apply = controls.querySelector('[data-clock-apply-all]'); if (apply) apply.click();
+    out.all = { chipVars: ['--ck-u0','--ck-u5','--ck-usep','--ck-uday','--ck-udate'].map(v => chip.style.getPropertyValue(v)), color: chipColor0(), values: [...controls.querySelectorAll('[data-clock-color]')].every(i => i.value.toLowerCase() === '#ff8800') };
+    const reset = controls.querySelector('[data-clock-reset-colors]'); if (reset) reset.click();
+    out.reset = { custom: [...controls.querySelectorAll('[data-clock-color]')].filter(i => i.dataset.clockSource === 'custom').length, chipVar: chip.style.getPropertyValue('--ck-u0'), resolved: chip.dataset.clockPalette };
+    if (sel) { sel.value = 'auto'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    if (lean) lean.click();
+    out.restored = { chipLean: chip.dataset.clockLean, palette: chip.dataset.clockPref, selected: sel ? sel.value : '', chipVar: chip.style.getPropertyValue('--ck-u0') };
+  } catch (e) { out.err = String(e && e.message || e); }
+  return out;
+})())
+'@
+            try {
+                $ct2 = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3600 -PreExpression $clkSysPre -Expression $clkSysExpr).Value | ConvertFrom-Json
+                $ct2Vars = (@($ct2.all.chipVars | Where-Object { $_ -eq '#ff8800' }).Count -eq 5)
+                $ct2Reset = ($ct2.reset.custom -eq 0) -and ((($ct2.reset.chipVar -eq '#8dffae') -and ($ct2.reset.resolved -eq 'green')) -or (($ct2.reset.chipVar -eq '#edf3fd') -and ($ct2.reset.resolved -eq 'silver')))
+                $ct2Ok = ($null -eq $ct2.err) -and ($ct2.active -eq 'screen-system') -and ($ct2.tab -eq 'look') -and ($ct2.controls -eq $true) -and ($ct2.paletteBefore -eq 'auto') -and ([int]$ct2.inputs -eq 9) -and ((@($ct2.leanButtons) -join ',') -eq 'straight,lean') -and ($ct2.straight.chipLean -eq 'straight') -and ($ct2.straight.chipTransform -eq 'none') -and ($ct2.straight.pressed -eq 'true') -and ($ct2.d0.chipVar -eq '#00ff00') -and ($ct2.d0.color -eq 'rgb(0, 255, 0)') -and $ct2Vars -and ($ct2.all.color -eq 'rgb(255, 136, 0)') -and ($ct2.all.values -eq $true) -and $ct2Reset -and ($ct2.restored.chipLean -eq 'lean') -and ($ct2.restored.palette -eq 'auto') -and ($ct2.restored.selected -eq 'auto') -and ($ct2.restored.chipVar -eq $ct2.reset.chipVar)
+                Assert-Qa -Name 'edge_cdp_rc98_clock_settings_controls_and_chip_sync' -Condition $ct2Ok -Detail ("active=" + $ct2.active + "/" + $ct2.tab + " controls=" + $ct2.controls + " inputs=" + $ct2.inputs + " straight=" + $ct2.straight.chipLean + "/" + $ct2.straight.chipTransform + " d0=" + $ct2.d0.chipVar + "/" + $ct2.d0.color + " allVars=" + $ct2Vars + " allColor=" + $ct2.all.color + " allValues=" + $ct2.all.values + " reset=" + $ct2Reset + " restored=" + $ct2.restored.chipLean + "/" + $ct2.restored.palette + "/" + $ct2.restored.chipVar + " err=" + $ct2.err) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_rc98_clock_settings_controls_and_chip_sync' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # "Обновить всё" API: queues all available updates, non-app first, app last.
             $allResp = Invoke-QaApi -App $app -Method 'POST' -Path '/api/updates/install-all' -Body @{}
             $qIds = @($allResp.queued | ForEach-Object { [string]$_ })
