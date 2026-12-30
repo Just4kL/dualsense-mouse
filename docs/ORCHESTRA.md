@@ -96,3 +96,73 @@ drum, pan, gain, reverb_send }`: панорама `-1..1`, гейн микса, 
   валидность секций, отказ некорректных партитур, детерминизм композитора и
   покрытие всех семейств в `epic`, рендер (стерео, панорама, лимитер,
   детерминизм, 8 кГц), рендер `epic` на 48 кГц, SMF (канал 9, tempo map).
+
+## Итерация 2 — Дирижёр: темп, нагнетание, напряжение, манёвр (`crates/dsm-audio/src/conductor.rs`)
+
+### Модель
+
+- `TempoMoveKind`: `hold` (держать темп), `accelerando` (ускорение),
+  `ritardando` (замедление), `tension` (нагнетание: разгон + crescendo),
+  `suspense` (напряжение: медленно и тихо), `rubato` (лавирование: темп
+  качается от `from_bpm` к `to_bpm` и обратно внутри хода), `release` (спад).
+- `TempoMove { kind, beats, from_bpm, to_bpm, start_dynamic, end_dynamic,
+  curve }`: кривые `linear` / `ease-in` / `ease-out` / `ease-in-out`;
+  динамика `0..1` → CC11 expression.
+- `ConductorPlan`: 1–24 ходов, 1–256 долей на ход, сумма долей = `bars × 4`;
+  `tempo_at_beat`, `dynamic_at_beat`, `tempo_grid` (полу-дольная сетка),
+  `tempo_events(ppqn)` (2 события на долю — плавные accelerando/ritardando),
+  `expression_events(ppqn)` (CC11 на каждую долю), `duration_seconds()`
+  (совпадает с `TempoMap` рендера), `tempo_range()`.
+- Пресеты `ConductorPreset`:
+  - `hold` — ровный темп, динамика 0.78;
+  - `build` — старт 0.86× тихо, затем `tension` 0.86→1.25× с crescendo 0.55→1.0
+    (EaseIn);
+  - `slowdown` — 1.0× → `ritardando` 0.66× с diminuendo 0.8→0.4 (EaseOut);
+  - `suspense` — 0.86→0.68× тихо (0.5→0.3), затем удержание 0.68–0.70× с
+    лёгким подъёмом 0.3→0.44;
+  - `maneuver` — 1.05× → ritardando до 0.72× → rubato-волна 0.74↔1.10× →
+    accelerando 0.90→1.18× (быстро → медленно → волна → быстро);
+  - `master-arc` — 4 равные фазы: 0.75× (напряжение) → `tension` 0.86→1.10× →
+    1.10× (кульминация) → `ritardando` 1.10→0.75× (спад) — замыкается в
+    начало лупа.
+
+### Интеграция в оркестр и «Электронику»
+
+- `OrchestraScore.conductor: Option<ConductorPlan>` (если `None` — ровный
+  `bpm`); валидация требует, чтобы план покрывал ровно `bars × 4` долей.
+- `render_orchestra` строит темповую карту из плана (темпа-события дирижёра в
+  каждом part-SMF) и добавляет CC11-события в каждую партию — динамика
+  «дышит» вместе с темпом; `orchestra_to_smf` пишет ту же карту и CC11.
+- `orchestra_duration_seconds` / `orchestra_plan_frames` — точная длина
+  музыкального цикла по карте темпа (для бесшовных лупов).
+- `compose_orchestra` использует пресет стиля: `epic` → `master-arc`,
+  `hybrid` → `maneuver`, `arcade` → `build`, `chamber` → `hold`;
+  `compose_orchestra_conducted(..., preset)` — явный выбор.
+- «Электроника»: новые темы `master-epic`, `master-hybrid`, `master-chamber`,
+  `master-arcade` (`THEME_IDS` = 10): 8-тактовый луп из `render_orchestra`
+  (хвост-реверб заворачивается в начало лупа), ключ/лад/темп берутся из
+  базовой темы игры; `descriptor.conductor` (`hold|build|slowdown|suspense|
+  maneuver|master-arc`) переопределяет манёвр. В плане: `theme.kind =
+  "orchestra"`, `orchestra { style, families, parts, notes, conductor, stats }`,
+  `score.tracks` по секциям, `instruments` = пищалка + секции (с `name_en`).
+- UI карточки «Звук игры»: селекторы «Тема» (авто/дрифт/варианты/4 мастера) и
+  «Темп» (по стилю/держать/нагнетать/сбавлять/напряжение/лавировать/
+  мастер-дуга); смена пересобирает план; в статусе и партитуре показываются
+  диапазон BPM, ходы дирижёра и семейства оркестра; EN-локализация всех
+  подписей и названий секций (`name_en`).
+
+### Проверки итерации 2
+
+- `cargo test -p dsm-audio --lib conductor`: 7 тестов (парсинг/метки,
+  валидация, hold/build, все пресеты × 1/2/8/16 тактов — длительность плана
+  совпадает с `TempoMap` ±0.02 с, диапазоны темпов/динамики, rubato-волна,
+  master-arc, распределение долей).
+- `orchestra::tests::conductor_changes_tempo_duration_and_dynamics_in_render_and_smf`:
+  build длиннее hold, `orchestra_plan_frames` 32000 для hold при 8 кГц, SMF
+  содержит карту темпа (0.86× → 1.25×) и меняющиеся CC11.
+- `electronika_audio::tests::master_orchestra_themes_render_orchestral_loops_with_conductor`:
+  `master-epic` (18 партий, 8 семейств, 4 хода master-arc, min<0.8×base,
+  max>1.05×base, луп-хвост; детерминизм рендера проверяется в dsm-audio),
+  `master-hybrid`+`hold` (ровный темп,
+  длина = 8 тактов), `master-chamber`+`maneuver` (rubato/ritardando/
+  accelerando, 0.85×..1.05×), отказ неизвестного манёвра/темы.

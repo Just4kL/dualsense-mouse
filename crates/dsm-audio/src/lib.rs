@@ -215,6 +215,7 @@ pub mod asr;
 pub mod audio_features;
 pub mod command;
 pub mod composer;
+pub mod conductor;
 pub mod context;
 pub mod cue;
 pub mod electronika;
@@ -314,9 +315,15 @@ pub use midi::{
     Smf, SmfEvent, SmfLimits, SmfTrack, TempoMap, TimedChannelEvent, TrackEvent,
 };
 pub use mixer::{mix_tracks, MixTrack};
+pub use conductor::{
+    ConductorPlan, ConductorPreset, TempoCurve, TempoMove, TempoMoveKind, CONDUCTOR_BEATS_PER_BAR,
+    CONDUCTOR_SCHEMA, CONDUCTOR_TEMPO_GRID_PER_BEAT, MAX_CONDUCTOR_BEATS, MAX_CONDUCTOR_BPM,
+    MAX_CONDUCTOR_MOVES, MAX_MOVE_BEATS, MIN_CONDUCTOR_BPM,
+};
 pub use orchestra::{
-    compose_orchestra, is_section_id, orchestra_intensity_at, orchestra_to_smf, render_orchestra,
-    section_spec, OrchestraFamily, OrchestraNote, OrchestraPart, OrchestraScore,
+    compose_orchestra, compose_orchestra_conducted, default_conductor_preset, is_section_id,
+    orchestra_duration_seconds, orchestra_intensity_at, orchestra_plan_frames, orchestra_to_smf,
+    render_orchestra, section_spec, OrchestraFamily, OrchestraNote, OrchestraPart, OrchestraScore,
     OrchestraSectionSpec, OrchestraStats, OrchestraStyle, MAX_ORCHESTRA_BARS, MAX_ORCHESTRA_BPM,
     MAX_ORCHESTRA_NOTES, MAX_ORCHESTRA_NOTES_PER_PART, MAX_ORCHESTRA_PARTS, MIN_ORCHESTRA_BPM,
     ORCHESTRA_PPQN, ORCHESTRA_SCHEMA, ORCHESTRA_SECTIONS, ORCHESTRA_STEPS_PER_BAR,

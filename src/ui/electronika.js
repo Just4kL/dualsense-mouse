@@ -593,6 +593,32 @@
             '<div class="eyebrow">dsm-audio · партитура и эффекты</div>' +
             '<h2 class="card-title">Звук игры</h2>' +
             '<p class="card-desc" id="el-audio-status" role="status" aria-live="polite">Движок готовит инструменты, партитуру и эффекты…</p>' +
+            '<div class="el-audio-pick">' +
+              '<label class="el-mini-label" for="el-audio-theme">' + esc(uiT('Тема', 'Theme')) + '</label>' +
+              '<select id="el-audio-theme" class="el-select" data-el-audio-pick="theme">' +
+                '<option value="">' + esc(uiT('Авто (для игры)', 'Auto (per game)')) + '</option>' +
+                '<option value="tokyo-drift">' + esc(uiT('Токийский дрифт · ремикс', 'Tokyo Drift · rework')) + '</option>' +
+                '<option value="variant-1">' + esc(uiT('Вариант 1', 'Variant 1')) + '</option>' +
+                '<option value="variant-2">' + esc(uiT('Вариант 2', 'Variant 2')) + '</option>' +
+                '<option value="variant-3">' + esc(uiT('Вариант 3', 'Variant 3')) + '</option>' +
+                '<option value="variant-4">' + esc(uiT('Вариант 4', 'Variant 4')) + '</option>' +
+                '<option value="variant-5">' + esc(uiT('Вариант 5', 'Variant 5')) + '</option>' +
+                '<option value="master-epic">' + esc(uiT('Мастер-оркестр · Эпический', 'Master Orchestra · Epic')) + '</option>' +
+                '<option value="master-hybrid">' + esc(uiT('Мастер-оркестр · Гибридный', 'Master Orchestra · Hybrid')) + '</option>' +
+                '<option value="master-chamber">' + esc(uiT('Мастер-оркестр · Камерный', 'Master Orchestra · Chamber')) + '</option>' +
+                '<option value="master-arcade">' + esc(uiT('Мастер-оркестр · Аркадный', 'Master Orchestra · Arcade')) + '</option>' +
+              '</select>' +
+              '<label class="el-mini-label" for="el-audio-conductor">' + esc(uiT('Темп', 'Tempo')) + '</label>' +
+              '<select id="el-audio-conductor" class="el-select" data-el-audio-pick="conductor">' +
+                '<option value="">' + esc(uiT('По стилю', 'By style')) + '</option>' +
+                '<option value="hold">' + esc(uiT('Держать темп', 'Hold tempo')) + '</option>' +
+                '<option value="build">' + esc(uiT('Нагнетать', 'Build up')) + '</option>' +
+                '<option value="slowdown">' + esc(uiT('Сбавлять темп', 'Slow down')) + '</option>' +
+                '<option value="suspense">' + esc(uiT('Держать в напряжении', 'Hold in suspense')) + '</option>' +
+                '<option value="maneuver">' + esc(uiT('Лавировать', 'Manoeuvre')) + '</option>' +
+                '<option value="master-arc">' + esc(uiT('Мастер-дуга', 'Master arc')) + '</option>' +
+              '</select>' +
+            '</div>' +
             '<div id="el-audio-plan" class="el-audio-plan"></div>' +
             '<div class="el-audio-actions" role="group" aria-label="Звук игры">' +
               '<button type="button" class="btn btn-soft btn-sm" data-el-audio="theme">Послушать тему</button>' +
@@ -629,6 +655,14 @@
       if (!act) return;
       if (act.dataset.elAction === 'restart') restartGame();
       else if (act.dataset.elAction === 'pause') togglePause();
+    });
+    host.addEventListener('change', function (e) {
+      if (!ui) return;
+      var pick = e.target && e.target.closest ? e.target.closest('[data-el-audio-pick]') : null;
+      if (!pick) return;
+      if (pick.dataset.elAudioPick === 'theme') ui.audio.themeChoice = pick.value || '';
+      else if (pick.dataset.elAudioPick === 'conductor') ui.audio.conductorChoice = pick.value || '';
+      if (ui.game) prepareGameAudio(ui.game.cart);
     });
     host.addEventListener('pointerdown', function (e) {
       if (!ui || !ui.game) return;
@@ -804,14 +838,24 @@
       melody: uiT('мелодия темы', 'theme melody'),
       bass: uiT('бас', 'bass'),
       harmony: uiT('гармония', 'harmony'),
-      rhythm: uiT('ритм', 'rhythm')
+      rhythm: uiT('ритм', 'rhythm'),
+      strings: uiT('струнные', 'strings'),
+      choir: uiT('хор', 'choir'),
+      brass: uiT('медные', 'brass'),
+      woodwinds: uiT('духовые', 'woodwinds'),
+      keyboards: uiT('клавишные', 'keyboards'),
+      harp: uiT('арфа', 'harp'),
+      percussion: uiT('оркестровая перкуссия', 'orchestral percussion'),
+      drums: uiT('ударные', 'drums'),
+      synth: uiT('синтезатор', 'synth')
     };
     return map[role] || String(role || '');
   }
   function audioInstrumentName(it) {
     if (!it) return '';
     if (it.id === 'piezo') return uiT('Пьезо-пищалка ИМ', 'IM piezo buzzer');
-    if (it.id === 'drums') return uiT('Аркадные ударные', 'Arcade drums');
+    if (it.id === 'drums' && !it.name_en) return uiT('Аркадные ударные', 'Arcade drums');
+    if (it.name_en) return uiT(String(it.name || ''), String(it.name_en));
     return String(it.name || it.id || '');
   }
   function audioThemeTitle(plan) {
@@ -821,7 +865,31 @@
       var n = th.id.slice(8);
       return uiT('Вариант ' + n, 'Variant ' + n);
     }
+    var masters = {
+      'master-epic': ['Мастер-оркестр · Эпический', 'Master Orchestra · Epic'],
+      'master-hybrid': ['Мастер-оркестр · Гибридный', 'Master Orchestra · Hybrid'],
+      'master-chamber': ['Мастер-оркестр · Камерный', 'Master Orchestra · Chamber'],
+      'master-arcade': ['Мастер-оркестр · Аркадный', 'Master Orchestra · Arcade']
+    };
+    if (th.id && masters[th.id]) return uiT(masters[th.id][0], masters[th.id][1]);
     return String(th.title || '');
+  }
+  function audioConductor(plan) {
+    if (!plan) return null;
+    return (plan.music && plan.music.conductor) || (plan.theme && plan.theme.conductor) ||
+      (plan.orchestra && plan.orchestra.conductor) || null;
+  }
+  function audioConductorText(plan) {
+    var c = audioConductor(plan);
+    if (!c || !c.moves || !c.moves.length) return '';
+    var names = c.moves.map(function (m) { return uiT(String(m.label || m.kind || ''), String(m.label_en || m.label || m.kind || '')); });
+    var lo = Math.round(Number(c.min_bpm) || 0), hi = Math.round(Number(c.max_bpm) || 0);
+    return uiT('темп ', 'tempo ') + lo + '–' + hi + ' BPM · ' + names.join(' → ');
+  }
+  function audioFamiliesText(plan) {
+    var orc = (plan && plan.orchestra) || {};
+    if (!orc.families || !orc.families.length) return '';
+    return orc.families.map(function (f) { return uiT(String(f.label || f.id || ''), String(f.label_en || f.label || f.id || '')); }).join(', ');
   }
   function audioKindLabel(kind) {
     var map = {
@@ -857,10 +925,13 @@
     }
     var id = cart.id;
     ui.audio.busy = true;
-    bridge.prepare({
+    var payload = {
       id: cart.id, title: cart.title, tag: cart.tag || '', tick_ms: cart.tickMs,
       controls: cart.controls.slice(), sounds: cart.sounds.slice()
-    }).then(function (st) {
+    };
+    if (ui.audio.themeChoice) payload.theme = ui.audio.themeChoice;
+    if (ui.audio.conductorChoice) payload.conductor = ui.audio.conductorChoice;
+    bridge.prepare(payload).then(function (st) {
       if (!ui || !ui.game || ui.game.cart.id !== id) return;
       ui.audio.busy = false;
       if (st && st.plan) {
@@ -1157,8 +1228,10 @@
       else {
         var plan = a.plan || {}, key = plan.key || {}, pb = a.playback || {}, th = plan.theme || {};
         var loopText = Number(th.loop_seconds || 0).toFixed(1).replace('.', ',') + ' ' + uiT('с', 's');
+        var cText0 = audioConductorText(plan);
         aStatus.textContent = uiT('Готово: ', 'Ready: ') + uiT('инструменты: ', 'instruments: ') + (plan.instruments || []).length +
-          ' · ' + audioThemeTitle(plan) + ' · ' + (key.bpm || '—') + ' BPM · ' + loopText + ' · ' +
+          ' · ' + audioThemeTitle(plan) + ' · ' + (key.bpm || '—') + ' BPM · ' + loopText +
+          (cText0 ? ' · ' + cText0 : '') + ' · ' +
           uiT('эффекты: ', 'effects: ') + (plan.effects || []).length +
           (a.lastEvent ? ' · ' + uiT('событие: ', 'event: ') + a.lastEvent : '') +
           (pb.state === 'playing' ? ' · ' + uiT('играет', 'playing') : (pb.state === 'paused' ? ' · ' + uiT('пауза', 'paused') : ''));
@@ -1181,6 +1254,11 @@
         aPlan.innerHTML =
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Инструменты', 'Instruments')) + '</span><div class="el-audio-chips">' + inst + '</div></div>' +
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Партитура', 'Score')) + ': ' + esc(audioThemeTitle(p)) + ' · ' + esc(String(k.root || '')) + ' ' + esc(String(k.scale || '')) + ' · ' + esc(String(th.bpm || k.bpm || '')) + ' BPM · ' + esc(loopLabel) + esc(uiT('непрерывный луп', 'continuous loop')) + '</span></div>' +
+          (function () {
+            var cT = audioConductorText(p), fT = audioFamiliesText(p);
+            if (!cT && !fT) return '';
+            return '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Дирижёр', 'Conductor')) + ': ' + esc(cT) + (fT ? ' · ' + esc(uiT('секции', 'sections')) + ': ' + esc(fT) : '') + '</span></div>';
+          })() +
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Эффекты', 'Effects')) + '</span><div class="el-audio-chips">' + fx + '</div></div>';
       }
     }
@@ -1222,7 +1300,7 @@
       host: host, canvas: canvas, ctx: ctx, active: false, raf: 0, lastTs: 0, lastDom: 0,
       carts: carts, currentId: '', game: null, bests: loadBests(), sound: [],
       awaitingStart: true,
-      audio: { plan: null, prepared: false, busy: false, error: '', message: '', playback: null, live: null, lastEvent: null, pending: [], outbox: [], flushTimer: null, statusTimer: null },
+      audio: { plan: null, prepared: false, busy: false, error: '', message: '', playback: null, live: null, lastEvent: null, pending: [], outbox: [], flushTimer: null, statusTimer: null, themeChoice: '', conductorChoice: '' },
       padConnected: false, padState: padStateFromLive(null),
       padDown: { left: false, right: false, up: false, down: false },
       padPrev: emptyPadEdges()
@@ -1437,7 +1515,15 @@
             bpm: ui.audio.plan && ui.audio.plan.key ? ui.audio.plan.key.bpm : null,
             scoreTracks: ui.audio.plan && ui.audio.plan.score ? (ui.audio.plan.score.tracks || []).length : 0,
             themeId: ui.audio.plan && ui.audio.plan.theme ? ui.audio.plan.theme.id : null,
+            themeKind: ui.audio.plan && ui.audio.plan.theme ? (ui.audio.plan.theme.kind || 'chiptune') : null,
             loopSeconds: ui.audio.plan && ui.audio.plan.theme ? ui.audio.plan.theme.loop_seconds : null,
+            orchestraStyle: ui.audio.plan && ui.audio.plan.orchestra ? ui.audio.plan.orchestra.style : null,
+            families: ui.audio.plan && ui.audio.plan.orchestra && ui.audio.plan.orchestra.families ? ui.audio.plan.orchestra.families.map(function (f) { return f.id; }) : [],
+            conductorMoves: (function () { var c = audioConductor(ui.audio.plan); return c && c.moves ? c.moves.map(function (m) { return m.kind; }) : []; })(),
+            tempoMin: (function () { var c = audioConductor(ui.audio.plan); return c ? c.min_bpm : null; })(),
+            tempoMax: (function () { var c = audioConductor(ui.audio.plan); return c ? c.max_bpm : null; })(),
+            themeChoice: ui.audio.themeChoice || '',
+            conductorChoice: ui.audio.conductorChoice || '',
             queued: (ui.audio.outbox || []).length,
             live: ui.audio.live ? {
               state: ui.audio.live.active_voices !== undefined ? 'live' : null,

@@ -21,10 +21,12 @@
 //! `dsm_audio::LivePlayer`); HTTP routes in `src/web.rs`.
 
 use dsm_audio::{
-    compose_pattern, factory_preset_info, render_beeps, render_composer_plan, AudioBuffer,
-    BeeperPattern, BeeperSpeaker, BeeperStep, ComposerNote, ComposerPlan, ComposerTrack,
-    EdgeMode, ElectronikaOptions, Limiter, PatternRequest, PatternScale,
-    COMPOSER_STEPS_PER_BAR,
+    compose_orchestra_conducted, compose_pattern, default_conductor_preset, factory_preset_info,
+    orchestra_plan_frames, render_beeps, render_composer_plan, render_orchestra, section_spec,
+    AudioBuffer, BeeperPattern, BeeperSpeaker, BeeperStep, ComposerNote, ComposerPlan,
+    ComposerTrack, ConductorPlan, ConductorPreset, EdgeMode, ElectronikaOptions, Limiter,
+    OrchestraSectionSpec, OrchestraStyle, PatternRequest, PatternScale, COMPOSER_STEPS_PER_BAR,
+    CONDUCTOR_SCHEMA,
 };
 use serde_json::{json, Value};
 
@@ -42,15 +44,48 @@ const LEAD_PROGRAM: u8 = 80; // Square Lead (factory preset family 10, Base)
 const BASS_PROGRAM: u8 = 38; // Synth Bass (family 4, Edge)
 const PAD_PROGRAM: u8 = 89; // Warm Pad (family 11, Base)
 
-/// All theme ids known to the audio planner.
-pub const THEME_IDS: [&str; 6] = [
+/// Master Orchestra theme ids (full orchestral arrangements with conductor).
+pub const MASTER_THEME_IDS: [&str; 4] = [
+    "master-epic",
+    "master-hybrid",
+    "master-chamber",
+    "master-arcade",
+];
+
+/// All theme ids known to the audio planner (6 chiptune + 4 Master Orchestra).
+pub const THEME_IDS: [&str; 10] = [
     "tokyo-drift",
     "variant-1",
     "variant-2",
     "variant-3",
     "variant-4",
     "variant-5",
+    "master-epic",
+    "master-hybrid",
+    "master-chamber",
+    "master-arcade",
 ];
+
+/// Maps a Master Orchestra theme id to its arrangement style.
+pub fn master_style(theme_id: &str) -> Option<OrchestraStyle> {
+    match theme_id {
+        "master-epic" => Some(OrchestraStyle::Epic),
+        "master-hybrid" => Some(OrchestraStyle::Hybrid),
+        "master-chamber" => Some(OrchestraStyle::Chamber),
+        "master-arcade" => Some(OrchestraStyle::Arcade),
+        _ => None,
+    }
+}
+
+/// Display title of a Master Orchestra style.
+pub fn master_theme_title(style: OrchestraStyle) -> &'static str {
+    match style {
+        OrchestraStyle::Epic => "Мастер-оркестр · Эпический",
+        OrchestraStyle::Hybrid => "Мастер-оркестр · Гибридный",
+        OrchestraStyle::Chamber => "Мастер-оркестр · Камерный",
+        OrchestraStyle::Arcade => "Мастер-оркестр · Аркадный",
+    }
+}
 
 /// Validated game descriptor sent by the Electronika screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,8 +96,12 @@ pub struct GameDescriptor {
     pub tick_ms: u32,
     pub controls: Vec<String>,
     pub sounds: Vec<String>,
-    /// Optional theme override (`tokyo-drift`, `variant-1`..`variant-5`).
+    /// Optional theme override (`tokyo-drift`, `variant-1`..`variant-5`,
+    /// `master-epic`/`master-hybrid`/`master-chamber`/`master-arcade`).
     pub theme: Option<String>,
+    /// Optional conductor maneuver for Master Orchestra themes (`hold`, `build`,
+    /// `slowdown`, `suspense`, `maneuver`, `master-arc`).
+    pub conductor: Option<String>,
 }
 
 impl GameDescriptor {
@@ -141,6 +180,25 @@ impl GameDescriptor {
             }
             _ => None,
         };
+        let conductor = match obj.get("conductor").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => {
+                let id = raw.trim();
+                match ConductorPreset::parse(id) {
+                    Some(preset) => Some(preset.id().to_string()),
+                    None => {
+                        return Err(format!(
+                            "Неизвестный темповый манёвр {id:?} (доступны: {})",
+                            ConductorPreset::ALL
+                                .iter()
+                                .map(|p| p.id())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))
+                    }
+                }
+            }
+            _ => None,
+        };
         Ok(Self {
             id,
             title,
@@ -149,6 +207,7 @@ impl GameDescriptor {
             controls,
             sounds,
             theme,
+            conductor,
         })
     }
 
@@ -163,6 +222,9 @@ impl GameDescriptor {
         });
         if let Some(theme) = &self.theme {
             value["theme"] = json!(theme);
+        }
+        if let Some(conductor) = &self.conductor {
+            value["conductor"] = json!(conductor);
         }
         value
     }
@@ -184,6 +246,8 @@ pub struct Cue {
 pub struct Instrument {
     pub id: &'static str,
     pub name: String,
+    /// English display name when it differs from `name` (orchestra sections).
+    pub name_en: Option<String>,
     pub role: &'static str,
     pub source: &'static str,
     pub program: Option<u8>,
@@ -201,7 +265,8 @@ pub struct GameAudioBundle {
     pub theme_title: &'static str,
     pub theme_loop_seconds: f64,
     pub instruments: Vec<Instrument>,
-    pub score: ComposerPlan,
+    /// Chiptune composer plan (A part); `None` for Master Orchestra themes.
+    pub score: Option<ComposerPlan>,
     pub theme: AudioBuffer,
     pub beep_theme: AudioBuffer,
     pub cues: Vec<Cue>,
@@ -896,16 +961,34 @@ fn append_with_gap(dst: &mut Vec<f32>, src: &AudioBuffer, gap_ms: f64) {
     dst.extend(std::iter::repeat(0.0).take(gap_frames * 2));
 }
 
-/// Builds the complete audio package for a validated descriptor.
-pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, String> {
-    let theme_id = match descriptor.theme.as_deref() {
-        Some(requested) => theme_spec(requested)
-            .ok_or_else(|| format!("Неизвестная тема {requested:?}"))?
-            .id,
-        None => default_theme_for_game(&descriptor.id),
-    };
-    let spec = theme_spec(theme_id).ok_or_else(|| format!("Тема {theme_id:?} не найдена"))?;
-    let seed = fnv1a64(
+fn round_bpm(value: f32) -> f64 {
+    ((value as f64) * 10.0).round() / 10.0
+}
+
+/// JSON summary of a conductor plan (moves, tempo range, duration).
+pub fn conductor_json(plan: &ConductorPlan) -> Value {
+    let (min_bpm, max_bpm) = plan.tempo_range();
+    json!({
+        "schema": CONDUCTOR_SCHEMA,
+        "moves": plan.moves.iter().map(|m| json!({
+            "kind": m.kind.id(),
+            "label": m.kind.label_ru(),
+            "label_en": m.kind.label_en(),
+            "beats": m.beats,
+            "from_bpm": round_bpm(m.from_bpm),
+            "to_bpm": round_bpm(m.to_bpm),
+            "start_dynamic": ((m.start_dynamic as f64) * 100.0).round() / 100.0,
+            "end_dynamic": ((m.end_dynamic as f64) * 100.0).round() / 100.0,
+            "curve": m.curve.id(),
+        })).collect::<Vec<_>>(),
+        "min_bpm": round_bpm(min_bpm),
+        "max_bpm": round_bpm(max_bpm),
+        "duration_seconds": plan.duration_seconds(),
+    })
+}
+
+fn build_descriptor_seed(descriptor: &GameDescriptor) -> u64 {
+    fnv1a64(
         format!(
             "{}|{}|{}|{}",
             descriptor.id,
@@ -914,7 +997,28 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
             descriptor.sounds.join(",")
         )
         .as_bytes(),
-    );
+    )
+}
+
+/// Builds the complete audio package for a validated descriptor.
+pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, String> {
+    let seed = build_descriptor_seed(descriptor);
+    let theme_id: &'static str = match descriptor.theme.as_deref() {
+        Some(requested) => match THEME_IDS.iter().copied().find(|id| *id == requested) {
+            Some(id) => id,
+            None => {
+                return Err(format!(
+                    "Неизвестная тема {requested:?} (доступны: {})",
+                    THEME_IDS.join(", ")
+                ));
+            }
+        },
+        None => default_theme_for_game(&descriptor.id),
+    };
+    if let Some(style) = master_style(theme_id) {
+        return build_master_orchestra_audio(descriptor, theme_id, style, seed);
+    }
+    let spec = theme_spec(theme_id).ok_or_else(|| format!("Тема {theme_id:?} не найдена"))?;
     let speaker = BeeperSpeaker::Piezo;
     let root_midi = spec.root_midi;
     let scale = spec.scale;
@@ -977,6 +1081,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         Instrument {
             id: "piezo",
             name: "Пьезо-пищалка ИМ".to_string(),
+            name_en: None,
             role: "effects",
             source: "electronika_beeper",
             program: None,
@@ -984,6 +1089,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         Instrument {
             id: "lead",
             name: lead.name.to_string(),
+            name_en: None,
             role: "melody",
             source: "synth",
             program: Some(LEAD_PROGRAM),
@@ -991,6 +1097,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         Instrument {
             id: "bass",
             name: bass.name.to_string(),
+            name_en: None,
             role: "bass",
             source: "synth",
             program: Some(BASS_PROGRAM),
@@ -998,6 +1105,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         Instrument {
             id: "pad",
             name: pad.name.to_string(),
+            name_en: None,
             role: "harmony",
             source: "synth",
             program: Some(PAD_PROGRAM),
@@ -1005,6 +1113,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         Instrument {
             id: "drums",
             name: "Аркадные ударные".to_string(),
+            name_en: None,
             role: "rhythm",
             source: "drum_kit",
             program: None,
@@ -1060,6 +1169,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         "theme": {
             "id": spec.id,
             "title": spec.title,
+            "kind": "chiptune",
             "source": spec.source,
             "bpm": bpm,
             "root": spec.root_label,
@@ -1068,6 +1178,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
             "loop_seconds": theme_loop_seconds,
             "continuous": true,
             "available": THEME_IDS,
+            "conductor": null,
         },
         "speaker": {
             "id": speaker.label(),
@@ -1084,6 +1195,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         "instruments": instruments.iter().map(|inst| json!({
             "id": inst.id,
             "name": inst.name,
+            "name_en": inst.name_en,
             "role": inst.role,
             "source": inst.source,
             "program": inst.program,
@@ -1104,7 +1216,9 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
             "duck_hold_ms": 120,
             "duck_release_ms": 300,
             "continuous": true,
+            "conductor": null,
         },
+        "orchestra": null,
         "events": {
             "max_per_second": dsm_audio::LIVE_MAX_EVENTS_PER_SECOND,
             "batch_max": 256,
@@ -1126,7 +1240,288 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         theme_title: spec.title,
         theme_loop_seconds,
         instruments,
-        score: plan_a,
+        score: Some(plan_a),
+        theme,
+        beep_theme,
+        cues,
+        preview,
+        plan,
+    })
+}
+
+fn build_master_orchestra_audio(
+    descriptor: &GameDescriptor,
+    theme_id: &'static str,
+    style: OrchestraStyle,
+    seed: u64,
+) -> Result<GameAudioBundle, String> {
+    if !MASTER_THEME_IDS.contains(&theme_id) {
+        return Err(format!("Тема {theme_id:?} не относится к Master Orchestra"));
+    }
+    let base_spec = theme_spec(default_theme_for_game(&descriptor.id)).unwrap_or(&THEME_TOKYO);
+    let root_midi = base_spec.root_midi;
+    let scale = base_spec.scale;
+    let bpm = base_spec.bpm;
+    let speaker = BeeperSpeaker::Piezo;
+    let preset = match descriptor.conductor.as_deref() {
+        Some(raw) => ConductorPreset::parse(raw.trim())
+            .ok_or_else(|| format!("Неизвестный темповый манёвр {raw:?}"))?,
+        None => default_conductor_preset(style),
+    };
+    let score = compose_orchestra_conducted(
+        style,
+        root_midi,
+        scale,
+        bpm,
+        THEME_LOOP_BARS as u16,
+        seed,
+        preset,
+    )
+    .map_err(|e| format!("Оркестр: {e}"))?;
+    let (rendered, stats) = render_orchestra(&score, PLANNER_RATE)
+        .map_err(|e| format!("Рендер оркестра: {e}"))?;
+    let loop_frames = orchestra_plan_frames(&score, PLANNER_RATE)
+        .map_err(|e| format!("Длина оркестра: {e}"))? as usize;
+    if loop_frames == 0 || rendered.frames() < loop_frames || rendered.channels() != 2 {
+        return Err("Рендер оркестра короче музыкального цикла".into());
+    }
+    // Seamless loop: fold the release/reverb tail after the last bar onto the
+    // start of the loop (same idea as the chiptune theme crossfade).
+    let samples = rendered.samples();
+    let mut out = vec![0.0_f32; loop_frames * 2];
+    out.copy_from_slice(&samples[..loop_frames * 2]);
+    let tail = (rendered.frames() - loop_frames).min(loop_frames);
+    for frame in 0..tail {
+        out[frame * 2] += samples[(loop_frames + frame) * 2];
+        out[frame * 2 + 1] += samples[(loop_frames + frame) * 2 + 1];
+    }
+    for sample in &mut out {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
+    let theme = AudioBuffer::stereo(PLANNER_RATE, out).map_err(|e| format!("Тема-оркестр: {e}"))?;
+    let theme_loop_seconds = theme.duration_seconds();
+    let conductor = score
+        .conductor
+        .as_ref()
+        .ok_or_else(|| "Оркестр без дирижёра".to_string())?;
+    let conductor_value = conductor_json(conductor);
+
+    // Chip motif is kept as a secondary beeper variant for consistency.
+    let request = PatternRequest {
+        seed: seed ^ 0x9E37_79B9_7F4A_7C15,
+        bpm,
+        bars: 2,
+        root_midi,
+        scale,
+        repeats: 1,
+    };
+    let beep_pattern = compose_pattern(&request).map_err(|e| format!("Партитура: {e}"))?;
+    let beep_options = ElectronikaOptions {
+        sample_rate: PLANNER_RATE,
+        speaker,
+        edge_mode: EdgeMode::Clean,
+        gain: 0.68,
+        tail_ms: 90.0,
+    };
+    let beep_theme = render_beeps(&beep_pattern, &beep_options)
+        .map_err(|e| format!("Рендер темы-пищалки: {e}"))?;
+
+    let sound_names: Vec<String> = if descriptor.sounds.is_empty() {
+        vec!["start".to_string(), "over".to_string()]
+    } else {
+        descriptor.sounds.clone()
+    };
+    let mut cues = Vec::with_capacity(sound_names.len());
+    for name in &sound_names {
+        cues.push(build_cue(descriptor, name, seed, root_midi, scale)?);
+    }
+    let mut preview_samples = Vec::new();
+    append_with_gap(&mut preview_samples, &theme, PREVIEW_GAP_MS);
+    for cue in &cues {
+        append_with_gap(&mut preview_samples, &cue.audio, PREVIEW_GAP_MS);
+    }
+    let raw_preview = AudioBuffer::stereo(PLANNER_RATE, preview_samples)
+        .map_err(|e| format!("Превью: {e}"))?;
+    let preview = Limiter::safe_master()
+        .process(&raw_preview, 1.0)
+        .map_err(|e| format!("Превью: {e}"))?;
+
+    let mut instruments = vec![Instrument {
+        id: "piezo",
+        name: "Пьезо-пищалка ИМ".to_string(),
+        name_en: None,
+        role: "effects",
+        source: "electronika_beeper",
+        program: None,
+    }];
+    let mut section_specs: Vec<&'static OrchestraSectionSpec> = Vec::new();
+    for part in &score.parts {
+        let spec = section_spec(&part.section)
+            .ok_or_else(|| format!("Секция оркестра {:?} не найдена", part.section))?;
+        section_specs.push(spec);
+        instruments.push(Instrument {
+            id: spec.id,
+            name: spec.name_ru.to_string(),
+            name_en: Some(spec.name_en.to_string()),
+            role: spec.family.id(),
+            source: if spec.drum { "drum_kit" } else { "synth" },
+            program: if spec.drum { None } else { Some(spec.program) },
+        });
+    }
+    let tracks_json: Vec<Value> = score
+        .parts
+        .iter()
+        .zip(section_specs.iter())
+        .map(|(part, spec)| {
+            json!({
+                "instrument": {
+                    "id": spec.id,
+                    "name": spec.name_ru,
+                    "name_en": spec.name_en,
+                    "family": spec.family.id(),
+                    "family_label": spec.family.label_ru(),
+                    "program": if spec.drum { Value::Null } else { json!(spec.program) },
+                    "drum": spec.drum,
+                    "pan": spec.pan,
+                    "gain": spec.gain,
+                },
+                "notes": part.notes.len(),
+                "drum": spec.drum,
+            })
+        })
+        .collect();
+    let families: Vec<Value> = dsm_audio::OrchestraFamily::ALL
+        .iter()
+        .filter_map(|family| {
+            let members: Vec<&'static OrchestraSectionSpec> = section_specs
+                .iter()
+                .copied()
+                .filter(|spec| spec.family == *family)
+                .collect();
+            if members.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "id": family.id(),
+                "label": family.label_ru(),
+                "label_en": family.label_en(),
+                "sections": members.iter().map(|s| json!({
+                    "id": s.id, "name": s.name_ru, "name_en": s.name_en,
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .collect();
+    let title = master_theme_title(style);
+    let score_json = json!({
+        "name": title,
+        "theme_id": theme_id,
+        "style": style.id(),
+        "bpm": bpm,
+        "bars": THEME_LOOP_BARS,
+        "parts": score.parts.len(),
+        "steps_per_bar": COMPOSER_STEPS_PER_BAR,
+        "loop_seconds": theme_loop_seconds,
+        "tracks": tracks_json,
+        "beep_steps": beep_pattern.steps.len(),
+        "duration_ms": theme_loop_seconds * 1000.0,
+        "conductor": conductor_value,
+    });
+    let orchestra_json = json!({
+        "style": style.id(),
+        "style_label": style.label_ru(),
+        "style_label_en": style.label_en(),
+        "families": families,
+        "parts": score.parts.len(),
+        "notes": score.note_count(),
+        "conductor": conductor_value,
+        "stats": {
+            "voices_started": stats.voices_started,
+            "voices_stolen": stats.voices_stolen,
+            "max_part_active_voices": stats.max_part_active_voices,
+            "output_peak": stats.output_peak,
+            "output_rms": stats.output_rms,
+        },
+    });
+    let plan = json!({
+        "schema": ELECTRONIKA_AUDIO_SCHEMA,
+        "game": descriptor.to_json(),
+        "theme": {
+            "id": theme_id,
+            "title": title,
+            "kind": "orchestra",
+            "source": "Master Orchestra: оригинальная оркестровая аранжировка по ключу, ладу и темпу игры",
+            "style": style.id(),
+            "style_label": style.label_ru(),
+            "bpm": bpm,
+            "root": base_spec.root_label,
+            "scale": base_spec.scale_label,
+            "bars": THEME_LOOP_BARS,
+            "loop_seconds": theme_loop_seconds,
+            "continuous": true,
+            "available": THEME_IDS,
+            "conductor": conductor_value,
+        },
+        "speaker": {
+            "id": speaker.label(),
+            "name": "Пьезо-пищалка ИМ",
+            "hardware": speaker.hardware_note(),
+        },
+        "key": {
+            "root": base_spec.root_label,
+            "root_midi": root_midi,
+            "scale": base_spec.scale_label,
+            "scale_id": scale.label(),
+            "bpm": bpm,
+        },
+        "instruments": instruments.iter().map(|inst| json!({
+            "id": inst.id,
+            "name": inst.name,
+            "name_en": inst.name_en,
+            "role": inst.role,
+            "source": inst.source,
+            "program": inst.program,
+        })).collect::<Vec<_>>(),
+        "score": score_json,
+        "orchestra": orchestra_json,
+        "effects": cues.iter().map(|cue| json!({
+            "name": cue.name,
+            "kind": cue.kind,
+            "label": effect_kind_label(cue.kind),
+            "pattern": cue.pattern_name,
+            "notes": cue.notes,
+            "duration_ms": cue.duration_ms,
+        })).collect::<Vec<_>>(),
+        "music": {
+            "loop_seconds": theme_loop_seconds,
+            "base_gain": dsm_audio::DEFAULT_MUSIC_GAIN,
+            "duck_gain": dsm_audio::LIVE_DUCK_GAIN,
+            "duck_hold_ms": 120,
+            "duck_release_ms": 300,
+            "continuous": true,
+            "conductor": conductor_value,
+        },
+        "events": {
+            "max_per_second": dsm_audio::LIVE_MAX_EVENTS_PER_SECOND,
+            "batch_max": 256,
+            "voices": dsm_audio::LIVE_MAX_VOICES,
+        },
+        "beep_theme_ms": beep_theme.duration_seconds() * 1000.0,
+        "theme_ms": theme_loop_seconds * 1000.0,
+        "preview_ms": preview.duration_seconds() * 1000.0,
+        "preview_bytes_f32": preview.samples().len() * 4,
+    });
+
+    Ok(GameAudioBundle {
+        descriptor: descriptor.clone(),
+        speaker,
+        root_midi,
+        scale,
+        bpm,
+        theme_id,
+        theme_title: title,
+        theme_loop_seconds,
+        instruments,
+        score: None,
         theme,
         beep_theme,
         cues,
@@ -1160,6 +1555,10 @@ mod tests {
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "controls": ["jump"]})).is_err());
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "sounds": ["Bad Sound"]})).is_err());
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "theme": "nope"})).is_err());
+        assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "theme": "master-epic", "conductor": "nope"})).is_err());
+        let mastered = GameDescriptor::parse(&json!({"id": "ok", "title": "X", "theme": "master-epic", "conductor": "manoeuvre"})).unwrap();
+        assert_eq!(mastered.conductor.as_deref(), Some("maneuver"));
+        assert_eq!(mastered.to_json()["conductor"], "maneuver");
         let many: Vec<String> = (0..=MAX_GAME_SOUNDS).map(|i| format!("s{i}")).collect();
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "sounds": many})).is_err());
         let parsed = GameDescriptor::parse(&json!({
@@ -1190,7 +1589,10 @@ mod tests {
             assert_eq!(bundle.instruments.len(), 5);
             assert_eq!(bundle.plan["instruments"].as_array().unwrap().len(), 5);
             // Theme is an 8-bar seamless loop (two 4-bar plans).
-            assert_eq!(bundle.score.tracks.len(), 4);
+            assert_eq!(bundle.score.as_ref().unwrap().tracks.len(), 4);
+            assert_eq!(bundle.plan["theme"]["kind"], "chiptune");
+            assert!(bundle.plan["theme"]["conductor"].is_null());
+            assert!(bundle.plan["orchestra"].is_null());
             assert_eq!(bundle.plan["score"]["bars"], THEME_LOOP_BARS);
             assert_eq!(bundle.plan["score"]["tracks"].as_array().unwrap().len(), 4);
             assert!(bundle.plan["theme"]["continuous"] == true);
@@ -1232,7 +1634,7 @@ mod tests {
         assert_eq!(bundle.plan["theme"]["id"], "tokyo-drift");
         assert!(bundle.plan["theme"]["title"].as_str().unwrap().contains("дрифт"));
         // Hook: B4 -> D#5 -> A#4 -> A#4 -> A#4 in the first bar (lead track).
-        let lead = &bundle.score.tracks[0];
+        let lead = &bundle.score.as_ref().unwrap().tracks[0];
         let first_notes: Vec<(u16, u8)> = lead.notes.iter().take(5).map(|n| (n.start_step, n.midi)).collect();
         assert_eq!(
             first_notes,
@@ -1275,5 +1677,102 @@ mod tests {
         assert_eq!(effect_kind("bonus"), "reward");
         assert_eq!(effect_kind("burn"), "negative");
         assert_eq!(effect_kind("game_over"), "over");
+    }
+
+    #[test]
+    fn master_orchestra_themes_render_orchestral_loops_with_conductor() {
+        // Epic: all families, master-arc conductor (slow suspense → build →
+        // fast hold → release back to the start).
+        let mut d = descriptor("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]);
+        d.theme = Some("master-epic".into());
+        let epic = build_game_audio(&d).unwrap();
+        assert_eq!(epic.theme_id, "master-epic");
+        assert!(epic.score.is_none());
+        assert_eq!(epic.plan["theme"]["kind"], "orchestra");
+        assert_eq!(epic.plan["theme"]["style"], "epic");
+        assert!(epic.plan["theme"]["title"].as_str().unwrap().contains("Мастер-оркестр"));
+        assert_eq!(epic.plan["orchestra"]["style"], "epic");
+        assert_eq!(epic.plan["orchestra"]["parts"], 18);
+        assert_eq!(epic.plan["instruments"].as_array().unwrap().len(), 19);
+        assert_eq!(epic.plan["score"]["tracks"].as_array().unwrap().len(), 18);
+        assert_eq!(epic.plan["score"]["bars"], THEME_LOOP_BARS);
+        let families: Vec<&str> = epic.plan["orchestra"]["families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_str().unwrap())
+            .collect();
+        for expected in ["strings", "choir", "brass", "woodwinds", "keyboards", "harp", "percussion", "drums"] {
+            assert!(families.contains(&expected), "epic orchestra lacks {expected}: {families:?}");
+        }
+        let cond = &epic.plan["theme"]["conductor"];
+        assert_eq!(cond["schema"], CONDUCTOR_SCHEMA);
+        let moves = cond["moves"].as_array().unwrap();
+        assert_eq!(moves.len(), 4);
+        assert_eq!(moves[0]["kind"], "hold");
+        assert_eq!(moves[1]["kind"], "tension");
+        assert_eq!(moves[3]["kind"], "ritardando");
+        let min_bpm = cond["min_bpm"].as_f64().unwrap();
+        let max_bpm = cond["max_bpm"].as_f64().unwrap();
+        assert!(min_bpm < epic.bpm as f64 * 0.8, "master arc starts slow: {min_bpm}");
+        assert!(max_bpm > epic.bpm as f64 * 1.05, "master arc climax is fast: {max_bpm}");
+        assert!(epic.theme_loop_seconds > 8.0 * 4.0 * 60.0 / epic.bpm as f64 - 0.5);
+        assert!((epic.theme.duration_seconds() - epic.theme_loop_seconds).abs() < 0.001);
+        assert!(epic.theme.peak() > 0.05 && epic.theme.peak() <= 1.0);
+        assert!(epic.theme.samples().iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert!(epic.cues.len() == 4);
+        assert!(epic.preview.duration_seconds() > epic.theme.duration_seconds());
+        // (The full planner determinism check for chiptune themes lives in
+        // `planner_is_deterministic_and_fallback_cues_exist`; the orchestra
+        // renderer itself is verified deterministic in dsm-audio unit tests.)
+
+        // Hybrid with "hold": steady tempo, no accelerando.
+        let mut h = descriptor("nu-pogodi", "Ну, погоди!", &["start", "catch", "over"]);
+        h.theme = Some("master-hybrid".into());
+        h.conductor = Some("hold".into());
+        let hybrid = build_game_audio(&h).unwrap();
+        assert_eq!(hybrid.theme_id, "master-hybrid");
+        assert_eq!(hybrid.plan["orchestra"]["style"], "hybrid");
+        assert!(hybrid.plan["orchestra"]["parts"].as_u64().unwrap() >= 12);
+        let hcond = &hybrid.plan["theme"]["conductor"];
+        assert_eq!(hcond["moves"].as_array().unwrap().len(), 1);
+        assert_eq!(hcond["moves"][0]["kind"], "hold");
+        assert!((hcond["min_bpm"].as_f64().unwrap() - hybrid.bpm as f64).abs() < 0.01);
+        assert!((hcond["max_bpm"].as_f64().unwrap() - hybrid.bpm as f64).abs() < 0.01);
+        assert!((hybrid.theme_loop_seconds - 8.0 * 4.0 * 60.0 / hybrid.bpm as f64).abs() < 0.02);
+
+        // Chamber with "maneuver": fast → slow → rubato → fast; "suspense" holds
+        // a slow quiet pulse (max tempo at or below base).
+        let mut c = descriptor("tainy-okeana", "Тайны океана", &["start", "pearl", "over"]);
+        c.theme = Some("master-chamber".into());
+        c.conductor = Some("maneuver".into());
+        let chamber = build_game_audio(&c).unwrap();
+        let ccond = &chamber.plan["theme"]["conductor"];
+        let kinds: Vec<&str> = ccond["moves"].as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect();
+        assert!(kinds.contains(&"rubato") && kinds.contains(&"ritardando") && kinds.contains(&"accelerando"), "{kinds:?}");
+        assert!(ccond["min_bpm"].as_f64().unwrap() < chamber.bpm as f64 * 0.85);
+        assert!(ccond["max_bpm"].as_f64().unwrap() > chamber.bpm as f64 * 1.05);
+        assert!(chamber.plan["orchestra"]["families"].as_array().unwrap().len() >= 4);
+        assert!(chamber.plan["orchestra"]["parts"].as_u64().unwrap() >= 9);
+        // Chamber "suspense" is covered by the conductor unit tests; the
+        // planner override path is already exercised by hold/maneuver/build.
+
+        // Every master theme id maps to a style (arcade/build path is covered
+        // by the dsm-audio conductor + orchestra unit tests).
+        for id in MASTER_THEME_IDS {
+            assert!(master_style(id).is_some(), "master style for {id}");
+        }
+        // Unknown theme / conductor override are rejected.
+        let mut bad = descriptor("x", "X", &["start"]);
+        bad.theme = Some("master-nope".into());
+        assert!(build_game_audio(&bad).is_err());
+        let mut badc = descriptor("x", "X", &["start"]);
+        badc.theme = Some("master-epic".into());
+        badc.conductor = Some("warp".into());
+        assert!(build_game_audio(&badc).is_err());
+        // Every theme id is reachable.
+        assert_eq!(THEME_IDS.len(), 10);
+        assert_eq!(master_style("master-epic"), Some(OrchestraStyle::Epic));
+        assert_eq!(master_style("nope"), None);
     }
 }

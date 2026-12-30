@@ -91,3 +91,15 @@
   .el-game-card, .el-pad-btn { transition: none; }
   .el-pad-btn:active { transform: none; }
 }
+
+/* 0.2.11-beta.1 (iteration 2): theme + conductor selects in the game audio card */
+.el-audio-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 4px; }
+.el-audio-pick .el-mini-label { margin: 0; }
+.el-audio-pick .el-select {
+  min-width: 0; max-width: 100%; flex: 1 1 140px; padding: 5px 8px; border-radius: 8px;
+  border: 1px solid var(--line, rgba(255,255,255,0.16));
+  background: var(--surface-2, rgba(255,255,255,0.06));
+  color: inherit; font: inherit; font-size: 0.82rem;
+}
+.el-audio-pick .el-select option { color: #111; background: #fff; }
+@media (max-width: 520px) { .el-audio-pick .el-select { flex-basis: 100%; } }

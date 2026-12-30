@@ -19,9 +19,10 @@
 //! no external model.
 
 use crate::buffer::AudioBuffer;
+use crate::conductor::{ConductorPlan, ConductorPreset};
 use crate::error::{AudioError, Result};
 use crate::limiter::Limiter;
-use crate::midi::{ChannelMessage, Smf, SmfEvent, SmfTrack};
+use crate::midi::{ChannelMessage, Smf, SmfEvent, SmfTrack, TempoMap};
 use crate::mixer::{mix_tracks, MixTrack};
 use crate::pattern::PatternScale;
 use crate::render::{render_smf_with_stats, RenderOptions, DEFAULT_MAX_VOICES};
@@ -300,6 +301,9 @@ pub struct OrchestraScore {
     pub parts: Vec<OrchestraPart>,
     /// Master gain (`0.0..=4.0`, default 1.0).
     pub master_gain: f32,
+    /// Optional conductor plan (tempo maneuvers + dynamic envelope). When
+    /// `None` the score plays at a steady `bpm`.
+    pub conductor: Option<ConductorPlan>,
 }
 
 impl OrchestraScore {
@@ -328,6 +332,10 @@ impl OrchestraScore {
                 "orchestra score needs 1..={MAX_ORCHESTRA_PARTS} parts, got {}",
                 self.parts.len()
             )));
+        }
+        if let Some(conductor) = &self.conductor {
+            conductor.validate_moves()?;
+            conductor.validate(self.bars)?;
         }
         let total_steps = self.bars as u32 * ORCHESTRA_STEPS_PER_BAR as u32;
         let mut total_notes = 0_usize;
@@ -429,7 +437,15 @@ pub fn render_orchestra(
         )));
     }
     let plan_ticks = score.bars as u64 * 4 * ORCHESTRA_PPQN as u64;
-    let tempo_events = [(0_u64, (60_000_000.0 / score.bpm as f64).round() as u32)];
+    let steady_tempo = (60_000_000.0 / score.bpm as f64).round() as u32;
+    let tempo_events: Vec<(u64, u32)> = match &score.conductor {
+        Some(plan) => plan.tempo_events(ORCHESTRA_PPQN),
+        None => vec![(0, steady_tempo)],
+    };
+    let expression_events: Vec<(u64, u8)> = match &score.conductor {
+        Some(plan) => plan.expression_events(ORCHESTRA_PPQN),
+        None => Vec::new(),
+    };
     let reverb = ReverbOptions::new(
         ORCHESTRA_REVERB_MIX,
         ORCHESTRA_REVERB_DECAY,
@@ -451,7 +467,7 @@ pub fn render_orchestra(
         let spec = section_spec(&part.section).ok_or_else(|| {
             AudioError::InvalidArgument(format!("unknown orchestra section {:?}", part.section))
         })?;
-        let smf = build_part_smf(spec, part, &tempo_events, plan_ticks);
+        let smf = build_part_smf(spec, part, &tempo_events, &expression_events, plan_ticks);
         let bank = build_section_bank(spec)?;
         let (buffer, part_stats) = render_smf_with_stats(&smf, &bank, &options)?;
         stats.voices_started += part_stats.notes_started;
@@ -526,6 +542,7 @@ fn build_part_smf(
     spec: &OrchestraSectionSpec,
     part: &OrchestraPart,
     tempo_events: &[(u64, u32)],
+    expression_events: &[(u64, u8)],
     plan_ticks: u64,
 ) -> Smf {
     let ticks_per_step = ORCHESTRA_PPQN / ORCHESTRA_STEPS_PER_BEAT;
@@ -555,6 +572,16 @@ fn build_part_smf(
             program: if spec.drum { 0 } else { spec.program },
         }),
     );
+    for &(tick, value) in expression_events {
+        events.push(
+            tick,
+            SmfEvent::Channel(ChannelMessage::ControlChange {
+                channel,
+                controller: 11,
+                value,
+            }),
+        );
+    }
     let mut notes = part.notes.clone();
     notes.sort_unstable_by_key(|note| (note.start_step, note.midi, note.length_steps));
     for note in notes {
@@ -612,14 +639,23 @@ pub fn orchestra_to_smf(score: &OrchestraScore) -> Result<Smf> {
     }
     let plan_ticks = score.bars as u64 * 4 * ORCHESTRA_PPQN as u64;
     let ticks_per_step = ORCHESTRA_PPQN / ORCHESTRA_STEPS_PER_BEAT;
-    let tempo = (60_000_000.0 / score.bpm as f64).round() as u32;
+    let tempo_events: Vec<(u64, u32)> = match &score.conductor {
+        Some(plan) => plan.tempo_events(ORCHESTRA_PPQN),
+        None => vec![(0, (60_000_000.0 / score.bpm as f64).round() as u32)],
+    };
+    let expression_events: Vec<(u64, u8)> = match &score.conductor {
+        Some(plan) => plan.expression_events(ORCHESTRA_PPQN),
+        None => Vec::new(),
+    };
     let mut conductor = SmfTrack::new();
-    conductor.push(
-        0,
-        SmfEvent::Tempo {
-            microseconds_per_quarter: tempo,
-        },
-    );
+    for &(tick, microseconds_per_quarter) in &tempo_events {
+        conductor.push(
+            tick,
+            SmfEvent::Tempo {
+                microseconds_per_quarter,
+            },
+        );
+    }
     conductor.push(
         plan_ticks,
         SmfEvent::Channel(ChannelMessage::ControlChange {
@@ -644,6 +680,16 @@ pub fn orchestra_to_smf(score: &OrchestraScore) -> Result<Smf> {
                 program: if spec.drum { 0 } else { spec.program },
             }),
         );
+        for &(tick, value) in &expression_events {
+            events.push(
+                tick,
+                SmfEvent::Channel(ChannelMessage::ControlChange {
+                    channel,
+                    controller: 11,
+                    value,
+                }),
+            );
+        }
         let mut notes = part.notes.clone();
         notes.sort_unstable_by_key(|note| (note.start_step, note.midi, note.length_steps));
         for note in notes {
@@ -673,6 +719,34 @@ pub fn orchestra_to_smf(score: &OrchestraScore) -> Result<Smf> {
         ppqn: ORCHESTRA_PPQN,
         tracks,
     })
+}
+
+/// Musical duration of the score without the release tail, seconds (steady
+/// tempo or the conductor's quantized tempo map).
+pub fn orchestra_duration_seconds(score: &OrchestraScore) -> Result<f64> {
+    score.validate()?;
+    match &score.conductor {
+        Some(plan) => Ok(plan.duration_seconds()),
+        None => Ok(score.bars as f64 * 4.0 * 60.0 / score.bpm as f64),
+    }
+}
+
+/// Exact number of frames of the musical timeline (without the release tail)
+/// at `sample_rate` — useful for seamless loop lengths.
+pub fn orchestra_plan_frames(score: &OrchestraScore, sample_rate: u32) -> Result<u64> {
+    score.validate()?;
+    if !(8_000..=192_000).contains(&sample_rate) {
+        return Err(AudioError::InvalidArgument(format!(
+            "orchestra sample rate {sample_rate} must be in 8000..=192000 Hz"
+        )));
+    }
+    let plan_ticks = score.bars as u64 * 4 * ORCHESTRA_PPQN as u64;
+    let tempo_events: Vec<(u64, u32)> = match &score.conductor {
+        Some(plan) => plan.tempo_events(ORCHESTRA_PPQN),
+        None => vec![(0, (60_000_000.0 / score.bpm as f64).round() as u32)],
+    };
+    let map = TempoMap::new(ORCHESTRA_PPQN, &tempo_events)?;
+    Ok(map.frame_at_tick(plan_ticks, sample_rate))
 }
 
 // ---------------------------------------------------------------------------
@@ -1211,7 +1285,20 @@ fn part_drums(ctx: &ComposeCtx, section: &str, style_hint: u8) -> OrchestraPart 
     OrchestraPart::new(section, notes, 1.0)
 }
 
-/// Generates an original, deterministic master-orchestra score.
+/// Default conductor preset for an orchestra style: `epic` follows the master
+/// arc (suspense → build → climax → release), `chamber` holds the tempo,
+/// `hybrid` manoeuvres and `arcade` builds up.
+pub const fn default_conductor_preset(style: OrchestraStyle) -> ConductorPreset {
+    match style {
+        OrchestraStyle::Epic => ConductorPreset::MasterArc,
+        OrchestraStyle::Chamber => ConductorPreset::Hold,
+        OrchestraStyle::Hybrid => ConductorPreset::Maneuver,
+        OrchestraStyle::Arcade => ConductorPreset::Build,
+    }
+}
+
+/// Generates an original, deterministic master-orchestra score with the
+/// style's default conductor preset (see [`default_conductor_preset`]).
 ///
 /// The form follows a four-phase arc: quiet suspense intro → build → climax
 /// → release. All notes come from the chosen scale, the seeded melody and the
@@ -1223,6 +1310,28 @@ pub fn compose_orchestra(
     bpm: u16,
     bars: u16,
     seed: u64,
+) -> Result<OrchestraScore> {
+    compose_orchestra_conducted(
+        style,
+        root_midi,
+        scale,
+        bpm,
+        bars,
+        seed,
+        default_conductor_preset(style),
+    )
+}
+
+/// Like [`compose_orchestra`] but with an explicit conductor preset: `hold`,
+/// `build`, `slowdown`, `suspense`, `maneuver` or `master-arc`.
+pub fn compose_orchestra_conducted(
+    style: OrchestraStyle,
+    root_midi: u8,
+    scale: PatternScale,
+    bpm: u16,
+    bars: u16,
+    seed: u64,
+    preset: ConductorPreset,
 ) -> Result<OrchestraScore> {
     if !(36..=84).contains(&root_midi) {
         return Err(AudioError::InvalidArgument(format!(
@@ -1322,12 +1431,18 @@ pub fn compose_orchestra(
         .into_iter()
         .filter(|part| !part.notes.is_empty())
         .collect();
+    let conductor = ConductorPlan::from_preset(preset, bpm, bars)?;
     let score = OrchestraScore {
-        title: format!("Master Orchestra · {} · seed {seed}", style.id()),
+        title: format!(
+            "Master Orchestra · {} · {} · seed {seed}",
+            style.id(),
+            preset.id()
+        ),
         bpm,
         bars,
         parts,
         master_gain: 1.0,
+        conductor: Some(conductor),
     };
     score.validate()?;
     Ok(score)
@@ -1391,6 +1506,7 @@ mod tests {
             bars: 2,
             parts: vec![OrchestraPart::new("violins1", vec![note(0, 4, 72, 90)], 1.0)],
             master_gain: 1.0,
+            conductor: None,
         };
         base.validate().unwrap();
         let mut bad = base.clone();
@@ -1424,8 +1540,12 @@ mod tests {
         let mut bad = base.clone();
         bad.parts[0].gain = 0.0;
         assert!(bad.validate().is_err());
-        let mut bad = base;
+        let mut bad = base.clone();
         bad.master_gain = f32::NAN;
+        assert!(bad.validate().is_err());
+        // A conductor that does not span the score bars is rejected.
+        let mut bad = base;
+        bad.conductor = Some(ConductorPlan::from_preset(ConductorPreset::Hold, 120, 1).unwrap());
         assert!(bad.validate().is_err());
     }
 
@@ -1507,8 +1627,65 @@ mod tests {
     }
 
     #[test]
+    fn conductor_changes_tempo_duration_and_dynamics_in_render_and_smf() {
+        let hold =
+            compose_orchestra_conducted(OrchestraStyle::Chamber, 60, PatternScale::NaturalMinor, 120, 2, 5, ConductorPreset::Hold)
+                .unwrap();
+        let build =
+            compose_orchestra_conducted(OrchestraStyle::Chamber, 60, PatternScale::NaturalMinor, 120, 2, 5, ConductorPreset::Build)
+                .unwrap();
+        let hold_dur = orchestra_duration_seconds(&hold).unwrap();
+        let build_dur = orchestra_duration_seconds(&build).unwrap();
+        assert!((hold_dur - 4.0).abs() < 0.01, "hold {hold_dur}");
+        assert!(build_dur > 4.3, "build starts slow: {build_dur}");
+        let hold_frames = orchestra_plan_frames(&hold, 8_000).unwrap();
+        let build_frames = orchestra_plan_frames(&build, 8_000).unwrap();
+        assert_eq!(hold_frames, 32_000);
+        assert!(build_frames > hold_frames);
+        let (hold_buf, _) = render_orchestra(&hold, 8_000).unwrap();
+        let (build_buf, _) = render_orchestra(&build, 8_000).unwrap();
+        assert!(build_buf.frames() > hold_buf.frames());
+        assert!(build_buf.peak() > 0.02);
+
+        // The SMF carries the fine tempo map and CC11 dynamics on every part.
+        let smf = orchestra_to_smf(&build).unwrap();
+        let map = smf.tempo_map().unwrap();
+        let first_us = map.tempo_at_tick(0);
+        assert!((first_us as i64 - 581_395).abs() <= 2, "first tempo {first_us}");
+        let last_tempo = map.tempo_at_tick(7 * 480 + 240);
+        assert!(last_tempo < 450_000, "build ends fast: {last_tempo}");
+        let mut cc11_values = std::collections::BTreeSet::new();
+        for track in &smf.tracks[1..] {
+            for ev in &track.events {
+                if let SmfEvent::Channel(ChannelMessage::ControlChange {
+                    controller: 11,
+                    value,
+                    ..
+                }) = &ev.event
+                {
+                    cc11_values.insert(*value);
+                }
+            }
+        }
+        assert!(cc11_values.len() > 3, "dynamics must change over time: {cc11_values:?}");
+        assert!(*cc11_values.iter().max().unwrap() > *cc11_values.iter().min().unwrap() + 30);
+        // The tuned render uses the same plan as the SMF.
+        let (min_bpm, max_bpm) = build.conductor.as_ref().unwrap().tempo_range();
+        assert!(min_bpm < 110.0 && max_bpm > 145.0, "{min_bpm}..{max_bpm}");
+    }
+
+    #[test]
     fn orchestra_to_smf_has_conductor_parts_and_drum_channel() {
-        let score = compose_orchestra(OrchestraStyle::Arcade, 60, PatternScale::Major, 120, 2, 5).unwrap();
+        let score = compose_orchestra_conducted(
+            OrchestraStyle::Arcade,
+            60,
+            PatternScale::Major,
+            120,
+            2,
+            5,
+            ConductorPreset::Hold,
+        )
+        .unwrap();
         let smf = orchestra_to_smf(&score).unwrap();
         assert_eq!(smf.format, 1);
         assert_eq!(smf.tracks.len(), score.parts.len() + 1);
