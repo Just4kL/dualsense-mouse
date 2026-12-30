@@ -167,11 +167,13 @@ impl AudioService {
 
     /// Renders and plays a skin soundscape event (original procedural sounds).
     /// Offline failures (no WASAPI device) degrade gracefully into the status.
-    pub fn play_skin_sound(&mut self, kind: &str, pan: f32) -> Result<Value, String> {
+    pub fn play_skin_sound(&mut self, kind: &str, pan: f32, volume_percent: u8) -> Result<Value, String> {
         let parsed = crate::skins::SkinSoundKind::parse(kind)
             .ok_or_else(|| format!("Неизвестный звук шкурки {kind:?}"))?;
         self.skin_last_sound = Some(parsed.id().to_string());
         self.skin_last_error = None;
+        let volume_percent = volume_percent.min(100);
+        let factor = (volume_percent as f32 / 60.0).clamp(0.0, 1.6);
         match parsed {
             crate::skins::SkinSoundKind::AmbientStop => {
                 self.stop_skin_audio();
@@ -182,7 +184,8 @@ impl AudioService {
                     old.stop();
                 }
                 let buffer = crate::skins::render_skin_sound(parsed, 0.0)?;
-                let mut live = LivePlayer::new(buffer, Vec::new(), 0.32, 0.85)
+                let ambient_volume = (0.32 * factor).clamp(0.0, 1.0);
+                let mut live = LivePlayer::new(buffer, Vec::new(), ambient_volume, 0.85)
                     .map_err(|e| format!("Skin ambient: {e}"))?;
                 let outcome = live.start();
                 let (state, error) = match outcome {
@@ -207,7 +210,7 @@ impl AudioService {
                     self.skin_player = Some(Player::new());
                 }
                 let player = self.skin_player.as_mut().expect("skin player");
-                let _ = player.set_volume(0.55);
+                let _ = player.set_volume((0.55 * factor).clamp(0.0, 1.0));
                 match player.play_buffer(buffer) {
                     Ok(()) => {
                         self.skin_last_error = None;
@@ -258,6 +261,7 @@ impl AudioService {
             "last_error": self.skin_last_error,
             "playback": playback,
             "ambient": ambient_playing,
+            "volume_step": if let Some(player) = self.skin_player.as_mut() { player.volume() } else { 0.0 },
         })
     }
 

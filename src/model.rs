@@ -1140,6 +1140,8 @@ pub struct AppSettings {
     pub ui_skin: String,
     /// Skin soundscape (ambient, UI sounds, spatial reactions) enabled.
     pub ui_skin_sounds: bool,
+    /// Skin soundscape volume in percent (0..100, default 60 = nominal).
+    pub ui_skin_volume: u8,
     /// Opt-in local Steam wallpaper in the lower layer: top games of the last
     /// 2 weeks from local Steam files only (no network). Default off.
     pub ui_steam_wallpaper: bool,
@@ -1231,6 +1233,7 @@ impl Default for AppSettings {
             ui_effect_theme: UiEffectTheme::Auto,
             ui_skin: "default".into(),
             ui_skin_sounds: true,
+            ui_skin_volume: 60,
             ui_steam_wallpaper: false,
             ui_custom_wallpaper: false,
             ui_wallpaper_blur: 8,
@@ -1281,6 +1284,7 @@ impl AppSettings {
             .take(32)
             .collect();
         a.ui_skin = if skin_id.is_empty() { "default".into() } else { skin_id };
+        a.ui_skin_volume = a.ui_skin_volume.min(100);
         a
     }
 }

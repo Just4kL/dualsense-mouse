@@ -1969,3 +1969,13 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Звук заставки…": "Playing splash…",
   "Шкурка не найдена": "Skin not found"
 });
+Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
+  "Звук для прослушивания": "Sound to preview",
+  "Заставка": "Splash",
+  "Включение": "Power on",
+  "Выключение": "Power off",
+  "Клик": "Click",
+  "Переход": "Transition",
+  "Эмбиент": "Ambient",
+  "Громкость оболочки": "Shell volume"
+});

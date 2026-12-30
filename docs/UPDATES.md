@@ -1431,3 +1431,18 @@ Authentication для внутренней ротации токена подп�
 - **QA/очистка:** новые unit/CDP/API/static проверки; `run-qa.ps1` по
   умолчанию хранит только последний отчёт (`-KeepReports 1`).
 - **DOOM не входит в сборку (RC9.8):** `doom.exe`/`doom1.wad` исключены из `installer/build-msi.ps1`, `installer/DualSenseMouse.wxs` и `suite-artifacts.ps1`; обновление ядра их не трогает, локальный запуск — только если файлы уже лежат рядом с EXE.
+
+
+## Шкурки: громкость и предпросмотр звуков (0.2.12-beta.2)
+
+- `app.ui_skin_volume` (0–100, по умолчанию 60) + ползунок «Громкость
+  оболочки» в Настройки → Оформление; масштабирует `Player`/`LivePlayer`
+  звуковой оболочки; API `POST /api/skins/settings {volume}`,
+  `GET /api/skins` (`skin_volume`).
+- Селектор звука для «Послушать»: `splash`, `power-on`, `power-off`, `click`,
+  `transition`, `error`, `ambient` (всё синтезируется Audio Engine; dry-run
+  рендерит офлайн).
+- Полировка: авто-активация импортированной шкурки, `ambient-stop` работает
+  при выключенном звуке, разведены splash/power-on/power-off без наложения,
+  в `vice-pastel` добавлен слой `cruiser.svg` (11 слоёв, 3 SVG), DOOM
+  исключён из installer/QA/доков.

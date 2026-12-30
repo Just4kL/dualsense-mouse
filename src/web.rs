@@ -924,7 +924,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "battery_health": crate::battery::json(shared),
         "locator": crate::locator::json(shared),
         "wallpaper": wallpaper_status_response(shared),
-        "skins": crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds),
+        "skins": crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds, cfg.app.ui_skin_volume),
         "license": crate::license::status_json(&crate::v2config::data_dir()),
         "reports": crate::reporter::status_json(shared),
         "logs": log::entries(200),
@@ -1332,7 +1332,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         }
         ("GET", "/api/skins") => {
             let cfg = shared.cfg_arc();
-            send_json(stream, 200, &crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds));
+            send_json(stream, 200, &crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds, cfg.app.ui_skin_volume));
         }
         ("GET", "/api/skins/active") => {
             let cfg = shared.cfg_arc();
@@ -1346,7 +1346,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     send_json(stream, 200, &json!({
                         "ok": true,
                         "installed": manifest,
-                        "catalog": crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds),
+                        "catalog": crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds, cfg.app.ui_skin_volume),
                     }));
                 }
                 Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
@@ -1369,7 +1369,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 send_json(stream, 200, &json!({
                     "ok": true,
                     "active": id,
-                    "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds),
+                    "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds, clean.app.ui_skin_volume),
                     "config": clean,
                     "save": save_json(shared),
                     "cfg_seq": shared.cfg_seq(),
@@ -1378,16 +1378,19 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         }
         ("POST", "/api/skins/settings") => {
             #[derive(serde::Deserialize)]
-            struct B { #[serde(default)] sounds: Option<bool> }
+            struct B { #[serde(default)] sounds: Option<bool>, #[serde(default)] volume: Option<u8> }
             let b: B = parse_json(&req)?;
             let mut cfg = (*shared.cfg_arc()).clone();
             if let Some(sounds) = b.sounds {
                 cfg.app.ui_skin_sounds = sounds;
             }
+            if let Some(volume) = b.volume {
+                cfg.app.ui_skin_volume = volume.min(100);
+            }
             let clean = shared.replace_cfg(cfg);
             send_json(stream, 200, &json!({
                 "ok": true,
-                "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds),
+                "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds, clean.app.ui_skin_volume),
                 "config": clean,
                 "save": save_json(shared),
                 "cfg_seq": shared.cfg_seq(),
@@ -1406,7 +1409,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     let clean = shared.replace_cfg(cfg);
                     send_json(stream, 200, &json!({
                         "ok": true,
-                        "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds),
+                        "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds, clean.app.ui_skin_volume),
                         "config": clean,
                         "save": save_json(shared),
                         "cfg_seq": shared.cfg_seq(),
@@ -1464,7 +1467,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     .audio
                     .lock()
                     .map_err(|_| "Audio Engine недоступен".to_string())
-                    .and_then(|mut audio| audio.play_skin_sound(&b.kind, b.pan));
+                    .and_then(|mut audio| audio.play_skin_sound(&b.kind, b.pan, cfg.app.ui_skin_volume));
                 match result {
                     Ok(status) => send_json(stream, 200, &json!({"ok": true, "audio": status})),
                     Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),

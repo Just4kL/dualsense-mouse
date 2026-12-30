@@ -286,6 +286,11 @@ body.has-skin .app.is-skin-parallax { transition: transform 160ms ease-out; }
 .skin-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .skin-row .select { flex: 1 1 240px; min-width: 0; min-height: 34px; }
 .skin-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: color-mix(in srgb, var(--accent, #FF7EB6) 18%, transparent); color: var(--text-2); border: 1px solid color-mix(in srgb, var(--accent, #FF7EB6) 32%, transparent); }
+.skin-preview-row { margin-top: 0; }
+.skin-preview-kind { flex: 0 1 180px; min-width: 130px; min-height: 34px; }
+.skin-volume-row { gap: 10px; }
+.skin-volume-row input[type="range"] { flex: 1 1 160px; min-width: 90px; accent-color: var(--skin-accent, #FF7EB6); }
+.skin-volume-val { min-width: 42px; text-align: right; font-weight: 700; color: var(--text-2); }
 .skin-preview-strip { display: flex; gap: 6px; height: 10px; border-radius: 999px; overflow: hidden; margin-top: 2px; }
 .skin-preview-strip span { flex: 1; border-radius: 999px; }
 

@@ -34,6 +34,7 @@
     mountTimer: 0,
     error: '',
     liveCount: 0,
+    previewKind: 'splash',
     tiltX: 0,
     tiltY: 0
   };
@@ -496,7 +497,23 @@
         '<button type="button" class="btn btn-soft btn-sm" id="skin-import-btn">' + esc(t('Импорт ZIP…', 'Import ZIP…')) + '</button>' +
         '<input type="file" id="skin-import-file" accept=".zip,application/zip" hidden>' +
         '<button type="button" class="btn btn-ghost btn-sm" id="skin-delete-btn">' + esc(t('Удалить', 'Delete')) + '</button>' +
+      '</div>' +
+      '<div class="skin-row skin-preview-row">' +
+        '<select id="skin-preview-kind" class="select skin-preview-kind" aria-label="' + esc(t('Звук для прослушивания', 'Sound to preview')) + '">' +
+          '<option value="splash">' + esc(t('Заставка', 'Splash')) + '</option>' +
+          '<option value="power-on">' + esc(t('Включение', 'Power on')) + '</option>' +
+          '<option value="power-off">' + esc(t('Выключение', 'Power off')) + '</option>' +
+          '<option value="click">' + esc(t('Клик', 'Click')) + '</option>' +
+          '<option value="transition">' + esc(t('Переход', 'Transition')) + '</option>' +
+          '<option value="error">' + esc(t('Ошибка', 'Error')) + '</option>' +
+          '<option value="ambient">' + esc(t('Эмбиент', 'Ambient')) + '</option>' +
+        '</select>' +
         '<button type="button" class="btn btn-ghost btn-sm" id="skin-preview-btn">' + esc(t('Послушать', 'Preview sound')) + '</button>' +
+      '</div>' +
+      '<div class="skin-row skin-volume-row">' +
+        '<span class="el-mini-label">' + esc(t('Громкость оболочки', 'Shell volume')) + '</span>' +
+        '<input type="range" id="skin-volume" min="0" max="100" step="5" value="60" aria-label="' + esc(t('Громкость оболочки', 'Shell volume')) + '">' +
+        '<span class="skin-volume-val" id="skin-volume-val">60%</span>' +
       '</div>' +
       '<div class="skin-preview-strip" id="skin-preview-strip" aria-hidden="true"></div>' +
       '<label class="switch-row"><span class="switch"><input type="checkbox" id="skin-sound-toggle"><span class="switch-track"></span></span>' +
@@ -574,6 +591,13 @@
     }
     var snd = document.getElementById('skin-sound-toggle');
     if (snd) snd.checked = !!(cat && cat.skin_sounds !== false);
+    var pv = document.getElementById('skin-preview-kind');
+    if (pv) pv.value = state.previewKind || 'splash';
+    var vol = document.getElementById('skin-volume');
+    var volVal = cat && typeof cat.skin_volume === 'number' ? cat.skin_volume : 60;
+    if (vol) vol.value = String(volVal);
+    var volText = document.getElementById('skin-volume-val');
+    if (volText) volText.textContent = Math.round(Number(vol ? vol.value : volVal)) + '%';
   }
 
   function ensureSystemObserver() {
@@ -753,9 +777,11 @@
       if (tgt.closest('#skin-delete-btn')) { deleteActiveSkin(); return; }
       if (tgt.closest('#skin-preview-btn')) {
         if (state.activeId && state.activeId !== 'default') {
-          state.message = t('Звук заставки…', 'Playing splash…');
-          sendSound('splash', 0);
-          setTimeout(function () { state.message = ''; updateCard(); }, 1200);
+          var kind = (state.previewKind || 'splash');
+          var names = { 'splash': t('заставки', 'splash'), 'power-on': t('включения', 'power on'), 'power-off': t('выключения', 'power off'), 'click': t('клик', 'click'), 'transition': t('переход', 'transition'), 'error': t('ошибка', 'error'), 'ambient': t('эмбиент', 'ambient') };
+          state.message = t('Звук ', 'Sound ') + (names[kind] || kind) + '…';
+          sendSound(kind, 0);
+          setTimeout(function () { state.message = ''; updateCard(); }, 1400);
           updateCard();
         }
         return;
@@ -781,6 +807,18 @@
       var el = ev.target;
       if (!el) return;
       if (el.id === 'skin-select') { activateSkin(el.value || 'default'); return; }
+      if (el.id === 'skin-preview-kind') { state.previewKind = el.value || 'splash'; return; }
+      if (el.id === 'skin-volume') {
+        var v = Math.max(0, Math.min(100, Math.round(Number(el.value) || 0)));
+        var vl = document.getElementById('skin-volume-val');
+        if (vl) vl.textContent = v + '%';
+        api('/api/skins/settings', { method: 'POST', body: { volume: v } }).then(function (data) {
+          state.catalog = data.catalog;
+          state.error = '';
+          updateCard();
+        }).catch(function (err) { state.error = String(err && err.message || err); updateCard(); });
+        return;
+      }
       if (el.id === 'skin-sound-toggle') {
         var on = !!el.checked;
         api('/api/skins/settings', { method: 'POST', body: { sounds: on } }).then(function (data) {
@@ -797,6 +835,12 @@
       }
       if (el.id === 'skin-import-file') { onSkinFile(ev); return; }
       playSound('click', 0);
+    }, true);
+    document.addEventListener('input', function (ev) {
+      var el = ev.target;
+      if (!el || el.id !== 'skin-volume') return;
+      var vl = document.getElementById('skin-volume-val');
+      if (vl) vl.textContent = Math.round(Number(el.value) || 0) + '%';
     }, true);
     document.addEventListener('mouseover', function (ev) {
       var tgt = ev.target;
@@ -863,6 +907,8 @@
           soundOn: state.soundOn,
           catalogCount: state.catalog && state.catalog.skins ? state.catalog.skins.length : 0,
           catalogActive: state.catalog ? state.catalog.active : null,
+          skinVolume: state.catalog ? state.catalog.skin_volume : null,
+          previewKind: state.previewKind || 'splash',
           hasStage: !!state.stage,
           particles: !!state.particles,
           liveCount: state.liveCount,

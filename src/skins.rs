@@ -675,11 +675,11 @@ fn find_skin_at(root: &Path, id: &str) -> Result<(SkinSummary, Option<PathBuf>),
     Ok((SkinSummary { manifest, builtin: false }, Some(dir)))
 }
 
-pub fn catalog_json(active: &str, skin_sounds: bool) -> Value {
-    catalog_json_at(&skins_root(), active, skin_sounds)
+pub fn catalog_json(active: &str, skin_sounds: bool, skin_volume: u8) -> Value {
+    catalog_json_at(&skins_root(), active, skin_sounds, skin_volume)
 }
 
-fn catalog_json_at(root: &Path, active: &str, skin_sounds: bool) -> Value {
+fn catalog_json_at(root: &Path, active: &str, skin_sounds: bool, skin_volume: u8) -> Value {
     let mut skins = Vec::new();
     if let Ok(m) = builtin_manifest() {
         skins.push(summary_json(&m, true, active == BUILTIN_SKIN_ID));
@@ -693,6 +693,7 @@ fn catalog_json_at(root: &Path, active: &str, skin_sounds: bool) -> Value {
         "active": if active_valid { active } else { DEFAULT_SKIN_ID },
         "configured": active,
         "skin_sounds": skin_sounds,
+        "skin_volume": skin_volume.min(100),
         "skins": skins,
         "workshop": {
             "available": false,
@@ -1271,7 +1272,7 @@ mod tests {
         let zip_bytes = make_zip(&[("skin.json", manifest.as_bytes())]);
         let m = import_zip_at(&root, &zip_bytes).unwrap();
         assert_eq!(m.id, "qa-skin");
-        let cat = catalog_json_at(&root, "qa-skin", true);
+        let cat = catalog_json_at(&root, "qa-skin", true, 60);
         assert_eq!(cat["active"], "qa-skin");
         assert!(cat["skins"].as_array().unwrap().iter().any(|s| s["id"] == "qa-skin" && s["active"] == true));
         assert!(asset_bytes_at(&root, "qa-skin", "palms.svg").is_err());
