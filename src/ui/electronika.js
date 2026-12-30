@@ -212,6 +212,19 @@
     return this;
   };
   Game.prototype.restart = function () { return this.start(); };
+  // 0.2.11: the screen opens with the game paused and initialized (HUD/vars
+  // visible behind the PAUSE bubble) so the audio engine can prepare the
+  // instruments/score/effects before the first tick. No 'start' sound is
+  // emitted here; togglePause() emits it on the first resume.
+  Game.prototype.startPaused = function () {
+    this.reset();
+    this.mode = 'playing';
+    if (this.cart.init) {
+      try { this.cart.init(this); } catch (err) { this.lastError = String(err && err.message || err); }
+    }
+    this.paused = true;
+    return this;
+  };
   Game.prototype.setPaused = function (paused) {
     if (this.mode !== 'playing') return;
     this.paused = !!paused;
@@ -513,6 +526,7 @@
    *  Interactive screen controller (UI + game loop + keyboard/pointer)
    * ---------------------------------------------------------------------- */
   var ui = null;
+  var hostBridge = null;
 
   function loadBests() {
     try {
@@ -571,9 +585,22 @@
         '<aside class="el-side">' +
           '<section class="card el-games-card">' +
             '<div class="eyebrow">Электроника СССР</div>' +
-            '<h2 class="card-title">Карманные LCD-игры</h2>' +
-            '<p class="card-desc">Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети. Управление: геймпад (D-pad / левый стик ←/→, × — старт/заново, Options — пауза, L1/R1 — выбор игры), клавиатура ←/→ и Enter/Space или кнопки под экраном. Геймпад приходит через общий live-поток приложения, а не отдельным опросом из JS.</p>' +
+            '<h2 class="card-title">Картриджи</h2>' +
+            '<p class="card-desc">Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети.</p>' +
             '<div class="el-games" id="el-games" role="group" aria-label="Игровые картриджи"></div>' +
+          '</section>' +
+          '<section class="card el-audio-card" id="el-audio-card">' +
+            '<div class="eyebrow">dsm-audio · партитура и эффекты</div>' +
+            '<h2 class="card-title">Звук игры</h2>' +
+            '<p class="card-desc" id="el-audio-status" role="status" aria-live="polite">Движок готовит инструменты, партитуру и эффекты…</p>' +
+            '<div id="el-audio-plan" class="el-audio-plan"></div>' +
+            '<div class="el-audio-actions" role="group" aria-label="Звук игры">' +
+              '<button type="button" class="btn btn-soft btn-sm" data-el-audio="theme">Послушать тему</button>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-el-audio="preview">Тема + эффекты</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-el-audio="wav">WAV</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-el-audio="flac">FLAC</button>' +
+            '</div>' +
+            '<p class="hint el-audio-msg" id="el-audio-msg" role="status" aria-live="polite"></p>' +
           '</section>' +
           '<section class="card el-info-card" id="el-info"></section>' +
           '<details class="card el-code-card" id="el-code-card">' +
@@ -596,6 +623,8 @@
     }
     host.addEventListener('click', function (e) {
       if (!ui) return;
+      var audioAct = e.target.closest('[data-el-audio]');
+      if (audioAct) { onAudioAction(audioAct.dataset.elAudio); return; }
       var act = e.target.closest('[data-el-action]');
       if (!act) return;
       if (act.dataset.elAction === 'restart') restartGame();
@@ -769,6 +798,136 @@
     if (wasConnected !== ui.padConnected) ui.lastDom = 0;
   }
 
+  function audioRoleLabel(role) {
+    var map = {
+      effects: uiT('эффекты и джинглы', 'effects & jingles'),
+      melody: uiT('мелодия темы', 'theme melody'),
+      bass: uiT('бас', 'bass'),
+      harmony: uiT('гармония', 'harmony'),
+      rhythm: uiT('ритм', 'rhythm')
+    };
+    return map[role] || String(role || '');
+  }
+  function audioInstrumentName(it) {
+    if (!it) return '';
+    if (it.id === 'piezo') return uiT('Пьезо-пищалка ИМ', 'IM piezo buzzer');
+    if (it.id === 'drums') return uiT('Аркадные ударные', 'Arcade drums');
+    return String(it.name || it.id || '');
+  }
+  function audioKindLabel(kind) {
+    var map = {
+      start: uiT('джингл старта', 'start jingle'),
+      over: uiT('джингл финала', 'game-over jingle'),
+      reward: uiT('награда', 'reward'),
+      positive: uiT('удачное действие', 'positive'),
+      negative: uiT('ошибка / урон', 'miss / damage'),
+      alarm: uiT('тревога', 'alarm'),
+      blip: uiT('короткий сигнал', 'short blip')
+    };
+    return map[kind] || String(kind || '');
+  }
+  function prepareGameAudio(cart) {
+    if (!ui || !cart) return;
+    ui.audio.plan = null;
+    ui.audio.prepared = false;
+    ui.audio.busy = false;
+    ui.audio.error = '';
+    ui.audio.message = '';
+    ui.audio.playback = null;
+    ui.audio.lastEvent = null;
+    ui.audio.pending = [];
+    var bridge = hostBridge;
+    if (!bridge || typeof bridge.prepare !== 'function') {
+      ui.audio.error = uiT('Мост аудиодвижка недоступен', 'Audio engine bridge is unavailable');
+      ui.lastDom = 0;
+      return;
+    }
+    var id = cart.id;
+    ui.audio.busy = true;
+    bridge.prepare({
+      id: cart.id, title: cart.title, tag: cart.tag || '', tick_ms: cart.tickMs,
+      controls: cart.controls.slice(), sounds: cart.sounds.slice()
+    }).then(function (st) {
+      if (!ui || !ui.game || ui.game.cart.id !== id) return;
+      ui.audio.busy = false;
+      if (st && st.plan) {
+        ui.audio.plan = st.plan;
+        ui.audio.prepared = true;
+        ui.audio.playback = st.playback || null;
+        var pending = (ui.audio.pending || []).slice();
+        ui.audio.pending = [];
+        for (var i = 0; i < pending.length; i++) sendGameAudioEvent(pending[i]);
+      } else {
+        ui.audio.error = uiT('Аудиодвижок не вернул план', 'The audio engine returned no plan');
+      }
+      ui.lastDom = 0;
+      updateDom();
+    }).catch(function (err) {
+      if (!ui || !ui.game || ui.game.cart.id !== id) return;
+      ui.audio.busy = false;
+      ui.audio.error = String((err && err.message) || err || 'error');
+      ui.lastDom = 0;
+      updateDom();
+    });
+  }
+  function sendGameAudioEvent(name) {
+    if (!ui || !hostBridge || typeof hostBridge.event !== 'function') return;
+    var id = ui.game ? ui.game.cart.id : '';
+    hostBridge.event(String(name)).then(function (st) {
+      if (!ui || (ui.game && ui.game.cart.id !== id)) return;
+      if (st) {
+        ui.audio.playback = st.playback || null;
+        if (st.last_event) ui.audio.lastEvent = st.last_event;
+        ui.audio.error = st.last_error ? String(st.last_error) : '';
+      }
+      ui.lastDom = 0;
+    }).catch(function (err) {
+      if (!ui) return;
+      ui.audio.error = String((err && err.message) || err || 'error');
+      ui.lastDom = 0;
+    });
+  }
+  function onAudioAction(action) {
+    if (!ui || !hostBridge || !ui.audio.prepared || ui.audio.busy) return;
+    if (action === 'theme' || action === 'preview') {
+      if (typeof hostBridge[action] !== 'function') return;
+      ui.audio.busy = true;
+      ui.audio.error = '';
+      ui.audio.message = action === 'theme' ? uiT('Играет тема…', 'Playing the theme…') : uiT('Играет тема и эффекты…', 'Playing theme and effects…');
+      updateDom();
+      hostBridge[action]().then(function (st) {
+        if (st) {
+          ui.audio.playback = st.playback || null;
+          ui.audio.error = st.last_error ? String(st.last_error) : '';
+        }
+        ui.audio.busy = false;
+        ui.lastDom = 0;
+        updateDom();
+      }).catch(function (err) {
+        ui.audio.busy = false;
+        ui.audio.error = String((err && err.message) || err || 'error');
+        ui.lastDom = 0;
+        updateDom();
+      });
+    } else if (action === 'wav' || action === 'flac') {
+      if (typeof hostBridge.download !== 'function') return;
+      ui.audio.busy = true;
+      ui.audio.error = '';
+      ui.audio.message = uiT('Сохраняем ', 'Saving ') + action.toUpperCase() + '…';
+      updateDom();
+      hostBridge.download(action, 16).then(function (res) {
+        ui.audio.busy = false;
+        ui.audio.message = uiT('Сохранено: ', 'Saved: ') + res.filename + ' (' + res.bytes + ' ' + uiT('байт', 'bytes') + ')';
+        ui.lastDom = 0;
+        updateDom();
+      }).catch(function (err) {
+        ui.audio.busy = false;
+        ui.audio.error = String((err && err.message) || err || 'error');
+        ui.lastDom = 0;
+        updateDom();
+      });
+    }
+  }
   function makeGame(cart) {
     var seed = ((Date.now() & 0xffffffff) ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
     var g = new Game(cart, {
@@ -777,6 +936,11 @@
         if (!ui) return;
         ui.sound.push(ev.name);
         if (ui.sound.length > 8) ui.sound.shift();
+        if (ui.audio && ui.audio.prepared) sendGameAudioEvent(ev.name);
+        else if (ui.audio) {
+          ui.audio.pending.push(ev.name);
+          if (ui.audio.pending.length > 8) ui.audio.pending.shift();
+        }
         ui.lastDom = 0;
       },
       onOver: function (game) {
@@ -798,7 +962,9 @@
     ui.padPrev = emptyPadEdges();
     try { window.localStorage.setItem('dsm-electronika-last', id); } catch (_) { /* ignore */ }
     ui.game = makeGame(cart);
-    ui.game.start();
+    ui.game.startPaused();
+    ui.awaitingStart = true;
+    prepareGameAudio(cart);
     var cards = ui.host.querySelectorAll('[data-el-game]');
     for (var i = 0; i < cards.length; i++) {
       var on = cards[i].dataset.elGame === id;
@@ -814,7 +980,9 @@
   function restartGame() {
     if (!ui || !ui.game) return;
     ui.game.restart();
+    ui.awaitingStart = false;
     ui.sound = [];
+    ui.audio.message = '';
     ui.lastDom = 0;
     updateDom();
     renderOnce();
@@ -822,7 +990,13 @@
   function togglePause() {
     if (!ui || !ui.game) return;
     if (ui.game.mode === 'over') { restartGame(); return; }
-    ui.game.setPaused(!ui.game.paused);
+    var wasPaused = !!ui.game.paused;
+    ui.game.setPaused(!wasPaused);
+    // First resume after opening a cartridge: play the start jingle now.
+    if (wasPaused && !ui.game.paused && ui.awaitingStart) {
+      ui.awaitingStart = false;
+      ui.game.sfx('start');
+    }
     ui.lastDom = 0;
     updateDom();
     renderOnce();
@@ -848,24 +1022,84 @@
           '<div><span>Рекорд</span><b id="el-best">' + esc(padScore(getBest(cart.id))) + '</b></div>' +
           '<div><span>Статус</span><b id="el-mode">' + esc(modeLabel(g)) + '</b></div>' +
         '</div>' +
-        '<p class="hint el-keys">' + (cart.controls.indexOf('left') >= 0 || cart.controls.indexOf('right') >= 0 ? '← / → (A / D), D-pad или левый стик — движение · ' : '') + '× (Cross / A) / Enter / Space — старт, заново или продолжить · Options — пауза · L1 / R1 — сменить игру.</p>';
+        '<p class="hint el-keys">' + esc(uiT(
+          (cart.controls.indexOf('left') >= 0 || cart.controls.indexOf('right') >= 0 ? 'Клавиатура: ← / → или A / D — движение · ' : 'Клавиатура: ') + 'Enter / Space — старт, заново или продолжить',
+          (cart.controls.indexOf('left') >= 0 || cart.controls.indexOf('right') >= 0 ? 'Keyboard: ← / → or A / D — move · ' : 'Keyboard: ') + 'Enter / Space — start, restart or resume'
+        )) + '</p>';
     }
     var padStatus = host.querySelector('#el-pad-status');
     if (padStatus) {
       var on = !!(ui.padConnected);
       padStatus.classList.toggle('is-on', on);
       padStatus.textContent = on
-        ? 'Геймпад подключён · управление идёт через общий live-поток приложения (D-pad / стик, ×, Options, L1/R1)'
-        : 'Геймпад не подключён · работают клавиатура ←/→, Enter/Space и кнопки под экраном';
+        ? uiT('Геймпад подключён · общий live-поток приложения', 'Gamepad connected · shared app live stream')
+        : uiT('Геймпад не подключён · клавиатура или кнопки под экраном', 'Gamepad not connected · use the keyboard or buttons below');
     }
     var status = host.querySelector('#el-status');
-    if (status) status.textContent = cart.title + ' · ' + modeLabel(g) + ' · счёт ' + padScore(g.vars.score) + ' · рекорд ' + padScore(getBest(cart.id)) + (g.lastError ? ' · ошибка: ' + g.lastError : '');
+    if (status) {
+      status.textContent = g.lastError ? uiT('Ошибка: ', 'Error: ') + g.lastError : '';
+      status.hidden = !g.lastError;
+    }
     var pauseBtn = host.querySelector('[data-el-action="pause"]');
-    if (pauseBtn) pauseBtn.textContent = (g.mode === 'over') ? 'Заново' : (g.paused ? 'Продолжить' : 'Пауза');
+    var restartBtn = host.querySelector('[data-el-action="restart"]');
+    var pausedNow = g.mode === 'playing' && !!g.paused;
+    if (pauseBtn) {
+      pauseBtn.hidden = g.mode === 'over';
+      pauseBtn.textContent = pausedNow ? uiT('Продолжить', 'Resume') : uiT('Пауза', 'Pause');
+      pauseBtn.classList.toggle('btn-primary', pausedNow);
+      pauseBtn.classList.toggle('btn-ghost', !pausedNow);
+    }
+    if (restartBtn) {
+      restartBtn.textContent = uiT('Заново', 'Restart');
+      restartBtn.classList.toggle('btn-primary', !pausedNow);
+      restartBtn.classList.toggle('btn-soft', pausedNow);
+    }
     var sound = host.querySelector('#el-sound');
     if (sound) sound.textContent = ui.sound && ui.sound.length ? ui.sound.slice(-4).join(' · ') : '—';
     var state = host.querySelector('#el-state');
     if (state) state.textContent = JSON.stringify(g.snapshot(), null, 1);
+    updateAudioCardDom();
+  }
+
+  function updateAudioCardDom() {
+    if (!ui) return;
+    var host = ui.host, a = ui.audio || {};
+    var aStatus = host.querySelector('#el-audio-status');
+    if (aStatus) {
+      if (a.error) aStatus.textContent = uiT('Ошибка звука: ', 'Audio error: ') + a.error;
+      else if (!a.prepared) aStatus.textContent = a.busy
+        ? uiT('Движок готовит инструменты, партитуру и эффекты…', 'The engine is preparing instruments, score and effects…')
+        : uiT('Звук ещё не подготовлен.', 'Audio is not prepared yet.');
+      else {
+        var plan = a.plan || {}, key = plan.key || {}, pb = a.playback || {};
+        aStatus.textContent = uiT('Готово: ', 'Ready: ') + uiT('инструменты: ', 'instruments: ') + (plan.instruments || []).length +
+          ' · ' + (key.root || '—') + ' ' + (key.scale || '') + ' · ' + (key.bpm || '—') + ' BPM · ' +
+          uiT('эффекты: ', 'effects: ') + (plan.effects || []).length +
+          (a.lastEvent ? ' · ' + uiT('событие: ', 'event: ') + a.lastEvent : '') +
+          (pb.state === 'playing' ? ' · ' + uiT('играет', 'playing') : '');
+      }
+    }
+    var aPlan = host.querySelector('#el-audio-plan');
+    if (aPlan) {
+      if (!a.prepared) aPlan.innerHTML = '';
+      else {
+        var p = a.plan || {}, k = p.key || {}, sc = p.score || {};
+        var inst = (p.instruments || []).map(function (it) {
+          return '<span class="el-audio-chip"><b>' + esc(audioInstrumentName(it)) + '</b> ' + esc(audioRoleLabel(it.role)) + '</span>';
+        }).join('');
+        var fx = (p.effects || []).map(function (ef) {
+          return '<span class="el-audio-chip el-audio-fx"><b>' + esc(ef.name) + '</b> ' + esc(audioKindLabel(ef.kind)) + '</span>';
+        }).join('');
+        aPlan.innerHTML =
+          '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Инструменты', 'Instruments')) + '</span><div class="el-audio-chips">' + inst + '</div></div>' +
+          '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Партитура', 'Score')) + ': ' + esc(uiT('тема', 'theme')) + ' · ' + esc(String(k.root || '')) + ' ' + esc(String(k.scale || '')) + ' · ' + esc(String(sc.bpm || k.bpm || '')) + ' BPM · ' + esc(String(sc.bars || '')) + ' ' + esc(uiT('такта', 'bars')) + '</span></div>' +
+          '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Эффекты', 'Effects')) + '</span><div class="el-audio-chips">' + fx + '</div></div>';
+      }
+    }
+    var aMsg = host.querySelector('#el-audio-msg');
+    if (aMsg) aMsg.textContent = a.message || '';
+    var buttons = host.querySelectorAll('[data-el-audio]');
+    for (var i = 0; i < buttons.length; i++) buttons[i].disabled = !a.prepared || !!a.busy || !!a.error && !a.plan;
   }
 
   function renderOnce() {
@@ -899,6 +1133,8 @@
     ui = {
       host: host, canvas: canvas, ctx: ctx, active: false, raf: 0, lastTs: 0, lastDom: 0,
       carts: carts, currentId: '', game: null, bests: loadBests(), sound: [],
+      awaitingStart: true,
+      audio: { plan: null, prepared: false, busy: false, error: '', message: '', playback: null, lastEvent: null, pending: [] },
       padConnected: false, padState: padStateFromLive(null),
       padDown: { left: false, right: false, up: false, down: false },
       padPrev: emptyPadEdges()
@@ -931,13 +1167,33 @@
       ui.padDown = { left: false, right: false, up: false, down: false };
       ui.padPrev = emptyPadEdges();
       if (!ui.raf) ui.raf = window.requestAnimationFrame(frame);
+      if (ui.game && !ui.audio.prepared && !ui.audio.busy) prepareGameAudio(ui.game.cart);
       updateDom(); renderOnce();
       if (ui.game) applyPadInput(ui.padState);
     } else {
       if (ui.raf) { window.cancelAnimationFrame(ui.raf); ui.raf = 0; }
       releasePadControls();
-      if (ui.game) ui.game.releaseAll();
+      if (ui.game) {
+        ui.game.releaseAll();
+        // Leaving the screen pauses the game and releases the WASAPI stream;
+        // returning pauses until the player resumes (or restarts).
+        if (ui.game.mode === 'playing' && !ui.game.paused) ui.game.setPaused(true);
+      }
+      if (hostBridge && typeof hostBridge.stop === 'function') { try { hostBridge.stop(); } catch (_) { /* ignore */ } }
+      updateDom();
     }
+  }
+
+  function setHostBridge(bridge) {
+    hostBridge = bridge || null;
+    if (ui && ui.active && ui.game && !ui.audio.prepared && !ui.audio.busy) prepareGameAudio(ui.game.cart);
+  }
+
+  function refreshUi() {
+    if (!ui) return;
+    ui.lastDom = 0;
+    updateDom();
+    renderOnce();
   }
 
   function unmount() {
@@ -1067,6 +1323,8 @@
     unmount: unmount,
     setActive: setActive,
     setPad: setPad,
+    setHostBridge: setHostBridge,
+    refreshUi: refreshUi,
     __test: {
       run: runSelfTests,
       overlayRect: overlayRect,
@@ -1075,7 +1333,18 @@
         if (!ui || !ui.game) return null;
         return {
           id: ui.game.cart.id, mode: ui.game.mode, paused: !!ui.game.paused,
-          vars: clone(ui.game.vars), padConnected: !!ui.padConnected
+          awaitingStart: !!ui.awaitingStart,
+          vars: clone(ui.game.vars), padConnected: !!ui.padConnected,
+          audio: {
+            prepared: !!ui.audio.prepared,
+            busy: !!ui.audio.busy,
+            error: ui.audio.error || '',
+            lastEvent: ui.audio.lastEvent || null,
+            instruments: ui.audio.plan ? (ui.audio.plan.instruments || []).length : 0,
+            effects: ui.audio.plan ? (ui.audio.plan.effects || []).map(function (e) { return e.name; }) : [],
+            bpm: ui.audio.plan && ui.audio.plan.key ? ui.audio.plan.key.bpm : null,
+            scoreTracks: ui.audio.plan && ui.audio.plan.score ? (ui.audio.plan.score.tracks || []).length : 0
+          }
         };
       }
     }

@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "dualsense-mouse"
-version = "0.2.10-beta-rc9.8"
+version = "0.2.11-beta"
 dependencies = [
  "argon2",
  "dsm-audio",
@@ -147,6 +147,7 @@ dependencies = [
  "hidapi",
  "serde",
  "serde_json",
+ "sori-mp3-dec",
  "windows-sys 0.101.0",
  "zeroize",
  "zip",
@@ -373,6 +374,21 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "sori-mp3-core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a4c81f60a070f85752de3799f3581fab4dfa35fa6b04ce579ff901430eba281"
+
+[[package]]
+name = "sori-mp3-dec"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b160a961de506259bdebff3f22379f350fef8648d7e47f0811e8145c353114d"
+dependencies = [
+ "sori-mp3-core",
+]
 
 [[package]]
 name = "subtle"

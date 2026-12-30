@@ -187,11 +187,11 @@
     profiles: { title: 'Профили', subtitle: 'Автопереключение по окну под курсором' },
     recommendations: { title: 'Рекомендации', subtitle: 'Готовые раскладки и системные слоты' },
     overlay: { title: 'Оверлей', subtitle: 'Вертикальный столб заряда во всю высоту экрана' },
-    system: { title: 'Настройки', subtitle: 'Ввод, устройство, гироскоп, оформление, расширения, обновления и задачи' },
+    system: { title: 'Настройки', subtitle: 'Параметры приложения и обслуживание' },
     logs: { title: 'Журнал', subtitle: 'События сервиса без персональных данных' },
-    audio: { title: 'Аудио', subtitle: 'Встроенный dsm-audio: WAV/FLAC/MIDI, воспроизведение и экспорт' },
-    electronika: { title: 'Электроника', subtitle: 'Карманные LCD-игры: Автослалом, Ну погоди!, Весёлый повар, Тайны океана' },
-    about: { title: 'О программе', subtitle: 'Credit: версия, release notes, документы и сторонние компоненты' },
+    audio: { title: 'Аудио', subtitle: 'dsm-audio: WAV, FLAC, MP3 и MIDI · воспроизведение, конвертация и экспорт' },
+    electronika: { title: 'Электроника', subtitle: 'Карманные LCD-игры: звук, партитура и эффекты' },
+    about: { title: 'О программе', subtitle: 'Документация, лицензии и сведения о сборке' },
   };
 
   const ACTION_TYPES = [
@@ -3615,9 +3615,11 @@
     });
     if (window.DSM_I18N && window.DSM_I18N.getLang() !== lang) window.DSM_I18N.setLang(lang);
     applyClockPalette();
+    if (typeof renderDaypartChip === 'function') { try { renderDaypartChip(); } catch (_) {} }
     if (typeof updateCustomWallpaperDom === 'function') updateCustomWallpaperDom();
     if (typeof syncPadModeUi === 'function') syncPadModeUi();
     if (state.booted && state.screen === 'gamepad' && typeof renderInspector === 'function') { try { renderInspector(); } catch (_) {} }
+    if (state.booted && state.screen === 'electronika' && window.Electronika && typeof window.Electronika.refreshUi === 'function') { try { window.Electronika.refreshUi(); } catch (_) {} }
     if (state.booted && state.screen === 'about') { const an = document.querySelector('#about-unlock-note'); if (an && !an.hidden) { try { showAboutUnlockNotice(); } catch (_) {} } }
     if (ob.active && typeof renderOnboarding === 'function') renderOnboarding();
     const obLive = $('#ob-live-status');
@@ -3844,7 +3846,7 @@
   function gyroCardBodyHtml() {
     const g = gyroState();
     return '<label class="switch-row"><span class="switch"><input type="checkbox" data-gyro-toggle="gyro_enabled"' + (g.gyro_enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-        '<span class="switch-copy"><b>Включить прицеливание гироскопом</b><small>Наклон контроллера двигает курсор как мышь. По умолчанию выключено и включается только при удержании L3; в handoff, паузе, пассивном режиме античита и при захвате ввода Swipe-KeyPad прицеливание автоматически замолкает.</small></span></label>' +
+        '<span class="switch-copy"><b>Включить прицеливание гироскопом</b><small>По умолчанию выключено и включается только при удержании L3; в handoff, паузе, античите и при захвате ввода Swipe-KeyPad молчит.</small></span></label>' +
       '<div class="form-grid">' +
         '<label class="mini-field"><span>Когда работает прицеливание</span><select class="select" data-gyro-select="gyro_activation">' + gyroActivationOpts(g.gyro_activation) + '</select>' +
           '<span class="hint">«Удержание» включает гироскоп только пока зажата выбранная кнопка (рекомендуется L3 — она не занята в профилях). Кнопка при этом продолжает выполнять своё назначение. «Всегда» двигает курсор при любом движении контроллера.</span></label>' +
@@ -3863,7 +3865,7 @@
   function gyroSimpleBodyHtml() {
     const g = gyroState();
     return '<label class="switch-row"><span class="switch"><input type="checkbox" data-gyro-toggle="gyro_enabled"' + (g.gyro_enabled ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-        '<span class="switch-copy"><b>Включить прицеливание движением</b><small>Наклон DualSense двигает курсор как мышь. По умолчанию работает только пока зажата L3, чтобы случайное движение рук не сдвигало курсор; в handoff, паузе, античите и при захвате ввода Swipe-KeyPad прицеливание замолкает.</small></span></label>' +
+        '<span class="switch-copy"><b>Включить прицеливание движением</b><small>По умолчанию работает только пока зажата L3; в handoff, паузе, античите и при захвате ввода Swipe-KeyPad молчит.</small></span></label>' +
       '<div class="form-grid">' +
         '<label class="mini-field"><span>Когда работает прицеливание</span><select class="select" data-gyro-select="gyro_activation">' + gyroActivationOpts(g.gyro_activation) + '</select></label>' +
         gyroRangeHtml('gyro_sensitivity', 'Чувствительность', 1, 200, 0.5, 1, 'px/°') +
@@ -4520,7 +4522,6 @@
       '<div class="card about-hero">' +
         '<div class="about-splash"><img id="about-splash-img" src="/credit-splash.svg" alt="Логотип Just4Sense" width="1200" height="480" decoding="async"></div>' +
         '<div class="about-hero-copy">' +
-          '<h2 class="about-title">Just4Sense Mouse</h2>' +
           '<dl class="about-meta">' +
             '<div><dt>Версия</dt><dd id="about-version">—</dd></div>' +
             '<div><dt>Редакция</dt><dd id="about-edition">—</dd></div>' +
@@ -4613,6 +4614,56 @@
       }).then(function (res) { if (res.status === 401) sessionExpired(); }).catch(function () {});
     } catch (_) { return Promise.resolve(); }
   }
+  // 0.2.11: Electronika game-audio bridge. The game screen sends the cartridge
+  // descriptor; the host audio engine builds instruments, a theme score and
+  // effects, then receives sfx events while the game runs. Everything is
+  // offline/lazy: preparing does not open WASAPI until a sound is actually played.
+  async function electronikaAudioDownload(container, bits) {
+    const body = { container: container === 'flac' ? 'flac' : 'wav', bits: bits || 16 };
+    const res = await fetch('/api/electronika/audio/export', {
+      method: 'POST',
+      headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), cache: 'no-store', credentials: 'omit',
+    });
+    if (res.status === 401) { sessionExpired(); const e = new Error('Сессия устарела'); e.unauthorized = true; throw e; }
+    const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+    if (!res.ok || ctype.indexOf('audio/') !== 0) {
+      let msg = 'Ошибка экспорта (HTTP ' + res.status + ')';
+      try { const data = await res.json(); if (data && data.error) msg = data.error; } catch (_) {}
+      throw new Error(msg);
+    }
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = /filename="([^"]+)"/.exec(cd);
+    const filename = match ? match[1] : (body.container === 'flac' ? 'electronika-preview.flac' : 'electronika-preview.wav');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url; anchor.download = filename;
+    document.body.appendChild(anchor); anchor.click(); anchor.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    return { filename: filename, bytes: blob.size };
+  }
+  function electronikaHostBridge() {
+    const pick = function (r) { return (r && r.electronika) || null; };
+    return {
+      prepare: function (descriptor) {
+        return api('/api/electronika/audio/prepare', { method: 'POST', body: descriptor }).then(pick);
+      },
+      event: function (name) {
+        return api('/api/electronika/audio/event', { method: 'POST', body: { name: name }, keepalive: true }).then(pick);
+      },
+      theme: function () {
+        return api('/api/electronika/audio/theme', { method: 'POST', body: {} }).then(pick);
+      },
+      preview: function () {
+        return api('/api/electronika/audio/preview', { method: 'POST', body: {} }).then(pick);
+      },
+      stop: function () {
+        return api('/api/electronika/audio/stop', { method: 'POST', body: {}, keepalive: true }).then(pick).catch(function () { return null; });
+      },
+      download: electronikaAudioDownload,
+    };
+  }
   function syncElectronikaCapture() {
     const want = electronikaShouldCapture();
     if (want) {
@@ -4631,6 +4682,7 @@
   function renderElectronikaScreen() {
     const host = $('#screen-electronika'); if (!host) return;
     if (window.Electronika && typeof window.Electronika.mount === 'function') {
+      if (typeof window.Electronika.setHostBridge === 'function') window.Electronika.setHostBridge(electronikaHostBridge());
       window.Electronika.mount(host);
       window.Electronika.setActive(true);
       pushElectronikaPad();
@@ -5227,11 +5279,15 @@
       chip.dataset.daypart = info.daypart;
       chip.dataset.slot = String(info.slot);
       chip.dataset.scene = info.sceneKey;
-      chip.title = 'За окном: ' + info.label.toLowerCase() + ' · ' + info.time + ' · ' + info.sceneName;
+      // Localized tooltip/accessible name: the visible text label was removed in
+      // 0.2.11 (the enlarged scene itself carries the time-of-day meaning). Both
+      // attributes use the "За окном: …" form so the i18n pattern translates them.
+      const outside = 'За окном: ' + info.label.toLowerCase() + ' · ' + info.time + ' · ' + info.sceneName;
+      chip.title = outside;
+      chip.setAttribute('aria-label', outside);
     }
     const icon = $('#hdr-daypart-icon');
     if (icon) icon.innerHTML = daypartIconSvg(info);
-    setText($('#hdr-daypart-text'), info.label);
     updateEffectsNotes();
   }
   function updateDaypart() {
@@ -5676,7 +5732,7 @@
     let text;
     if (reduced) text = 'Анимация эффектов отключена системой (prefers-reduced-motion).';
     else if (k === 'none') text = 'Эффекты выключены.';
-    else text = 'Сейчас: ' + (EFFECT_LABELS[k] || k).toLowerCase() + (effectsThemeSetting() === 'auto' ? ' (по сезону)' : '') + '. Слой не перехватывает клики и не влияет на раскладку.';
+    else text = 'Сейчас: ' + (EFFECT_LABELS[k] || k).toLowerCase() + (effectsThemeSetting() === 'auto' ? ' (по сезону)' : '') + '.';
     setText($('#simple-effects-note'), text);
     setText($('#sys-effects-note'), text);
   }
@@ -5853,19 +5909,16 @@
   function updateSteamWallpaperNote() {
     const enabled = !!(state.config && state.config.app && state.config.app.ui_steam_wallpaper);
     const sw = state.steamWallpaper;
-    let text = 'Только локальные файлы Steam, без сети; обои затемняются и размываются, чтобы не мешать интерфейсу.';
+    let text = enabled ? 'Ищем обложку…' : 'Выключено.';
     let simpleText = text;
     if (enabled && sw) {
       if (sw.wallpaper) {
-        text = 'Фон: ' + sw.wallpaper.name + '. ' + (sw.note || '');
-        simpleText = 'Фон: ' + sw.wallpaper.name + '. Обложка из локальных файлов Steam, без сети.';
+        text = 'Фон: ' + sw.wallpaper.name + (sw.note ? '. ' + sw.note : '');
+        simpleText = 'Фон: ' + sw.wallpaper.name;
       } else if (sw.note) {
         text = sw.note;
-        simpleText = 'Обои включены, но подходящая обложка не найдена. Откройте библиотеку Steam, чтобы Steam загрузил обложки.';
+        simpleText = 'Ищем обложку в локальных файлах Steam…';
       }
-    } else if (!enabled) {
-      text = 'Выключено. При включении читает только локальные файлы Steam (игры за 2 недели), без сети.';
-      simpleText = text;
     }
     setText($('#simple-steam-wallpaper-note'), simpleText);
     setText($('#sys-steam-wallpaper-note'), text);
@@ -6384,7 +6437,7 @@
       '</section>' +
       '<section class="card simple-gyro" id="simple-gyro-card">' +
         '<div class="card-head"><div><div class="eyebrow">Гироскоп</div><h2 class="card-title">Прицеливание движением</h2>' +
-          '<p class="card-desc">Наклоняйте DualSense, чтобы двигать курсор. По умолчанию прицеливание работает только при удержании L3 — включите и проверьте направление по стрелке.</p></div></div>' +
+          '<p class="card-desc">Наклоняйте DualSense, чтобы двигать курсор. Включите прицеливание и проверьте направление по стрелке.</p></div></div>' +
         '<div id="simple-gyro-body">' + gyroSimpleBodyHtml() + '</div>' +
       '</section>' +
       '<section class="card simple-driver-card" id="simple-driver-card" data-state="neutral">' +
@@ -6417,7 +6470,7 @@
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-ov="hide_in_games"><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>Скрывать оверлей в играх</b><small>В полноэкранных играх столб заряда не показывается.</small></span></label>' +
         '<label class="switch-row"><span class="switch"><input type="checkbox" data-simple-steam-wallpaper="1"><span class="switch-track"></span></span>' +
-          '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети.</small></span></label>' +
+          '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели; локальные файлы Steam, без сети.</small></span></label>' +
         '<p class="hint" id="simple-steam-wallpaper-note"></p>' +
         '<div class="steam-preview" id="simple-steam-preview" hidden><span class="steam-preview-name"></span></div>' +
         '<div class="cwp-slot">' + customWallpaperFieldsHtml('simple') + '</div>' +
@@ -6748,9 +6801,9 @@
         '<div class="card audio-card">' +
           '<div class="card-head">' +
             '<div>' +
-              '<div class="eyebrow">dsm-audio</div>' +
-              '<h2 class="card-title">Аудио</h2>' +
-              '<p class="card-desc">Локальный WAV, FLAC или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».</p>' +
+              '<div class="eyebrow">Локальный движок</div>' +
+              '<h2 class="card-title">Проигрыватель и конвертер</h2>' +
+              '<p class="card-desc">Локальный WAV, FLAC, MP3 или MIDI через встроенный dsm-audio. Конвертация в WAV и FLAC — офлайн; поток открывается только по кнопке «Играть».</p>' +
             '</div>' +
             '<button type="button" class="btn btn-soft btn-sm" data-audio-refresh>Обновить статус</button>' +
           '</div>' +
@@ -6758,11 +6811,11 @@
             '<div class="audio-block">' +
               '<span class="audio-label">Источник</span>' +
               '<div class="audio-file">' +
-                '<input type="file" id="audio-file" accept=".wav,.flac,.mid,.midi,audio/wav,audio/flac,audio/x-flac,audio/midi" data-audio-file hidden>' +
-                '<button type="button" class="btn btn-soft btn-sm" data-audio-pick>Выбрать WAV, FLAC или MIDI</button>' +
+                '<input type="file" id="audio-file" accept=".wav,.flac,.mp3,.mid,.midi,audio/wav,audio/flac,audio/x-flac,audio/mpeg,audio/midi" data-audio-file hidden>' +
+                '<button type="button" class="btn btn-soft btn-sm" data-audio-pick>Выбрать WAV, FLAC, MP3 или MIDI</button>' +
                 '<span class="audio-source-name" data-audio-out="name">Файл не загружен</span>' +
               '</div>' +
-              '<span class="audio-label">Ленивый сервис: поток и WASAPI открываются только по Play; лимит 24 голоса.</span>' +
+              '<span class="audio-label">Локальные файлы, без сети и внешних утилит.</span>' +
             '</div>' +
             '<dl class="audio-meta">' +
               '<div><dt>Формат</dt><dd data-audio-out="kind">—</dd></div>' +
@@ -6786,16 +6839,22 @@
               '<output data-audio-out="volume">0.80</output></label>' +
           '</div>' +
           '<div class="audio-export">' +
-            '<label>Формат экспорта<select class="select" data-audio-format>' +
+            '<label>Контейнер<select class="select" data-audio-container>' +
+              '<option value="wav">WAV</option><option value="flac">FLAC</option>' +
+            '</select></label>' +
+            '<label data-audio-opt="wav">Формат WAV<select class="select" data-audio-format>' +
               '<option value="i16">16-bit PCM (i16)</option>' +
               '<option value="u8">8-bit PCM (u8)</option>' +
               '<option value="i32">32-bit PCM (i32)</option>' +
               '<option value="f32">32-bit float (f32)</option>' +
             '</select></label>' +
+            '<label data-audio-opt="flac" hidden>Разрядность FLAC<select class="select" data-audio-bits>' +
+              '<option value="16">16 бит</option><option value="24">24 бит</option><option value="8">8 бит</option>' +
+            '</select></label>' +
             '<label>Частота дискретизации<select class="select" data-audio-rate>' +
               '<option value="48000">48000</option><option value="44100">44100</option>' +
             '</select></label>' +
-            '<label>Каналы<select class="select" data-audio-channels>' +
+            '<label>Каналы экспорта<select class="select" data-audio-channels>' +
               '<option value="2">Stereo (2)</option><option value="1">Mono (1)</option>' +
             '</select></label>' +
             '<div class="audio-actions">' +
@@ -6839,6 +6898,21 @@
     if (el) el.textContent = state.audioMessage;
   }
 
+  function audioExportSelection(host) {
+    const containerSel = host.querySelector('[data-audio-container]');
+    const container = (containerSel && containerSel.value === 'flac') ? 'flac' : 'wav';
+    const body = {
+      container: container,
+      format: (host.querySelector('[data-audio-format]') || {}).value || 'i16',
+      rate: parseInt((host.querySelector('[data-audio-rate]') || {}).value || '48000', 10),
+      channels: parseInt((host.querySelector('[data-audio-channels]') || {}).value || '2', 10),
+    };
+    if (container === 'flac') {
+      body.bits = parseInt((host.querySelector('[data-audio-bits]') || {}).value || '16', 10);
+    }
+    return body;
+  }
+
   function updateAudioDom() {
     const host = $('#screen-audio');
     const a = state.audio;
@@ -6880,11 +6954,22 @@
     }
     // Choosing a new source must stay possible before anything is loaded;
     // only the export/render actions depend on a loaded source.
+    const containerSel = host.querySelector('[data-audio-container]');
+    const container = (containerSel && containerSel.value === 'flac') ? 'flac' : 'wav';
+    host.querySelectorAll('[data-audio-opt]').forEach(function (el) {
+      el.hidden = el.getAttribute('data-audio-opt') !== container;
+    });
     const pickBtn = host.querySelector('[data-audio-pick]');
     if (pickBtn) pickBtn.disabled = busy;
     host.querySelectorAll('[data-audio-export], [data-audio-render]').forEach(function (b) {
       b.disabled = busy || !loaded;
     });
+    const exportLabel = host.querySelector('[data-audio-export]');
+    if (exportLabel) {
+      exportLabel.textContent = container === 'flac'
+        ? pmL('Скачать FLAC', 'Download FLAC')
+        : pmL('Скачать WAV', 'Download WAV');
+    }
     const playBtn = host.querySelector('[data-audio-play]');
     if (playBtn) playBtn.disabled = busy || !loaded || active;
     const pauseBtn = host.querySelector('[data-audio-pause]');
@@ -6970,11 +7055,7 @@
           body: '{}', cache: 'no-store', credentials: 'omit'
         });
       } else {
-        const body = {
-          format: (host.querySelector('[data-audio-format]') || {}).value || 'i16',
-          rate: parseInt((host.querySelector('[data-audio-rate]') || {}).value || '48000', 10),
-          channels: parseInt((host.querySelector('[data-audio-channels]') || {}).value || '2', 10),
-        };
+        const body = audioExportSelection(host);
         res = await fetch('/api/audio/export', {
           method: 'POST',
           headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
@@ -6990,7 +7071,8 @@
       }
       const cd = res.headers.get('Content-Disposition') || '';
       const match = /filename="([^"]+)"/.exec(cd);
-      const filename = match ? match[1] : (kind === 'midi' ? 'audio.mid' : 'audio.wav');
+      const wantFlac = kind !== 'midi' && (host.querySelector('[data-audio-container]') || {}).value === 'flac';
+      const filename = match ? match[1] : (kind === 'midi' ? 'audio.mid' : (wantFlac ? 'audio.flac' : 'audio.wav'));
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -7020,16 +7102,12 @@
     if (act.hasAttribute('data-audio-midi')) { downloadAudio('midi'); return; }
     if (act.hasAttribute('data-audio-refresh')) { refreshAudioStatus(false); return; }
     if (act.hasAttribute('data-audio-render')) {
-      const body = {
-        format: (host.querySelector('[data-audio-format]') || {}).value || 'i16',
-        rate: parseInt((host.querySelector('[data-audio-rate]') || {}).value || '48000', 10),
-        channels: parseInt((host.querySelector('[data-audio-channels]') || {}).value || '2', 10),
-      };
+      const body = audioExportSelection(host);
       state.audioBusy = true; updateAudioDom();
       api('/api/audio/render', { method: 'POST', body: body }).then(function (resp) {
         if (resp && resp.audio) state.audio = resp.audio;
         const meta = (resp && resp.export) || {};
-        setAudioMessage(pmL('Рендер: ', 'Rendered: ') + (meta.bytes || 0) + ' ' + pmL('байт, ', 'bytes, ') + (meta.rate || 0) + ' Hz, ' + (meta.channels || 0) + ' ' + pmL('кан.', 'ch'));
+        setAudioMessage(pmL('Рендер: ', 'Rendered: ') + (meta.bytes || 0) + ' ' + pmL('байт, ', 'bytes, ') + (meta.rate || 0) + ' Hz, ' + (meta.channels || 0) + ' ' + pmL('кан.', 'ch') + (body.container === 'flac' ? ', FLAC ' + body.bits + ' ' + pmL('бит', 'bit') : ', ' + String(meta.format || 'i16').toUpperCase()));
         updateAudioDom();
       }).catch(function (err) {
         if (!err.unauthorized) setAudioMessage(err.message || pmL('Рендер не выполнен', 'Render failed'));
@@ -7048,6 +7126,10 @@
       const file = t.files && t.files[0];
       if (file) uploadAudioFile(file);
       t.value = '';
+      return;
+    }
+    if (t.matches('[data-audio-container]')) {
+      updateAudioDom();
       return;
     }
     if (t.matches('[data-audio-volume]')) {
@@ -7106,6 +7188,9 @@
     $$('.screen').forEach(function (s) { s.classList.toggle('is-active', s.dataset.screen === screen); });
     setText($('#hdr-title'), SCREENS[screen].title);
     setText($('#hdr-subtitle'), SCREENS[screen].subtitle);
+    // About shows the full version/edition block in the hero; hide the duplicate header chip there.
+    const hdrVer = $('#hdr-version');
+    if (hdrVer) hdrVer.style.visibility = screen === 'about' ? 'hidden' : '';
     renderScreen(screen, opts);
     if (window.Electronika && typeof window.Electronika.setActive === 'function') {
       window.Electronika.setActive(screen === 'electronika');
@@ -7186,10 +7271,9 @@
     const item = function (key, label) {
       return '<span class="pbs-item"><b>' + esc(key) + '</b> ' + esc(label) + '</span>';
     };
+    // Face-button bindings are already shown as tags over the pad; the strip
+    // below only carries the □ layer hint (plus the browser gesture note).
     const parts = [];
-    parts.push(item('×', shortAction(getBinding(p, 'cross'))));
-    parts.push(item('○', shortAction(getBinding(p, 'circle'))));
-    parts.push(item('△', shortAction(getBinding(p, 'triangle'))));
     const sq = getBinding(p, 'square');
     parts.push('<span class="pbs-item"><b>□</b> ' + (sq.type === 'disabled' ? 'слой команд: <b>□ + кнопка</b>' : (esc(shortAction(sq)) + ' · слой команд')) + '</span>');
     if (p.kind === 'browser') parts.push('<span class="pbs-item pbs-gesture"><b>□ + левый стик</b> — жесты в браузере</span>');
@@ -9288,7 +9372,7 @@
             '</div>' +
             '<label class="switch-row sys-wp-tune-toggle"><span class="switch"><input type="checkbox" data-wp-toggle="ui_wallpaper_fullscreen"' + (app.ui_wallpaper_fullscreen !== false ? ' checked' : '') + '><span class="switch-track"></span></span><span class="switch-copy"><b>Растягивать на всё приложение</b><small>Обои идут под верхнюю шапку и левое меню — у их подложек затенение чуть плотнее, чтобы текст оставался читаемым.</small></span></label>' +
           '<div class="mini-field sys-steam-field"><label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="ui_steam_wallpaper"' + (app.ui_steam_wallpaper ? ' checked' : '') + '><span class="switch-track"></span></span>' +
-            '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели. Только локальные файлы Steam, без сети; затемняется и размывается.</small></span></label>' +
+            '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели; локальные файлы Steam, без сети.</small></span></label>' +
             '<span class="hint" id="sys-steam-wallpaper-note"></span><div class="steam-preview" id="sys-steam-preview" hidden><span class="steam-preview-name"></span></div></div>' +
           '<div class="mini-field sys-cwp-field">' + customWallpaperFieldsHtml('sys') + '</div>' +
         '</div>' +
@@ -9356,7 +9440,7 @@
 
         '<div class="card sys-card sys-span2" id="sys-gyro-card">' +
           '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Гироскоп-прицеливание</h2>' +
-            '<p class="card-desc">Наклон DualSense двигает курсор как мышь: плавное сглаживание медленных линий и динамическая скорость на быстрых разворотах. По умолчанию выключено и включается только при удержании L3; работает в обычных профилях и замолкает в handoff, паузе, античите и при захвате ввода Swipe-KeyPad. Блок «Проверка направления» показывает, куда именно пойдёт курсор, и позволяет сразу включить инверсию осей.</p></div></div>' +
+            '<p class="card-desc">Наклон DualSense двигает курсор как мышь: сглаживание медленных линий и ускорение на быстрых разворотах. Блок «Проверка направления» показывает, куда пойдёт курсор, и позволяет включить инверсию осей.</p></div></div>' +
           '<div id="sys-gyro-body">' + gyroCardBodyHtml() + '</div>' +
         '</div>' +
 

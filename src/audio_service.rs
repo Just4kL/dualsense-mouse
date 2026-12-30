@@ -6,24 +6,43 @@
 //! loopback `/api/audio/*` endpoints.
 
 use dsm_audio::{
-    decode_flac_with_options, encode_wav, integrated_lufs, parse_smf, read_wav_with_options,
-    render_smf_with_stats, resample, true_peak_4x, AudioBuffer, Dither, FlacDecodeOptions,
-    InstrumentBank, Limiter, PlaybackState, Player, RenderOptions, SampleFormat, Smf,
-    WavReadOptions, WavWriteOptions,
+    decode_flac_with_options, encode_flac_with_options, encode_wav, integrated_lufs, parse_smf,
+    read_wav_with_options, render_smf_with_stats, resample, true_peak_4x, AudioBuffer, Dither,
+    FlacDecodeOptions, FlacEncodeOptions, InstrumentBank, Limiter, PlaybackState, Player,
+    RenderOptions, SampleFormat, Smf, WavReadOptions, WavWriteOptions,
 };
 use serde_json::{json, Value};
 
-/// Largest uploaded WAV/FLAC/MIDI payload accepted by the HTTP layer (32 MiB).
+/// Largest uploaded WAV/FLAC/MP3/MIDI payload accepted by the HTTP layer (32 MiB).
 pub const MAX_AUDIO_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 /// Largest source duration accepted for playback/export (5 min).
 pub const MAX_AUDIO_DURATION_SECONDS: f64 = 300.0;
-/// Decoded FLAC samples cap (interleaved): 30 Mi samples = 120 MiB as f32,
+/// Decoded PCM samples cap (interleaved): 30 Mi samples = 120 MiB as f32,
 /// enough for 5 min of 48 kHz stereo audio inside the duration limit.
-const MAX_FLAC_DECODED_SAMPLES: usize = 30 * 1024 * 1024;
+const MAX_DECODED_SAMPLES: usize = 30 * 1024 * 1024;
 const RENDER_RATE: u32 = 48_000;
 const DITHER_SEED: u64 = 0x4453_4D41_5544_494F;
 const MIN_SOURCE_RATE: u32 = 8_000;
 const MAX_SOURCE_RATE: u32 = 192_000;
+
+/// Output container for conversion/export (local, offline).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioExportContainer {
+    Wav,
+    Flac,
+}
+
+impl AudioExportContainer {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "wav" | "wave" => Ok(Self::Wav),
+            "flac" => Ok(Self::Flac),
+            _ => Err(format!(
+                "контейнер экспорта {value:?} не поддерживается (wav/flac)"
+            )),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioExportFormat {
@@ -83,11 +102,25 @@ struct LoadedSource {
     midi_bytes: Option<Vec<u8>>,
 }
 
+/// Prepared «Электроника» game-audio session (instruments, theme score,
+/// rendered cues and a preview buffer). Playback uses its own lazy [`Player`]
+/// so game sounds never disturb the loaded Audio-screen source.
+struct ElectronikaSession {
+    bundle: crate::electronika_audio::GameAudioBundle,
+    cues: std::collections::BTreeMap<String, AudioBuffer>,
+    last_event: Option<String>,
+    played_events: u64,
+}
+
 pub struct AudioService {
     player: Option<Player>,
     volume: f32,
     source: Option<LoadedSource>,
     last_error: Option<String>,
+    electronika: Option<ElectronikaSession>,
+    electronika_player: Option<Player>,
+    electronika_volume: f32,
+    electronika_last_error: Option<String>,
 }
 
 impl Default for AudioService {
@@ -104,6 +137,245 @@ impl AudioService {
             volume: 0.8,
             source: None,
             last_error: None,
+            electronika: None,
+            electronika_player: None,
+            electronika_volume: 0.85,
+            electronika_last_error: None,
+        }
+    }
+
+    /// Builds (offline, lazily — no WASAPI device is opened) the audio package
+    /// for a game cartridge descriptor: suitable instruments, a theme score and
+    /// one beeper cue per declared game sound. Replaces any previous session.
+    pub fn prepare_electronika(&mut self, descriptor: &Value) -> Result<Value, String> {
+        let parsed = crate::electronika_audio::GameDescriptor::parse(descriptor)?;
+        let bundle = crate::electronika_audio::build_game_audio(&parsed)?;
+        self.stop_electronika_player();
+        let mut cues = std::collections::BTreeMap::new();
+        for cue in &bundle.cues {
+            cues.insert(cue.name.clone(), cue.audio.clone());
+        }
+        self.electronika_last_error = None;
+        self.electronika = Some(ElectronikaSession {
+            bundle,
+            cues,
+            last_event: None,
+            played_events: 0,
+        });
+        Ok(self.electronika_status_json())
+    }
+
+    /// Plays one prepared game cue (opens WASAPI lazily on the first call).
+    pub fn play_electronika_event(&mut self, name: &str) -> Result<Value, String> {
+        let session = self
+            .electronika
+            .as_mut()
+            .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
+        let buffer = session
+            .cues
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("Звуковое событие {name:?} не подготовлено"))?;
+        session.last_event = Some(name.to_string());
+        session.played_events = session.played_events.saturating_add(1);
+        self.play_electronika_buffer(buffer)?;
+        Ok(self.electronika_status_json())
+    }
+
+    /// Plays the prepared theme score (instruments + arrangement).
+    pub fn play_electronika_theme(&mut self) -> Result<Value, String> {
+        let buffer = self
+            .electronika
+            .as_ref()
+            .ok_or_else(|| "Звук игры не подготовлен".to_string())?
+            .bundle
+            .theme
+            .clone();
+        self.play_electronika_buffer(buffer)?;
+        Ok(self.electronika_status_json())
+    }
+
+    /// Plays the full preview (theme followed by every effect cue).
+    pub fn play_electronika_preview(&mut self) -> Result<Value, String> {
+        let buffer = self
+            .electronika
+            .as_ref()
+            .ok_or_else(|| "Звук игры не подготовлен".to_string())?
+            .bundle
+            .preview
+            .clone();
+        self.play_electronika_buffer(buffer)?;
+        Ok(self.electronika_status_json())
+    }
+
+    fn play_electronika_buffer(&mut self, buffer: AudioBuffer) -> Result<(), String> {
+        let volume = self.electronika_volume;
+        let player = self
+            .electronika_player
+            .get_or_insert_with(Player::new);
+        if let Err(error) = player.set_volume(volume) {
+            let message = format!("WASAPI: {error}");
+            self.electronika_last_error = Some(message.clone());
+            return Err(message);
+        }
+        match player.play_buffer(buffer) {
+            Ok(()) => {
+                self.electronika_last_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("WASAPI: {error}");
+                self.electronika_last_error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Sets the «Электроника» player volume (0.0..=2.0, linear gain).
+    pub fn set_electronika_volume(&mut self, volume: f32) -> Result<(), String> {
+        if !volume.is_finite() || !(0.0..=2.0).contains(&volume) {
+            return Err("Громкость должна быть в 0.0..=2.0".into());
+        }
+        self.electronika_volume = volume;
+        if let Some(player) = &mut self.electronika_player {
+            player.set_volume(volume).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Stops game playback and releases the WASAPI stream; the prepared
+    /// instruments/score/effects stay available for export until the next
+    /// prepare or app exit.
+    pub fn stop_electronika(&mut self) {
+        self.stop_electronika_player();
+    }
+
+    fn stop_electronika_player(&mut self) {
+        if let Some(mut player) = self.electronika_player.take() {
+            player.stop();
+        }
+    }
+
+    /// Exports the prepared game preview (theme + cues) as WAV or FLAC offline.
+    pub fn export_electronika(
+        &mut self,
+        container: AudioExportContainer,
+        bits: u8,
+    ) -> Result<(Vec<u8>, Value), String> {
+        let session = self
+            .electronika
+            .as_ref()
+            .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
+        let id = session.bundle.descriptor.id.clone();
+        let title = session.bundle.descriptor.title.clone();
+        let buffer = session.bundle.preview.clone();
+        let rate = buffer.sample_rate();
+        let channels = buffer.channels();
+        let stem = format!("electronika-{id}");
+        match container {
+            AudioExportContainer::Wav => {
+                let bytes = encode_wav(
+                    &buffer,
+                    SampleFormat::I16,
+                    WavWriteOptions::with_dither(Dither::Tpdf { seed: DITHER_SEED }),
+                )
+                .map_err(|e| format!("WAV encode: {e}"))?;
+                let meta = json!({
+                    "container": "wav",
+                    "format": "i16",
+                    "rate": rate,
+                    "channels": channels,
+                    "frames": buffer.frames(),
+                    "duration_seconds": buffer.duration_seconds(),
+                    "bytes": bytes.len(),
+                    "peak": buffer.peak(),
+                    "lufs": integrated_lufs(&buffer),
+                    "filename": format!("{stem}-preview.wav"),
+                    "game": {"id": id, "title": title},
+                });
+                Ok((bytes, meta))
+            }
+            AudioExportContainer::Flac => {
+                if !matches!(bits, 8 | 16 | 24) {
+                    return Err("Разрядность FLAC должна быть 8, 16 или 24 бит".into());
+                }
+                let bytes = encode_flac_with_options(
+                    &buffer,
+                    FlacEncodeOptions {
+                        bits_per_sample: bits,
+                        ..FlacEncodeOptions::default()
+                    },
+                )
+                .map_err(|e| format!("FLAC encode: {e}"))?;
+                let meta = json!({
+                    "container": "flac",
+                    "format": format!("flac{bits}"),
+                    "bits": bits,
+                    "rate": rate,
+                    "channels": channels,
+                    "frames": buffer.frames(),
+                    "duration_seconds": buffer.duration_seconds(),
+                    "bytes": bytes.len(),
+                    "peak": buffer.peak(),
+                    "lufs": integrated_lufs(&buffer),
+                    "filename": format!("{stem}-preview-flac{bits}.flac"),
+                    "game": {"id": id, "title": title},
+                });
+                Ok((bytes, meta))
+            }
+        }
+    }
+
+    /// JSON snapshot for the Electronika game-audio session/player.
+    pub fn electronika_status_json(&mut self) -> Value {
+        let playback = match &mut self.electronika_player {
+            Some(player) => {
+                let status = player.status();
+                json!({
+                    "state": playback_state_id(status.state),
+                    "position_seconds": status.position_seconds,
+                    "duration_seconds": status.duration_seconds,
+                    "volume": status.volume,
+                    "recent_peak": status.recent_peak,
+                    "underruns": status.underruns,
+                    "last_error": status.last_error.clone(),
+                })
+            }
+            None => json!({
+                "state": "idle",
+                "position_seconds": 0.0,
+                "duration_seconds": 0.0,
+                "volume": self.electronika_volume,
+                "recent_peak": 0.0,
+                "underruns": 0,
+                "last_error": null,
+            }),
+        };
+        let stream_open = matches!(
+            playback.get("state").and_then(Value::as_str),
+            Some("playing" | "paused")
+        );
+        match &self.electronika {
+            Some(session) => json!({
+                "schema": "dsm.electronika.audio.v1",
+                "prepared": true,
+                "lazy": !stream_open,
+                "plan": session.bundle.plan,
+                "last_event": session.last_event,
+                "played_events": session.played_events,
+                "last_error": self.electronika_last_error,
+                "playback": playback,
+            }),
+            None => json!({
+                "schema": "dsm.electronika.audio.v1",
+                "prepared": false,
+                "lazy": !stream_open,
+                "plan": null,
+                "last_event": null,
+                "played_events": 0,
+                "last_error": self.electronika_last_error,
+                "playback": playback,
+            }),
         }
     }
 
@@ -122,6 +394,7 @@ impl AudioService {
         let is_wav = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE";
         let is_flac = bytes.len() >= 4 && &bytes[0..4] == b"fLaC";
         let is_midi = bytes.starts_with(b"MThd");
+        let is_mp3 = !is_wav && !is_flac && !is_midi && crate::mp3::looks_like_mp3(bytes);
         let source = if is_wav {
             let buffer = read_wav_with_options(
                 bytes,
@@ -166,7 +439,7 @@ impl AudioService {
                 bytes,
                 FlacDecodeOptions {
                     verify_md5: true,
-                    max_decoded_samples: MAX_FLAC_DECODED_SAMPLES,
+                    max_decoded_samples: MAX_DECODED_SAMPLES,
                 },
             )
             .map_err(|e| format!("FLAC не прочитан: {e}"))?;
@@ -191,6 +464,36 @@ impl AudioService {
             LoadedSource {
                 name: clean_name(name, "audio.flac"),
                 kind: "flac",
+                source_bytes: bytes.len(),
+                duration_seconds: duration,
+                sample_rate: rate,
+                channels: buffer.channels(),
+                peak: Some(peak),
+                lufs,
+                source: SourceKind::Wav(buffer),
+                rendered: None,
+                render_stats: None,
+                midi_bytes: None,
+            }
+        } else if is_mp3 {
+            // MP3 is decoded offline by the host-side pure-Rust decoder into the
+            // same PCM buffer path as WAV/FLAC (playback, seek, WAV/FLAC export).
+            let decoded = crate::mp3::decode_mp3_with_limit(
+                bytes,
+                MAX_DECODED_SAMPLES,
+                MAX_AUDIO_DURATION_SECONDS,
+            )?;
+            let buffer = decoded.audio;
+            if buffer.is_empty() {
+                return Err("MP3 не содержит аудиокадров".into());
+            }
+            let rate = buffer.sample_rate();
+            let duration = buffer.duration_seconds();
+            let peak = buffer.peak();
+            let lufs = integrated_lufs(&buffer);
+            LoadedSource {
+                name: clean_name(name, "audio.mp3"),
+                kind: "mp3",
                 source_bytes: bytes.len(),
                 duration_seconds: duration,
                 sample_rate: rate,
@@ -229,7 +532,10 @@ impl AudioService {
                 midi_bytes: Some(bytes.to_vec()),
             }
         } else {
-            return Err("Поддерживаются только WAV (RIFF/WAVE), FLAC (fLaC) и MIDI (MThd)".into());
+            return Err(
+                "Поддерживаются WAV (RIFF/WAVE), FLAC (fLaC), MP3 (MPEG Layer III) и MIDI (MThd)"
+                    .into(),
+            );
         };
 
         // Replacing the source stops any previous playback (and releases WASAPI).
@@ -300,14 +606,85 @@ impl AudioService {
         rate: u32,
         channels: u16,
     ) -> Result<(Vec<u8>, Value), String> {
+        self.export_wav_inner(format, rate, channels)
+    }
+
+    /// Converts the current source (WAV/FLAC/MP3/MIDI) to native FLAC offline.
+    /// `bits` is 8, 16 (default) or 24; `rate` is 44100/48000; `channels` 1/2.
+    pub fn export_flac(
+        &mut self,
+        bits: u8,
+        rate: u32,
+        channels: u16,
+    ) -> Result<(Vec<u8>, Value), String> {
+        if !matches!(bits, 8 | 16 | 24) {
+            return Err("Разрядность FLAC должна быть 8, 16 или 24 бит".into());
+        }
+        let name = self
+            .source
+            .as_ref()
+            .ok_or_else(|| "Аудио не загружено".to_string())?
+            .name
+            .clone();
+        let buffer = self.prepare_export_buffer(rate, channels)?;
+        let options = FlacEncodeOptions {
+            bits_per_sample: bits,
+            ..FlacEncodeOptions::default()
+        };
+        let bytes = encode_flac_with_options(&buffer, options)
+            .map_err(|e| format!("FLAC encode: {e}"))?;
+        let format_id = format!("flac{bits}");
+        let meta = json!({
+            "container": "flac",
+            "format": format_id,
+            "bits": bits,
+            "rate": rate,
+            "channels": channels,
+            "frames": buffer.frames(),
+            "duration_seconds": buffer.duration_seconds(),
+            "bytes": bytes.len(),
+            "peak": buffer.peak(),
+            "true_peak": true_peak_4x(&buffer),
+            "lufs": integrated_lufs(&buffer),
+            "filename": export_filename(&name, &format_id, rate, channels, "flac"),
+        });
+        Ok((bytes, meta))
+    }
+
+    /// Dispatches export to WAV or FLAC. For FLAC, `bits` is used (8/16/24);
+    /// when `None`, the WAV format hint maps to 8/16/24 bit FLAC.
+    pub fn export_selected(
+        &mut self,
+        container: AudioExportContainer,
+        format: AudioExportFormat,
+        bits: Option<u8>,
+        rate: u32,
+        channels: u16,
+    ) -> Result<(Vec<u8>, Value), String> {
+        match container {
+            AudioExportContainer::Wav => self.export_wav(format, rate, channels),
+            AudioExportContainer::Flac => {
+                let resolved = bits.unwrap_or(match format {
+                    AudioExportFormat::U8 => 8,
+                    AudioExportFormat::I16 => 16,
+                    AudioExportFormat::I32 | AudioExportFormat::F32 => 24,
+                });
+                self.export_flac(resolved, rate, channels)
+            }
+        }
+    }
+
+    fn prepare_export_buffer(
+        &mut self,
+        rate: u32,
+        channels: u16,
+    ) -> Result<AudioBuffer, String> {
         if !matches!(rate, 44_100 | 48_000) {
             return Err("Частота экспорта должна быть 44100 или 48000 Гц".into());
         }
         if channels != 1 && channels != 2 {
             return Err("Каналы экспорта: 1 (mono) или 2 (stereo)".into());
         }
-        let source = self.source.as_ref().ok_or_else(|| "Аудио не загружено".to_string())?;
-        let name = source.name.clone();
         let buffer = self.playback_buffer()?;
         let buffer = if buffer.sample_rate() == rate {
             buffer
@@ -315,9 +692,20 @@ impl AudioService {
             resample(&buffer, rate).map_err(|e| format!("resample: {e}"))?
         };
         let buffer = convert_channels(&buffer, channels)?;
-        let buffer = Limiter::safe_master()
+        Limiter::safe_master()
             .process(&buffer, 1.0)
-            .map_err(|e| format!("safe master: {e}"))?;
+            .map_err(|e| format!("safe master: {e}"))
+    }
+
+    fn export_wav_inner(
+        &mut self,
+        format: AudioExportFormat,
+        rate: u32,
+        channels: u16,
+    ) -> Result<(Vec<u8>, Value), String> {
+        let source = self.source.as_ref().ok_or_else(|| "Аудио не загружено".to_string())?;
+        let name = source.name.clone();
+        let buffer = self.prepare_export_buffer(rate, channels)?;
         let dither = if format == AudioExportFormat::F32 {
             Dither::None
         } else {
@@ -330,6 +718,7 @@ impl AudioService {
         )
         .map_err(|e| format!("WAV encode: {e}"))?;
         let meta = json!({
+            "container": "wav",
             "format": format.id(),
             "rate": rate,
             "channels": channels,
@@ -339,7 +728,7 @@ impl AudioService {
             "peak": buffer.peak(),
             "true_peak": true_peak_4x(&buffer),
             "lufs": integrated_lufs(&buffer),
-            "filename": export_filename(&name, format.id(), rate, channels),
+            "filename": export_filename(&name, format.id(), rate, channels, "wav"),
         });
         Ok((bytes, meta))
     }
@@ -448,7 +837,9 @@ impl AudioService {
             "playback": playback,
             "last_error": self.last_error,
             "export": {
+                "containers": ["wav", "flac"],
                 "formats": ["u8", "i16", "i32", "f32"],
+                "flac_bits": [8, 16, 24],
                 "rates": [44100, 48000],
                 "channels": [1, 2],
             },
@@ -527,7 +918,13 @@ fn clean_name(name: &str, fallback: &str) -> String {
     }
 }
 
-fn export_filename(source_name: &str, format: &str, rate: u32, channels: u16) -> String {
+fn export_filename(
+    source_name: &str,
+    format: &str,
+    rate: u32,
+    channels: u16,
+    extension: &str,
+) -> String {
     let stem = std::path::Path::new(source_name)
         .file_stem()
         .and_then(|value| value.to_str())
@@ -544,7 +941,7 @@ fn export_filename(source_name: &str, format: &str, rate: u32, channels: u16) ->
         .take(64)
         .collect();
     let safe = if safe.is_empty() { "audio".to_string() } else { safe };
-    format!("{safe}-{rate}-{channels}ch-{format}.wav")
+    format!("{safe}-{rate}-{channels}ch-{format}.{extension}")
 }
 
 fn convert_channels(buffer: &AudioBuffer, target: u16) -> Result<AudioBuffer, String> {
@@ -729,6 +1126,156 @@ mod tests {
         let (_, meta) = service.export_wav(AudioExportFormat::I16, 48_000, 2).unwrap();
         assert_eq!(meta["format"], "i16");
         assert_eq!(service.status_json()["lazy"], true);
+    }
+
+    #[test]
+    fn mp3_source_decodes_and_converts_to_wav_and_flac_offline() {
+        const MP3: &[u8] = include_bytes!("../tests/fixtures/audio/tone-1s-stereo.mp3");
+        let mut service = AudioService::new();
+        service.load("tone.mp3", MP3).unwrap();
+        let status = service.status_json();
+        assert_eq!(status["loaded"], true);
+        assert_eq!(status["lazy"], true, "MP3 load must not open the device");
+        assert_eq!(status["source"]["kind"], "mp3");
+        assert_eq!(status["source"]["name"], "tone.mp3");
+        assert_eq!(status["source"]["sample_rate"], 44_100);
+        assert_eq!(status["source"]["channels"], 2);
+        assert!((status["source"]["duration_seconds"].as_f64().unwrap() - 1.0).abs() < 1e-3);
+        assert!(status["source"]["peak"].as_f64().unwrap() > 0.3);
+
+        // Local conversion MP3 -> WAV.
+        let (wav, wav_meta) = service.export_wav(AudioExportFormat::I16, 44_100, 2).unwrap();
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav_meta["container"], "wav");
+        assert!(wav_meta["filename"].as_str().unwrap().ends_with("-i16.wav"));
+        let decoded_wav = read_wav_with_options(
+            &wav[..],
+            WavReadOptions::with_max_data_bytes(MAX_AUDIO_SOURCE_BYTES as u64),
+        )
+        .unwrap();
+        assert_eq!(decoded_wav.sample_rate(), 44_100);
+        assert_eq!(decoded_wav.channels(), 2);
+        assert_eq!(decoded_wav.frames(), 44_100);
+
+        // Local conversion MP3 -> FLAC (16 and 24 bit), verified by decoding back.
+        for bits in [16u8, 24u8] {
+            let (flac, meta) = service.export_flac(bits, 48_000, 2).unwrap();
+            assert_eq!(&flac[..4], b"fLaC");
+            assert_eq!(meta["container"], "flac");
+            assert_eq!(meta["bits"], bits);
+            assert_eq!(meta["rate"], 48_000);
+            assert_eq!(meta["channels"], 2);
+            let name = meta["filename"].as_str().unwrap();
+            assert!(name.ends_with(&format!("-flac{bits}.flac")), "{name}");
+            let decoded = decode_flac_with_options(
+                &flac,
+                FlacDecodeOptions {
+                    verify_md5: true,
+                    max_decoded_samples: MAX_DECODED_SAMPLES,
+                },
+            )
+            .unwrap();
+            assert_eq!(decoded.audio.sample_rate(), 48_000);
+            assert_eq!(decoded.audio.channels(), 2);
+            assert!((decoded.audio.duration_seconds() - 1.0).abs() < 0.01);
+            assert!(decoded.audio.peak() > 0.3);
+        }
+        // Selected dispatch: container + bits mapping.
+        let (flac8, meta8) = service
+            .export_selected(AudioExportContainer::Flac, AudioExportFormat::U8, Some(8), 44_100, 1)
+            .unwrap();
+        assert_eq!(&flac8[..4], b"fLaC");
+        assert_eq!(meta8["bits"], 8);
+        assert_eq!(meta8["channels"], 1);
+        let (wav_sel, meta_sel) = service
+            .export_selected(AudioExportContainer::Wav, AudioExportFormat::I16, None, 48_000, 2)
+            .unwrap();
+        assert_eq!(&wav_sel[..4], b"RIFF");
+        assert_eq!(meta_sel["container"], "wav");
+        assert!(service.export_flac(12, 48_000, 2).is_err());
+        assert!(service.export_flac(16, 22_050, 2).is_err());
+
+        // The loaded source (and its lazy state) survives conversion.
+        let after = service.status_json();
+        assert_eq!(after["source"]["kind"], "mp3");
+        assert_eq!(after["lazy"], true);
+
+        // A corrupt MP3 must not destroy the already loaded source.
+        assert!(service.load("bad.mp3", b"ID3\x03\x00\x00\x00\x00\x00\x00").is_err());
+        assert_eq!(service.status_json()["source"]["name"], "tone.mp3");
+    }
+
+    #[test]
+    fn electronika_session_prepares_plays_and_exports_offline() {
+        let mut service = AudioService::new();
+        assert_eq!(service.electronika_status_json()["prepared"], false);
+        assert!(service.play_electronika_event("start").is_err());
+        let descriptor = json!({
+            "id": "avtoslalom",
+            "title": "Автослалом",
+            "tag": "ИМ-23 · 1985",
+            "tick_ms": 50,
+            "controls": ["left", "right"],
+            "sounds": ["start", "pass", "crash", "over"]
+        });
+        let status = service.prepare_electronika(&descriptor).unwrap();
+        assert_eq!(status["prepared"], true);
+        assert_eq!(status["lazy"], true, "prepare must stay lazy (no WASAPI open)");
+        assert_eq!(status["plan"]["schema"], "dsm.electronika.audio.v1");
+        assert_eq!(status["plan"]["instruments"].as_array().unwrap().len(), 5);
+        assert_eq!(status["plan"]["score"]["tracks"].as_array().unwrap().len(), 4);
+        assert_eq!(status["plan"]["effects"].as_array().unwrap().len(), 4);
+        assert_eq!(status["plan"]["effects"][0]["name"], "start");
+
+        // Unknown cue is rejected; the session survives.
+        assert!(service.play_electronika_event("nope").is_err());
+        assert_eq!(service.electronika_status_json()["prepared"], true);
+
+        // Offline export to WAV and FLAC works without an audio device.
+        let (wav, wav_meta) = service
+            .export_electronika(AudioExportContainer::Wav, 16)
+            .unwrap();
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav_meta["container"], "wav");
+        assert!(wav_meta["filename"].as_str().unwrap().ends_with("-preview.wav"));
+        assert!(wav_meta["duration_seconds"].as_f64().unwrap() > 1.0);
+        let (flac, flac_meta) = service
+            .export_electronika(AudioExportContainer::Flac, 16)
+            .unwrap();
+        assert_eq!(&flac[..4], b"fLaC");
+        assert_eq!(flac_meta["bits"], 16);
+        assert!(flac_meta["filename"].as_str().unwrap().ends_with("-preview-flac16.flac"));
+        let decoded = decode_flac_with_options(
+            &flac,
+            FlacDecodeOptions {
+                verify_md5: true,
+                max_decoded_samples: MAX_DECODED_SAMPLES,
+            },
+        )
+        .unwrap();
+        assert_eq!(decoded.audio.sample_rate(), 48_000);
+        assert_eq!(decoded.audio.channels(), 2);
+        assert!((decoded.audio.duration_seconds() - wav_meta["duration_seconds"].as_f64().unwrap()).abs() < 0.5);
+        assert!(service.export_electronika(AudioExportContainer::Flac, 12).is_err());
+
+        // Invalid descriptor does not destroy the prepared session.
+        assert!(service.prepare_electronika(&json!({"id": "BAD", "title": "x"})).is_err());
+        assert_eq!(service.electronika_status_json()["prepared"], true);
+        // Volume is validated and stored even without an open player.
+        service.set_electronika_volume(0.05).unwrap();
+        let vol = service.electronika_status_json()["playback"]["volume"]
+            .as_f64()
+            .unwrap();
+        assert!((vol - 0.05).abs() < 1e-5, "volume {vol}");
+        assert!(service.set_electronika_volume(f32::NAN).is_err());
+        assert!(service.set_electronika_volume(2.5).is_err());
+        // stop() releases the game player but keeps the prepared package.
+        service.stop_electronika();
+        let after = service.electronika_status_json();
+        assert_eq!(after["prepared"], true);
+        assert_eq!(after["playback"]["state"], "idle");
+        // The main Audio-screen source remains untouched by game audio.
+        assert_eq!(service.status_json()["loaded"], false);
     }
 
     #[test]

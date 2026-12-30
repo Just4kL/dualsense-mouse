@@ -23,7 +23,21 @@
 .el-pad-btn:active { transform: translateY(1px); }
 .el-status { text-align: center; margin: 0; min-height: 18px; }
 .el-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.el-games-card, .el-info-card, .el-code-card { padding: 14px 16px; }
+.el-games-card, .el-audio-card, .el-info-card, .el-code-card { padding: 14px 16px; }
+.el-audio-card { padding: 14px 16px; }
+.el-audio-card .card-desc { margin: 4px 0 8px; }
+.el-audio-plan { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.el-audio-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.el-audio-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.el-audio-chip {
+  display: inline-flex; align-items: baseline; gap: 5px; padding: 4px 8px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2);
+  font-size: 11px; line-height: 1.25; max-width: 100%; overflow-wrap: anywhere;
+}
+.el-audio-chip b { color: var(--text); font-weight: 700; }
+.el-audio-chip.el-audio-fx { border-color: color-mix(in srgb, var(--blue-bd) 60%, var(--border)); }
+.el-audio-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.el-audio-msg { margin: 6px 0 0; min-height: 16px; }
 .el-games { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 .el-game-card {
   text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 12px;
@@ -63,7 +77,7 @@
 @media (max-width: 1080px) {
   .el-wrap { grid-template-columns: 1fr; }
   .el-side { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
-  .el-games-card { grid-column: 1 / -1; }
+  .el-games-card, .el-audio-card { grid-column: 1 / -1; }
   .el-code-card { grid-column: 1 / -1; }
 }
 @media (max-width: 560px) {
@@ -71,7 +85,7 @@
   .el-side { display: flex; }
   .el-pad-btn { flex: 1 1 calc(50% - 8px); min-width: 0; }
   .el-stats { grid-template-columns: 1fr 1fr; }
-  .el-games-card, .el-info-card, .el-code-card { padding: 12px 14px; }
+  .el-games-card, .el-audio-card, .el-info-card, .el-code-card { padding: 12px 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .el-game-card, .el-pad-btn { transition: none; }

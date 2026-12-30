@@ -47,7 +47,8 @@ Just4Sense Mouse (DualSense Mouse v2) — проприетарное прило�
 - **DOOM** (`doom/`): `doomgeneric` под GNU GPL v2.0 и shareware WAD DOOM v1.9
   (id Software); в Steam-сборке DOOM не поставляется.
 - **Rust-крейты**: распространяются по своим лицензиям (см. `Cargo.lock` и
-  уведомления в `THIRD-PARTY-NOTICES.md`).
+  уведомления в `THIRD-PARTY-NOTICES.md`); MP3-декодер `sori-mp3-dec` —
+  MIT OR Apache-2.0 (отдельный крейт оболочки, не ядро `dsm-audio`).
 
 ## 5. Обновления и безопасность
 

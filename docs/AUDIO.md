@@ -1,12 +1,16 @@
 # Audio Engine (`dsm-audio`) в Just4Sense Mouse
 
-Статус: этапы 1–2 плана 0.2.11 (workspace + ленивый `AudioService`, `/api/audio/*`,
-карточка «Аудио» в «Продвинутом» режиме, WASAPI и офлайн-экспорт) + исправление
-мёртвых кнопок UI, подключение штатного FLAC-декодера `dsm-audio` и подъём
-лимитов до 32 МиБ / 300 с. Версия ядра — `dsm-audio 0.2.0-alpha.11`, версия
-оболочки — `0.2.10-beta-rc9.8` (рабочая база 0.2.11). Звуковые события
-«Электроники», системные уведомления и haptic-intent в этот этап не входят.
-Итоги аудита и решения — `docs/ROUNDTABLE-0.2.11-AUDIO.md`.
+Статус: 0.2.11-beta. Workspace + ленивый `AudioService`, `/api/audio/*`,
+карточка «Аудио» в «Продвинутом» режиме, WASAPI и офлайн-экспорт; подключены
+MP3 (хост-декодер `sori-mp3-dec`, ядро `dsm-audio` остаётся zero-dep),
+нативный FLAC-декодер и FLAC-энкодер `dsm-audio` (конвертация WAV/FLAC/MP3/
+MIDI → WAV или FLAC 8/16/24 бит офлайн), а также звук игр «Электроники»:
+движок по описанию картриджа сам строит инструменты, партитуру темы (4 трека)
+и эффекты для каждого игрового события. Лимиты — 32 МиБ / 300 с. Версия ядра —
+`dsm-audio 0.2.0-alpha.11`, версия оболочки — `0.2.11-beta`. Системные
+уведомления и haptic-intent в этот этап не входят.
+Итоги аудита и решения — `docs/ROUNDTABLE-0.2.11-AUDIO.md`,
+`docs/ROUNDTABLE-0.2.11-UX.md`.
 
 ## 1. Происхождение и границы
 
@@ -17,6 +21,12 @@
   не имеет внешних зависимостей; только `wasapi.rs` использует `windows-sys`
   (COM/WASAPI FFI) и является единственным модулем с `unsafe`
   (`#![deny(unsafe_code)]` + локальный `allow` в `wasapi.rs`).
+- **MP3 вне ядра:** декодирование MP3 (MPEG-1/2/2.5 Layer III, ID3v2, CBR/VBR,
+  моно/стерео) вынесено в оболочку — `src/mp3.rs` + крейт `sori-mp3-dec 0.1.2`
+  (MIT/Apache-2.0, чистый Rust, без `unsafe`, без сети и внешних утилит;
+  транзитивно только `sori-mp3-core`). `crates/dsm-audio` по-прежнему не имеет
+  внешних зависимостей, кроме `windows-sys` в `wasapi.rs`. Декодированный PCM
+  идёт по тому же пути `AudioBuffer`, что WAV/FLAC.
 - **Локальная правка SMF (важно при следующей синхронизации с `Open Audio engine`):**
   в импортированной alpha.11 длины chunk и поля заголовка SMF (`MThd`/`MTrk`,
   format/ntrks/division) читались и писались little-endian, что не соответствует
@@ -43,15 +53,19 @@
 
 - **Загрузка:** WAV (RIFF/WAVE, PCM 8/16/32-bit, IEEE float 32, `WAVE_FORMAT_EXTENSIBLE`,
   моно/стерео, частота 8–192 кГц), нативный FLAC (`fLaC`, 4–32 бит, моно/стерео,
-  декодер `dsm-audio`, проверка MD5) или MIDI SMF (format 0/1, PPQN; format 2 и
-  SMPTE отклоняются). Формат определяется по magic-байтам, а не по расширению
-  или пути клиента. FLAC идёт по тому же PCM-пути, что и WAV (Play/Pause/Seek/
-  Volume/Render/Export WAV).
-- **Лимиты:** тело загрузки ≤ 32 МиБ, длительность источника ≤ 300 с (WAV/FLAC —
-  по кадрам, MIDI — по tempo map; FLAC-декодер ограничен 30 Ми декодированных
-  сэмплов = 120 МиБ `f32`), при загрузке проверяются пустой файл, битый
-  WAV/FLAC/MIDI, диапазон частоты, наличие note/channel событий. Неудачная загрузка
-  не затирает уже загруженный источник.
+  декодер `dsm-audio`, проверка MD5), MP3 (MPEG Layer III, ID3v2, CBR/VBR,
+  моно/стерео, gapless-обрезка LAME; детектор — `ID3` или sync `0xFFE…`,
+  декодер `sori-mp3-dec` в `src/mp3.rs`) или MIDI SMF (format 0/1, PPQN; format 2
+  и SMPTE отклоняются). Формат определяется по magic-байтам, а не по расширению
+  или пути клиента. WAV/FLAC/MP3 идут по одному PCM-пути (Play/Pause/Seek/
+  Volume/Render/Export, включая конвертацию в WAV/FLAC).
+- **Лимиты:** тело загрузки ≤ 32 МиБ, длительность источника ≤ 300 с (WAV/FLAC/
+  MP3 — по кадрам, MIDI — по tempo map; PCM-декодеры ограничены 30 Ми
+  декодированных сэмплов = 120 МиБ `f32`; для MP3 лимит проверяется и в процессе
+  декодирования), при загрузке проверяются пустой файл, битый WAV/FLAC/MP3/MIDI,
+  диапазон частоты, наличие кадров/note/channel событий. MP3 со сменой формата
+  или числа каналов посреди файла отклоняется, NaN/Inf санитизируются. Неудачная
+  загрузка не затирает уже загруженный источник.
 - **Хранение:** один активный источник в памяти; имя очищается от управляющих
   символов и обрезается до 160 символов; время жизни — до замены/выхода.
 - **Ленивость:** `load`, `status`, `render` и `export` не создают `Player` и не
@@ -69,10 +83,39 @@
     TPDF-дизер (фиксированный seed), `f32` — без диза. WAV декодируется в `f32`,
     при экспорте пересэмплируется/конвертируется в выбранный PCM-формат; lossy-кодеки
     не используются.
+  - FLAC: `encode_flac_with_options` (`dsm-audio`) — 8/16/24 бит, 44 100/48 000 Гц,
+    моно/стерео, тот же safe-master и ресемплинг, что для WAV; контейнер
+    выбирается полем `container` (`wav`/`flac`), для FLAC — `bits` (8/16/24,
+    по умолчанию 16; без `bits` формат WAV-подсказки отображается в 8/16/24).
+    Конвертация MP3/FLAC/WAV/MIDI → WAV/FLAC выполняется локально «на ходу», без
+    сети и временных файлов.
   - MIDI: рендер встроенным синтезатором (`InstrumentBank::new()`, 48 кГц,
     хвост 1.5 с, лимит 24 голоса; статистика пика голосов попадает в статус);
     либо сохранение **исходных байт** загруженного MIDI (`POST /api/audio/export-midi`).
-    Для WAV/FLAC-источника сохранение MIDI отклоняется.
+    Для WAV/FLAC/MP3-источника сохранение MIDI отклоняется.
+- **Звук «Электроники» (`prepare_electronika`/`play_electronika_*`):** отдельная
+  от основного источника сессия и отдельный ленивый `Player`. По описанию
+  картриджа (`id`, `title`, `tag`, `tick_ms`, `controls`, `sounds[]`, до 16
+  звуков) `src/electronika_audio.rs` детерминированно (seed = FNV-1a от данных
+  игры) строит:
+  - инструменты: пьезо-пищалку ИМ (32768 Гц, `electronika::render_beeps`) и
+    фабричные тембры `dsm-audio` — Square Lead (80), Synth Bass (38), Warm Pad
+    (89) + аркадные ударные (drum-трек);
+  - партитуру темы: `PatternRequest` (2 такта, 8 шагов/такт, корень A3..E4, лад
+    из 4 вариантов, BPM 108–168 с поправкой на `tick_ms`) → `ComposerPlan`
+    (4 трека: мелодия/бас/пэд/ударные) → `render_composer_plan` 48 кГц стерео;
+    плюс моно-версию темы на пищалке;
+  - эффекты: по одному `BeeperPattern` + рендеру на каждое событие (`start` —
+    восходящий джингл, `over` — нисходящий, `reward`/`positive` — арпеджио/
+    блипы, `negative` — низкий диссонансный базз, `alarm` — трель, прочие —
+    короткий блип; высоты берутся из лада игры); для картриджа без `sounds`
+    создаются `start`/`over`;
+  - превью: тема + все эффекты с паузами (safe-master), экспорт в WAV/FLAC.
+  Подготовка не открывает WASAPI (`lazy: true`); поток открывается только при
+  первом `event`/`theme`/`preview`. События игры приходят из UI через
+  `POST /api/electronika/audio/event`; при уходе с экрана UI вызывает `stop`,
+  игра ставится на паузу. Ошибка/недоступность движка не ломает игру (UI
+  показывает сообщение в карточке «Звук игры»).
 - **Статус:** `dsm.audio_service.v1` — `engine_version`, `available`, `lazy`,
   `loaded`, `source` (`kind`, `name`, `duration_seconds`, `sample_rate`,
   `channels`, `peak`, `lufs`, `voices.limit/peak_active`), `playback`
@@ -102,12 +145,26 @@
 | POST | `/api/audio/stop` | `{}` | `{ok, audio}` |
 | POST | `/api/audio/seek` | `{seconds: число}` | `{ok, audio}` / `{ok:false, error}` |
 | POST | `/api/audio/volume` | `{volume: 0..2}` | `{ok, audio}` / `{ok:false, error}` |
-| POST | `/api/audio/render` | `{format?, rate?, channels?}` | `{ok, audio, export}` / `{ok:false, error}` |
-| POST | `/api/audio/export` | `{format?, rate?, channels?}` | `audio/wav` + `Content-Disposition` или JSON `{ok:false, error}` |
+| POST | `/api/audio/render` | `{container?, format?, bits?, rate?, channels?}` | `{ok, audio, export}` / `{ok:false, error}` |
+| POST | `/api/audio/export` | `{container?, format?, bits?, rate?, channels?}` | `audio/wav` или `audio/flac` + `Content-Disposition` или JSON `{ok:false, error}` |
 | POST | `/api/audio/export-midi` | — | `audio/midi` + `Content-Disposition` или JSON `{ok:false, error}` |
+| GET | `/api/electronika/audio/status` | — | `{ok, electronika: <статус/план>}` |
+| POST | `/api/electronika/audio/prepare` | `{id, title, tag?, tick_ms, controls[], sounds[]}` | `{ok, electronika}` / `{ok:false, error}` |
+| POST | `/api/electronika/audio/event` | `{name}` | `{ok, electronika}` / `{ok:false, error}` |
+| POST | `/api/electronika/audio/theme` | `{}` | `{ok, electronika}` / `{ok:false, error}` |
+| POST | `/api/electronika/audio/preview` | `{}` | `{ok, electronika}` / `{ok:false, error}` |
+| POST | `/api/electronika/audio/volume` | `{volume: 0..2}` | `{ok, electronika}` / `{ok:false, error}` |
+| POST | `/api/electronika/audio/stop` | `{}` | `{ok, electronika}` |
+| POST | `/api/electronika/audio/export` | `{container?: "wav"\|"flac", bits?: 8\|16\|24}` | `audio/wav`/`audio/flac` + `Content-Disposition` или JSON `{ok:false, error}` |
 
-Значения по умолчанию для экспорта: `format=i16`, `rate=48000`, `channels=2`.
-Недопустимые `format/rate/channels` и битый JSON отклоняются с HTTP 400.
+Значения по умолчанию для экспорта: `container=wav`, `format=i16`, `rate=48000`,
+`channels=2`. Для FLAC: `bits` = 8/16/24 (по умолчанию 16; без `bits` —
+`format` отображается в 8/16/24), `Content-Type: audio/flac`, имя
+`<stem>-<rate>-<ch>ch-flac<bits>.flac`. Недопустимые
+`container/format/bits/rate/channels` и битый JSON отклоняются с HTTP 400.
+Дескриптор «Электроники» валидируется строго (id `[a-z0-9-]`, title ≤ 80
+символов, `tick_ms` 20–200, controls из `left/right/up/down/action`, sounds ≤ 16
+имён `[a-z0-9_-]`); ошибки — `{ok:false, error}` без побочных эффектов.
 `/api/audio/load` допускает тело до 32 МиБ (для остальных API действует общий
 `MAX_BODY_BYTES`); превышение — HTTP 413. Имя файла не используется как путь:
 экспортные имена строятся из очищенного ASCII-stem (`[A-Za-z0-9._-]`, ≤ 64
@@ -119,13 +176,16 @@
 
 - Карточка/раздел **«Аудио»** в левом меню доступна только в режиме
   «Продвинутый» (в Simple меню содержит только «Главная / Электроника / О программе»).
-- В карточке: выбор локального WAV/FLAC/MIDI (системный file picker; кнопка
-  «Выбрать WAV, FLAC или MIDI» доступна сразу, до загрузки файла — регрессия
-  «мёртвой» кнопки из первого пилота исправлена), имя источника,
-  формат/длительность/состояние/частота/каналы/голоса (пик/лимит 24), транспорт
-  Play/Pause/Resume/Stop, перемотка, громкость 0–1.5, выбор формата/частоты/каналов
-  экспорта, кнопки «Проверить рендер», «Скачать WAV», «Сохранить MIDI» (последняя
-  активна только для MIDI), строка статуса/ошибки.
+- В карточке («Проигрыватель и конвертер»): выбор локального WAV/FLAC/MP3/MIDI
+  (системный file picker; кнопка «Выбрать WAV, FLAC, MP3 или MIDI» доступна
+  сразу, до загрузки файла — регрессия «мёртвой» кнопки из первого пилота
+  исправлена), имя источника, формат/длительность/состояние/частота/каналы/голоса
+  (пик/лимит 24), транспорт Play/Pause/Resume/Stop, перемотка, громкость 0–1.5,
+  выбор контейнера (WAV/FLAC), формата WAV или разрядности FLAC (16/24/8),
+  частоты/каналов экспорта, кнопки «Проверить рендер», «Скачать WAV»/«Скачать
+  FLAC» (меняется по контейнеру), «Сохранить MIDI» (активна только для MIDI),
+  строка статуса/ошибки. Конвертация MP3 → WAV/FLAC выполняется этой же кнопкой
+  скачивания без сети.
 - Кнопка выбора файла и «Обновить статус» активны без загруженного источника;
   Play/Pause/Resume/Stop, перемотка и экспорт — по состоянию (`loaded`, `busy`,
   состояние воспроизведения). После `finished` Play снова активен и запускает
@@ -160,34 +220,38 @@
 
 ## 6. Проверки и метрики
 
-Проверено 2026-12-30 на хосте (Windows, GNU-тулчейн). Для QA использовался
-`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 420 544 Б**,
-SHA-256 `d1d364ac63c3315884962b12c790b48233e7c4f11557e107f9cc13dd7678de03`
-(сборка с починкой Audio Engine/FLAC и обратной связью владельца 2026-12-30;
-предыдущая контрольная точка — 5 351 424 Б, SHA-256 `4c5bc0e6…f3d7` после
-упрощения Шага 1 и фото-скинов). EXE размещён в
-staging-папке вместе с `extensions/` (действующие exe из `dist/extensions`) и
-`update-manifest.json` из `dist/`; сам `dist/` (артефакты rc9.7) не
-перезаписывался.
+Проверено 2026-12-30 (ночной раунд, версия `0.2.11-beta`) на хосте (Windows,
+GNU-тулчейн). Для QA использовался
+`target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe` — **5 618 688 Б**,
+SHA-256 `a36f426bf68026a2e406971d057cbf722509d7315a1974f3974daadc9c61631e`
+(сборка с MP3/FLAC-конвертацией, звуком «Электроники», скруглениями/днём-ночью
+и чисткой текста; предыдущая контрольная точка — 5 420 544 Б, SHA-256
+`d1d364ac…8de03`). EXE размещён в staging-папке вместе с `extensions/`
+(действующие exe из `dist/extensions`) и `update-manifest.json` из `dist/`;
+сам `dist/` (артефакты rc9.7) не перезаписывался.
 
 - `cargo test --workspace --locked`:
   - `dsm-audio`: **318 passed, 0 failed** (249 unit + 69 integration);
   - `dsm-reporter`: **11 passed**;
-  - `dualsense-mouse`: **307 passed, 0 failed, 4 ignored** (включая 6 unit-тестов
-    `audio_service` с FLAC, новые тесты `wallpaper`, `watcher`, `model` и `web.rs`);
+  - `dualsense-mouse`: **315 passed, 0 failed, 4 ignored** (включая 8 unit-тестов
+    `audio_service` — FLAC/MP3/конвертация/сессия «Электроники», 3 теста `mp3`,
+    3 теста `electronika_audio`, тесты `wallpaper`, `watcher`, `model`, `web.rs`);
   - `dsm-security`: **16 passed, 0 failed, 1 ignored**.
 - `cargo build --release --locked --bin dualsense-mouse`: без предупреждений;
-  EXE **5 420 544 Б** (SHA-256 `d1d364ac…8de03`) против 3 668 480 Б у rc9.7
-  (+1 752 064 Б): в бинарник вошёл код `dsm-audio` (включая FLAC-декодер),
-  UI-часы/настройки/обои и выноски геймпада (LTO вырезает неиспользуемые из
-  оболочки пути, но библиотека остаётся в коде).
-- `tests/qa/suite-web-ui.ps1`: **224 PASS / 0 FAIL / 0 critical** (188 проверок
+  EXE **5 618 688 Б** (SHA-256 `a36f426b…631e`) против 3 668 480 Б у rc9.7
+  (+1 950 208 Б): в бинарник вошли `dsm-audio` (FLAC-кодек), хост-декодер MP3
+  `sori-mp3-dec`, планировщик звука «Электроники», UI-часы/настройки/обои и
+  выноски геймпада.
+- `tests/qa/suite-web-ui.ps1`: **231 PASS / 0 FAIL / 0 critical** (188 проверок
   регрессионного прогона + 15 проверок follow-up онбординга Шага 1 + 2 проверки
-  фото-скинов «Геймпада» + **19 проверок раунда 2026-12-30**: выноски фото-
-  геймпада, часы в «Настройках»/шеврон select/кнопка выбора аудио, чистый About,
-  секретный код и 10-часовое разблокирование обоев, API/UI форматов GIF/SVG/
-  JPEG/PNG, FLAC-загрузка/рендер и полный UI-цикл Audio Engine; см.
-  `docs/ROUNDTABLE-0.2.11-AUDIO.md`). Включая:
+  фото-скинов «Геймпада» + 19 проверок дневного раунда 2026-12-30 + **7 проверок
+  ночного раунда 0.2.11-beta**: `audio_upload_mp3_decodes_and_stays_lazy`,
+  `audio_mp3_offline_convert_to_wav_and_flac`,
+  `electronika_audio_api_prepare_event_export`, `electronika_audio_api_guard`,
+  `edge_cdp_0211_header_daypart_scene_and_rounded_corners`,
+  `edge_cdp_0211_electronika_audio_paused_plan_events`,
+  `edge_cdp_0211_audio_mp3_to_flac_ui`; см. `docs/ROUNDTABLE-0.2.11-AUDIO.md`,
+  `docs/ROUNDTABLE-0.2.11-UX.md`). Включая:
   `audio_status_lazy_defaults` (лимиты 32 МиБ / 300 с),
   `audio_api_requires_token_host_origin_and_body_limit` (401/403/413/200),
   `audio_upload_wav_remains_lazy`, `audio_upload_flac_decodes_and_stays_lazy`,
@@ -211,13 +275,19 @@ staging-папке вместе с `extensions/` (действующие exe и�
   (390×844, одна колонка, `scrollW=390`), `rc96_english_ui_no_russian_leftovers`
   (0 остатков, включая экран «Аудио»).
 - `tests/qa/suite-unit.ps1`: **5 PASS / 0 FAIL** — host+helper (`16 passed, 1 ignored`,
-  `307 passed, 4 ignored`), `dsm-audio` (`318 passed`), `dsm-reporter` (`11 passed`),
+  `315 passed, 4 ignored`), `dsm-audio` (`318 passed`), `dsm-reporter` (`11 passed`),
   Swipe-KeyPad release (`2 + 65 passed`), STT release (`75 passed`).
 - Примечание по staging: в `stage/extensions` должны лежать собранные
   `swipe-keypad.exe`/`stt.exe` (брались из `dist/extensions`); junction на
   исходники `repo/extensions` даёт `valid=false` и валит extension-проверки.
 - `buttons-smoke` / `reporter-smoke` / `stt-smoke` (staged EXE): **10/10**,
   **13/13**, **45/45** PASS, 0 failed.
+- Живой прогон 0.2.11-beta (не dry-run, реальный WASAPI, громкость «Электроники»
+  0.05): все 4 картриджа — `prepare` (5 инструментов, 4 трека, эффекты по
+  `sounds`), `event=start` (`state=playing`, `recent_peak≈0.022`), `theme`
+  (`playing`), экспорт WAV/FLAC валиден; живой UI-прогон в Edge/CDP по всем 4
+  играм — пауза при открытии, план готов, Space → `playing`, `last_event=start`,
+  «Послушать тему» → «Играет тема…». Итог: `apiOk=True`, `uiOk=True`.
 - Артефактный слой (`suite-artifacts.ps1`) не запускался: `dist/` содержит
   подписанные артефакты rc9.7 и не пересобирался/не переподписывался; перед
   релизом нужен полный цикл сборки/подписи/манифеста и `run-qa.ps1` уже на
@@ -270,7 +340,12 @@ follow-up онбординга Шага 1 добавил ~20 КБ UI-строк/
   не подключены.
 - Нет постоянного хранения загруженного источника/громкости между запусками.
 - Composer (генерация паттернов/LLM) и real-time scheduler не входят в этот
-  merge; их улучшения (средние, плотность, сложность планов) — отдельная задача.
-- VM без аудиоустройства: `POST /api/audio/play` возвращает понятную ошибку
-  WASAPI, статус остаётся `lazy:true`/`loaded:true`, офлайн-рендер и экспорт
-  продолжают работать (проверяется QA-тестом `audio_live_play_or_clean_no_device_degradation`).
+  merge; при этом процедурный композитор `dsm-audio` используется для темы
+  «Электроники» (4 трека, 2 такта) и её эффектов, без внешних моделей и сети.
+- MP3 — только Layer III (MPEG-1/2/2.5); OGG/Vorbis, AAC/M4A, Opus не входят в
+  этот выпуск (перечисленные файлы отклоняются с понятной ошибкой). FLAC-экспорт:
+  моно/стерео 44 100/48 000 Гц, 8/16/24 бит.
+- VM без аудиоустройства: `POST /api/audio/play` (и `event`/`theme`/`preview`
+  «Электроники») возвращает понятную ошибку WASAPI, сессия остаётся
+  `lazy:true`/`prepared:true`, офлайн-рендер и экспорт продолжают работать
+  (проверяется QA-тестом `audio_live_play_or_clean_no_device_degradation`).

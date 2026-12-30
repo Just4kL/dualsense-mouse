@@ -1078,7 +1078,9 @@ fn parse_json<T: DeserializeOwned>(req: &Request) -> Result<T, (u16, String)> {
 
 #[derive(Debug)]
 struct AudioExportSelection {
+    container: crate::audio_service::AudioExportContainer,
     format: crate::audio_service::AudioExportFormat,
+    bits: Option<u8>,
     rate: u32,
     channels: u16,
 }
@@ -1086,7 +1088,11 @@ struct AudioExportSelection {
 #[derive(Default, serde::Deserialize)]
 struct AudioExportRequest {
     #[serde(default)]
+    container: Option<String>,
+    #[serde(default)]
     format: Option<String>,
+    #[serde(default)]
+    bits: Option<u8>,
     #[serde(default)]
     rate: Option<u32>,
     #[serde(default)]
@@ -1099,10 +1105,19 @@ fn parse_audio_export_request(req: &Request) -> Result<AudioExportSelection, (u1
     } else {
         parse_json(req)?
     };
+    let container = crate::audio_service::AudioExportContainer::parse(
+        raw.container.as_deref().unwrap_or("wav"),
+    )
+    .map_err(|error| (400, error))?;
     let format = crate::audio_service::AudioExportFormat::parse(
         raw.format.as_deref().unwrap_or("i16"),
     )
     .map_err(|error| (400, error))?;
+    if let Some(bits) = raw.bits {
+        if !matches!(bits, 8 | 16 | 24) {
+            return Err((400, "Разрядность FLAC должна быть 8, 16 или 24 бит".into()));
+        }
+    }
     let rate = raw.rate.unwrap_or(48_000);
     let channels = raw.channels.unwrap_or(2);
     if !matches!(rate, 44_100 | 48_000) {
@@ -1112,7 +1127,9 @@ fn parse_audio_export_request(req: &Request) -> Result<AudioExportSelection, (u1
         return Err((400, "Каналы экспорта: 1 или 2".into()));
     }
     Ok(AudioExportSelection {
+        container,
         format,
+        bits: raw.bits,
         rate,
         channels,
     })
@@ -1143,6 +1160,17 @@ fn send_audio_action(
 ) -> Result<(), (u16, String)> {
     match result {
         Ok(status) => send_json(stream, 200, &json!({"ok": true, "audio": status})),
+        Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+    }
+    Ok(())
+}
+
+fn send_electronika_action(
+    stream: &mut TcpStream,
+    result: Result<Value, String>,
+) -> Result<(), (u16, String)> {
+    match result {
+        Ok(status) => send_json(stream, 200, &json!({"ok": true, "electronika": status})),
         Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
     }
     Ok(())
@@ -1688,6 +1716,125 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             let active_now = crate::state::electronika_capture_active(until, unsafe { GetTickCount64() });
             send_json(stream, 200, &json!({"ok": true, "active": active_now, "ttl_ms": ttl_ms}));
         }
+        ("GET", "/api/electronika/audio/status") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .map(|mut audio| audio.electronika_status_json());
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/prepare") => {
+            // Untrusted cartridge descriptor (id/title/tick_ms/controls/sounds).
+            // The audio engine itself builds instruments, theme score and cues.
+            let descriptor: Value = parse_json(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.prepare_electronika(&descriptor));
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/event") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                name: String,
+            }
+            let b: B = parse_json(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.play_electronika_event(&b.name));
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/theme") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.play_electronika_theme());
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/preview") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.play_electronika_preview());
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/volume") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                volume: f32,
+            }
+            let b: B = parse_json(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.set_electronika_volume(b.volume)?;
+                    Ok(audio.electronika_status_json())
+                });
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/stop") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .map(|mut audio| {
+                    audio.stop_electronika();
+                    audio.electronika_status_json()
+                });
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/export") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                container: Option<String>,
+                #[serde(default)]
+                bits: Option<u8>,
+            }
+            let raw: B = if req.body.iter().all(|byte| byte.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let container = match crate::audio_service::AudioExportContainer::parse(
+                raw.container.as_deref().unwrap_or("wav"),
+            ) {
+                Ok(value) => value,
+                Err(error) => return Err((400, error)),
+            };
+            let bits = raw.bits.unwrap_or(16);
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.export_electronika(container, bits));
+            match result {
+                Ok((bytes, meta)) => {
+                    let flac = container == crate::audio_service::AudioExportContainer::Flac;
+                    let filename = meta["filename"]
+                        .as_str()
+                        .unwrap_or(if flac { "electronika-preview.flac" } else { "electronika-preview.wav" })
+                        .to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(
+                        stream,
+                        200,
+                        if flac { "audio/flac" } else { "audio/wav" },
+                        &bytes,
+                        &[("Content-Disposition", &disposition)],
+                    );
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
         ("POST", "/api/ui/mode") => {
             #[derive(serde::Deserialize)]
             struct B {
@@ -2132,8 +2279,10 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 .lock()
                 .map_err(|_| "Audio Engine недоступен".to_string())
                 .and_then(|mut audio| {
-                    let (_bytes, meta) = audio.export_wav(
+                    let (_bytes, meta) = audio.export_selected(
+                        selection.container,
                         selection.format,
+                        selection.bits,
                         selection.rate,
                         selection.channels,
                     )?;
@@ -2155,8 +2304,10 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 .lock()
                 .map_err(|_| "Audio Engine недоступен".to_string())
                 .and_then(|mut audio| {
-                    let (bytes, meta) = audio.export_wav(
+                    let (bytes, meta) = audio.export_selected(
+                        selection.container,
                         selection.format,
+                        selection.bits,
                         selection.rate,
                         selection.channels,
                     )?;
@@ -2165,15 +2316,16 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 });
             match result {
                 Ok((bytes, meta, _status)) => {
+                    let flac = selection.container == crate::audio_service::AudioExportContainer::Flac;
                     let filename = meta["filename"]
                         .as_str()
-                        .unwrap_or("audio.wav")
+                        .unwrap_or(if flac { "audio.flac" } else { "audio.wav" })
                         .to_string();
                     let disposition = format!("attachment; filename=\"{filename}\"");
                     send_response(
                         stream,
                         200,
-                        "audio/wav",
+                        if flac { "audio/flac" } else { "audio/wav" },
                         &bytes,
                         &[("Content-Disposition", &disposition)],
                     );

@@ -46,9 +46,12 @@
   плита с огнём и паром, детальная еда/уголь в «Весёлом поваре»; водолаз с
   пузырями, осьминог, риф, рыбы, ракушки с жемчугом и сундуки в «Тайнах
   океана»; сетка LCD-сегментов и улучшенный корпус в рендерере.
-- **Звук:** аудиодвижок всё ещё внешний (этап интеграции `dsm-audio` не
-  выполнялся в этом RC); картриджи по-прежнему только испускают события
-  `g.sfx(name)` (журнал в UI), WebAudio и аудиофайлы не используются.
+- **Звук (0.2.11-beta):** экран открывается с игрой **на паузе**; UI отправляет
+  описание картриджа в `dsm-audio`, движок сам строит инструменты (пьезо-пищалка
+  ИМ + Square Lead / Synth Bass / Warm Pad / аркадные ударные), партитуру темы
+  (2 такта, 4 трека) и эффекты для каждого события `sounds`; см. раздел 6.
+  WebAudio и аудиофайлы по-прежнему не используются — звук идёт через нативный
+  WASAPI оболочки.
 
 ## 1. Что это
 
@@ -170,15 +173,53 @@ CDP QA дополнительно проверяет рендер Canvas, пер
 управление с геймпада через live-поток (`/api/dev/link` → `Electronika.setPad`)
 и захват ввода (`/api/electronika/active`).
 
-## 6. Звук и следующий шаг
+## 6. Звук: планировщик `dsm-audio` для игр (0.2.11-beta)
 
-Аудиодвижок `dsm-audio v0.1.1` (`C:\Open Code projects\Open Audio engine`)
-готов (этапы 1–3 и 5, QA 15/15, 130 тестов), но **этап 4 (интеграция в
-Just4Sense)** ещё не выполнялся. В RC9 игры только испускают звуковые события
-(`g.sfx`), UI показывает последние из них; WebAudio не используется. Следующий
-шаг — перенос `dsm-audio` в `crates/dsm-audio` (или зависимость), `/api/audio/*`
-и воспроизведение событий «Электроники» через WASAPI (включая демонстрацию
-триггеров/вибрации DualSense).
+Интеграция выполнена: `src/electronika_audio.rs` (планировщик) +
+`AudioService` (`src/audio_service.rs`, отдельная ленивая сессия и `Player`) +
+маршруты `/api/electronika/audio/*` (`src/web.rs`) + карточка «Звук игры» в UI
+(`src/ui/electronika.js`, `electronika.css`).
+
+- **Открытие экрана:** `selectCartridge` создаёт игру через `Game.startPaused()`
+  (переменные инициализированы, `mode='playing'`, `paused=true`, звук `start`
+  не испускается) и вызывает `POST /api/electronika/audio/prepare` с описанием
+  картриджа `{id, title, tag, tick_ms, controls, sounds}`. Первое продолжение
+  (×/Enter/Space/Options/кнопка «Продолжить») испускает `start`.
+- **Что строит движок** (детерминированно, seed = FNV-1a от данных игры; без
+  сети, чужих мелодий и сэмплов):
+  - `speaker`: пьезо-пищалка ИМ (32 768 Гц, 1-бит) — `electronika::render_beeps`;
+  - `key`: корень A3..E4, лад (major/minor pentatonic, natural minor, major),
+    BPM 108–168 (зависит от `tick_ms`); всё выводится из данных картриджа;
+  - `instruments`: пьезо-пищалка (эффекты/джинглы), Square Lead (мелодия),
+    Synth Bass (бас), Warm Pad (гармония), аркадные ударные (drum-трек) — 5 шт.;
+  - `score`: `PatternRequest` (2 такта по 8 шагов) → `ComposerPlan` (4 трека) →
+    `render_composer_plan` (48 кГц, стерео, safe-master); плюс beep-версия темы;
+  - `effects`: по одному `BeeperPattern`/рендеру на каждое имя из `sounds`
+    (`start` ↑, `over` ↓, `reward`/`bonus`/`chest`/`pearl` — арпеджио вверх,
+    `pass`/`catch` — два блипа, `crash`/`miss`/`burn`/`hit` — низкий
+    диссонансный базз, `alarm` — трель, неизвестные — короткий блип; если
+    `sounds` пуст — `start` + `over`);
+  - `preview`: тема + все эффекты с паузами 140 мс (для прослушивания и экспорта).
+- **API:** `GET /api/electronika/audio/status`, `POST …/prepare`, `…/event
+  {name}`, `…/theme`, `…/preview`, `…/stop`, `…/export {container, bits}`.
+  Подготовка ленивая (WASAPI не открывается до первого звука); экспорт —
+  WAV или FLAC (16 бит) офлайн. Дескриптор валидируется (id, title ≤ 80,
+  tick_ms 20–200, controls из разрешённого набора, ≤ 16 sounds).
+- **UI:** карточка «Звук игры» показывает статус («Готово: инструменты: 5 · … ·
+  эффекты: N · событие: …»), чипы инструментов, строку партитуры, чипы эффектов
+  и кнопки «Послушать тему», «Тема + эффекты», «WAV», «FLAC». События `g.sfx`
+  отправляются в движок (`/api/electronika/audio/event`, `keepalive`), ошибки
+  движка показываются в карточке и не ломают игру. При уходе с экрана игра
+  ставится на паузу, UI вызывает `stop` (WASAPI освобождается, сессия/план
+  остаются). EN-режим локализует все подписи карточки (`uiT`).
+- **Проверки:** unit-тесты `mp3`, `electronika_audio` (валидация, детерминизм,
+  все 4 картриджа, fallback), `audio_service` (prepare/event/export WAV+FLAC),
+  QA `electronika_audio_api_prepare_event_export`, `electronika_audio_api_guard`,
+  `edge_cdp_0211_electronika_audio_paused_plan_events`; живой прогон — см.
+  `docs/ROUNDTABLE-0.2.11-AUDIO.md`.
+- **Дальше:** системные уведомления/haptic-intent, PS1 SPU, SoundFont, OGG/AAC
+  и более богатая аранжировка (динамические слои по состоянию игры) — отдельные
+  этапы плана `docs/ROUNDTABLE-AUDIO-ENGINE.md`.
 
 ## 7. Как добавить картридж
 

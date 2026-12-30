@@ -510,6 +510,64 @@ try {
             $flacRenderOk = ($flacRender.ok -eq $true) -and ($flacRender.audio.lazy -eq $true) -and ($flacRender.audio.loaded -eq $true) -and ($flacRender.audio.source.kind -eq 'flac') -and ([int]$flacRender.export.rate -eq 48000) -and ([int]$flacRender.export.channels -eq 2) -and ([int]$flacRender.export.bytes -gt 44) -and ([string]$flacRender.export.filename -match '\.wav$')
             Assert-Qa -Name 'audio_flac_render_and_wav_export' -Condition $flacRenderOk -Detail ("ok=" + $flacRender.ok + " kind=" + $flacRender.audio.source.kind + " bytes=" + $flacRender.export.bytes + " rate=" + $flacRender.export.rate + " lazy=" + $flacRender.audio.lazy) -Severity 'severe' -Category 'audio'
 
+            # 0.2.11-beta: MP3 decode (host sori-mp3-dec), offline conversion to FLAC/WAV.
+            $mp3Bytes = [IO.File]::ReadAllBytes((Join-Path $repo 'tests\fixtures\audio\tone-1s-stereo.mp3'))
+            $upMp3Resp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = [Uri]::EscapeDataString('QA тон.mp3') } -ContentType 'application/octet-stream' -Body $mp3Bytes -TimeoutSec 30
+            $upMp3 = ([Text.Encoding]::UTF8.GetString($upMp3Resp.RawContentStream.ToArray())) | ConvertFrom-Json
+            $mp3Status = $upMp3.audio
+            $mp3Ok = ($upMp3.ok -eq $true) -and ($mp3Status.loaded -eq $true) -and ($mp3Status.lazy -eq $true) -and ($mp3Status.source.kind -eq 'mp3') -and ([string]$mp3Status.source.name -eq 'QA тон.mp3') -and ([int]$mp3Status.source.sample_rate -eq 44100) -and ([int]$mp3Status.source.channels -eq 2) -and ([math]::Abs([double]$mp3Status.source.duration_seconds - 1.0) -lt 0.02) -and ($null -ne $mp3Status.source.peak) -and ($mp3Status.playback.state -eq 'idle')
+            Assert-Qa -Name 'audio_upload_mp3_decodes_and_stays_lazy' -Condition $mp3Ok -Detail ("ok=" + $upMp3.ok + " kind=" + $mp3Status.source.kind + " name=" + $mp3Status.source.name + " dur=" + $mp3Status.source.duration_seconds + " rate=" + $mp3Status.source.sample_rate + " ch=" + $mp3Status.source.channels + " lazy=" + $mp3Status.lazy + " err=" + $upMp3.error) -Severity 'severe' -Category 'audio'
+
+            $badFlacBits400 = $false
+            try {
+                [void](Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"flac","bits":12}')) -TimeoutSec 15)
+            } catch {
+                $respObj = $_.Exception.Response
+                if ($null -ne $respObj) { $badFlacBits400 = ([int]$respObj.StatusCode -eq 400) }
+            }
+            $flacConvResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"flac","bits":24,"rate":48000,"channels":2}')) -TimeoutSec 60
+            $flacConvBytes = [byte[]]$flacConvResp.Content
+            $flacConvMagic = [Text.Encoding]::ASCII.GetString($flacConvBytes[0..3])
+            $flacConvCtype = [string]$flacConvResp.Headers['Content-Type']
+            $flacConvDisp = [string]$flacConvResp.Headers['Content-Disposition']
+            $upConvFlacResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = 'converted.flac' } -ContentType 'application/octet-stream' -Body $flacConvBytes -TimeoutSec 30
+            $upConvFlac = ([Text.Encoding]::UTF8.GetString($upConvFlacResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            $convFlacOk = ($upConvFlac.ok -eq $true) -and ($upConvFlac.audio.source.kind -eq 'flac') -and ($upConvFlac.audio.lazy -eq $true) -and ([int]$upConvFlac.audio.source.sample_rate -eq 48000) -and ([int]$upConvFlac.audio.source.channels -eq 2) -and ([math]::Abs([double]$upConvFlac.audio.source.duration_seconds - 1.0) -lt 0.05)
+            # MP3 -> WAV conversion (reload the MP3 source first) and FLAC render metadata.
+            $rMp3 = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = 'tone-ui.mp3' } -ContentType 'application/octet-stream' -Body $mp3Bytes -TimeoutSec 30
+            $wavConvResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"wav","format":"i16","rate":44100,"channels":2}')) -TimeoutSec 60
+            $wavConvBytes = [byte[]]$wavConvResp.Content
+            $wavConvMagic = [Text.Encoding]::ASCII.GetString($wavConvBytes[0..3])
+            $wavConvCtype = [string]$wavConvResp.Headers['Content-Type']
+            $mp3RenderFlac = Invoke-QaApi -App $app -Method POST -Path '/api/audio/render' -Body @{ container = 'flac'; bits = 16; rate = 44100; channels = 1 }
+            $mp3ConvertOk = ($badFlacBits400 -eq $true) -and ($flacConvMagic -eq 'fLaC') -and ($flacConvCtype -match 'audio/flac') -and ($flacConvDisp -match '\.flac"') -and ($flacConvBytes.Length -gt 5000) -and $convFlacOk -and ($wavConvMagic -eq 'RIFF') -and ($wavConvCtype -match 'audio/wav') -and ($wavConvBytes.Length -gt 1000) -and ($mp3RenderFlac.ok -eq $true) -and ($mp3RenderFlac.audio.lazy -eq $true) -and ($mp3RenderFlac.export.container -eq 'flac') -and ($mp3RenderFlac.export.format -eq 'flac16') -and ([int]$mp3RenderFlac.export.bytes -gt 1000) -and ([string]$mp3RenderFlac.export.filename -match 'flac16\.flac$')
+            Assert-Qa -Name 'audio_mp3_offline_convert_to_wav_and_flac' -Condition $mp3ConvertOk -Detail ("flacMagic=" + $flacConvMagic + " flacBytes=" + $flacConvBytes.Length + " convKind=" + $upConvFlac.audio.source.kind + " wavMagic=" + $wavConvMagic + " wavBytes=" + $wavConvBytes.Length + " renderFmt=" + $mp3RenderFlac.export.format + " badBits400=" + $badFlacBits400) -Severity 'severe' -Category 'audio'
+
+            # 0.2.11-beta: Electronika game-audio planner/session API.
+            $elPrepDesc = @{ id = 'avtoslalom'; title = 'Автослалом'; tag = 'ИМ-23 · 1985'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'pass', 'crash', 'over') }
+            $elPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body $elPrepDesc
+            $elPlan = $elPrep.electronika.plan
+            $elPrepOk = ($elPrep.ok -eq $true) -and ($elPrep.electronika.prepared -eq $true) -and ($elPrep.electronika.lazy -eq $true) -and ($elPlan.schema -eq 'dsm.electronika.audio.v1') -and (@($elPlan.instruments).Count -eq 5) -and (@($elPlan.score.tracks).Count -eq 4) -and (@($elPlan.effects).Count -eq 4) -and ($elPlan.effects[0].kind -eq 'start') -and ($elPlan.effects[3].kind -eq 'over') -and ($elPlan.speaker.id -eq 'piezo') -and ([int]$elPlan.key.bpm -ge 90) -and ([int]$elPlan.key.bpm -le 168) -and ($elPlan.score.bpm -eq $elPlan.key.bpm)
+            $elStatus = Invoke-QaApi -App $app -Method GET -Path '/api/electronika/audio/status'
+            $elEvent = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/event' -Body @{ name = 'start' }
+            $elEventOk = ($elEvent.ok -eq $true) -or ([string]$elEvent.error -match 'WASAPI')
+            if ($elEvent.ok -eq $true) { $elEventOk = $elEventOk -and ($elEvent.electronika.last_event -eq 'start') -and ([int]$elEvent.electronika.played_events -ge 1) -and ($elEvent.electronika.playback.state -eq 'playing') }
+            $elBadEvent = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/event' -Body @{ name = 'nope' }
+            $elStop = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/stop' -Body @{}
+            $elExpFlacResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/electronika/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"flac","bits":16}')) -TimeoutSec 60
+            $elExpFlacBytes = [byte[]]$elExpFlacResp.Content
+            $elExpWavResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/electronika/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"wav"}')) -TimeoutSec 60
+            $elExpWavBytes = [byte[]]$elExpWavResp.Content
+            $elExportOk = ([Text.Encoding]::ASCII.GetString($elExpFlacBytes[0..3]) -eq 'fLaC') -and ([string]$elExpFlacResp.Headers['Content-Type'] -match 'audio/flac') -and ([string]$elExpFlacResp.Headers['Content-Disposition'] -match 'electronika-avtoslalom-preview-flac16\.flac') -and ($elExpFlacBytes.Length -gt 10000) -and ([Text.Encoding]::ASCII.GetString($elExpWavBytes[0..3]) -eq 'RIFF') -and ([string]$elExpWavResp.Headers['Content-Type'] -match 'audio/wav') -and ($elExpWavBytes.Length -gt 10000)
+            $elApiOk = $elPrepOk -and ($elStatus.ok -eq $true) -and ($elStatus.electronika.prepared -eq $true) -and $elEventOk -and ($elBadEvent.ok -eq $false) -and ($elStop.ok -eq $true) -and ($elStop.electronika.playback.state -eq 'idle') -and ($elStop.electronika.prepared -eq $true) -and $elExportOk
+            Assert-Qa -Name 'electronika_audio_api_prepare_event_export' -Condition $elApiOk -Detail ("prep=" + $elPrepOk + " inst=" + @($elPlan.instruments).Count + " tracks=" + @($elPlan.score.tracks).Count + " fx=" + @($elPlan.effects).Count + " bpm=" + $elPlan.key.bpm + " event=" + $elEventOk + " stopState=" + $elStop.electronika.playback.state + " flac=" + $elExpFlacBytes.Length + " wav=" + $elExpWavBytes.Length + " err=" + $elPrep.error) -Severity 'severe' -Category 'audio'
+            # Invalid descriptor and missing token are rejected.
+            $elBadDesc = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'BAD'; title = 'x' }
+            $elUnauth401 = $false
+            try { [void](Invoke-WebRequest -UseBasicParsing -Method GET -Uri ($app.BaseUrl + '/api/electronika/audio/status') -TimeoutSec 10) } catch { $r401 = $_.Exception.Response; if ($null -ne $r401) { $elUnauth401 = ([int]$r401.StatusCode -eq 401) } }
+            $elGuardOk = ($elBadDesc.ok -eq $false) -and (-not [string]::IsNullOrWhiteSpace([string]$elBadDesc.error)) -and $elUnauth401
+            Assert-Qa -Name 'electronika_audio_api_guard' -Condition $elGuardOk -Detail ("badDesc=" + $elBadDesc.ok + " unauth401=" + $elUnauth401) -Severity 'severe' -Category 'security'
+
 
             $seekIdle = Invoke-QaApi -App $app -Method POST -Path '/api/audio/seek' -Body @{ seconds = 0.1 }
             $volBad = Invoke-QaApi -App $app -Method POST -Path '/api/audio/volume' -Body @{ volume = 3.0 }
@@ -1354,7 +1412,7 @@ JSON.stringify((function(){
                 Assert-Qa -Name 'rc9_electronika_engine_parse_render_selftest' -Condition $elOk -Detail ("active=" + $el.active + " eng=" + $el.engine + " cards=" + ($elCards -join ',') + " canvas=" + ($el.canvas -join 'x') + " testOk=" + $elTestOk + " legend=" + $elLegendOk + " overlay=" + ($el.overlay | ConvertTo-Json -Compress)) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc9_electronika_engine_parse_render_selftest' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             # RC9: switch cartridge to Тайны океана and drive the diver right with ArrowRight.
-            $elPre2 = 'new Promise(res => { const nav=document.querySelector(".nav-item[data-nav=\"electronika\"]"); if(nav) nav.click(); setTimeout(() => { const c=document.querySelector("[data-el-game=\"tainy-okeana\"]"); if(c) c.click(); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keydown",{code:"ArrowRight",bubbles:true})); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keyup",{code:"ArrowRight",bubbles:true})); setTimeout(res, 420); }, 360); }, 950); }, 850); })'
+            $elPre2 = 'new Promise(res => { const nav=document.querySelector(".nav-item[data-nav=\"electronika\"]"); if(nav) nav.click(); setTimeout(() => { const c=document.querySelector("[data-el-game=\"tainy-okeana\"]"); if(c) c.click(); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keydown",{code:"Space",bubbles:true})); window.dispatchEvent(new KeyboardEvent("keyup",{code:"Space",bubbles:true})); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keydown",{code:"ArrowRight",bubbles:true})); setTimeout(() => { window.dispatchEvent(new KeyboardEvent("keyup",{code:"ArrowRight",bubbles:true})); setTimeout(res, 420); }, 360); }, 260); }, 1100); }, 850); })'
             $elExpr2 = @'
 JSON.stringify((function(){
   const q = s => document.querySelector(s);
@@ -1385,7 +1443,13 @@ new Promise(res => {
       const nav = document.querySelector('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
       await sleep(900);
       const card = document.querySelector('[data-el-game="avtoslalom"]'); if (card) card.click();
-      await sleep(350);
+      await sleep(450);
+      const s0 = snap(); out.paused0 = s0.paused; out.mode0 = s0.mode;
+      // 0.2.11: the cartridge opens paused; Cross resumes it (and plays the start jingle).
+      await post({ display: { connected: true }, live: { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: ['cross'] } });
+      await sleep(280);
+      await post({ display: { connected: true }, live: { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [] } });
+      await sleep(180);
       await post({ display: { connected: true }, live: { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: ['dpad_right'] } });
       await sleep(560);
       const s1 = snap(); out.carX = s1.vars ? s1.vars.carX : null; out.mode1 = s1.mode; out.paused1 = s1.paused;
@@ -1412,6 +1476,13 @@ new Promise(res => {
       await post({ display: { connected: true }, live: { pressed: ['l1'] } });
       await sleep(420);
       out.cardPrev = activeCard(); out.idPrev = snap().id;
+      await post({ display: { connected: true }, live: { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [] } });
+      await sleep(220);
+      // 0.2.11: switching the cartridge with L1/R1 opens it paused; resume with Cross.
+      await post({ display: { connected: true }, live: { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: ['cross'] } });
+      await sleep(280);
+      await post({ display: { connected: true }, live: { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [] } });
+      await sleep(180);
       await post({ display: { connected: true }, live: { lx: 240, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [] } });
       await sleep(520);
       const s6 = snap(); out.carXStick = s6.vars ? s6.vars.carX : null;
@@ -1426,8 +1497,8 @@ new Promise(res => {
             $elPadExpr = 'window.__elPadResult || "{}"'
             try {
                 $elPad = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3600 -PreExpression $elPadPre -Expression $elPadExpr).Value | ConvertFrom-Json
-                $elPadOk = ($null -eq $elPad.error) -and ($null -ne $elPad.carX) -and ([double]$elPad.carX -gt 2.2) -and ($elPad.statusOn -eq $true) -and ([string]$elPad.status1 -match 'live-поток') -and ($elPad.paused2 -eq $true) -and ($elPad.mode2 -eq 'playing') -and ($elPad.paused3 -eq $false) -and ($elPad.mode3 -eq 'playing') -and ($elPad.cardBefore -eq 'avtoslalom') -and ($elPad.cardNext -eq 'nu-pogodi') -and ($elPad.idNext -eq 'nu-pogodi') -and ($elPad.cardPrev -eq 'avtoslalom') -and ($elPad.idPrev -eq 'avtoslalom') -and ($null -ne $elPad.carXStick) -and ([double]$elPad.carXStick -gt 2.2) -and ([string]$elPad.legend -match 'L1 / R1')
-                Assert-Qa -Name 'rc95_electronika_gamepad_live_stream_controls' -Condition $elPadOk -Detail ("carX=" + $elPad.carX + " stickCarX=" + $elPad.carXStick + " pausedByOptions=" + $elPad.paused2 + " resumedByCross=" + (-not [bool]$elPad.paused3) + " next=" + $elPad.cardNext + "/" + $elPad.idNext + " prev=" + $elPad.cardPrev + "/" + $elPad.idPrev + " statusOn=" + $elPad.statusOn + " err=" + $elPad.error) -Severity 'severe' -Category 'ui'
+                $elPadOk = ($null -eq $elPad.error) -and ($elPad.paused0 -eq $true) -and ($elPad.mode0 -eq 'playing') -and ($null -ne $elPad.carX) -and ([double]$elPad.carX -gt 2.2) -and ($elPad.statusOn -eq $true) -and ([string]$elPad.status1 -match 'live-поток') -and ($elPad.paused2 -eq $true) -and ($elPad.mode2 -eq 'playing') -and ($elPad.paused3 -eq $false) -and ($elPad.mode3 -eq 'playing') -and ($elPad.cardBefore -eq 'avtoslalom') -and ($elPad.cardNext -eq 'nu-pogodi') -and ($elPad.idNext -eq 'nu-pogodi') -and ($elPad.cardPrev -eq 'avtoslalom') -and ($elPad.idPrev -eq 'avtoslalom') -and ($null -ne $elPad.carXStick) -and ([double]$elPad.carXStick -gt 2.2) -and ([string]$elPad.legend -match 'L1 / R1')
+                Assert-Qa -Name 'rc95_electronika_gamepad_live_stream_controls' -Condition $elPadOk -Detail ("pausedOnOpen=" + $elPad.paused0 + " carX=" + $elPad.carX + " stickCarX=" + $elPad.carXStick + " pausedByOptions=" + $elPad.paused2 + " resumedByCross=" + (-not [bool]$elPad.paused3) + " next=" + $elPad.cardNext + "/" + $elPad.idNext + " prev=" + $elPad.cardPrev + "/" + $elPad.idPrev + " statusOn=" + $elPad.statusOn + " err=" + $elPad.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'rc95_electronika_gamepad_live_stream_controls' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             try { [void](Invoke-QaApi -App $app -Method 'POST' -Path '/api/electronika/active' -Body @{ active = $false }) } catch {}
             # RC9.1: RU/EN switch translates the live UI (runtime DOM + MutationObserver).
@@ -1468,6 +1539,113 @@ JSON.stringify((function(){
                 $cfgLang.app.ui_lang = 'ru'
                 [void](Invoke-QaApi -App $app -Method 'PUT' -Path '/api/config' -Body $cfgLang)
             } catch {}
+            # 0.2.11-beta: header day/night module (no text, scene sized to the clock) and unified rounded corners.
+            $headExpr = @'
+JSON.stringify((function(){
+  const q=s=>document.querySelector(s);
+  const chip=q('#hdr-daypart'), clock=q('#hdr-clock'), svg=q('#hdr-daypart-icon svg');
+  const r=e=>{ if(!e) return null; const b=e.getBoundingClientRect(); return [Math.round(b.width),Math.round(b.height)]; };
+  const rad=e=>e?getComputedStyle(e).borderRadius:null;
+  const ids=['#hdr-daypart','#hdr-clock','#save-pill','#btn-pause','#hdr-conn','#hdr-prof','#hdr-backend','#hdr-path','#hdr-lang-seg','#hdr-theme-seg','#ui-mode-switch'];
+  const radii={}; ids.forEach(id=>{ const e=q(id); if(e) radii[id]=rad(e); });
+  const segBtns=[...document.querySelectorAll('#hdr-lang-seg .seg-btn, #hdr-theme-seg .seg-btn, #ui-mode-switch .ui-mode-btn')].map(e=>rad(e));
+  return { daypartText: chip ? (chip.textContent||'').trim() : null, daypart: r(chip), clock: r(clock), scene: r(svg), daypartRad: rad(chip), clockRad: rad(clock), radii: radii, segBtns: segBtns, aria: chip ? chip.getAttribute('aria-label') : null };
+})())
+'@
+            try {
+                $headUi = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -Expression $headExpr).Value | ConvertFrom-Json
+                $radVals = @($headUi.radii.PSObject.Properties | ForEach-Object { [string]$_.Value })
+                $radOk = ($radVals -notcontains '999px') -and ($headUi.radii.'#hdr-daypart' -eq '10px') -and ($headUi.radii.'#hdr-clock' -eq '10px') -and ($headUi.radii.'#save-pill' -eq '10px') -and ($headUi.radii.'#btn-pause' -eq '10px') -and ($headUi.radii.'#hdr-conn' -eq '10px') -and ($headUi.radii.'#hdr-prof' -eq '10px') -and ($headUi.radii.'#hdr-backend' -eq '10px') -and ($headUi.radii.'#hdr-path' -eq '10px')
+                $segOk = (@($headUi.segBtns | Where-Object { $_ -ne '9px' }).Count -eq 0) -and ($headUi.radii.'#hdr-lang-seg' -eq '12px') -and ($headUi.radii.'#hdr-theme-seg' -eq '12px') -and ($headUi.radii.'#ui-mode-switch' -eq '12px')
+                $headOk = ($headUi.daypartText -eq '') -and ($null -ne $headUi.daypart) -and ([int]$headUi.daypart[1] -eq 34) -and ([int]$headUi.clock[1] -eq 34) -and ([int]$headUi.scene[0] -eq 60) -and ([int]$headUi.scene[1] -eq 30) -and $radOk -and $segOk -and ([string]$headUi.aria -match '^За окном:') -and ($headUi.daypartRad -eq '10px') -and ($headUi.clockRad -eq '10px')
+                Assert-Qa -Name 'edge_cdp_0211_header_daypart_scene_and_rounded_corners' -Condition $headOk -Detail ("daypart=" + (@($headUi.daypart) -join 'x') + " clock=" + (@($headUi.clock) -join 'x') + " scene=" + (@($headUi.scene) -join 'x') + " text='" + $headUi.daypartText + "' radii=" + ($headUi.radii | ConvertTo-Json -Compress) + " seg=" + (@($headUi.segBtns) -join ',') + " aria=" + $headUi.aria) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_header_daypart_scene_and_rounded_corners' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.11-beta: Electronika audio UI - paused on open, plan built from cartridge data, events reach the engine.
+            $elAudioPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    const out = {};
+    try {
+      const nav = document.querySelector('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
+      await sleep(2400);
+      const snap = () => (window.Electronika && window.Electronika.__test) ? window.Electronika.__test.state() : null;
+      let st = snap();
+      out.paused0 = !!(st && st.paused); out.mode0 = st ? st.mode : null; out.audio0 = st && st.audio ? st.audio : null;
+      out.card0 = st ? st.id : null;
+      out.status0 = (document.querySelector('#el-audio-status') || {}).textContent || '';
+      out.chips = [...document.querySelectorAll('#el-audio-plan .el-audio-chip')].map(c => (c.textContent || '').trim());
+      out.buttons = [...document.querySelectorAll('[data-el-audio]')].filter(b => !b.disabled).map(b => b.dataset.elAudio);
+      out.cardTitle = (document.querySelector('#el-audio-card .card-title') || {}).textContent || '';
+      const card = document.querySelector('[data-el-game="tainy-okeana"]'); if (card) card.click();
+      await sleep(1600);
+      st = snap();
+      out.card2 = st ? st.id : null; out.paused2 = st ? st.paused : null; out.audio2 = st && st.audio ? st.audio : null;
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+      await sleep(1100);
+      st = snap();
+      out.paused3 = st ? st.paused : null; out.lastEvent = st && st.audio ? st.audio.lastEvent : null;
+      out.status3 = (document.querySelector('#el-audio-status') || {}).textContent || '';
+      // Leave the screen: game pauses, WASAPI is released, session/plan remains.
+      const nav2 = document.querySelector('.nav-item[data-nav="about"]'); if (nav2) nav2.click();
+      await sleep(500);
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__elAudioUi = JSON.stringify(out);
+    res(out);
+  })();
+})
+'@
+            try {
+                $elAu = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $elAudioPre -Expression 'window.__elAudioUi || "{}"').Value | ConvertFrom-Json
+                $fx0 = (@($elAu.audio0.effects) -join ',')
+                $fx2 = (@($elAu.audio2.effects) -join ',')
+                $chipsJoin = (@($elAu.chips) -join ' | ')
+                $elAuOk = ($null -eq $elAu.error) -and ($elAu.paused0 -eq $true) -and ($elAu.mode0 -eq 'playing') -and ($elAu.card0 -eq 'avtoslalom') -and ($elAu.audio0.prepared -eq $true) -and ([int]$elAu.audio0.instruments -eq 5) -and ([int]$elAu.audio0.scoreTracks -eq 4) -and ($fx0 -match 'start') -and ($fx0 -match 'crash') -and ($fx0 -match 'over') -and ($chipsJoin -match 'Square Lead') -and ($chipsJoin -match 'over') -and (@($elAu.buttons).Count -eq 4) -and ($elAu.cardTitle -eq 'Звук игры') -and ([string]$elAu.status0 -match 'инструменты: 5') -and ($elAu.card2 -eq 'tainy-okeana') -and ($elAu.paused2 -eq $true) -and ($elAu.audio2.prepared -eq $true) -and ($fx2 -match 'pearl') -and ($fx2 -match 'chest') -and ($fx2 -match 'hit') -and ($elAu.paused3 -eq $false) -and ($elAu.lastEvent -eq 'start') -and ([string]$elAu.status3 -match 'start')
+                Assert-Qa -Name 'edge_cdp_0211_electronika_audio_paused_plan_events' -Condition $elAuOk -Detail ("paused0=" + $elAu.paused0 + " inst=" + $elAu.audio0.instruments + " tracks=" + $elAu.audio0.scoreTracks + " fx=" + $fx0 + " card2=" + $elAu.card2 + " paused2=" + $elAu.paused2 + " fx2=" + $fx2 + " paused3=" + $elAu.paused3 + " last=" + $elAu.lastEvent + " buttons=" + (@($elAu.buttons) -join ',') + " err=" + $elAu.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_electronika_audio_paused_plan_events' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.11-beta: Audio UI - MP3 source shown as MP3, FLAC container/bit-depth switch, render + download.
+            $uiMp3Bytes = [IO.File]::ReadAllBytes((Join-Path $repo 'tests\fixtures\audio\tone-1s-stereo.mp3'))
+            [void](Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/load') -Headers @{ 'X-DSM-Token' = $app.Token; 'X-DSM-Audio-Name' = 'tone-ui.mp3' } -ContentType 'application/octet-stream' -Body $uiMp3Bytes -TimeoutSec 30)
+            $audioMp3Pre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    const out = {};
+    try {
+      const q = s => document.querySelector(s);
+      const nav = q('.nav-item[data-nav="audio"]'); if (nav) nav.click();
+      await sleep(1300);
+      out.hdr = (q('#hdr-title') || {}).textContent || '';
+      out.name = (q('#screen-audio [data-audio-out="name"]') || {}).textContent || '';
+      out.kind = (q('#screen-audio [data-audio-out="kind"]') || {}).textContent || '';
+      out.cardTitle = (q('#screen-audio .card-title') || {}).textContent || '';
+      const cont = q('#screen-audio [data-audio-container]'); if (cont) { cont.value = 'flac'; cont.dispatchEvent(new Event('change', { bubbles: true })); }
+      await sleep(250);
+      const bits = q('#screen-audio [data-audio-bits]'); if (bits) { bits.value = '24'; bits.dispatchEvent(new Event('change', { bubbles: true })); }
+      out.exportText = (q('#screen-audio [data-audio-export]') || {}).textContent || '';
+      out.flacShown = !(q('#screen-audio [data-audio-opt="flac"]') || {}).hidden;
+      out.wavHidden = !!(q('#screen-audio [data-audio-opt="wav"]') || {}).hidden;
+      const msgEl = () => (q('#screen-audio [data-audio-out="message"]') || {}).textContent || '';
+      const waitMsg = async (pred, ms) => { const end = Date.now() + ms; while (Date.now() < end) { const t = msgEl(); if (pred(t)) return t; await sleep(120); } return msgEl(); };
+      const rbtn = q('#screen-audio [data-audio-render]'); if (rbtn) rbtn.click();
+      out.renderMsg = await waitMsg(t => t.indexOf('FLAC') >= 0 && t.indexOf('байт') >= 0, 9000);
+      const ebtn = q('#screen-audio [data-audio-export]'); if (ebtn) ebtn.click();
+      out.exportMsg = await waitMsg(t => t.indexOf('Сохранено') >= 0 && /\.flac/.test(t), 9000);
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__audioMp3Ui = JSON.stringify(out);
+    res(out);
+  })();
+})
+'@
+            try {
+                $aMp3 = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $audioMp3Pre -Expression 'window.__audioMp3Ui || "{}"').Value | ConvertFrom-Json
+                $aMp3Ok = ($null -eq $aMp3.error) -and ($aMp3.hdr -eq 'Аудио') -and ($aMp3.name -eq 'tone-ui.mp3') -and ($aMp3.kind -eq 'MP3') -and ($aMp3.cardTitle -eq 'Проигрыватель и конвертер') -and ($aMp3.exportText -eq 'Скачать FLAC') -and ($aMp3.flacShown -eq $true) -and ($aMp3.wavHidden -eq $true) -and ([string]$aMp3.renderMsg -match 'FLAC 24') -and ([string]$aMp3.exportMsg -match 'Сохранено') -and ([string]$aMp3.exportMsg -match '\.flac')
+                Assert-Qa -Name 'edge_cdp_0211_audio_mp3_to_flac_ui' -Condition $aMp3Ok -Detail ("name=" + $aMp3.name + " kind=" + $aMp3.kind + " card=" + $aMp3.cardTitle + " export=" + $aMp3.exportText + " render=" + $aMp3.renderMsg + " exportMsg=" + $aMp3.exportMsg + " err=" + $aMp3.error) -Severity 'severe' -Category 'audio'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_audio_mp3_to_flac_ui' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio' }
+
             # RC9.6: English UI has no Russian leftovers across screens, tabs and
             # Electronika (bundled docs, module changelogs and code/log data are excluded).
             $enAuditPre = @'

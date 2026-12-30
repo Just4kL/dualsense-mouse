@@ -353,8 +353,11 @@ SHA-256 `b23c7a41…919e`; после follow-up онбординга (14 про�
 - **Игры и ×:** в game-профилях × принудительно `Disabled` (в т.ч. в старых
   конфигах через `Profile::clamped`); Handoff теперь включается и для оконных
   игр из папок лаунчеров и по классам окон Unity/Unreal/SDL/GLFW/Godot.
-- **QA:** `cargo test --workspace --locked` — 318 + 11 + 307 (+4 ignored) + 16
-  (+1 ignored), 0 failed; `suite-web-ui.ps1` — **224/224 PASS**; сборка
-  **5 420 544** Б, SHA-256 `d1d364ac63c3315884962b12c790b48233e7c4f11557e107f9cc13dd7678de03`; EN-аудит 0; `suite-unit` 5/5,
+- **QA (ночной follow-up 0.2.11-beta: MP3/FLAC-конвертация, звук «Электроники»,
+  скругления/день-ночь, чистка текста):** `cargo test --workspace --locked` —
+  318 + 11 + **315** (+4 ignored) + 16 (+1 ignored), 0 failed;
+  `suite-web-ui.ps1` — **231/231 PASS**; сборка **5 618 688** Б, SHA-256
+  `a36f426bf68026a2e406971d057cbf722509d7315a1974f3974daadc9c61631e`;
+  EN-аудит 0; `suite-unit` 5/5,
   smoke 10/10, 13/13, 45/45. Релизные ворота — HOLD (`dist/` rc9.7, версия
   rc9.8, `main` не запушен).

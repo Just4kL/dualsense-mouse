@@ -1206,7 +1206,7 @@
       return (m[1] === 'включён' ? 'enabled' : 'disabled') + ', activation “' + lookup(GYRO_ACT, m[2]) + '”, sensitivity ' + m[3];
     }
     function trEffectLine(s) {
-      var m = /^(.+?)\. Слой не перехватывает клики и не влияет на раскладку\.$/.exec(String(s || '').trim());
+      var m = /^(.+?)\.(?: Слой не перехватывает клики и не влияет на раскладку\.)?$/.exec(String(s || '').trim());
       if (!m) return null;
       var inner = String(m[1]).replace(/^снег \(по сезону\)$/, 'snow (seasonal)')
         .replace(/^дождь \(по сезону\)$/, 'rain (seasonal)')
@@ -1214,7 +1214,7 @@
         .replace(/^пыльца \(по сезону\)$/, 'pollen (seasonal)')
         .replace(/^выключено$/, 'off').replace(/^выключены$/, 'off');
       if (Object.prototype.hasOwnProperty.call(D, inner)) inner = D[inner];
-      return 'Now: ' + inner + '. The layer does not intercept clicks or affect layout.';
+      return 'Now: ' + inner + '.';
     }
     function trBindingTitle(s) {
       s = String(s || '').trim();
@@ -1885,12 +1885,67 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Встроенный dsm-audio: WAV/FLAC/MIDI, воспроизведение и экспорт": "Built-in dsm-audio: WAV/FLAC/MIDI playback and export",
   "Локальный WAV, FLAC или MIDI через встроенный dsm-audio. Поток открывается только по кнопке «Играть».": "Local WAV, FLAC or MIDI through the built-in dsm-audio. The stream opens only after pressing Play.",
   "Выбрать WAV, FLAC или MIDI": "Choose WAV, FLAC or MIDI",
-  "Поддерживаются только WAV (RIFF/WAVE), FLAC (fLaC) и MIDI (MThd)": "Only WAV (RIFF/WAVE), FLAC (fLaC) and MIDI (MThd) are supported"
+  "Поддерживаются только WAV (RIFF/WAVE), FLAC (fLaC) и MIDI (MThd)": "Only WAV (RIFF/WAVE), FLAC (fLaC) and MIDI (MThd) are supported",
+  "Локальный WAV, FLAC, MP3 или MIDI через встроенный dsm-audio. Конвертация в WAV и FLAC — офлайн; поток открывается только по кнопке «Играть».": "Local WAV, FLAC, MP3 or MIDI through the built-in dsm-audio. WAV and FLAC conversion is offline; the stream opens only after pressing Play.",
+  "Выбрать WAV, FLAC, MP3 или MIDI": "Choose WAV, FLAC, MP3 or MIDI",
+  "Поддерживаются WAV (RIFF/WAVE), FLAC (fLaC), MP3 (MPEG Layer III) и MIDI (MThd)": "WAV (RIFF/WAVE), FLAC (fLaC), MP3 (MPEG Layer III) and MIDI (MThd) are supported",
+  "Контейнер": "Container",
+  "Формат WAV": "WAV format",
+  "Разрядность FLAC": "FLAC bit depth",
+  "16 бит": "16-bit",
+  "24 бит": "24-bit",
+  "8 бит": "8-bit",
+  "Скачать FLAC": "Download FLAC",
+  "Проигрыватель и конвертер": "Player & converter",
+  "dsm-audio: WAV, FLAC, MP3 и MIDI · воспроизведение, конвертация и экспорт": "dsm-audio: WAV, FLAC, MP3 and MIDI · playback, conversion and export",
+  "dsm-audio · партитура и эффекты": "dsm-audio · score and effects",
+  "Звук игры": "Game audio",
+  "Движок готовит инструменты, партитуру и эффекты…": "The engine is preparing instruments, score and effects…",
+  "Звук ещё не подготовлен.": "Audio is not prepared yet.",
+  "Послушать тему": "Play theme",
+  "Тема + эффекты": "Theme + effects",
+  "Инструменты": "Instruments",
+  "Партитура": "Score",
+  "Эффекты": "Effects",
+  "Локальный движок": "Local engine",
+  "Локальные файлы, без сети и внешних утилит.": "Local files, no network or external tools.",
+  "Картриджи": "Cartridges",
+  "Оригинальные LCD-интерпретации советской «Электроники»: векторные сегменты, 20 тиков в секунду, без сети.": "Original LCD interpretations of Soviet Elektronika: vector segments, 20 ticks per second, offline.",
+  "Параметры приложения и обслуживание": "Application settings and maintenance",
+  "Карманные LCD-игры: звук, партитура и эффекты": "Handheld LCD games: sound, score and effects",
+  "Документация, лицензии и сведения о сборке": "Documentation, licences and build details",
+  "Наклоняйте DualSense, чтобы двигать курсор. Включите прицеливание и проверьте направление по стрелке.": "Tilt the DualSense to move the cursor. Enable motion aiming and check the direction with the arrow.",
+  "По умолчанию работает только пока зажата L3; в handoff, паузе, античите и при захвате ввода Swipe-KeyPad молчит.": "By default it works only while L3 is held; silent in handoff, pause, anti-cheat and while Swipe-KeyPad captures input.",
+  "По умолчанию выключено и включается только при удержании L3; в handoff, паузе, античите и при захвате ввода Swipe-KeyPad молчит.": "Off by default and enabled only while L3 is held; silent in handoff, pause, anti-cheat and while Swipe-KeyPad captures input.",
+  "Наклон DualSense двигает курсор как мышь: сглаживание медленных линий и ускорение на быстрых разворотах. Блок «Проверка направления» показывает, куда пойдёт курсор, и позволяет включить инверсию осей.": "Tilting the DualSense moves the cursor like a mouse: smoothing slow lines and accelerating fast turns. The “Direction check” block shows where the cursor will go and lets you invert the axes.",
+  "Фон из обложки игры за последние 2 недели; локальные файлы Steam, без сети.": "Background from a game cover from the last 2 weeks; local Steam files, offline.",
+  "Выключено.": "Off.",
+  "Ищем обложку…": "Looking for artwork…",
+  "Ищем обложку в локальных файлах Steam…": "Looking for artwork in local Steam files…",
+  "Каналы экспорта": "Export channels",
+  "Слой команд": "Command layer"
 });
 window.DSM_I18N_PATTERNS = (window.DSM_I18N_PATTERNS || []).concat([
   ['^не найден исполняемый файл расширения: (.+)$', 'extension executable not found: $1'],
   ['^FLAC не прочитан: (.+)$', 'FLAC could not be read: $1'],
   ['^FLAC не содержит аудиокадров$', 'The FLAC contains no audio frames'],
   ['^Длительность FLAC ([\\d.,]+) с превышает лимит (\\d+) с$', 'FLAC duration $1 s exceeds the $2 s limit'],
-  ['^Частота FLAC (\\d+) Гц вне допустимого диапазона (\\d+)\\.\\.=(\\d+)$', 'FLAC sample rate $1 Hz is outside $2..=$3 Hz']
+  ['^Частота FLAC (\\d+) Гц вне допустимого диапазона (\\d+)\\.\\.=(\\d+)$', 'FLAC sample rate $1 Hz is outside $2..=$3 Hz'],
+  ['^MP3 не прочитан: (.+)$', 'MP3 could not be read: $1'],
+  ['^MP3 не содержит аудиокадров$', 'The MP3 contains no audio frames'],
+  ['^MP3 превышает лимит декодирования \\((.+)\\)$', 'MP3 exceeds the decoding limit ($1)'],
+  ['^Длительность MP3 ([\\d.,]+) с превышает лимит (\\d+) с$', 'MP3 duration $1 s exceeds the $2 s limit'],
+  ['^Частота MP3 (\\d+) Гц вне допустимого диапазона (\\d+)\\.\\.=(\\d+)$', 'MP3 sample rate $1 Hz is outside $2..=$3 Hz'],
+  ['^MP3: неподдерживаемое число каналов (\\d+) \\(нужно 1 или 2\\)$', 'MP3: unsupported channel count $1 (1 or 2 required)'],
+  ['^MP3 со сменой формата посреди файла не поддерживается$', 'MP3 with a mid-file format change is not supported'],
+  ['^MP3 со сменой числа каналов не поддерживается$', 'MP3 with a channel-count change is not supported'],
+  ['^MP3: не удалось определить частоту дискретизации$', 'MP3: could not determine the sample rate'],
+  ['^MP3 → PCM: (.+)$', 'MP3 → PCM: $1'],
+  ['^FLAC encode: (.+)$', 'FLAC encode: $1'],
+  ['^WAV encode: (.+)$', 'WAV encode: $1'],
+  ['^resample: (.+)$', 'resample: $1'],
+  ['^safe master: (.+)$', 'safe master: $1'],
+  ['^MIDI render: (.+)$', 'MIDI render: $1'],
+  ['^Звук игры не подготовлен$', 'Game audio is not prepared'],
+  ['^Звуковое событие "(.+)" не подготовлено$', 'Game sound "$1" is not prepared']
 ]);
