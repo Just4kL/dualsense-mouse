@@ -226,6 +226,7 @@ pub mod limiter;
 pub mod midi;
 pub mod mixer;
 pub mod nes_apu;
+pub mod orchestra;
 pub mod pattern;
 pub mod ps1_boot;
 pub mod ps1_spu;
@@ -313,6 +314,14 @@ pub use midi::{
     Smf, SmfEvent, SmfLimits, SmfTrack, TempoMap, TimedChannelEvent, TrackEvent,
 };
 pub use mixer::{mix_tracks, MixTrack};
+pub use orchestra::{
+    compose_orchestra, is_section_id, orchestra_intensity_at, orchestra_to_smf, render_orchestra,
+    section_spec, OrchestraFamily, OrchestraNote, OrchestraPart, OrchestraScore,
+    OrchestraSectionSpec, OrchestraStats, OrchestraStyle, MAX_ORCHESTRA_BARS, MAX_ORCHESTRA_BPM,
+    MAX_ORCHESTRA_NOTES, MAX_ORCHESTRA_NOTES_PER_PART, MAX_ORCHESTRA_PARTS, MIN_ORCHESTRA_BPM,
+    ORCHESTRA_PPQN, ORCHESTRA_SCHEMA, ORCHESTRA_SECTIONS, ORCHESTRA_STEPS_PER_BAR,
+    ORCHESTRA_STEPS_PER_BEAT, ORCHESTRA_TAIL_SECONDS,
+};
 pub use pattern::{
     compose_pattern, PatternRequest, PatternScale, MAX_PATTERN_BARS, MAX_PATTERN_BPM,
     MAX_PATTERN_REPEATS, MAX_PATTERN_ROOT_MIDI, MIN_PATTERN_BARS, MIN_PATTERN_BPM,
