@@ -30,6 +30,18 @@ use std::path::{Path, PathBuf};
 /// outside the repository.
 pub const LICENSE_SIGNING_MODULUS_HEX: &str = "9a3734b59e98ab0c3d39dc0c3e5309d41fecd5978cabb7a21fe45f2d3491a34b8a9de52dc363d4ca627770ded6b9e95587453e27e4dd3de201e937fe3595e1447db746a6c1ad59e1dc292e6677140769a30b5c4b3a6e145ca8f34bd4f9e9097b329bdf5ad1d9e7a3c2855618861e6395c7a4b2141b3ccf5b05d8b895587e8bab657c632da792a9d8b2732e7d9ca6e519c844d0391840db909b34561dba6078097fd508280f3de877fbd47c7bb51611b43b911762b71ebec26dfe7130c68cb456bcf06106d8ad349945acca6679fe0a33d2267d71a0cfdf1208e91f10e098c6a9becb45edade8d42513cce34d5d035478795db8102b92401e2c7227b0c9c2b6a8a1e041193de02a9ea61ecdeec15f9f077f3be21b1681c178b343c3eb596ee8be1cf5065f1c93ff540fd1580fc7ddf4c895e6f9cd0f47f698ef050904476cef5ebc4c3593b31ef9d288316c5247d48580303eaf9f10c4fb92dc21fb7ba26bfe764020b1557132f037c868e1048ed8c11bd7524b5f1236ac8e859854b4c107fcf1";
 pub const LICENSE_SIGNING_EXPONENT_HEX: &str = "010001";
+/// Current license-signing key id (first 8 hex of SHA-256(public modulus)).
+pub const LICENSE_SIGNING_KEY_ID: &str = "license-4255e438";
+/// Trusted license-signing keys (rotation ring): add the next public key here,
+/// ship an update signed by a key already in the ring, then switch the license
+/// server to the new private key. Raw legacy signatures are tried against every
+/// key; `DSM-SIG2 key_id=<id>` envelopes use the matching key directly.
+pub const LICENSE_SIGNING_KEYS: &[crate::secure_pin::PinnedRsaKey] =
+    &[crate::secure_pin::PinnedRsaKey {
+        id: LICENSE_SIGNING_KEY_ID,
+        modulus_hex: LICENSE_SIGNING_MODULUS_HEX,
+        exponent_hex: LICENSE_SIGNING_EXPONENT_HEX,
+    }];
 pub const LICENSE_TOKEN_DOMAIN: &[u8] = b"DSM-ENTITLEMENT-TOKEN-V1\0";
 const LICENSE_SCHEMA: u32 = 1;
 const CLOCK_SKEW_SECS: u64 = 300;
@@ -123,9 +135,8 @@ pub fn verify_token(
     if token_bytes.is_empty() || token_bytes.len() > 64 * 1024 {
         return Err("файл лицензии пуст или слишком большой".into());
     }
-    crate::secure_pin::verify_rsa_pss_signature(
-        LICENSE_SIGNING_MODULUS_HEX,
-        LICENSE_SIGNING_EXPONENT_HEX,
+    crate::secure_pin::verify_rsa_pss_signature_ring(
+        LICENSE_SIGNING_KEYS,
         LICENSE_TOKEN_DOMAIN,
         token_bytes,
         signature,

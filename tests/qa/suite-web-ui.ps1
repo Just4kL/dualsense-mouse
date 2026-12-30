@@ -568,6 +568,64 @@ try {
             $elGuardOk = ($elBadDesc.ok -eq $false) -and (-not [string]::IsNullOrWhiteSpace([string]$elBadDesc.error)) -and $elUnauth401
             Assert-Qa -Name 'electronika_audio_api_guard' -Condition $elGuardOk -Detail ("badDesc=" + $elBadDesc.ok + " unauth401=" + $elUnauth401) -Severity 'severe' -Category 'security'
 
+            # 0.2.11-beta follow-up: continuous looping music, 128 events/s live mixer,
+            # rate limiting, pause/resume, music gain and the six themes (Tokyo Drift
+            # rework for Автослалом + five variants from the owner's reference file).
+            $liveDesc = @{ id = 'avtoslalom'; title = 'Автослалом'; tag = 'ИМ-23 · 1985'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'pass', 'crash', 'over') }
+            $livePrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body $liveDesc -TimeoutSec 30
+            $livePlan = $livePrep.electronika.plan
+            $livePrepOk = ($livePrep.ok -eq $true) -and ($livePlan.theme.id -eq 'tokyo-drift') -and ([int]$livePlan.theme.bpm -eq 128) -and ([math]::Abs([double]$livePlan.theme.loop_seconds - 15.0) -lt 0.01) -and ([int]$livePlan.score.bars -eq 8) -and ([int]$livePlan.events.max_per_second -eq 128) -and ($livePlan.music.continuous -eq $true) -and ([math]::Abs([double]$livePlan.music.duck_gain - 0.55) -lt 0.001) -and ($livePlan.theme.continuous -eq $true) -and ([string]$livePlan.theme.title -match 'дрифт')
+            [void](Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/volume' -Body @{ volume = 0.05 })
+            $burstEvents = @(); for ($bi = 0; $bi -lt 128; $bi++) { $burstEvents += 'pass' }
+            $burstResp = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/events' -Body @{ events = $burstEvents } -TimeoutSec 30
+            $burstOk = ($burstResp.ok -eq $true) -and ([int]$burstResp.electronika.last_batch.accepted -eq 128) -and ([int]$burstResp.electronika.last_batch.rate_limited -eq 0) -and ([int]$burstResp.electronika.last_batch.queue_full -eq 0) -and ([int]$burstResp.electronika.live.accepted_events -ge 128) -and ([int]$burstResp.electronika.live.max_events_per_second -eq 128) -and ([int]$burstResp.electronika.live.max_voices -ge 24) -and ([string]$burstResp.electronika.playback.state -eq 'playing') -and ([math]::Abs([double]$burstResp.electronika.live.loop_seconds - 15.0) -lt 0.01) -and ($burstResp.electronika.lazy -eq $false)
+            Start-Sleep -Milliseconds 300
+            $liveStatus = Invoke-QaApi -App $app -Path '/api/electronika/audio/status'
+            $liveStateOk = ($liveStatus.ok -eq $true) -and ([string]$liveStatus.electronika.playback.state -eq 'playing') -and ([int]$liveStatus.electronika.live.played_events -ge 1) -and ([double]$liveStatus.electronika.playback.position_seconds -ge 0.0) -and ([double]$liveStatus.electronika.live.recent_peak -gt 0.0001) -and ([double]$liveStatus.electronika.live.loop_seconds -gt 14.9)
+            $extraEv = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/event' -Body @{ name = 'pass' }
+            $rateOk = ($extraEv.ok -eq $true) -and ([string]$extraEv.electronika.last_outcome -eq 'rate_limited') -and ([int]$extraEv.electronika.live.rate_limited_events -ge 1)
+            $pausedLive = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/pause' -Body @{}
+            $resumedLive = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/resume' -Body @{}
+            $pauseOk = ($pausedLive.ok -eq $true) -and ([string]$pausedLive.electronika.playback.state -eq 'paused') -and ($resumedLive.ok -eq $true) -and ([string]$resumedLive.electronika.playback.state -eq 'playing')
+            $musicResp = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/music' -Body @{ gain = 0.4 }
+            $musicOk = ($musicResp.ok -eq $true) -and ([math]::Abs([double]$musicResp.electronika.music_gain - 0.4) -lt 0.001)
+            $badMusic = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/music' -Body @{ gain = 1.5 }
+            $stopLive = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/stop' -Body @{}
+            $stopLiveOk = ($stopLive.ok -eq $true) -and ([string]$stopLive.electronika.playback.state -eq 'idle') -and ($stopLive.electronika.prepared -eq $true)
+            $liveMixOk = $livePrepOk -and $burstOk -and $liveStateOk -and $rateOk -and $pauseOk -and $musicOk -and ($badMusic.ok -eq $false) -and $stopLiveOk
+            Assert-Qa -Name 'electronika_live_music_and_128_events_per_second' -Condition $liveMixOk -Detail ("prep=" + $livePrepOk + " burst128=" + $burstOk + " status=" + $liveStateOk + " rateLimited=" + $rateOk + " pause=" + $pauseOk + " musicGain=" + $musicOk + " stop=" + $stopLiveOk + " bpm=" + $livePlan.theme.bpm + " loop=" + $livePlan.theme.loop_seconds + " err=" + $livePrep.error) -Severity 'severe' -Category 'audio'
+
+            $themeCases = @(
+                @{ id = 'variant-1'; bpm = 128; loop = 15.0 },
+                @{ id = 'variant-2'; bpm = 144; loop = 13.3333 },
+                @{ id = 'variant-3'; bpm = 120; loop = 16.0 },
+                @{ id = 'variant-4'; bpm = 125; loop = 15.36 },
+                @{ id = 'variant-5'; bpm = 150; loop = 12.8 }
+            )
+            $themesOk = $true; $themeDetail = @()
+            foreach ($tc in $themeCases) {
+                $td = @{ id = 'theme-probe'; title = 'Тема'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start'); theme = $tc.id }
+                $tp = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body $td -TimeoutSec 30
+                $tok = ($tp.ok -eq $true) -and ($tp.electronika.plan.theme.id -eq $tc.id) -and ([int]$tp.electronika.plan.theme.bpm -eq [int]$tc.bpm) -and ([math]::Abs([double]$tp.electronika.plan.theme.loop_seconds - [double]$tc.loop) -lt 0.02) -and ([int]$tp.electronika.plan.events.max_per_second -eq 128)
+                if (-not $tok) { $themesOk = $false }
+                $themeDetail += ($tc.id + "=" + $tok)
+            }
+            $np = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'nu-pogodi'; title = 'Ну, погоди!'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'catch', 'bonus', 'miss', 'over') } -TimeoutSec 30
+            $npOk = ($np.ok -eq $true) -and ($np.electronika.plan.theme.id -eq 'variant-1') -and ([int]$np.electronika.plan.effects.Count -eq 5)
+            $themesAllOk = $themesOk -and $npOk
+            Assert-Qa -Name 'electronika_themes_tokyo_drift_and_five_variants' -Condition $themesAllOk -Detail ((($themeDetail -join ' ') + " nu-pogodi=" + $npOk + " tokyo=" + ($livePlan.theme.id -eq 'tokyo-drift'))) -Severity 'severe' -Category 'audio'
+
+            # Security follow-up: signing keys are pinned as rotation rings (update + license),
+            # key-id-tagged signature envelopes are supported, and signing scripts emit them.
+            try {
+                $spSrc = Get-Content (Join-Path $repo 'src\secure_pin.rs') -Raw -Encoding UTF8
+                $licSrc = Get-Content (Join-Path $repo 'src\license.rs') -Raw -Encoding UTF8
+                $scSrc = Get-Content (Join-Path $repo 'scripts\signing-common.ps1') -Raw -Encoding UTF8
+                $bumSrc = Get-Content (Join-Path $repo 'scripts\build-update-manifest.ps1') -Raw -Encoding UTF8
+                $keyRingOk = ($spSrc -match 'UPDATE_SIGNING_KEYS') -and ($spSrc -match 'verify_rsa_pss_signature_ring') -and ($spSrc -match 'SIGNATURE_ENVELOPE_PREFIX') -and ($spSrc -match 'DSM-SIG2 key_id=') -and ($licSrc -match 'LICENSE_SIGNING_KEYS') -and ($licSrc -match 'verify_rsa_pss_signature_ring') -and ($scSrc -match 'Get-SigningKeyId') -and ($scSrc -match 'Write-UpdateSignatureFile') -and ($bumSrc -match "Write-UpdateSignatureFile .* 'update'")
+                Assert-Qa -Name 'security_signing_keys_rotation_ring_static' -Condition $keyRingOk -Detail ("updateRing=" + ($spSrc -match 'UPDATE_SIGNING_KEYS') + " licenseRing=" + ($licSrc -match 'LICENSE_SIGNING_KEYS') + " envelope=" + ($spSrc -match 'DSM-SIG2 key_id=') + " scripts=" + ($scSrc -match 'Write-UpdateSignatureFile')) -Severity 'severe' -Category 'security'
+            } catch { Assert-Qa -Name 'security_signing_keys_rotation_ring_static' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'security' }
+
 
             $seekIdle = Invoke-QaApi -App $app -Method POST -Path '/api/audio/seek' -Body @{ seconds = 0.1 }
             $volBad = Invoke-QaApi -App $app -Method POST -Path '/api/audio/volume' -Body @{ volume = 3.0 }
@@ -1605,6 +1663,62 @@ new Promise(async res => {
                 $elAuOk = ($null -eq $elAu.error) -and ($elAu.paused0 -eq $true) -and ($elAu.mode0 -eq 'playing') -and ($elAu.card0 -eq 'avtoslalom') -and ($elAu.audio0.prepared -eq $true) -and ([int]$elAu.audio0.instruments -eq 5) -and ([int]$elAu.audio0.scoreTracks -eq 4) -and ($fx0 -match 'start') -and ($fx0 -match 'crash') -and ($fx0 -match 'over') -and ($chipsJoin -match 'Square Lead') -and ($chipsJoin -match 'over') -and (@($elAu.buttons).Count -eq 4) -and ($elAu.cardTitle -eq 'Звук игры') -and ([string]$elAu.status0 -match 'инструменты: 5') -and ($elAu.card2 -eq 'tainy-okeana') -and ($elAu.paused2 -eq $true) -and ($elAu.audio2.prepared -eq $true) -and ($fx2 -match 'pearl') -and ($fx2 -match 'chest') -and ($fx2 -match 'hit') -and ($elAu.paused3 -eq $false) -and ($elAu.lastEvent -eq 'start') -and ([string]$elAu.status3 -match 'start')
                 Assert-Qa -Name 'edge_cdp_0211_electronika_audio_paused_plan_events' -Condition $elAuOk -Detail ("paused0=" + $elAu.paused0 + " inst=" + $elAu.audio0.instruments + " tracks=" + $elAu.audio0.scoreTracks + " fx=" + $fx0 + " card2=" + $elAu.card2 + " paused2=" + $elAu.paused2 + " fx2=" + $fx2 + " paused3=" + $elAu.paused3 + " last=" + $elAu.lastEvent + " buttons=" + (@($elAu.buttons) -join ',') + " err=" + $elAu.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0211_electronika_audio_paused_plan_events' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.11-beta follow-up: live UI - Tokyo Drift theme label, continuous music,
+            # batched events, pause/resume through the live mixer, second cartridge theme.
+            $liveUiPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    const out = {};
+    try {
+      const q = s => document.querySelector(s);
+      const snap = () => (window.Electronika && window.Electronika.__test) ? window.Electronika.__test.state() : null;
+      const nav = q('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
+      await sleep(2400);
+      let st = snap();
+      out.theme0 = st && st.audio ? st.audio.themeId : null;
+      out.loop0 = st && st.audio ? st.audio.loopSeconds : null;
+      out.status0 = (q('#el-audio-status') || {}).textContent || '';
+      out.plan0 = (q('#el-audio-plan') || {}).textContent || '';
+      // Start the game (start jingle + continuous music through the live mixer).
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+      await sleep(1500);
+      st = snap();
+      out.playing = { paused: st ? st.paused : null, pb: st.audio.playbackState, live: st.audio.live, last: st.audio.lastEvent, queued: st.audio.queued };
+      out.statusPlaying = (q('#el-audio-status') || {}).textContent || '';
+      // Pause via the on-screen Pause button -> live mixer pauses too.
+      const pauseBtn = q('[data-el-action="pause"]'); if (pauseBtn) pauseBtn.click();
+      await sleep(800);
+      st = snap();
+      out.paused = { paused: st ? st.paused : null, pb: st.audio.playbackState };
+      out.statusPaused = (q('#el-audio-status') || {}).textContent || '';
+      // Resume via the same button (now "Продолжить").
+      const resumeBtn = q('[data-el-action="pause"]'); if (resumeBtn) resumeBtn.click();
+      await sleep(900);
+      st = snap();
+      out.resumed = { paused: st ? st.paused : null, pb: st.audio.playbackState, live: st.audio.live };
+      // Switch to ocean cartridge: its theme is variant-4 and the game is paused again.
+      const card = q('[data-el-game="tainy-okeana"]'); if (card) card.click();
+      await sleep(1700);
+      st = snap();
+      out.ocean = { id: st ? st.id : null, paused: st ? st.paused : null, theme: st && st.audio ? st.audio.themeId : null, loop: st && st.audio ? st.audio.loopSeconds : null, prepared: st && st.audio ? st.audio.prepared : null };
+      out.statusOcean = (q('#el-audio-status') || {}).textContent || '';
+      out.planOcean = (q('#el-audio-plan') || {}).textContent || '';
+      const nav2 = q('.nav-item[data-nav="about"]'); if (nav2) nav2.click();
+      await sleep(500);
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__liveUi2 = JSON.stringify(out);
+    res(out);
+  })();
+})
+'@
+            try {
+                $lui = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $liveUiPre -Expression 'window.__liveUi2 || "{}"').Value | ConvertFrom-Json
+                $luiOk = ($null -eq $lui.error) -and ($lui.theme0 -eq 'tokyo-drift') -and ([math]::Abs([double]$lui.loop0 - 15.0) -lt 0.02) -and ([string]$lui.status0 -match 'дрифт') -and ([string]$lui.plan0 -match 'непрерывный луп') -and ($lui.playing.paused -eq $false) -and ($lui.playing.pb -eq 'playing') -and ($lui.playing.last -eq 'start') -and ([int]$lui.playing.live.accepted -ge 1) -and ([int]$lui.playing.live.played -ge 1) -and ([int]$lui.playing.queued -eq 0) -and ([string]$lui.statusPlaying -match 'играет') -and ($lui.paused.paused -eq $true) -and ($lui.paused.pb -eq 'paused') -and ([string]$lui.statusPaused -match 'пауза') -and ($lui.resumed.paused -eq $false) -and ($lui.resumed.pb -eq 'playing') -and ($lui.ocean.id -eq 'tainy-okeana') -and ($lui.ocean.paused -eq $true) -and ($lui.ocean.prepared -eq $true) -and ($lui.ocean.theme -eq 'variant-4') -and ([math]::Abs([double]$lui.ocean.loop - 15.36) -lt 0.03) -and ([string]$lui.statusOcean -match 'Вариант 4') -and ([string]$lui.planOcean -match 'Вариант 4')
+                Assert-Qa -Name 'edge_cdp_0211_electronika_live_music_batch_pause_resume' -Condition $luiOk -Detail ("theme0=" + $lui.theme0 + " loop0=" + $lui.loop0 + " play=" + $lui.playing.pb + "/last=" + $lui.playing.last + "/acc=" + $lui.playing.live.accepted + "/played=" + $lui.playing.live.played + "/q=" + $lui.playing.queued + " paused=" + $lui.paused.pb + " resumed=" + $lui.resumed.pb + " ocean=" + $lui.ocean.theme + "/" + $lui.ocean.loop + "/" + $lui.ocean.paused + " err=" + $lui.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_electronika_live_music_batch_pause_resume' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
             # 0.2.11-beta: Audio UI - MP3 source shown as MP3, FLAC container/bit-depth switch, render + download.
             $uiMp3Bytes = [IO.File]::ReadAllBytes((Join-Path $repo 'tests\fixtures\audio\tone-1s-stereo.mp3'))

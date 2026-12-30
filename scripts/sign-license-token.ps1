@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   Signs a paid-feature license token JSON with the dedicated license key
@@ -39,8 +39,8 @@ $data = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $TokenPath).Pa
 $rsa = Import-UpdateSigningKey $SigningKeyPath
 try {
     $sig = Sign-UpdateData $rsa 'DSM-ENTITLEMENT-TOKEN-V1' $data
-    [System.IO.File]::WriteAllBytes($SigPath, $sig)
-    Write-Host ("Signed license token -> {0} ({1} bytes)" -f $SigPath, $sig.Length)
+    Write-UpdateSignatureFile $SigPath $rsa 'license' $sig
+    Write-Host ("Signed license token -> {0} ({1} bytes, key {2})" -f $SigPath, $sig.Length, (Get-SigningKeyId $rsa 'license'))
 } finally {
     $rsa.Dispose()
 }

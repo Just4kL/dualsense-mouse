@@ -4652,6 +4652,18 @@
       event: function (name) {
         return api('/api/electronika/audio/event', { method: 'POST', body: { name: name }, keepalive: true }).then(pick);
       },
+      events: function (names) {
+        return api('/api/electronika/audio/events', { method: 'POST', body: { events: names }, keepalive: true }).then(pick);
+      },
+      pause: function () {
+        return api('/api/electronika/audio/pause', { method: 'POST', body: {}, keepalive: true }).then(pick).catch(function () { return null; });
+      },
+      resume: function () {
+        return api('/api/electronika/audio/resume', { method: 'POST', body: {}, keepalive: true }).then(pick).catch(function () { return null; });
+      },
+      music: function (gain) {
+        return api('/api/electronika/audio/music', { method: 'POST', body: { gain: gain } }).then(pick);
+      },
       theme: function () {
         return api('/api/electronika/audio/theme', { method: 'POST', body: {} }).then(pick);
       },
@@ -4660,6 +4672,9 @@
       },
       stop: function () {
         return api('/api/electronika/audio/stop', { method: 'POST', body: {}, keepalive: true }).then(pick).catch(function () { return null; });
+      },
+      status: function () {
+        return api('/api/electronika/audio/status').then(pick).catch(function () { return null; });
       },
       download: electronikaAudioDownload,
     };

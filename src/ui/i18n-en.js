@@ -1141,7 +1141,7 @@
       'Золотой час': 'Golden hour', 'Закат': 'Sunset', 'Сумерки': 'Dusk', 'Ночь': 'Night'
     };
     var DAYPART = { 'утро': 'morning', 'день': 'day', 'вечер': 'evening', 'ночь': 'night' };
-    var BAT = { 'заряжен': 'charged', 'заряжается': 'charging', 'разряжается': 'discharging', 'неизвестно': 'unknown' };
+    var BAT = { 'заряжен': 'charged', 'заряжается': 'charging', 'зарядка': 'charging', 'разряжается': 'discharging', 'разряд': 'discharging', 'неизвестно': 'unknown' };
     var ENERGY = { 'Активен': 'Active', 'Эко': 'Eco', 'Глубокий сон': 'Deep sleep', 'Сон': 'Sleep', 'Пауза': 'Paused' };
     var STICK = { 'левый': 'left', 'правый': 'right' };
     var GYRO_ACT = { 'всегда': 'always', 'удерживая L3': 'hold L3', 'удерживая L1': 'hold L1', 'удерживая R3': 'hold R3', 'удерживая R1': 'hold R1', 'L3': 'L3', 'R3': 'R3', 'L1': 'L1', 'R1': 'R1', 'касание тачпада': 'touchpad click', 'клик тачпадом': 'touchpad click' };
@@ -1196,7 +1196,7 @@
       return s;
     }
     function trBattery(s) {
-      return String(s || '').replace(/^(.*?)(\d+)\s*% · (заряжен|заряжается|разряжается|неизвестно)(?: · (USB|BT|Bluetooth))?$/, function (_, pre, n, st, trn) {
+      return String(s || '').replace(/^(.*?)(\d+)\s*% · (заряжен|заряжается|зарядка|разряжается|разряд|неизвестно)(?: · (USB|BT|Bluetooth))?$/, function (_, pre, n, st, trn) {
         return pre + n + '% · ' + (BAT[st] || st) + (trn ? ' · ' + trn : '');
       });
     }
@@ -1229,7 +1229,7 @@
       ['^Сохранено (\\d{1,2}:\\d{2})$', 'Saved $1'],
       ['^Сохранение настроек: Сохранено (\\d{1,2}:\\d{2})$', 'Saving settings: Saved $1'],
       ['^Проверено в (\\d{1,2}:\\d{2})$', 'Checked at $1'],
-      ['^(\\d+)\\s*% · (заряжен|заряжается|разряжается|неизвестно)(?: · (USB|BT|Bluetooth))?$', function (m) { return trBattery(m); }],
+      ['^(\\d+)\\s*% · (заряжен|заряжается|зарядка|разряжается|разряд|неизвестно)(?: · (USB|BT|Bluetooth))?$', function (m) { return trBattery(m); }],
       ['^Батарея: (.+)$', function (m, s) { return 'Battery: ' + trBattery(s); }],
       ['^Столб заряда: (\\d+) %, толщина (\\d+) px, во всю высоту экрана$', 'Charge bar: $1%, thickness $2 px, full screen height'],
       ['^([v0-9][A-Za-z0-9.\\-]*) · Бета$', '$1 · Beta'],

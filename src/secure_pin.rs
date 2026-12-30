@@ -98,6 +98,35 @@ const COLOR_WINDOW_BRUSH: usize = 6; // COLOR_WINDOW (5) + 1
 
 pub const UPDATE_SIGNING_MODULUS_HEX: &str = "c93b6c966093be641e034c363c96005706c99c1f0fecec86f2c4ce7e57406ab230831eefef26f19f82740df917bfb7ee6a70030f14b841fe59e8b7ba9589dc4d8c0f693ea9c28b6fbe6aaceaf3f378946bd632edb5de18d4004895e7b586f505d4138a1ee1d986a8bc5eda9ebf038c934f29aa4d3f06ca71439350fa6c60646d3d59f9aa7f570e7e76430b1fd0ca47bf9b5808a4f952f8fbc4c31eadcee6feee6ce90c5c9b833ee44267ef7c4b096d7605fe933a81053834e5a0d13d86c88f94cfe3c5b6ae15e9b8854b1e517d9d3436a2e5b3de8a8d270a10233dcbe12c8bf687800b62866506306045ef274855d34fe76892d4162fec687841f81d9c8652fe4ebe98ec3571cbe42f7c36f4047779de47dd3f10b843242e90e2b3a43312b4f0cd9a95d7447549698957e1327d2fd5d9d6f7a035a12ecbdd62a401d690e6aa1e6d459c165fb14531cab8680036ba78b5764f83284b2be3c4d44f42c815340ddfbd10e3b4584f661251c6cd54f6f1d75987764d5f5282c7611c248ba810e09d4d";
 pub const UPDATE_SIGNING_EXPONENT_HEX: &str = "010001";
+
+/// One pinned RSA public key in a rotation ring. `id` is the first 8 hex
+/// characters of SHA-256(public modulus) with an `update-`/`license-` prefix.
+#[derive(Clone, Copy, Debug)]
+pub struct PinnedRsaKey {
+    pub id: &'static str,
+    pub modulus_hex: &'static str,
+    pub exponent_hex: &'static str,
+}
+
+/// Current update-signing key id (see `scripts/new-update-signing-key.ps1`).
+pub const UPDATE_SIGNING_KEY_ID: &str = "update-5eb46e9a";
+/// Trusted update-signing keys (rotation ring). To rotate: add the next public
+/// key here, ship an update signed by a key already in this ring, then switch
+/// signing to the new private key; drop old keys only in a later release after
+/// the rollout. Every key in the ring is accepted for legacy raw signatures and
+/// for `DSM-SIG2 key_id=<id>` envelopes.
+pub const UPDATE_SIGNING_KEYS: &[PinnedRsaKey] = &[PinnedRsaKey {
+    id: UPDATE_SIGNING_KEY_ID,
+    modulus_hex: UPDATE_SIGNING_MODULUS_HEX,
+    exponent_hex: UPDATE_SIGNING_EXPONENT_HEX,
+}];
+/// First line prefix of the key-id-tagged signature envelope (0.2.11-beta).
+pub const SIGNATURE_ENVELOPE_PREFIX: &str = "DSM-SIG2 key_id=";
+
+/// Ids of all pinned update-signing keys (for `/api/about`, logs and tests).
+pub fn update_signing_key_ids() -> Vec<&'static str> {
+    UPDATE_SIGNING_KEYS.iter().map(|key| key.id).collect()
+}
 const UPDATE_SIGNATURE_DOMAIN: &[u8] = b"DSM-UPDATE-MANIFEST-V1\0";
 const APP_SIGNATURE_DOMAIN: &[u8] = b"DSM-APP-EXECUTABLE-V1\0";
 const HELPER_SIGNATURE_DOMAIN: &[u8] = b"DSM-SECURITY-MODULE-V1\0";
@@ -659,20 +688,75 @@ pub fn verify_rsa_pss_signature(
     Ok(())
 }
 
+/// Verifies a signature against a key ring. Two signature formats are accepted:
+///
+/// - `DSM-SIG2 key_id=<id>\n<hex signature>` — explicit key id (rotations);
+/// - raw signature bytes (legacy releases): every key in the ring is tried.
+///
+/// Returns the id of the key that verified the signature.
+pub fn verify_rsa_pss_signature_ring(
+    keys: &[PinnedRsaKey],
+    domain: &[u8],
+    payload: &[u8],
+    signature: &[u8],
+) -> Result<&'static str, String> {
+    if keys.is_empty() {
+        return Err("нет доверенных ключей подписи".into());
+    }
+    if let Some(rest) = signature.strip_prefix(SIGNATURE_ENVELOPE_PREFIX.as_bytes()) {
+        let newline = rest
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or_else(|| "конверт подписи повреждён (нет перевода строки)".to_string())?;
+        let id = std::str::from_utf8(&rest[..newline])
+            .map_err(|_| "конверт подписи: некорректный key_id".to_string())?
+            .trim();
+        let hex = std::str::from_utf8(&rest[newline + 1..])
+            .map_err(|_| "конверт подписи: некорректная подпись".to_string())?
+            .trim();
+        let raw = from_hex(hex).ok_or_else(|| "конверт подписи: битый hex".to_string())?;
+        let key = keys
+            .iter()
+            .find(|key| key.id == id)
+            .ok_or_else(|| format!("неизвестный ключ подписи {id:?} (нет в доверенном кольце)"))?;
+        verify_rsa_pss_signature(key.modulus_hex, key.exponent_hex, domain, payload, &raw)?;
+        return Ok(key.id);
+    }
+    let mut last_error = String::from("цифровая подпись недействительна");
+    for key in keys {
+        match verify_rsa_pss_signature(key.modulus_hex, key.exponent_hex, domain, payload, signature) {
+            Ok(()) => return Ok(key.id),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(format!(
+        "{last_error} (ни один из {} доверенных ключей не подошёл)",
+        keys.len()
+    ))
+}
+
 fn verify_pinned_signature(domain: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
-    verify_rsa_pss_signature(
-        UPDATE_SIGNING_MODULUS_HEX,
-        UPDATE_SIGNING_EXPONENT_HEX,
-        domain,
-        payload,
+    verify_rsa_pss_signature_ring(UPDATE_SIGNING_KEYS, domain, payload, signature).map(|_| ())
+}
+
+/// Verify the detached signature of `update-manifest.json` and return the id
+/// of the trusted key that verified it.
+pub fn verify_update_manifest_signature_with_key(
+    manifest_bytes: &[u8],
+    signature: &[u8],
+) -> Result<&'static str, String> {
+    verify_rsa_pss_signature_ring(
+        UPDATE_SIGNING_KEYS,
+        UPDATE_SIGNATURE_DOMAIN,
+        manifest_bytes,
         signature,
     )
+    .map_err(|e| format!("ЭЦП манифеста обновлений недействительна — обновление отклонено ({e})"))
 }
 
 /// Verify the detached signature of `update-manifest.json`.
 pub fn verify_update_manifest_signature(manifest_bytes: &[u8], signature: &[u8]) -> Result<(), String> {
-    verify_pinned_signature(UPDATE_SIGNATURE_DOMAIN, manifest_bytes, signature)
-        .map_err(|e| format!("ЭЦП манифеста обновлений недействительна — обновление отклонено ({e})"))
+    verify_update_manifest_signature_with_key(manifest_bytes, signature).map(|_| ())
 }
 
 fn sig_path_for(exe: &Path) -> PathBuf {
@@ -2041,6 +2125,42 @@ mod tests {
         // application/helper signature.
         assert!(verify_pinned_signature(APP_SIGNATURE_DOMAIN, payload, &sig).is_err());
         assert!(verify_pinned_signature(HELPER_SIGNATURE_DOMAIN, payload, &sig).is_err());
+    }
+
+    #[test]
+    fn signature_key_ring_supports_rotation_envelopes_and_legacy_raw_signatures() {
+        let payload = br#"{"schema":1}"#;
+        let sig_hex = "c3a403c30f419a583a656223e62b7facf994717d3a246313e512ed206ec281a6bf8df4eaca6b4868de0e7a06dbeb8ce9e0358c2c23ad4c3c0d86b65dca4a8dd8c5fa97f30c915ab952886a00b776eeeaa30154bf4d467bafe5435e06518ed381df3f16fcdcfee73672f7920b8dda6610a0afc5c8283a903eabcbeaf872f8e445da5c6d705a8bad61084926d3cbb58f4e71b024bbe62f6e860568f569cc0bb19b89d4102d09900244121c4abde877d47e0a37c6098830f6094f8814b54ad4c52bcf299c0f7b711043086c036fbc8cda9c660e99561c3f2879dfac4dd171aecd174a04b025655d801931140f6fb64882010647612b232f3852acb86b595cbb4e0abcd06c6bea0030f6c618b3e4d6f48ee7cf15cb62b09991c1b5a273ce26c488fdffe6c44954e91e5062049740235f401a8887090048e0983a9cf9132b2984ff4399710038319e43bb6a359649329c6d9eaac6f7e9811f28c31f8fc7882d104ac593117fb728f04672d2144d4913dd7862d1d14d240734ee69c41d86b9fc517081";
+        let raw = from_hex(sig_hex).expect("hex signature");
+        assert!(!UPDATE_SIGNING_KEYS.is_empty());
+        assert_eq!(UPDATE_SIGNING_KEYS[0].id, UPDATE_SIGNING_KEY_ID);
+        assert_eq!(update_signing_key_ids(), vec![UPDATE_SIGNING_KEY_ID]);
+        // Decoy key first (the license key is a different RSA-3072 key): the
+        // legacy raw signature still verifies with the second key in the ring.
+        let other_modulus = "9a3734b59e98ab0c3d39dc0c3e5309d41fecd5978cabb7a21fe45f2d3491a34b8a9de52dc363d4ca627770ded6b9e95587453e27e4dd3de201e937fe3595e1447db746a6c1ad59e1dc292e6677140769a30b5c4b3a6e145ca8f34bd4f9e9097b329bdf5ad1d9e7a3c2855618861e6395c7a4b2141b3ccf5b05d8b895587e8bab657c632da792a9d8b2732e7d9ca6e519c844d0391840db909b34561dba6078097fd508280f3de877fbd47c7bb51611b43b911762b71ebec26dfe7130c68cb456bcf06106d8ad349945acca6679fe0a33d2267d71a0cfdf1208e91f10e098c6a9becb45edade8d42513cce34d5d035478795db8102b92401e2c7227b0c9c2b6a8a1e041193de02a9ea61ecdeec15f9f077f3be21b1681c178b343c3eb596ee8be1cf5065f1c93ff540fd1580fc7ddf4c895e6f9cd0f47f698ef050904476cef5ebc4c3593b31ef9d288316c5247d48580303eaf9f10c4fb92dc21fb7ba26bfe764020b1557132f037c868e1048ed8c11bd7524b5f1236ac8e859854b4c107fcf1";
+        let rotating = [
+            PinnedRsaKey {
+                id: "update-decoy000",
+                modulus_hex: other_modulus,
+                exponent_hex: "010001",
+            },
+            UPDATE_SIGNING_KEYS[0],
+        ];
+        let verified = verify_rsa_pss_signature_ring(&rotating, UPDATE_SIGNATURE_DOMAIN, payload, &raw)
+            .expect("legacy raw signature verified by second key in ring");
+        assert_eq!(verified, UPDATE_SIGNING_KEY_ID);
+        // Envelope with explicit key id verifies; unknown id is rejected.
+        let envelope = format!("{SIGNATURE_ENVELOPE_PREFIX}{UPDATE_SIGNING_KEY_ID}\n{sig_hex}");
+        assert_eq!(
+            verify_update_manifest_signature_with_key(payload, envelope.as_bytes()).unwrap(),
+            UPDATE_SIGNING_KEY_ID
+        );
+        let unknown = format!("{SIGNATURE_ENVELOPE_PREFIX}update-unknown\n{sig_hex}");
+        assert!(verify_update_manifest_signature_with_key(payload, unknown.as_bytes()).is_err());
+        // Envelope with tampered payload or tampered hex is rejected.
+        assert!(verify_update_manifest_signature_with_key(br#"{"schema":2}"#, envelope.as_bytes()).is_err());
+        let bad_envelope = format!("{SIGNATURE_ENVELOPE_PREFIX}{UPDATE_SIGNING_KEY_ID}\nzzzz");
+        assert!(verify_update_manifest_signature_with_key(payload, bad_envelope.as_bytes()).is_err());
     }
 
     /// Release smoke test (ignored by default): verifies the actual signed

@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # Shared helpers for signing release artifacts with the dedicated RSA-3072
 # update key (PSS / SHA-256 / salt 32), matching src/secure_pin.rs.
 # The private key XML lives OUTSIDE the repository and is never committed.
@@ -35,6 +35,30 @@ function Get-UpdateSignPayload([string]$Domain, [byte[]]$Data) {
     $out[$d.Length] = 0
     [System.Array]::Copy($Data, 0, $out, $d.Length + 1, $Data.Length)
     return $out
+}
+
+# First 8 hex chars of SHA-256(public modulus) with a role prefix, matching
+# UPDATE_SIGNING_KEY_ID / LICENSE_SIGNING_KEY_ID in the Rust key rings.
+function Get-SigningKeyId($Rsa, [string]$Prefix) {
+    $p = $Rsa.ExportParameters($false)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $h = $sha.ComputeHash($p.Modulus) } finally { $sha.Dispose() }
+    $hex = ([BitConverter]::ToString($h)).Replace('-', '').ToLowerInvariant().Substring(0, 8)
+    return ("{0}-{1}" -f $Prefix, $hex)
+}
+
+# Writes a key-id-tagged signature envelope (DSM-SIG2) understood by
+# verify_rsa_pss_signature_ring in src/secure_pin.rs. Legacy raw signatures are
+# still accepted by the app; -Raw writes one for old-format tests.
+function Write-UpdateSignatureFile([string]$Path, $Rsa, [string]$Prefix, [byte[]]$Signature, [switch]$Raw) {
+    if ($Raw) {
+        [System.IO.File]::WriteAllBytes($Path, $Signature)
+        return
+    }
+    $id = Get-SigningKeyId $Rsa $Prefix
+    $hex = ([BitConverter]::ToString($Signature)).Replace('-', '').ToLowerInvariant()
+    $text = "DSM-SIG2 key_id=$id`n$hex`n"
+    [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Sign-UpdateData($Rsa, [string]$Domain, [byte[]]$Data) {

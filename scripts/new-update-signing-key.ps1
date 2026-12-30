@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   Creates a dedicated RSA-3072 update-signing key (kept OUTSIDE the repository).
@@ -47,7 +47,14 @@ try {
     Write-Host "RSA-3072 update signing key created (private, outside the repo): $KeyPath"
     Write-Host "Back it up securely: if it is lost, a future release cannot be signed for existing installations."
     Write-Host ""
-    Write-Host "Public key constants for src/updater.rs:"
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $h = $sha.ComputeHash($p.Modulus) } finally { $sha.Dispose() }
+    $keyId = 'update-' + ([BitConverter]::ToString($h)).Replace('-', '').ToLowerInvariant().Substring(0, 8)
+    Write-Host "Key id: $keyId"
+    Write-Host "Add a PinnedRsaKey entry to UPDATE_SIGNING_KEYS in src/secure_pin.rs:"
+    Write-Host "  PinnedRsaKey { id: `"$keyId`", modulus_hex: `"$modHex`", exponent_hex: `"$expHex`" },"
+    Write-Host "Rotation: append the new key to the ring, ship an update signed with an OLD key already in the ring, then switch signing to the new private key."
+    Write-Host "Public key constants (legacy aliases):"
     Write-Host "const UPDATE_SIGNING_MODULUS_HEX: &str = `"$modHex`";"
     Write-Host "const UPDATE_SIGNING_EXPONENT_HEX: &str = `"$expHex`";"
 } finally {

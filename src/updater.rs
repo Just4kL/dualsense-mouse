@@ -1170,10 +1170,11 @@ fn github_fetch_latest(running: &AtomicBool, channel: UpdateChannel) -> Result<R
             MAX_SIGNATURE_BYTES,
             running,
         )?;
-        crate::secure_pin::verify_update_manifest_signature(&manifest_bytes, &sig_bytes)?;
+        let signing_key =
+            crate::secure_pin::verify_update_manifest_signature_with_key(&manifest_bytes, &sig_bytes)?;
         log::info(format!(
-            "Обновления: подпись манифеста релиза {} проверена (RSA-3072 PSS/SHA-256)",
-            r.tag_name
+            "Обновления: подпись манифеста релиза {} проверена (RSA-3072 PSS/SHA-256, ключ {})",
+            r.tag_name, signing_key
         ));
         let manifest_text = String::from_utf8(manifest_bytes)
             .map_err(|_| "манифест обновлений не в UTF-8".to_string())?;

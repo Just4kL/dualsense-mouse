@@ -42,6 +42,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::error::AudioError;
+use crate::live::{LiveCore, LiveRenderState};
 use crate::playback::{
     PlaybackCore, RenderState, ERR_STAGE_COM, ERR_STAGE_DEVICE, ERR_STAGE_INIT, ERR_STAGE_RENDER,
     ERR_STAGE_WAIT, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE,
@@ -489,12 +490,77 @@ fn setup_stream() -> Result<StreamContext, SetupError> {
     }
 }
 
+/// Uniform handle over the finite-buffer [`PlaybackCore`] (Player) and the
+/// continuous game mixer [`LiveCore`] (LivePlayer).
+pub(crate) enum StreamCore {
+    File(Arc<PlaybackCore>),
+    Live(Arc<LiveCore>),
+}
+
+impl StreamCore {
+    fn fill(
+        &self,
+        file_state: &mut RenderState,
+        live_state: &mut LiveRenderState,
+        out: &mut [f32],
+    ) {
+        match self {
+            Self::File(core) => core.fill(file_state, out),
+            Self::Live(core) => core.fill(live_state, out),
+        }
+    }
+
+    fn set_error(&self, stage: u8, hr: i32) {
+        match self {
+            Self::File(core) => core.set_error(stage, hr),
+            Self::Live(core) => core.set_error(stage, hr),
+        }
+    }
+
+    fn inc_underrun(&self) {
+        match self {
+            Self::File(core) => core.inc_underrun(),
+            Self::Live(core) => core.inc_underrun(),
+        }
+    }
+
+    fn stop_requested(&self) -> bool {
+        match self {
+            Self::File(core) => core.stop_requested(),
+            Self::Live(core) => core.stop_requested(),
+        }
+    }
+
+    fn request_stop(&self) {
+        match self {
+            Self::File(core) => core.request_stop(),
+            Self::Live(core) => core.request_stop(),
+        }
+    }
+
+    fn volume(&self) -> f32 {
+        match self {
+            Self::File(core) => core.volume(),
+            Self::Live(core) => core.volume(),
+        }
+    }
+
+    fn end_reached(&self) -> bool {
+        match self {
+            Self::File(core) => core.end_reached(),
+            Self::Live(core) => core.end_reached(),
+        }
+    }
+
+}
+
 /// Fills one WASAPI buffer if there is room. Returns `false` after latching an
 /// error into `core`; `true` means the stream should continue.
 fn render_available(
-    core: &PlaybackCore,
+    core: &StreamCore,
     stream: &StreamResources,
     render_state: &mut RenderState,
+    live_state: &mut LiveRenderState,
 ) -> bool {
     let buffer_frames = stream.buffer_frames;
     let client = stream.client.as_ptr();
@@ -535,7 +601,7 @@ fn render_available(
             available as usize * OUTPUT_CHANNELS as usize,
         )
     };
-    core.fill(render_state, samples);
+    core.fill(render_state, live_state, samples);
     // SAFETY: same live render client; frames were filled above.
     let hr = unsafe { (render_client_vtbl(render).release_buffer)(render, available, 0) };
     if hr < 0 {
@@ -545,8 +611,9 @@ fn render_available(
     true
 }
 
-fn run_stream(core: &PlaybackCore, ctx: &mut StreamContext, stop_event: HANDLE) {
+fn run_stream(core: &StreamCore, ctx: &mut StreamContext, stop_event: HANDLE) {
     let mut render_state = RenderState::new(core.volume());
+    let mut live_state = LiveRenderState::new(core.volume());
     let mut end_seen_at: Option<Instant> = None;
     let mut stopping_since: Option<Instant> = None;
     let handles = [stop_event, ctx.stream.buffer_event.0];
@@ -564,11 +631,11 @@ fn run_stream(core: &PlaybackCore, ctx: &mut StreamContext, stop_event: HANDLE) 
                 // so queued audio and the fade are not cut off.
                 core.request_stop();
                 stopping_since = Some(Instant::now());
-                if !render_available(core, &ctx.stream, &mut render_state) {
+                if !render_available(core, &ctx.stream, &mut render_state, &mut live_state) {
                     break;
                 }
             } else if wait == WAIT_OBJECT_0 + 1 {
-                if !render_available(core, &ctx.stream, &mut render_state) {
+                if !render_available(core, &ctx.stream, &mut render_state, &mut live_state) {
                     break;
                 }
             } else if wait == WAIT_FAILED {
@@ -594,7 +661,7 @@ fn run_stream(core: &PlaybackCore, ctx: &mut StreamContext, stop_event: HANDLE) 
             // SAFETY: buffer_event is valid for the lifetime of ctx.stream.
             let wait = unsafe { WaitForSingleObject(ctx.stream.buffer_event.0, STOP_POLL_MS) };
             if wait == WAIT_OBJECT_0 {
-                if !render_available(core, &ctx.stream, &mut render_state) {
+                if !render_available(core, &ctx.stream, &mut render_state, &mut live_state) {
                     break;
                 }
             } else if wait == WAIT_FAILED {
@@ -609,7 +676,7 @@ fn run_stream(core: &PlaybackCore, ctx: &mut StreamContext, stop_event: HANDLE) 
 }
 
 fn output_thread_main(
-    core: Arc<PlaybackCore>,
+    core: StreamCore,
     stop_event: SendHandle,
     ready_tx: SyncSender<std::result::Result<(), String>>,
 ) {
@@ -643,7 +710,7 @@ fn output_thread_main(
 /// Dropping the handle signals the stop event and joins the thread, ensuring
 /// the WASAPI stream and COM objects are released before returning.
 pub(crate) struct WasapiOutput {
-    core: Arc<PlaybackCore>,
+    core: StreamCore,
     stop_event: Option<SafeHandle>,
     thread: Option<JoinHandle<()>>,
 }
@@ -652,6 +719,15 @@ impl WasapiOutput {
     /// Spawns the output thread and waits until the stream is initialized and
     /// started. Any setup error is returned synchronously as `AudioError::Output`.
     pub(crate) fn start(core: Arc<PlaybackCore>) -> Result<Self, AudioError> {
+        Self::start_core(StreamCore::File(core))
+    }
+
+    /// Starts a continuous stream for the live game mixer.
+    pub(crate) fn start_live(core: Arc<LiveCore>) -> Result<Self, AudioError> {
+        Self::start_core(StreamCore::Live(core))
+    }
+
+    fn start_core(core: StreamCore) -> Result<Self, AudioError> {
         let stop_event_raw = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
         if stop_event_raw.is_null() {
             return Err(AudioError::Output(
@@ -660,7 +736,10 @@ impl WasapiOutput {
         }
         let stop_event = SafeHandle(stop_event_raw);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<std::result::Result<(), String>>(1);
-        let thread_core = Arc::clone(&core);
+        let thread_core = match &core {
+            StreamCore::File(file) => StreamCore::File(Arc::clone(file)),
+            StreamCore::Live(live) => StreamCore::Live(Arc::clone(live)),
+        };
         let thread_stop = SendHandle::from_handle(stop_event.0);
         let spawned = thread::Builder::new()
             .name("dsm-audio-out".into())
@@ -671,7 +750,7 @@ impl WasapiOutput {
         };
 
         let mut output = Self {
-            core: Arc::clone(&core),
+            core,
             stop_event: Some(stop_event),
             thread: Some(thread),
         };

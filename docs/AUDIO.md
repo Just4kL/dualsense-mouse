@@ -93,29 +93,52 @@ MIDI → WAV или FLAC 8/16/24 бит офлайн), а также звук и
     хвост 1.5 с, лимит 24 голоса; статистика пика голосов попадает в статус);
     либо сохранение **исходных байт** загруженного MIDI (`POST /api/audio/export-midi`).
     Для WAV/FLAC/MP3-источника сохранение MIDI отклоняется.
-- **Звук «Электроники» (`prepare_electronika`/`play_electronika_*`):** отдельная
-  от основного источника сессия и отдельный ленивый `Player`. По описанию
-  картриджа (`id`, `title`, `tag`, `tick_ms`, `controls`, `sounds[]`, до 16
-  звуков) `src/electronika_audio.rs` детерминированно (seed = FNV-1a от данных
-  игры) строит:
+- **Звук «Электроники» (`prepare_electronika`/`play_electronika_*`, 0.2.11-beta.1):**
+  отдельная от основного источника сессия. Подготовка офлайн и ленивая (WASAPI
+  не открывается до первого звука). По описанию картриджа (`id`, `title`, `tag`,
+  `tick_ms`, `controls`, `sounds[]` до 16, опционально `theme`) `src/electronika_audio.rs`
+  детерминированно строит:
   - инструменты: пьезо-пищалку ИМ (32768 Гц, `electronika::render_beeps`) и
     фабричные тембры `dsm-audio` — Square Lead (80), Synth Bass (38), Warm Pad
     (89) + аркадные ударные (drum-трек);
-  - партитуру темы: `PatternRequest` (2 такта, 8 шагов/такт, корень A3..E4, лад
-    из 4 вариантов, BPM 108–168 с поправкой на `tick_ms`) → `ComposerPlan`
-    (4 трека: мелодия/бас/пэд/ударные) → `render_composer_plan` 48 кГц стерео;
-    плюс моно-версию темы на пищалке;
-  - эффекты: по одному `BeeperPattern` + рендеру на каждое событие (`start` —
-    восходящий джингл, `over` — нисходящий, `reward`/`positive` — арпеджио/
-    блипы, `negative` — низкий диссонансный базз, `alarm` — трель, прочие —
-    короткий блип; высоты берутся из лада игры); для картриджа без `sounds`
-    создаются `start`/`over`;
-  - превью: тема + все эффекты с паузами (safe-master), экспорт в WAV/FLAC.
-  Подготовка не открывает WASAPI (`lazy: true`); поток открывается только при
-  первом `event`/`theme`/`preview`. События игры приходят из UI через
-  `POST /api/electronika/audio/event`; при уходе с экрана UI вызывает `stop`,
-  игра ставится на паузу. Ошибка/недоступность движка не ломает игру (UI
-  показывает сообщение в карточке «Звук игры»).
+  - **непрерывную тему-луп**: два 4-тактовых `ComposerPlan` (A/B, 4 трека:
+    лид/бас/пэд/ударные, 16 шагов/такт) → `render_composer_plan` 48 кГц → склейка
+    `render_theme_loop` (хвост A подмешивается в B, хвост B заворачивается в A,
+    длина = 8 тактов: 15.0 с при 128 BPM). Доступно 6 тем: `tokyo-drift`
+    («Автослалом»; 128 BPM, A# minor/Phrygian, хук `B4–D#5–A#4–A#4–A#4`, бас
+    Bb–Bb–Eb–Bb, Bbm/Ebm, драйвовые ударные) и `variant-1`…`variant-5`
+    (120–150 BPM; `nu-pogodi`→`variant-1`, `vesely-povar`→`variant-2`,
+    `tainy-okeana`→`variant-4`, новые игры — `variant-3`/`variant-5` по хешу,
+    любой вариант — полем `theme`). Все темы — оригинальные chiptune-переработки
+    по мотивам референсных файлов владельца (сырые m4a в продукт/репозиторий не
+    входят); плюс моно-версия темы на пищалке (`beep_theme`);
+  - эффекты: по одному `BeeperPattern` + рендеру на каждое событие (`start`,
+    `over`, `reward`/`positive`, `negative`, `alarm`, `blip`; для картриджа без
+    `sounds` — `start`/`over`);
+  - превью: один полный луп темы + все эффекты с паузами (safe-master), экспорт
+    в WAV/FLAC.
+- **Живой микшер `dsm_audio::LivePlayer` (`crates/dsm-audio/src/live.rs`):**
+  один ленивый WASAPI-поток на игру; в аудио-колбэке (`LiveCore::fill`, без
+  блокировок/аллокаций) зациклена тема и миксуются голоса эффектов.
+  - **Пропускная способность до 128 событий/с:** скользящее окно 128 событий в
+    любую секунду (burst 128 принимается, 129-е — `rate_limited`), lock-free
+    SPSC-очередь на 256 событий, до 64 стартов за колбэк, **32 голоса** (при
+    переполнении вытесняется самый старый, `voice_steals`); счётчики
+    `accepted_events`/`played_events`/`rate_limited_events`/`dropped_events`.
+  - **Непрерывность и громкость:** базовая громкость музыки 0.52 (`…/music
+    {gain}`), side-chain ducking до 0.55 на 120 мс после последнего события и
+    плавный возврат за 300 мс (`duck_gain` в статусе); эффекты — общая
+    громкость `…/volume`.
+  - **Пауза/возобновление/стоп:** `…/pause` и `…/resume` замораживают микшер
+    (выход гаснет, позиция лупа и голоса сохраняются); `…/stop` закрывает
+    WASAPI-поток, подготовленный план остаётся. «Послушать тему»/«Тема +
+    эффекты» играют разовый буфер через отдельный `Player` (live на это время
+    останавливается, два потока одновременно не открываются).
+  - **UI:** события `g.sfx` копятся в очереди и отправляются пачкой раз в ~35 мс
+    (`POST …/events`, до 256 за запрос) — 128 событий/с достижимы без
+    HTTP-запроса на событие; ошибка/недоступность движка не ломает игру.
+  - Потоки `LivePlayer`/`PlaybackCore` используют `wasapi.rs` (единственный
+    модуль с `unsafe`); `live.rs` — чистый Rust (`#![forbid(unsafe_code)]`).
 - **Статус:** `dsm.audio_service.v1` — `engine_version`, `available`, `lazy`,
   `loaded`, `source` (`kind`, `name`, `duration_seconds`, `sample_rate`,
   `channels`, `peak`, `lufs`, `voices.limit/peak_active`), `playback`
@@ -151,6 +174,10 @@ MIDI → WAV или FLAC 8/16/24 бит офлайн), а также звук и
 | GET | `/api/electronika/audio/status` | — | `{ok, electronika: <статус/план>}` |
 | POST | `/api/electronika/audio/prepare` | `{id, title, tag?, tick_ms, controls[], sounds[]}` | `{ok, electronika}` / `{ok:false, error}` |
 | POST | `/api/electronika/audio/event` | `{name}` | `{ok, electronika}` / `{ok:false, error}` |
+| POST | `/api/electronika/audio/events` | `{events: [name…]}` (до 256) | `{ok, electronika}` (`last_batch`, `live`-счётчики) |
+| POST | `/api/electronika/audio/pause` | `{}` | `{ok, electronika}` (state `paused`) |
+| POST | `/api/electronika/audio/resume` | `{}` | `{ok, electronika}` (state `playing`) |
+| POST | `/api/electronika/audio/music` | `{gain: 0..1}` | `{ok, electronika}` (`music_gain`) |
 | POST | `/api/electronika/audio/theme` | `{}` | `{ok, electronika}` / `{ok:false, error}` |
 | POST | `/api/electronika/audio/preview` | `{}` | `{ok, electronika}` / `{ok:false, error}` |
 | POST | `/api/electronika/audio/volume` | `{volume: 0..2}` | `{ok, electronika}` / `{ok:false, error}` |
@@ -164,7 +191,17 @@ MIDI → WAV или FLAC 8/16/24 бит офлайн), а также звук и
 `container/format/bits/rate/channels` и битый JSON отклоняются с HTTP 400.
 Дескриптор «Электроники» валидируется строго (id `[a-z0-9-]`, title ≤ 80
 символов, `tick_ms` 20–200, controls из `left/right/up/down/action`, sounds ≤ 16
-имён `[a-z0-9_-]`); ошибки — `{ok:false, error}` без побочных эффектов.
+имён `[a-z0-9_-]`, `theme` из списка `tokyo-drift`/`variant-1`…`variant-5`);
+ошибки — `{ok:false, error}` без побочных эффектов. Статус `electronika`
+содержит `plan`, `last_event`, `last_outcome`, `last_batch` (`accepted`/
+`rate_limited`/`queue_full`), `live` (`music_position_seconds`, `loop_seconds`,
+`music_gain`, `duck_gain`, `ducked`, `active_voices`, `accepted_events`,
+`played_events`, `rate_limited_events`, `dropped_events`, `voice_steals`,
+`events_last_second`, `max_events_per_second=128`, `max_voices=32`, `recent_peak`,
+`underruns`, `last_error`), `music_gain` и `limits` (128/с, батч 256, голоса 32,
+очередь 256). Для legacy-совместимости `playback` при активном live отражает
+его состояние (`playing`/`paused`/`idle`, позиция внутри лупа, `duration_seconds`
+= длина лупа).
 `/api/audio/load` допускает тело до 32 МиБ (для остальных API действует общий
 `MAX_BODY_BYTES`); превышение — HTTP 413. Имя файла не используется как путь:
 экспортные имена строятся из очищенного ASCII-stem (`[A-Za-z0-9._-]`, ≤ 64
@@ -297,6 +334,46 @@ SHA-256 `a36f426bf68026a2e406971d057cbf722509d7315a1974f3974daadc9c61631e`
   присутствует (`mode=wasapi`). Полный офлайн VM-стенд (`tests/vm`, QEMU/Python)
   в этот прогон не входил.
 
+### Follow-up 0.2.11-beta.1 (день 2026-12-30): живой микшер, темы, ротация ключей
+
+Проверено на финальной сборке `0.2.11-beta.1`: `target/x86_64-pc-windows-gnu/release/dualsense-mouse.exe`
+— **5 676 032 Б**, SHA-256 `a523e3cb1fee328603edcbd96acf6d1391cafc94a65aceff035af907049ec96e`; staging-EXE в `dsm-work\stage`,
+`dist/` (rc9.7) не перезаписывался.
+
+- `cargo test --workspace --locked`: **667 passed, 0 failed, 5 ignored** —
+  `dsm-audio` 252 unit (включая 3 теста `live::tests`: луп музыки + эффекты +
+  ducking, 128 событий/с + rate limit + voice stealing, пауза/возобновление) +
+  69 integration; `dsm-reporter` 11; `dsm-security` 17 passed / 1 ignored;
+  хост `dualsense-mouse` 318 passed / 4 ignored (включая `audio_service` —
+  live-батч 128, 129-е → `rate_limited`, пауза/возобновление, `music_gain`,
+  экспорт; `electronika_audio` — хук `B4–D#5–A#4–A#4–A#4` и 6 тем; `secure_pin`
+  — кольцо ключей, конверт `DSM-SIG2 key_id`, legacy-подпись, неизвестный id).
+- `suite-unit.ps1`: **5 PASS / 0 FAIL** (host+helper 17 passed/1 ignored +
+  318 passed/4 ignored; `dsm-audio` 252 + интеграции; `dsm-reporter` 11;
+  Swipe-KeyPad 2+65; STT 75).
+- `tests/qa/suite-web-ui.ps1`: **235 PASS / 0 FAIL / 0 critical**, EN-аудит 0
+  остатков (исправлен перевод динамического заряда «зарядка»/«разряд» в
+  `src/ui/i18n-en.js`). Новые проверки: `electronika_live_music_and_128_events_per_second`
+  (план `tokyo-drift` 128 BPM/15.0 с/8 тактов, батч 128 → `accepted=128`,
+  129-е → `rate_limited`, `live.played_events>=1`, `recent_peak>0.0001`,
+  `pause`/`resume`, `music gain 0.4`, отказ `gain=1.5`, `stop` → `idle`,
+  `prepared=true`), `electronika_themes_tokyo_drift_and_five_variants` (5
+  вариантов + `nu-pogodi`→`variant-1`), `edge_cdp_0211_electronika_live_music_batch_pause_resume`
+  (UI: «Токийский дрифт · ремикс», 15.0 с, «непрерывный луп», Space → `playing`
+  + `start` + `accepted>=1` + `played>=1`, кнопка «Пауза» → `paused`/«пауза»,
+  «Продолжить» → `playing`, `tainy-okeana` → `variant-4` 15.36 с),
+  `security_signing_keys_rotation_ring_static`.
+- Smoke: `buttons-smoke` **10/10**, `reporter-smoke` **13/13**, `stt-smoke`
+  **45/45** PASS, 0 failed.
+- **Живой прогон (не dry-run, реальный WASAPI, громкость 0.05):** все 4
+  картриджа — непрерывная тема (`position_seconds` идёт/заворачивается по лупу),
+  батч событий → `accepted=played`, `recent_peak≈0.020–0.024`, пауза держит
+  позицию лупа (<0.03 с), resume продолжает, серия 10×64 событий за ~1.2 с →
+  принято 256, отклонено по лимиту 384; живой UI в Edge/CDP по «Автослалому» и
+  «Тайнам океана» — `tokyo-drift`/`variant-4`, Space → `playing`, кнопка паузы →
+  `paused`, продолжить → `playing`; `apiOk=True`, `uiOk=True`. Подробности —
+  `docs/ROUNDTABLE-0.2.11-AUDIO-2.md`.
+
 ### RAM/CPU
 
 Замеры сборки 5 337 600 Б (5 338 112 Б отличалась только 512 Б EN-строк;
@@ -341,7 +418,13 @@ follow-up онбординга Шага 1 добавил ~20 КБ UI-строк/
 - Нет постоянного хранения загруженного источника/громкости между запусками.
 - Composer (генерация паттернов/LLM) и real-time scheduler не входят в этот
   merge; при этом процедурный композитор `dsm-audio` используется для темы
-  «Электроники» (4 трека, 2 такта) и её эффектов, без внешних моделей и сети.
+  «Электроники» (4 трека; 8 тактов = два 4-тактовых плана A/B, бесшовный луп,
+  тема `tokyo-drift` + 5 вариантов) и её эффектов, без внешних моделей и сети.
+- Живой микшер принимает до 128 событий/с (окно 128/с, очередь 256, до 64
+  стартов за колбэк), но одновременно звучат не более 32 голосов: при
+  переполнении вытесняется самый старый (`voice_steals`). Сырые m4a-референсы
+  владельца в репозиторий/продукт не входят — только оригинальные
+  chiptune-переработки.
 - MP3 — только Layer III (MPEG-1/2/2.5); OGG/Vorbis, AAC/M4A, Opus не входят в
   этот выпуск (перечисленные файлы отклоняются с понятной ошибкой). FLAC-экспорт:
   моно/стерео 44 100/48 000 Гц, 8/16/24 бит.

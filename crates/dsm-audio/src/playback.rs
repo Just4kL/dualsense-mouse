@@ -353,7 +353,7 @@ impl PlaybackCore {
         self.underruns.load(Ordering::Relaxed)
     }
 
-    fn error_description(&self) -> Option<String> {
+    pub(crate) fn error_description(&self) -> Option<String> {
         let stage = self.error_stage.load(Ordering::Acquire);
         if stage == ERR_STAGE_NONE {
             return None;
@@ -369,7 +369,7 @@ impl PlaybackCore {
 
 /// Converts an arbitrary buffer to the engine playback format: 48 kHz stereo
 /// (mono is duplicated to both channels; sample rate is converted if needed).
-fn prepare_playback_buffer(buffer: AudioBuffer) -> Result<AudioBuffer> {
+pub(crate) fn prepare_playback_buffer(buffer: AudioBuffer) -> Result<AudioBuffer> {
     let stereo = if buffer.channels() == 1 {
         let frames = buffer.frames();
         let mut interleaved = Vec::new();

@@ -1748,6 +1748,54 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 .and_then(|mut audio| audio.play_electronika_event(&b.name));
             send_electronika_action(stream, result)?;
         }
+        ("POST", "/api/electronika/audio/events") => {
+            // Batch of cue events (one HTTP round-trip per UI tick). The live
+            // mixer accepts up to 128 events/s in a rolling window; overflow is
+            // reported in the status (`last_batch`, `rate_limited_events`).
+            #[derive(serde::Deserialize)]
+            struct B {
+                events: Vec<String>,
+            }
+            let b: B = parse_json(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.play_electronika_events(&b.events));
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/pause") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.pause_electronika());
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/resume") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.resume_electronika());
+            send_electronika_action(stream, result)?;
+        }
+        ("POST", "/api/electronika/audio/music") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                gain: f32,
+            }
+            let b: B = parse_json(&req)?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.set_electronika_music_gain(b.gain)?;
+                    Ok(audio.electronika_status_json())
+                });
+            send_electronika_action(stream, result)?;
+        }
         ("POST", "/api/electronika/audio/theme") => {
             let result = shared
                 .audio

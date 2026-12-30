@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   Signs dist\DualSenseMouse.exe and dist\dsm-security.exe with the pinned
@@ -38,10 +38,9 @@ try {
         if ($data.Length -eq 0) { throw "Empty release binary: $exe" }
         $sig = Sign-UpdateData $rsa $t.Domain $data
         $sigPath = Join-Path $DistDir $t.Sig
-        [System.IO.File]::WriteAllBytes($sigPath, $sig)
-        $sigCheck = [System.IO.File]::ReadAllBytes($sigPath)
-        if (-not (Test-UpdateSignature $rsa $t.Domain $data $sigCheck)) { throw "Signature verification failed for $exe" }
-        Write-Host ("Signed {0} -> {1} ({2} bytes, {3})" -f $t.Exe, $t.Sig, $sig.Length, $t.Domain)
+        Write-UpdateSignatureFile $sigPath $rsa 'update' $sig
+        if (-not (Test-UpdateSignature $rsa $t.Domain $data $sig)) { throw "Signature verification failed for $exe" }
+        Write-Host ("Signed {0} -> {1} ({2} bytes, {3}, key {4})" -f $t.Exe, $t.Sig, $sig.Length, $t.Domain, (Get-SigningKeyId $rsa 'update'))
     }
 } finally {
     $rsa.Dispose()

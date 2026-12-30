@@ -814,6 +814,15 @@
     if (it.id === 'drums') return uiT('Аркадные ударные', 'Arcade drums');
     return String(it.name || it.id || '');
   }
+  function audioThemeTitle(plan) {
+    var th = (plan && plan.theme) || {};
+    if (th.id === 'tokyo-drift') return uiT('Токийский дрифт · ремикс', 'Tokyo Drift · rework');
+    if (th.id && th.id.indexOf('variant-') === 0) {
+      var n = th.id.slice(8);
+      return uiT('Вариант ' + n, 'Variant ' + n);
+    }
+    return String(th.title || '');
+  }
   function audioKindLabel(kind) {
     var map = {
       start: uiT('джингл старта', 'start jingle'),
@@ -834,8 +843,12 @@
     ui.audio.error = '';
     ui.audio.message = '';
     ui.audio.playback = null;
+    ui.audio.live = null;
     ui.audio.lastEvent = null;
     ui.audio.pending = [];
+    ui.audio.outbox = [];
+    if (ui.audio.flushTimer) { clearTimeout(ui.audio.flushTimer); ui.audio.flushTimer = null; }
+    stopAudioStatusPoll();
     var bridge = hostBridge;
     if (!bridge || typeof bridge.prepare !== 'function') {
       ui.audio.error = uiT('Мост аудиодвижка недоступен', 'Audio engine bridge is unavailable');
@@ -856,7 +869,8 @@
         ui.audio.playback = st.playback || null;
         var pending = (ui.audio.pending || []).slice();
         ui.audio.pending = [];
-        for (var i = 0; i < pending.length; i++) sendGameAudioEvent(pending[i]);
+        for (var i = 0; i < pending.length; i++) queueGameAudioEvent(pending[i]);
+        scheduleGameAudioFlush();
       } else {
         ui.audio.error = uiT('Аудиодвижок не вернул план', 'The audio engine returned no plan');
       }
@@ -870,22 +884,72 @@
       updateDom();
     });
   }
-  function sendGameAudioEvent(name) {
-    if (!ui || !hostBridge || typeof hostBridge.event !== 'function') return;
+  function applyAudioStatus(st) {
+    if (!ui || !st) return;
+    ui.audio.playback = st.playback || null;
+    ui.audio.live = st.live || null;
+    if (st.last_event) ui.audio.lastEvent = st.last_event;
+    ui.audio.error = st.last_error ? String(st.last_error) : '';
+    ui.lastDom = 0;
+  }
+  // 0.2.11-beta.1: while the live mixer is playing, refresh the counters
+  // (played events, ducking, loop position) a few times per second so the
+  // "Звук игры" card reflects what the engine is actually doing.
+  function stopAudioStatusPoll() {
+    if (ui && ui.audio.statusTimer) { clearTimeout(ui.audio.statusTimer); ui.audio.statusTimer = null; }
+  }
+  function scheduleAudioStatusPoll() {
+    if (!ui || ui.audio.statusTimer) return;
+    if (!hostBridge || typeof hostBridge.status !== 'function') return;
+    ui.audio.statusTimer = setTimeout(function () {
+      if (!ui) return;
+      ui.audio.statusTimer = null;
+      if (!ui.active) return;
+      var pb = ui.audio.playback || {};
+      if (pb.state !== 'playing' && pb.state !== 'paused') return;
+      var id = ui.game ? ui.game.cart.id : '';
+      hostBridge.status().then(function (st) {
+        if (!ui || (ui.game && ui.game.cart.id !== id)) return;
+        // Ignore a stale "playing" reply that raced with a pause request.
+        if (st && ui.game && ui.game.paused && st.playback && st.playback.state === 'playing') return;
+        if (st) applyAudioStatus(st);
+        var pb2 = ui.audio.playback || {};
+        if (pb2.state === 'playing') scheduleAudioStatusPoll();
+      }).catch(function () { /* ignore */ });
+    }, 350);
+  }
+  // 0.2.11-beta: events are coalesced into one batch request per ~35 ms tick so
+  // the engine can accept up to 128 events/s (and bursts inside a game tick).
+  function queueGameAudioEvent(name) {
+    if (!ui) return;
+    ui.audio.outbox.push(String(name));
+    if (ui.audio.outbox.length >= 256) { flushGameAudioEvents(); return; }
+    scheduleGameAudioFlush();
+  }
+  function scheduleGameAudioFlush() {
+    if (!ui || ui.audio.flushTimer) return;
+    ui.audio.flushTimer = setTimeout(function () {
+      if (!ui) return;
+      ui.audio.flushTimer = null;
+      flushGameAudioEvents();
+    }, 35);
+  }
+  function flushGameAudioEvents() {
+    if (!ui || !hostBridge || typeof hostBridge.events !== 'function') return;
+    var outbox = ui.audio.outbox || [];
+    if (!outbox.length) return;
+    var batch = outbox.splice(0, 256);
     var id = ui.game ? ui.game.cart.id : '';
-    hostBridge.event(String(name)).then(function (st) {
+    hostBridge.events(batch).then(function (st) {
       if (!ui || (ui.game && ui.game.cart.id !== id)) return;
-      if (st) {
-        ui.audio.playback = st.playback || null;
-        if (st.last_event) ui.audio.lastEvent = st.last_event;
-        ui.audio.error = st.last_error ? String(st.last_error) : '';
-      }
-      ui.lastDom = 0;
+      applyAudioStatus(st);
+      scheduleAudioStatusPoll();
     }).catch(function (err) {
       if (!ui) return;
       ui.audio.error = String((err && err.message) || err || 'error');
       ui.lastDom = 0;
     });
+    if (outbox.length) scheduleGameAudioFlush();
   }
   function onAudioAction(action) {
     if (!ui || !hostBridge || !ui.audio.prepared || ui.audio.busy) return;
@@ -936,7 +1000,7 @@
         if (!ui) return;
         ui.sound.push(ev.name);
         if (ui.sound.length > 8) ui.sound.shift();
-        if (ui.audio && ui.audio.prepared) sendGameAudioEvent(ev.name);
+        if (ui.audio && ui.audio.prepared) queueGameAudioEvent(ev.name);
         else if (ui.audio) {
           ui.audio.pending.push(ev.name);
           if (ui.audio.pending.length > 8) ui.audio.pending.shift();
@@ -979,6 +1043,7 @@
 
   function restartGame() {
     if (!ui || !ui.game) return;
+    if (hostBridge && typeof hostBridge.resume === 'function') { try { hostBridge.resume(); } catch (_) {} }
     ui.game.restart();
     ui.awaitingStart = false;
     ui.sound = [];
@@ -992,10 +1057,29 @@
     if (ui.game.mode === 'over') { restartGame(); return; }
     var wasPaused = !!ui.game.paused;
     ui.game.setPaused(!wasPaused);
-    // First resume after opening a cartridge: play the start jingle now.
-    if (wasPaused && !ui.game.paused && ui.awaitingStart) {
-      ui.awaitingStart = false;
-      ui.game.sfx('start');
+    if (ui.game.paused) {
+      stopAudioStatusPoll();
+      if (ui.audio && ui.audio.playback) ui.audio.playback.state = 'paused';
+      if (hostBridge && typeof hostBridge.pause === 'function') {
+        try {
+          var pr = hostBridge.pause();
+          if (pr && typeof pr.then === 'function') pr.then(function (st) { if (ui && st) { applyAudioStatus(st); updateDom(); } });
+        } catch (_) { /* ignore */ }
+      }
+    } else {
+      if (ui.audio && ui.audio.playback) ui.audio.playback.state = 'playing';
+      if (hostBridge && typeof hostBridge.resume === 'function') {
+        try {
+          var rr = hostBridge.resume();
+          if (rr && typeof rr.then === 'function') rr.then(function (st) { if (ui && st) { applyAudioStatus(st); updateDom(); } scheduleAudioStatusPoll(); });
+        } catch (_) { /* ignore */ }
+      }
+      scheduleAudioStatusPoll();
+      // First resume after opening a cartridge: play the start jingle now.
+      if (ui.awaitingStart) {
+        ui.awaitingStart = false;
+        ui.game.sfx('start');
+      }
     }
     ui.lastDom = 0;
     updateDom();
@@ -1071,12 +1155,13 @@
         ? uiT('Движок готовит инструменты, партитуру и эффекты…', 'The engine is preparing instruments, score and effects…')
         : uiT('Звук ещё не подготовлен.', 'Audio is not prepared yet.');
       else {
-        var plan = a.plan || {}, key = plan.key || {}, pb = a.playback || {};
+        var plan = a.plan || {}, key = plan.key || {}, pb = a.playback || {}, th = plan.theme || {};
+        var loopText = Number(th.loop_seconds || 0).toFixed(1).replace('.', ',') + ' ' + uiT('с', 's');
         aStatus.textContent = uiT('Готово: ', 'Ready: ') + uiT('инструменты: ', 'instruments: ') + (plan.instruments || []).length +
-          ' · ' + (key.root || '—') + ' ' + (key.scale || '') + ' · ' + (key.bpm || '—') + ' BPM · ' +
+          ' · ' + audioThemeTitle(plan) + ' · ' + (key.bpm || '—') + ' BPM · ' + loopText + ' · ' +
           uiT('эффекты: ', 'effects: ') + (plan.effects || []).length +
           (a.lastEvent ? ' · ' + uiT('событие: ', 'event: ') + a.lastEvent : '') +
-          (pb.state === 'playing' ? ' · ' + uiT('играет', 'playing') : '');
+          (pb.state === 'playing' ? ' · ' + uiT('играет', 'playing') : (pb.state === 'paused' ? ' · ' + uiT('пауза', 'paused') : ''));
       }
     }
     var aPlan = host.querySelector('#el-audio-plan');
@@ -1090,9 +1175,12 @@
         var fx = (p.effects || []).map(function (ef) {
           return '<span class="el-audio-chip el-audio-fx"><b>' + esc(ef.name) + '</b> ' + esc(audioKindLabel(ef.kind)) + '</span>';
         }).join('');
+        var th = p.theme || {};
+        var loopSec = Number(th.loop_seconds || 0);
+        var loopLabel = loopSec > 0 ? (loopSec.toFixed(1).replace('.', ',') + ' ' + uiT('с · ', 's · ')) : '';
         aPlan.innerHTML =
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Инструменты', 'Instruments')) + '</span><div class="el-audio-chips">' + inst + '</div></div>' +
-          '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Партитура', 'Score')) + ': ' + esc(uiT('тема', 'theme')) + ' · ' + esc(String(k.root || '')) + ' ' + esc(String(k.scale || '')) + ' · ' + esc(String(sc.bpm || k.bpm || '')) + ' BPM · ' + esc(String(sc.bars || '')) + ' ' + esc(uiT('такта', 'bars')) + '</span></div>' +
+          '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Партитура', 'Score')) + ': ' + esc(audioThemeTitle(p)) + ' · ' + esc(String(k.root || '')) + ' ' + esc(String(k.scale || '')) + ' · ' + esc(String(th.bpm || k.bpm || '')) + ' BPM · ' + esc(loopLabel) + esc(uiT('непрерывный луп', 'continuous loop')) + '</span></div>' +
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Эффекты', 'Effects')) + '</span><div class="el-audio-chips">' + fx + '</div></div>';
       }
     }
@@ -1134,7 +1222,7 @@
       host: host, canvas: canvas, ctx: ctx, active: false, raf: 0, lastTs: 0, lastDom: 0,
       carts: carts, currentId: '', game: null, bests: loadBests(), sound: [],
       awaitingStart: true,
-      audio: { plan: null, prepared: false, busy: false, error: '', message: '', playback: null, lastEvent: null, pending: [] },
+      audio: { plan: null, prepared: false, busy: false, error: '', message: '', playback: null, live: null, lastEvent: null, pending: [], outbox: [], flushTimer: null, statusTimer: null },
       padConnected: false, padState: padStateFromLive(null),
       padDown: { left: false, right: false, up: false, down: false },
       padPrev: emptyPadEdges()
@@ -1179,6 +1267,10 @@
         // returning pauses until the player resumes (or restarts).
         if (ui.game.mode === 'playing' && !ui.game.paused) ui.game.setPaused(true);
       }
+      ui.audio.outbox = [];
+      ui.audio.live = null;
+      stopAudioStatusPoll();
+      if (ui.audio.flushTimer) { clearTimeout(ui.audio.flushTimer); ui.audio.flushTimer = null; }
       if (hostBridge && typeof hostBridge.stop === 'function') { try { hostBridge.stop(); } catch (_) { /* ignore */ } }
       updateDom();
     }
@@ -1343,7 +1435,20 @@
             instruments: ui.audio.plan ? (ui.audio.plan.instruments || []).length : 0,
             effects: ui.audio.plan ? (ui.audio.plan.effects || []).map(function (e) { return e.name; }) : [],
             bpm: ui.audio.plan && ui.audio.plan.key ? ui.audio.plan.key.bpm : null,
-            scoreTracks: ui.audio.plan && ui.audio.plan.score ? (ui.audio.plan.score.tracks || []).length : 0
+            scoreTracks: ui.audio.plan && ui.audio.plan.score ? (ui.audio.plan.score.tracks || []).length : 0,
+            themeId: ui.audio.plan && ui.audio.plan.theme ? ui.audio.plan.theme.id : null,
+            loopSeconds: ui.audio.plan && ui.audio.plan.theme ? ui.audio.plan.theme.loop_seconds : null,
+            queued: (ui.audio.outbox || []).length,
+            live: ui.audio.live ? {
+              state: ui.audio.live.active_voices !== undefined ? 'live' : null,
+              activeVoices: ui.audio.live.active_voices || 0,
+              eventsLastSecond: ui.audio.live.events_last_second || 0,
+              accepted: ui.audio.live.accepted_events || 0,
+              played: ui.audio.live.played_events || 0,
+              rateLimited: ui.audio.live.rate_limited_events || 0,
+              ducked: !!ui.audio.live.ducked
+            } : null,
+            playbackState: ui.audio.playback ? ui.audio.playback.state : null
           }
         };
       }

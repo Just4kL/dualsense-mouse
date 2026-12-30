@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   Builds dist\update-manifest.json and the module zip assets for modular auto-updates.
@@ -228,11 +228,12 @@ Write-Utf8NoBom $manifestPath ($json + "`n")
 $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
 $sig = Sign-UpdateData $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes
 $sigPath = Join-Path $DistDir 'update-manifest.json.sig'
-[System.IO.File]::WriteAllBytes($sigPath, $sig)
-if (-not (Test-UpdateSignature $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes ([System.IO.File]::ReadAllBytes($sigPath)))) {
+Write-UpdateSignatureFile $sigPath $signingRsa 'update' $sig
+if (-not (Test-UpdateSignature $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $sig)) {
     $signingRsa.Dispose()
     throw 'Internal error: manifest signature verification failed'
 }
+Write-Host ("Update manifest signing key id: {0}" -f (Get-SigningKeyId $signingRsa 'update'))
 $signingRsa.Dispose()
 
 # Update SHA256SUMS.txt for the release assets that exist (portable zip is optional).

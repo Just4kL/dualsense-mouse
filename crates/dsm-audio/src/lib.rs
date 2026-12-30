@@ -241,10 +241,17 @@ pub mod voice;
 pub mod wav;
 
 #[cfg(windows)]
+pub mod live;
+#[cfg(windows)]
 pub mod playback;
 #[cfg(windows)]
 pub(crate) mod wasapi;
 
+#[cfg(windows)]
+pub use live::{
+    LiveEventOutcome, LivePlayer, LiveStatus, DEFAULT_MUSIC_GAIN, LIVE_DUCK_GAIN,
+    LIVE_MAX_EVENTS_PER_SECOND, LIVE_MAX_VOICES, LIVE_QUEUE_CAPACITY,
+};
 #[cfg(windows)]
 pub use playback::{
     PlaybackState, PlaybackStatus, Player, MAX_VOLUME, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE,

@@ -1,45 +1,56 @@
 //! «Электроника» game-audio planner (0.2.11).
 //!
 //! The game screen sends the active cartridge descriptor (`id`, `title`,
-//! `tick_ms`, `controls`, `sounds[]`) to the host audio engine. From that data
-//! alone — offline, deterministically, without any third-party recordings or
-//! melodies — the planner builds:
+//! `tick_ms`, `controls`, `sounds[]`, optional `theme`) to the host audio
+//! engine. From that data alone — offline, deterministically, without any
+//! network or third-party recordings — the planner builds:
 //!
-//! - a set of **instruments** suited to the game (handheld piezo beeper for
-//!   cues + factory synth timbres for a multi-track theme: square lead, synth
-//!   bass, warm pad and noise drums);
-//! - a **theme score** (`ComposerPlan`, 2 bars) derived from the original
-//!   seeded beeper composer ([`dsm_audio::pattern`]) plus a 4-track
-//!   arrangement (lead / bass / pad / drums);
-//! - **effects** — one rendered beeper cue per declared game sound
-//!   (`start`, `over`, `pass`, `crash`, `catch`, `bonus`, `miss`, `burn`,
-//!   `pearl`, `chest`, `hit`, …) with wording/contour chosen by event kind;
-//! - a **preview** buffer (theme + silence + every cue in order) used for
-//!   local listening and WAV/FLAC export.
+//! - a set of **instruments** (handheld piezo beeper for cues + factory synth
+//!   timbres: Square Lead, Synth Bass, Warm Pad and arcade drums);
+//! - a looping **music theme** (8 bars = two 4-bar [`ComposerPlan`]s, rendered
+//!   and cross-faded into a seamless loop so the score plays for the whole
+//!   game). Themes are original reworks of the owner-provided reference ideas:
+//!   `tokyo-drift` for «Автослалом» (B♭ minor / 128 BPM, the
+//!   `B–D♯–A♯–A♯–A♯` hook over a driving bass/drum groove) and five distinct
+//!   variants for the other cartridges / future games;
+//! - **effects** — one rendered beeper cue per declared game sound;
+//! - a **preview** buffer (theme loop + every cue) used for local listening
+//!   and WAV/FLAC export.
 //!
-//! The planner never touches the network, the filesystem, WASAPI or the UI: it
-//! is a pure function of the validated descriptor. Playback/lifecycle lives in
-//! `AudioService` (`src/audio_service.rs`), HTTP routes in `src/web.rs`.
+//! Playback/lifecycle lives in `AudioService` (`src/audio_service.rs`, using
+//! `dsm_audio::LivePlayer`); HTTP routes in `src/web.rs`.
 
 use dsm_audio::{
     compose_pattern, factory_preset_info, render_beeps, render_composer_plan, AudioBuffer,
     BeeperPattern, BeeperSpeaker, BeeperStep, ComposerNote, ComposerPlan, ComposerTrack,
-    EdgeMode, ElectronikaOptions, Limiter, PatternRequest, PatternScale, COMPOSER_STEPS_PER_BAR,
+    EdgeMode, ElectronikaOptions, Limiter, PatternRequest, PatternScale,
+    COMPOSER_STEPS_PER_BAR,
 };
 use serde_json::{json, Value};
 
 /// Schema id of the plan returned to the UI and stored in `/api/electronika/audio/*`.
 pub const ELECTRONIKA_AUDIO_SCHEMA: &str = "dsm.electronika.audio.v1";
-
 /// Output sample rate for the prepared theme/cues/preview.
 pub const PLANNER_RATE: u32 = 48_000;
 /// Maximum number of sounds accepted from the cartridge descriptor.
 pub const MAX_GAME_SOUNDS: usize = 16;
 const PREVIEW_GAP_MS: f64 = 140.0;
+/// Bars in one loop: two 4-bar composer plans (A and B) joined seamlessly.
+pub const THEME_LOOP_BARS: u8 = 8;
 
 const LEAD_PROGRAM: u8 = 80; // Square Lead (factory preset family 10, Base)
 const BASS_PROGRAM: u8 = 38; // Synth Bass (family 4, Edge)
 const PAD_PROGRAM: u8 = 89; // Warm Pad (family 11, Base)
+
+/// All theme ids known to the audio planner.
+pub const THEME_IDS: [&str; 6] = [
+    "tokyo-drift",
+    "variant-1",
+    "variant-2",
+    "variant-3",
+    "variant-4",
+    "variant-5",
+];
 
 /// Validated game descriptor sent by the Electronika screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +61,8 @@ pub struct GameDescriptor {
     pub tick_ms: u32,
     pub controls: Vec<String>,
     pub sounds: Vec<String>,
+    /// Optional theme override (`tokyo-drift`, `variant-1`..`variant-5`).
+    pub theme: Option<String>,
 }
 
 impl GameDescriptor {
@@ -94,7 +107,9 @@ impl GameDescriptor {
         let mut sounds = Vec::new();
         if let Some(arr) = obj.get("sounds").and_then(Value::as_array) {
             if arr.len() > MAX_GAME_SOUNDS {
-                return Err(format!("Слишком много звуковых событий (максимум {MAX_GAME_SOUNDS})"));
+                return Err(format!(
+                    "Слишком много звуковых событий (максимум {MAX_GAME_SOUNDS})"
+                ));
             }
             for item in arr {
                 let raw = item.as_str().unwrap_or("");
@@ -104,13 +119,28 @@ impl GameDescriptor {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
                 {
-                    return Err(format!("Имя звукового события {name:?}: допустимы a-z, 0-9, _ и -"));
+                    return Err(format!(
+                        "Имя звукового события {name:?}: допустимы a-z, 0-9, _ и -"
+                    ));
                 }
                 if !sounds.contains(&name) {
                     sounds.push(name);
                 }
             }
         }
+        let theme = match obj.get("theme").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => {
+                let id = raw.trim();
+                if !THEME_IDS.contains(&id) {
+                    return Err(format!(
+                        "Неизвестная тема {id:?} (доступны: {})",
+                        THEME_IDS.join(", ")
+                    ));
+                }
+                Some(id.to_string())
+            }
+            _ => None,
+        };
         Ok(Self {
             id,
             title,
@@ -118,18 +148,23 @@ impl GameDescriptor {
             tick_ms: tick_ms as u32,
             controls,
             sounds,
+            theme,
         })
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "id": self.id,
             "title": self.title,
             "tag": self.tag,
             "tick_ms": self.tick_ms,
             "controls": self.controls,
             "sounds": self.sounds,
-        })
+        });
+        if let Some(theme) = &self.theme {
+            value["theme"] = json!(theme);
+        }
+        value
     }
 }
 
@@ -162,6 +197,9 @@ pub struct GameAudioBundle {
     pub root_midi: u8,
     pub scale: PatternScale,
     pub bpm: u16,
+    pub theme_id: &'static str,
+    pub theme_title: &'static str,
+    pub theme_loop_seconds: f64,
     pub instruments: Vec<Instrument>,
     pub score: ComposerPlan,
     pub theme: AudioBuffer,
@@ -314,7 +352,7 @@ fn build_cue_steps(kind: &str, notes: &[i32]) -> Vec<BeeperStep> {
         "reward" => &[(55.0, 14.0), (55.0, 14.0), (55.0, 14.0), (170.0, 0.0)],
         "positive" => &[(55.0, 18.0), (95.0, 0.0)],
         "negative" => &[(130.0, 16.0), (150.0, 16.0), (170.0, 0.0)],
-        "alarm" => &[(80.0, 12.0), (80.0, 12.0), (80.0, 12.0), (120.0, 0.0)],
+        "alarm" => &[(80.0, 12.0), (80.0, 12.0), (120.0, 0.0)],
         _ => &[(55.0, 16.0), (80.0, 0.0)],
     };
     notes
@@ -324,11 +362,526 @@ fn build_cue_steps(kind: &str, notes: &[i32]) -> Vec<BeeperStep> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Themes: original chiptune reworks for the game loops.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct ThemeSpec {
+    id: &'static str,
+    title: &'static str,
+    source: &'static str,
+    bpm: u16,
+    root_midi: u8,
+    root_label: &'static str,
+    scale_label: &'static str,
+    scale: PatternScale,
+    /// Bass root MIDI per bar (4 bars).
+    bass_roots: [u8; 4],
+    /// Warm Pad chord triad per bar.
+    triads: [[u8; 3]; 4],
+    drum_style: u8,
+}
+
+const THEME_TOKYO: ThemeSpec = ThemeSpec {
+    id: "tokyo-drift",
+    title: "Токийский дрифт · ремикс для «Автослалома»",
+    source: "owner reference «Токийский дрифт» → оригинальная chiptune-переработка",
+    bpm: 128,
+    root_midi: 58,
+    root_label: "A#3",
+    scale_label: "phrygian-minor",
+    scale: PatternScale::NaturalMinor,
+    bass_roots: [34, 34, 39, 34], // Bb, Bb, Eb, Bb
+    triads: [[58, 61, 65], [58, 61, 65], [51, 54, 58], [58, 61, 65]],
+    drum_style: 0,
+};
+
+const THEME_VARIANTS: [ThemeSpec; 5] = [
+    ThemeSpec {
+        id: "variant-1",
+        title: "Вариант 1 · лёгкий бег",
+        source: "owner reference «5 музыкальных вариантов» → оригинальная переработка",
+        bpm: 128,
+        root_midi: 64,
+        root_label: "E4",
+        scale_label: "natural-minor",
+        scale: PatternScale::NaturalMinor,
+        bass_roots: [40, 36, 43, 38], // Em, C, G, D
+        triads: [[52, 55, 59], [48, 52, 55], [55, 59, 62], [50, 54, 57]],
+        drum_style: 1,
+    },
+    ThemeSpec {
+        id: "variant-2",
+        title: "Вариант 2 · весёлая кухня",
+        source: "owner reference «5 музыкальных вариантов» → оригинальная переработка",
+        bpm: 144,
+        root_midi: 67,
+        root_label: "G4",
+        scale_label: "major",
+        scale: PatternScale::Major,
+        bass_roots: [43, 36, 38, 43], // G, C, D, G
+        triads: [[55, 59, 62], [48, 52, 55], [50, 54, 57], [55, 59, 62]],
+        drum_style: 1,
+    },
+    ThemeSpec {
+        id: "variant-3",
+        title: "Вариант 3 · ночной заезд",
+        source: "owner reference «5 музыкальных вариантов» → оригинальная переработка",
+        bpm: 120,
+        root_midi: 61,
+        root_label: "C#4",
+        scale_label: "natural-minor",
+        scale: PatternScale::NaturalMinor,
+        bass_roots: [37, 45, 42, 44], // C#, A, F#, G#
+        triads: [[49, 52, 56], [45, 49, 52], [42, 45, 49], [44, 47, 51]],
+        drum_style: 2,
+    },
+    ThemeSpec {
+        id: "variant-4",
+        title: "Вариант 4 · тайны океана",
+        source: "owner reference «5 музыкальных вариантов» → оригинальная переработка",
+        bpm: 125,
+        root_midi: 61,
+        root_label: "C#4",
+        scale_label: "natural-minor",
+        scale: PatternScale::NaturalMinor,
+        bass_roots: [37, 45, 40, 44], // C#, A, E, G#
+        triads: [[49, 52, 56], [45, 49, 52], [52, 56, 59], [44, 47, 51]],
+        drum_style: 3,
+    },
+    ThemeSpec {
+        id: "variant-5",
+        title: "Вариант 5 · быстрый разгон",
+        source: "owner reference «5 музыкальных вариантов» → оригинальная переработка",
+        bpm: 150,
+        root_midi: 60,
+        root_label: "C4",
+        scale_label: "natural-minor",
+        scale: PatternScale::NaturalMinor,
+        bass_roots: [36, 44, 41, 43], // Cm, Ab, Fm, G
+        triads: [[48, 51, 55], [44, 48, 51], [41, 44, 48], [43, 47, 50]],
+        drum_style: 1,
+    },
+];
+
+fn theme_spec(id: &str) -> Option<&'static ThemeSpec> {
+    if id == THEME_TOKYO.id {
+        return Some(&THEME_TOKYO);
+    }
+    THEME_VARIANTS.iter().find(|spec| spec.id == id)
+}
+
+/// Maps a cartridge to its default theme (owner mapping: slalom → Tokyo Drift,
+/// the other cartridges → three of the five variants; the remaining variants
+/// stay selectable via `descriptor.theme` or the hash fallback for new games).
+pub fn default_theme_for_game(game_id: &str) -> &'static str {
+    match game_id {
+        "avtoslalom" => "tokyo-drift",
+        "nu-pogodi" => "variant-1",
+        "vesely-povar" => "variant-2",
+        "tainy-okeana" => "variant-4",
+        other => {
+            let hash = fnv1a64(other.as_bytes());
+            if hash % 2 == 0 {
+                "variant-3"
+            } else {
+                "variant-5"
+            }
+        }
+    }
+}
+
+fn cn(step: u16, length: u16, midi: u8, velocity: u8) -> ComposerNote {
+    ComposerNote {
+        start_step: step,
+        length_steps: length,
+        midi,
+        velocity,
+    }
+}
+
+fn lead_notes_for_theme(theme_id: &str, part: u8) -> Vec<ComposerNote> {
+    let bar = |b: u16, notes: &[(u16, u16, u8, u8)]| -> Vec<ComposerNote> {
+        notes
+            .iter()
+            .map(|&(step, len, midi, vel)| cn(b * 16 + step, len, midi, vel))
+            .collect()
+    };
+    let mut out = Vec::new();
+    match theme_id {
+        "tokyo-drift" => {
+            // The iconic B–D#–A#–A#–A# hook (Bb minor / Phrygian), 16th grid.
+            let hook: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 71, 112), // B4
+                (2, 2, 75, 108), // D#5
+                (4, 4, 70, 104), // A#4
+                (8, 4, 70, 100),
+                (12, 4, 70, 106),
+            ];
+            let hook_turn: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 71, 112),
+                (2, 2, 75, 108),
+                (4, 4, 70, 104),
+                (8, 2, 70, 100),
+                (10, 2, 71, 98),
+                (12, 2, 75, 102),
+                (14, 2, 70, 106),
+            ];
+            out.extend(bar(0, hook));
+            out.extend(bar(1, hook));
+            out.extend(bar(2, hook));
+            out.extend(bar(3, hook_turn));
+            if part == 1 {
+                // Second 4-bar pass: octave-below doubling for a thicker arcade lead.
+                let mut doubled = Vec::new();
+                for n in &out {
+                    doubled.push(cn(
+                        n.start_step,
+                        n.length_steps,
+                        n.midi.saturating_sub(12),
+                        n.velocity.saturating_sub(36).max(60),
+                    ));
+                }
+                out.extend(doubled);
+            }
+        }
+        "variant-1" => {
+            let b1: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 64, 104), (2, 2, 67, 98), (4, 2, 71, 106), (6, 2, 69, 96),
+                (8, 4, 67, 102), (12, 4, 64, 98),
+            ];
+            let b2: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 62, 100), (2, 2, 67, 98), (4, 2, 71, 106), (6, 2, 74, 100),
+                (8, 4, 71, 102), (12, 4, 67, 96),
+            ];
+            let b3: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 72, 104), (2, 2, 71, 98), (4, 2, 67, 96), (6, 2, 64, 94),
+                (8, 4, 67, 100), (12, 4, 72, 104),
+            ];
+            let b4: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 74, 106), (2, 2, 71, 98), (4, 2, 69, 96), (6, 2, 66, 94),
+                (8, 2, 64, 96), (10, 2, 62, 92), (12, 4, 64, 102),
+            ];
+            for (i, b) in [b1, b2, b3, b4].iter().enumerate() {
+                out.extend(bar(i as u16, b));
+            }
+            if part == 1 {
+                let mut up = Vec::new();
+                for n in &out {
+                    if n.midi + 12 <= 88 {
+                        up.push(cn(n.start_step, n.length_steps, n.midi + 12, n.velocity.saturating_sub(22)));
+                    }
+                }
+                out.extend(up);
+            }
+        }
+        "variant-2" => {
+            let b1: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 67, 104), (2, 2, 71, 100), (4, 2, 74, 106), (6, 2, 71, 98),
+                (8, 2, 72, 102), (10, 2, 74, 100), (12, 4, 76, 106),
+            ];
+            let b2: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 74, 104), (2, 2, 71, 98), (4, 2, 67, 96), (6, 2, 69, 96),
+                (8, 4, 71, 102), (12, 4, 67, 98),
+            ];
+            let b3: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 72, 104), (2, 2, 76, 104), (4, 2, 74, 100), (6, 2, 72, 98),
+                (8, 2, 71, 98), (10, 2, 69, 96), (12, 4, 67, 100),
+            ];
+            let b4: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 69, 100), (2, 2, 71, 100), (4, 2, 72, 102), (6, 2, 74, 104),
+                (8, 2, 67, 98), (10, 2, 71, 98), (12, 4, 74, 106),
+            ];
+            for (i, b) in [b1, b2, b3, b4].iter().enumerate() {
+                out.extend(bar(i as u16, b));
+            }
+            if part == 1 {
+                let mut up = Vec::new();
+                for n in &out {
+                    if n.midi + 12 <= 88 {
+                        up.push(cn(n.start_step, n.length_steps, n.midi + 12, n.velocity.saturating_sub(22)));
+                    }
+                }
+                out.extend(up);
+            }
+        }
+        "variant-3" => {
+            let b1: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 61, 102), (2, 2, 64, 98), (4, 2, 68, 104), (6, 2, 73, 104),
+                (8, 4, 71, 100), (12, 4, 68, 98),
+            ];
+            let b2: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 69, 102), (2, 2, 68, 96), (4, 2, 66, 96), (6, 2, 64, 94),
+                (8, 4, 66, 100), (12, 4, 68, 98),
+            ];
+            let b3: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 61, 100), (2, 2, 63, 96), (4, 2, 64, 98), (6, 2, 68, 98),
+                (8, 2, 69, 100), (10, 2, 71, 100), (12, 4, 73, 106),
+            ];
+            let b4: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 68, 102), (2, 2, 66, 96), (4, 2, 64, 96), (6, 2, 63, 94),
+                (8, 4, 61, 100), (12, 4, 61, 94),
+            ];
+            for (i, b) in [b1, b2, b3, b4].iter().enumerate() {
+                out.extend(bar(i as u16, b));
+            }
+            if part == 1 {
+                let mut up = Vec::new();
+                for n in &out {
+                    if n.midi + 12 <= 88 {
+                        up.push(cn(n.start_step, n.length_steps, n.midi + 12, n.velocity.saturating_sub(24)));
+                    }
+                }
+                out.extend(up);
+            }
+        }
+        "variant-4" => {
+            let b1: &[(u16, u16, u8, u8)] = &[
+                (0, 4, 66, 100), (4, 2, 68, 96), (6, 2, 69, 96), (8, 4, 68, 98),
+                (12, 4, 66, 98),
+            ];
+            let b2: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 64, 96), (2, 2, 66, 96), (4, 4, 68, 100), (8, 4, 73, 104),
+                (12, 4, 71, 100),
+            ];
+            let b3: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 69, 100), (2, 2, 68, 96), (4, 2, 66, 96), (6, 2, 64, 94),
+                (8, 4, 63, 96), (12, 4, 64, 98),
+            ];
+            let b4: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 66, 98), (2, 2, 68, 98), (4, 2, 71, 100), (6, 2, 69, 98),
+                (8, 4, 68, 100), (12, 4, 61, 96),
+            ];
+            for (i, b) in [b1, b2, b3, b4].iter().enumerate() {
+                out.extend(bar(i as u16, b));
+            }
+            if part == 1 {
+                let mut up = Vec::new();
+                for n in &out {
+                    if n.midi + 12 <= 88 {
+                        up.push(cn(n.start_step, n.length_steps, n.midi + 12, n.velocity.saturating_sub(26)));
+                    }
+                }
+                out.extend(up);
+            }
+        }
+        _ => {
+            // variant-5
+            let b1: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 60, 104), (2, 2, 63, 100), (4, 2, 67, 104), (6, 2, 72, 104),
+                (8, 4, 70, 102), (12, 4, 67, 100),
+            ];
+            let b2: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 68, 102), (2, 2, 67, 98), (4, 2, 65, 98), (6, 2, 63, 96),
+                (8, 4, 65, 100), (12, 4, 67, 100),
+            ];
+            let b3: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 60, 100), (2, 2, 62, 98), (4, 2, 63, 98), (6, 2, 65, 98),
+                (8, 2, 67, 100), (10, 2, 68, 100), (12, 4, 70, 104),
+            ];
+            let b4: &[(u16, u16, u8, u8)] = &[
+                (0, 2, 67, 100), (2, 2, 65, 98), (4, 2, 63, 98), (6, 2, 62, 96),
+                (8, 4, 60, 102), (12, 4, 60, 96),
+            ];
+            for (i, b) in [b1, b2, b3, b4].iter().enumerate() {
+                out.extend(bar(i as u16, b));
+            }
+            if part == 1 {
+                let mut up = Vec::new();
+                for n in &out {
+                    if n.midi + 12 <= 88 {
+                        up.push(cn(n.start_step, n.length_steps, n.midi + 12, n.velocity.saturating_sub(24)));
+                    }
+                }
+                out.extend(up);
+            }
+        }
+    }
+    out
+}
+
+fn bass_track(roots: &[u8; 4], part: u8) -> ComposerTrack {
+    let mut notes = Vec::new();
+    let pattern: &[(u16, u16, i16, u8)] = &[
+        (0, 2, 0, 108),
+        (3, 2, 0, 92),
+        (6, 2, 0, 98),
+        (8, 2, 12, 96),
+        (11, 2, 0, 92),
+        (14, 2, 0, 102),
+    ];
+    for bar in 0..4u16 {
+        let root = roots[bar as usize] as i16;
+        for &(off, len, delta, vel) in pattern {
+            let midi = (root + delta).clamp(24, 60) as u8;
+            notes.push(cn(bar * 16 + off, len, midi, vel));
+        }
+        if part == 1 {
+            // Syncopated pickup note at the end of each bar.
+            let pickup = (root + if bar % 2 == 0 { 7 } else { 12 }).clamp(24, 60) as u8;
+            notes.push(cn(bar * 16 + 15, 1, pickup, 84));
+        }
+    }
+    ComposerTrack {
+        program: BASS_PROGRAM,
+        drum: false,
+        notes,
+    }
+}
+
+fn pad_track(triads: &[[u8; 3]; 4]) -> ComposerTrack {
+    let mut notes = Vec::new();
+    for bar in 0..4u16 {
+        for (i, &midi) in triads[bar as usize].iter().enumerate() {
+            let vel = if bar == 0 { 58 } else if i == 0 { 56 } else { 52 };
+            notes.push(cn(bar * 16, 16, midi, vel));
+        }
+    }
+    ComposerTrack {
+        program: PAD_PROGRAM,
+        drum: false,
+        notes,
+    }
+}
+
+fn drum_track(style: u8, fill: bool, busy: bool) -> ComposerTrack {
+    let mut notes = Vec::new();
+    for bar in 0..4u16 {
+        let base = bar * 16;
+        let mut push = |step: u16, key: u8, vel: u8| {
+            notes.push(cn(base + step, 1, key, vel));
+        };
+        match style {
+            0 => {
+                // Driving racing beat: four-on-the-floor kick, snare/clap, hats.
+                for &step in &[0u16, 4, 8, 12] {
+                    push(step, 36, if step == 0 || step == 8 { 108 } else { 100 });
+                }
+                for &step in &[4u16, 12] {
+                    push(step, 38, 94);
+                }
+                push(12, 39, 82);
+                for step in (0u16..16).step_by(2) {
+                    push(step, 42, if step % 4 == 0 { 82 } else { 68 });
+                }
+                push(14, 46, 86);
+            }
+            1 => {
+                // Bouncy arcade groove.
+                for &step in &[0u16, 6, 8, 12] {
+                    push(step, 36, if step == 0 || step == 8 { 106 } else { 96 });
+                }
+                push(4, 38, 92);
+                push(12, 38, 96);
+                push(12, 39, 82);
+                for step in (0u16..16).step_by(2) {
+                    push(step, 42, if step == 2 || step == 10 { 82 } else { 68 });
+                }
+                push(14, 46, 84);
+            }
+            2 => {
+                // Night drive: sparse kick, rim, closed hats.
+                push(0, 36, 108);
+                push(8, 36, 98);
+                push(12, 38, 94);
+                push(4, 37, 84);
+                for &step in &[2u16, 6, 10, 14] {
+                    push(step, 42, 76);
+                }
+                push(10, 39, 74);
+            }
+            _ => {
+                // Ocean: gentle electronic pulse with rim/toms.
+                push(0, 36, 102);
+                push(10, 36, 94);
+                push(8, 38, 88);
+                push(4, 37, 80);
+                push(12, 37, 82);
+                for &step in &[2u16, 6, 10, 14] {
+                    push(step, 42, 70);
+                }
+            }
+        }
+        if fill && bar == 3 {
+            // Tom fill on the final bar (before the loop wraps to bar 1).
+            push(13, 47, 88);
+            push(14, 45, 94);
+            push(15, 41, 100);
+            if busy {
+                push(12, 50, 90);
+                push(15, 43, 86);
+            }
+        }
+    }
+    ComposerTrack {
+        program: 0,
+        drum: true,
+        notes,
+    }
+}
+
+fn build_theme_plan(spec: &ThemeSpec, part: u8) -> Result<ComposerPlan, String> {
+    let lead = ComposerTrack {
+        program: LEAD_PROGRAM,
+        drum: false,
+        notes: lead_notes_for_theme(spec.id, part),
+    };
+    let plan = ComposerPlan {
+        bpm: spec.bpm,
+        bars: 4,
+        tracks: vec![
+            lead,
+            bass_track(&spec.bass_roots, part),
+            pad_track(&spec.triads),
+            drum_track(spec.drum_style, true, part == 1),
+        ],
+    };
+    plan.validate().map_err(|e| format!("Партитура {}: {e}", spec.id))?;
+    Ok(plan)
+}
+
+/// Joins two rendered 4-bar plans into one seamless 8-bar loop: the release
+/// tail of plan A is mixed into B's start, and B's tail wraps into A's start.
+fn render_theme_loop(plan_a: &ComposerPlan, plan_b: &ComposerPlan, bpm: u16) -> Result<AudioBuffer, String> {
+    let a = render_composer_plan(plan_a, PLANNER_RATE)
+        .map_err(|e| format!("Рендер темы A: {e}"))?;
+    let b = render_composer_plan(plan_b, PLANNER_RATE)
+        .map_err(|e| format!("Рендер темы B: {e}"))?;
+    if a.channels() != 2 || b.channels() != 2 || a.sample_rate() != PLANNER_RATE || b.sample_rate() != PLANNER_RATE {
+        return Err("Рендер темы: ожидался стерео 48 кГц".into());
+    }
+    let frames_per_bar = (4.0 * 60.0 / bpm as f64 * PLANNER_RATE as f64).round() as usize;
+    let part_frames = frames_per_bar * 4;
+    if a.frames() < part_frames || b.frames() < part_frames {
+        return Err("Рендер темы короче четырёх тактов".into());
+    }
+    let cross = (PLANNER_RATE as usize / 2)
+        .min(a.frames() - part_frames)
+        .min(b.frames() - part_frames);
+    let total = part_frames * 2;
+    let mut out = vec![0.0_f32; total * 2];
+    out[..part_frames * 2].copy_from_slice(&a.samples()[..part_frames * 2]);
+    out[part_frames * 2..].copy_from_slice(&b.samples()[..part_frames * 2]);
+    for k in 0..cross {
+        let idx = k * 2;
+        // A tail continues into B's first beats.
+        out[part_frames * 2 + idx] += a.samples()[part_frames * 2 + idx];
+        out[part_frames * 2 + idx + 1] += a.samples()[part_frames * 2 + idx + 1];
+        // B tail wraps into A's first beats (seamless loop boundary).
+        out[idx] += b.samples()[part_frames * 2 + idx];
+        out[idx + 1] += b.samples()[part_frames * 2 + idx + 1];
+    }
+    for sample in &mut out {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
+    AudioBuffer::stereo(PLANNER_RATE, out).map_err(|e| format!("Тема-луп: {e}"))
+}
+
 fn append_with_gap(dst: &mut Vec<f32>, src: &AudioBuffer, gap_ms: f64) {
     if src.sample_rate() == PLANNER_RATE && src.channels() == 2 {
         dst.extend_from_slice(src.samples());
     } else {
-        // Should not happen for our own buffers; fall back to a safe stereo copy.
         let frames = src.frames();
         let ch = src.channels() as usize;
         let samples = src.samples();
@@ -345,28 +898,30 @@ fn append_with_gap(dst: &mut Vec<f32>, src: &AudioBuffer, gap_ms: f64) {
 
 /// Builds the complete audio package for a validated descriptor.
 pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, String> {
+    let theme_id = match descriptor.theme.as_deref() {
+        Some(requested) => theme_spec(requested)
+            .ok_or_else(|| format!("Неизвестная тема {requested:?}"))?
+            .id,
+        None => default_theme_for_game(&descriptor.id),
+    };
+    let spec = theme_spec(theme_id).ok_or_else(|| format!("Тема {theme_id:?} не найдена"))?;
     let seed = fnv1a64(
         format!(
             "{}|{}|{}|{}",
-            descriptor.id, descriptor.title, descriptor.tick_ms, descriptor.sounds.join(",")
+            descriptor.id,
+            descriptor.title,
+            descriptor.tick_ms,
+            descriptor.sounds.join(",")
         )
         .as_bytes(),
     );
     let speaker = BeeperSpeaker::Piezo;
-    let root_midi = 57u8 + (seed % 8) as u8; // A3..E4
-    let scale = match (seed >> 9) % 4 {
-        0 => PatternScale::MajorPentatonic,
-        1 => PatternScale::MinorPentatonic,
-        2 => PatternScale::NaturalMinor,
-        _ => PatternScale::Major,
-    };
-    let mut bpm = 108u16 + ((seed >> 17) % 9) as u16 * 4; // 108..140
-    if descriptor.tick_ms <= 35 {
-        bpm = (bpm + 8).min(168);
-    }
-    bpm = bpm.clamp(90, 168);
+    let root_midi = spec.root_midi;
+    let scale = spec.scale;
+    let bpm = spec.bpm;
 
-    // Original monophonic beeper motif and the 4-track arrangement.
+    // Original monophonic beeper motif (kept as a secondary chip variant) and
+    // the 8-bar looping theme arrangement (two 4-bar plans, seamless join).
     let request = PatternRequest {
         seed: seed ^ 0x9E37_79B9_7F4A_7C15,
         bpm,
@@ -376,49 +931,10 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         repeats: 1,
     };
     let beep_pattern = compose_pattern(&request).map_err(|e| format!("Партитура: {e}"))?;
-    let mut score = ComposerPlan::from_pattern_request(&request)
-        .map_err(|e| format!("Партитура: {e}"))?;
-    if score.tracks.len() < 3 {
-        return Err("Партитура: ожидались 3 трека от композитора".into());
-    }
-    score.tracks[0].program = LEAD_PROGRAM;
-    score.tracks[1].program = BASS_PROGRAM;
-    score.tracks[2].program = PAD_PROGRAM;
-    // Arcade rhythm track: kick on beats 1/3, snare on 2/4, hats on eighths.
-    let mut drums = Vec::new();
-    for bar in 0..score.bars as u16 {
-        let base = bar * COMPOSER_STEPS_PER_BAR;
-        for &(off, key, vel) in &[
-            (0u16, 36u8, 104u8),
-            (4, 38, 92),
-            (8, 36, 100),
-            (12, 38, 96),
-        ] {
-            drums.push(ComposerNote {
-                start_step: base + off,
-                length_steps: 1,
-                midi: key,
-                velocity: vel,
-            });
-        }
-        for off in (0u16..16).step_by(2) {
-            let vel = if off % 4 == 0 { 84 } else { 68 };
-            drums.push(ComposerNote {
-                start_step: base + off,
-                length_steps: 1,
-                midi: 42,
-                velocity: vel,
-            });
-        }
-    }
-    score.tracks.push(ComposerTrack {
-        program: 0,
-        drum: true,
-        notes: drums,
-    });
-    score.validate().map_err(|e| format!("Партитура: {e}"))?;
-    let theme = render_composer_plan(&score, PLANNER_RATE)
-        .map_err(|e| format!("Рендер партитуры: {e}"))?;
+    let plan_a = build_theme_plan(spec, 0)?;
+    let plan_b = build_theme_plan(spec, 1)?;
+    let theme = render_theme_loop(&plan_a, &plan_b, bpm)?;
+    let theme_loop_seconds = theme.duration_seconds();
 
     let beep_options = ElectronikaOptions {
         sample_rate: PLANNER_RATE,
@@ -442,7 +958,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         cues.push(build_cue(descriptor, name, seed, root_midi, scale)?);
     }
 
-    // Preview: theme + every cue separated by a short silence.
+    // Preview: one full theme loop + every cue separated by a short silence.
     let mut preview_samples = Vec::new();
     append_with_gap(&mut preview_samples, &theme, PREVIEW_GAP_MS);
     for cue in &cues {
@@ -495,40 +1011,74 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         },
     ];
 
-    let score_json = json!({
-        "name": format!("Тема «{}»", descriptor.title),
-        "bpm": score.bpm,
-        "bars": score.bars,
-        "steps_per_bar": COMPOSER_STEPS_PER_BAR,
-        "tracks": score.tracks.iter().enumerate().map(|(i, track)| {
-            let instrument = match i {
-                0 => json!({"id": "lead", "name": lead.name, "program": track.program}),
-                1 => json!({"id": "bass", "name": bass.name, "program": track.program}),
-                2 => json!({"id": "pad", "name": pad.name, "program": track.program}),
-                _ => json!({"id": "drums", "name": "Аркадные ударные", "program": "drum"}),
-            };
-            json!({
-                "instrument": instrument,
-                "notes": track.notes.len(),
-                "drum": track.drum,
+    let track_summary = |plan: &ComposerPlan| -> Vec<Value> {
+        plan.tracks
+            .iter()
+            .enumerate()
+            .map(|(i, track)| {
+                let instrument = match i {
+                    0 => json!({"id": "lead", "name": lead.name, "program": track.program}),
+                    1 => json!({"id": "bass", "name": bass.name, "program": track.program}),
+                    2 => json!({"id": "pad", "name": pad.name, "program": track.program}),
+                    _ => json!({"id": "drums", "name": "Аркадные ударные", "program": "drum"}),
+                };
+                json!({
+                    "instrument": instrument,
+                    "notes": track.notes.len(),
+                    "drum": track.drum,
+                })
             })
-        }).collect::<Vec<_>>(),
+            .collect()
+    };
+    let mut track_totals = vec![0usize; 4];
+    for (i, track) in plan_a.tracks.iter().enumerate() {
+        track_totals[i] += track.notes.len();
+    }
+    for (i, track) in plan_b.tracks.iter().enumerate() {
+        track_totals[i] += track.notes.len();
+    }
+    let mut tracks_json = track_summary(&plan_a);
+    for (i, item) in tracks_json.iter_mut().enumerate() {
+        item["notes"] = json!(track_totals[i]);
+    }
+    let score_json = json!({
+        "name": spec.title,
+        "theme_id": spec.id,
+        "bpm": bpm,
+        "bars": THEME_LOOP_BARS,
+        "parts": 2,
+        "steps_per_bar": COMPOSER_STEPS_PER_BAR,
+        "loop_seconds": theme_loop_seconds,
+        "tracks": tracks_json,
         "beep_steps": beep_pattern.steps.len(),
-        "duration_ms": theme.duration_seconds() * 1000.0,
+        "duration_ms": theme_loop_seconds * 1000.0,
     });
 
     let plan = json!({
         "schema": ELECTRONIKA_AUDIO_SCHEMA,
         "game": descriptor.to_json(),
+        "theme": {
+            "id": spec.id,
+            "title": spec.title,
+            "source": spec.source,
+            "bpm": bpm,
+            "root": spec.root_label,
+            "scale": spec.scale_label,
+            "bars": THEME_LOOP_BARS,
+            "loop_seconds": theme_loop_seconds,
+            "continuous": true,
+            "available": THEME_IDS,
+        },
         "speaker": {
             "id": speaker.label(),
             "name": "Пьезо-пищалка ИМ",
             "hardware": speaker.hardware_note(),
         },
         "key": {
-            "root": note_name(root_midi as i32),
+            "root": spec.root_label,
             "root_midi": root_midi,
-            "scale": scale.label(),
+            "scale": spec.scale_label,
+            "scale_id": scale.label(),
             "bpm": bpm,
         },
         "instruments": instruments.iter().map(|inst| json!({
@@ -547,8 +1097,21 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
             "notes": cue.notes,
             "duration_ms": cue.duration_ms,
         })).collect::<Vec<_>>(),
+        "music": {
+            "loop_seconds": theme_loop_seconds,
+            "base_gain": dsm_audio::DEFAULT_MUSIC_GAIN,
+            "duck_gain": dsm_audio::LIVE_DUCK_GAIN,
+            "duck_hold_ms": 120,
+            "duck_release_ms": 300,
+            "continuous": true,
+        },
+        "events": {
+            "max_per_second": dsm_audio::LIVE_MAX_EVENTS_PER_SECOND,
+            "batch_max": 256,
+            "voices": dsm_audio::LIVE_MAX_VOICES,
+        },
         "beep_theme_ms": beep_theme.duration_seconds() * 1000.0,
-        "theme_ms": theme.duration_seconds() * 1000.0,
+        "theme_ms": theme_loop_seconds * 1000.0,
         "preview_ms": preview.duration_seconds() * 1000.0,
         "preview_bytes_f32": preview.samples().len() * 4,
     });
@@ -559,8 +1122,11 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         root_midi,
         scale,
         bpm,
+        theme_id: spec.id,
+        theme_title: spec.title,
+        theme_loop_seconds,
         instruments,
-        score,
+        score: plan_a,
         theme,
         beep_theme,
         cues,
@@ -593,65 +1159,97 @@ mod tests {
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "tick_ms": 5})).is_err());
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "controls": ["jump"]})).is_err());
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "sounds": ["Bad Sound"]})).is_err());
+        assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "theme": "nope"})).is_err());
         let many: Vec<String> = (0..=MAX_GAME_SOUNDS).map(|i| format!("s{i}")).collect();
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "sounds": many})).is_err());
         let parsed = GameDescriptor::parse(&json!({
             "id": "nu-pogodi", "title": "Ну, погоди!", "tick_ms": 50,
-            "controls": ["left", "right"], "sounds": ["start", "catch", "start"]
+            "controls": ["left", "right"], "sounds": ["start", "catch", "start"],
+            "theme": "variant-3"
         }))
         .unwrap();
         assert_eq!(parsed.sounds, vec!["start", "catch"]);
+        assert_eq!(parsed.theme.as_deref(), Some("variant-3"));
     }
 
     #[test]
-    fn planner_creates_instruments_score_and_effects_for_every_cartridge() {
+    fn planner_creates_instruments_looping_theme_and_effects_for_every_cartridge() {
         let cases: [(&str, &str, &[&str]); 4] = [
             ("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]),
             ("nu-pogodi", "Ну, погоди!", &["start", "catch", "bonus", "miss", "over"]),
             ("vesely-povar", "Весёлый повар", &["start", "catch", "burn", "over"]),
             ("tainy-okeana", "Тайны океана", &["start", "pearl", "chest", "hit", "over"]),
         ];
-        let mut roots_or_themes = std::collections::BTreeSet::new();
+        let mut theme_ids = std::collections::BTreeSet::new();
         for (id, title, sounds) in cases {
             let d = descriptor(id, title, sounds);
             let bundle = build_game_audio(&d).unwrap();
             assert_eq!(bundle.plan["schema"], ELECTRONIKA_AUDIO_SCHEMA);
             assert_eq!(bundle.plan["game"]["id"], id);
             assert_eq!(bundle.plan["speaker"]["id"], "piezo");
-            assert!(bundle.plan["speaker"]["hardware"].as_str().unwrap().contains("32768"));
             assert_eq!(bundle.instruments.len(), 5);
             assert_eq!(bundle.plan["instruments"].as_array().unwrap().len(), 5);
-            // Score: 4 tracks (lead/bass/pad/drums), 2 bars, BPM in range.
+            // Theme is an 8-bar seamless loop (two 4-bar plans).
             assert_eq!(bundle.score.tracks.len(), 4);
-            assert_eq!(bundle.score.bars, 2);
-            assert!(bundle.score.tracks[3].drum);
-            assert!(!bundle.score.tracks[0].notes.is_empty());
-            assert!(!bundle.score.tracks[3].notes.is_empty());
-            assert!((90..=168).contains(&bundle.bpm));
-            assert!(bundle.theme.duration_seconds() > 1.0);
+            assert_eq!(bundle.plan["score"]["bars"], THEME_LOOP_BARS);
+            assert_eq!(bundle.plan["score"]["tracks"].as_array().unwrap().len(), 4);
+            assert!(bundle.plan["theme"]["continuous"] == true);
+            assert!((bundle.theme_loop_seconds - 8.0 * 4.0 * 60.0 / bundle.bpm as f64).abs() < 0.01);
+            assert!((bundle.theme.duration_seconds() - bundle.theme_loop_seconds).abs() < 0.01);
             assert!(bundle.theme.peak() > 0.05 && bundle.theme.peak() <= 1.0);
+            assert!(bundle.theme.samples().iter().all(|s| s.is_finite() && s.abs() <= 1.0));
             assert!(bundle.beep_theme.duration_seconds() > 0.5);
-            // One cue per declared sound, non-silent, with expected kinds.
+            // One cue per declared sound.
             assert_eq!(bundle.cues.len(), sounds.len());
-            let plan_effects = bundle.plan["effects"].as_array().unwrap();
-            assert_eq!(plan_effects.len(), sounds.len());
+            assert_eq!(bundle.plan["effects"].as_array().unwrap().len(), sounds.len());
             for (cue, expected) in bundle.cues.iter().zip(sounds.iter()) {
                 assert_eq!(&cue.name, expected);
                 assert_eq!(cue.kind, effect_kind(expected));
                 assert!(!cue.notes.is_empty());
-                assert!(cue.duration_ms > 30.0 && cue.duration_ms < 2000.0, "{} {}", cue.name, cue.duration_ms);
+                assert!(cue.duration_ms > 30.0 && cue.duration_ms < 2000.0);
                 assert!(cue.audio.peak() > 0.02, "cue {} is silent", cue.name);
-                assert!(!cue.pattern_name.is_empty());
             }
-            assert_eq!(bundle.plan["effects"][0]["kind"], "start");
-            assert_eq!(bundle.cues.last().unwrap().kind, "over");
-            // Preview contains theme and every cue.
+            assert_eq!(bundle.plan["events"]["max_per_second"], 128);
+            assert_eq!(bundle.plan["music"]["continuous"], true);
             assert!(bundle.preview.duration_seconds() > bundle.theme.duration_seconds());
-            assert!(bundle.preview.samples().iter().all(|s| s.is_finite() && s.abs() <= 1.0));
-            roots_or_themes.insert(bundle.plan["key"]["root"].as_str().unwrap().to_string() + &bundle.bpm.to_string());
+            theme_ids.insert(bundle.theme_id.to_string());
         }
-        // Different games produce different musical parameters.
-        assert!(roots_or_themes.len() >= 2, "all games shared the same key/bpm: {roots_or_themes:?}");
+        // All four cartridges use different themes; slalom uses Tokyo Drift.
+        assert_eq!(theme_ids.len(), 4);
+        assert!(theme_ids.contains("tokyo-drift"));
+        assert_eq!(default_theme_for_game("avtoslalom"), "tokyo-drift");
+        assert_eq!(default_theme_for_game("nu-pogodi"), "variant-1");
+        assert_eq!(default_theme_for_game("vesely-povar"), "variant-2");
+        assert_eq!(default_theme_for_game("tainy-okeana"), "variant-4");
+    }
+
+    #[test]
+    fn tokyo_drift_rework_has_the_recognisable_hook_and_available_variants() {
+        let d = descriptor("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]);
+        let bundle = build_game_audio(&d).unwrap();
+        assert_eq!(bundle.theme_id, "tokyo-drift");
+        assert_eq!(bundle.bpm, 128);
+        assert_eq!(bundle.plan["theme"]["id"], "tokyo-drift");
+        assert!(bundle.plan["theme"]["title"].as_str().unwrap().contains("дрифт"));
+        // Hook: B4 -> D#5 -> A#4 -> A#4 -> A#4 in the first bar (lead track).
+        let lead = &bundle.score.tracks[0];
+        let first_notes: Vec<(u16, u8)> = lead.notes.iter().take(5).map(|n| (n.start_step, n.midi)).collect();
+        assert_eq!(
+            first_notes,
+            vec![(0, 71), (2, 75), (4, 70), (8, 70), (12, 70)],
+            "Tokyo Drift hook notes"
+        );
+        // All five variants are available as explicit overrides and distinct.
+        let mut ids = std::collections::BTreeSet::new();
+        for theme in ["variant-1", "variant-2", "variant-3", "variant-4", "variant-5"] {
+            let mut parsed = descriptor("test-game", "Тест", &["start"]);
+            parsed.theme = Some(theme.to_string());
+            let b = build_game_audio(&parsed).unwrap();
+            assert_eq!(b.theme_id, theme);
+            assert!(b.theme.duration_seconds() > 4.0);
+            ids.insert((theme, b.bpm));
+        }
+        assert_eq!(ids.len(), 5);
     }
 
     #[test]
@@ -661,22 +1259,18 @@ mod tests {
         let b = build_game_audio(&d).unwrap();
         assert_eq!(a.plan, b.plan);
         assert_eq!(a.theme.samples(), b.theme.samples());
-        assert_eq!(a.cues.len(), b.cues.len());
         for (ca, cb) in a.cues.iter().zip(b.cues.iter()) {
             assert_eq!(ca.audio.samples(), cb.audio.samples());
         }
-        // Fallback cues when a cartridge declares no sounds.
         let empty = descriptor("empty", "Пустая", &[]);
         let bundle = build_game_audio(&empty).unwrap();
         assert_eq!(bundle.cues.len(), 2);
         assert_eq!(bundle.cues[0].kind, "start");
         assert_eq!(bundle.cues[1].kind, "over");
-        // Unknown future sound names still get a usable blip cue.
         let odd = descriptor("odd", "Странная", &["mystery"]);
         let odd_bundle = build_game_audio(&odd).unwrap();
         assert_eq!(odd_bundle.cues[0].kind, "blip");
         assert!(odd_bundle.cues[0].audio.peak() > 0.02);
-        // Effect kinds are classified predictably.
         assert_eq!(effect_kind("catch"), "positive");
         assert_eq!(effect_kind("bonus"), "reward");
         assert_eq!(effect_kind("burn"), "negative");

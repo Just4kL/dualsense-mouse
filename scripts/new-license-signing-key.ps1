@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   Creates a dedicated RSA-3072 key for signing paid-feature license tokens
@@ -40,9 +40,16 @@ try {
     Write-Host "RSA-3072 license signing key created (private, outside the repo): $KeyPath"
     Write-Host "Back it up securely; in production keep it on the payment/license server only."
     Write-Host ""
-    Write-Host "Public key constants for src/license.rs:"
-    Write-Host "const LICENSE_SIGNING_MODULUS_HEX: &str = `"$modHex`";"
-    Write-Host "const LICENSE_SIGNING_EXPONENT_HEX: &str = `"$expHex`";"
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $h = $sha.ComputeHash($p.Modulus) } finally { $sha.Dispose() }
+    $keyId = 'license-' + ([BitConverter]::ToString($h)).Replace('-', '').ToLowerInvariant().Substring(0, 8)
+    Write-Host "Key id: $keyId"
+    Write-Host "Add a PinnedRsaKey entry to LICENSE_SIGNING_KEYS in src/license.rs:"
+    Write-Host "  PinnedRsaKey { id: `"$keyId`", modulus_hex: `"$modHex`", exponent_hex: `"$expHex`" },"
+    Write-Host "Rotation: append the new key to the ring, ship an app update signed with an old update key, then switch the license server to the new private key."
+    Write-Host "Public key constants (legacy aliases):"
+    Write-Host "pub const LICENSE_SIGNING_MODULUS_HEX: &str = `"$modHex`";"
+    Write-Host "pub const LICENSE_SIGNING_EXPONENT_HEX: &str = `"$expHex`";"
 } finally {
     $rsa.Dispose()
 }

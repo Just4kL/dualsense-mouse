@@ -7,9 +7,11 @@
 
 use dsm_audio::{
     decode_flac_with_options, encode_flac_with_options, encode_wav, integrated_lufs, parse_smf,
-    read_wav_with_options, render_smf_with_stats, resample, true_peak_4x, AudioBuffer, Dither,
-    FlacDecodeOptions, FlacEncodeOptions, InstrumentBank, Limiter, PlaybackState, Player,
-    RenderOptions, SampleFormat, Smf, WavReadOptions, WavWriteOptions,
+    read_wav_with_options, render_smf_with_stats, resample, true_peak_4x, AudioBuffer,
+    Dither, FlacDecodeOptions, FlacEncodeOptions, InstrumentBank, Limiter, LiveEventOutcome,
+    LivePlayer, PlaybackState, Player, RenderOptions, SampleFormat, Smf, WavReadOptions,
+    WavWriteOptions, DEFAULT_MUSIC_GAIN, LIVE_MAX_EVENTS_PER_SECOND, LIVE_MAX_VOICES,
+    LIVE_QUEUE_CAPACITY,
 };
 use serde_json::{json, Value};
 
@@ -102,14 +104,23 @@ struct LoadedSource {
     midi_bytes: Option<Vec<u8>>,
 }
 
-/// Prepared «Электроника» game-audio session (instruments, theme score,
-/// rendered cues and a preview buffer). Playback uses its own lazy [`Player`]
-/// so game sounds never disturb the loaded Audio-screen source.
+/// Batches larger than this are rejected by the batch endpoint.
+pub const MAX_ELECTRONIKA_EVENT_BATCH: usize = 256;
+
+/// Prepared «Электроника» game-audio session (instruments, looping theme,
+/// rendered cues and a preview buffer). Game playback uses the continuous
+/// [`LivePlayer`] (looping music + mixed event cues, up to 128 events/s);
+/// theme/preview listening uses a separate lazy [`Player`], so game audio never
+/// disturbs the loaded Audio-screen source.
 struct ElectronikaSession {
     bundle: crate::electronika_audio::GameAudioBundle,
-    cues: std::collections::BTreeMap<String, AudioBuffer>,
+    cue_index: std::collections::BTreeMap<String, usize>,
+    cue_buffers: Vec<AudioBuffer>,
+    live: Option<LivePlayer>,
     last_event: Option<String>,
     played_events: u64,
+    last_outcome: Option<String>,
+    last_batch: Option<(u32, u32, u32)>,
 }
 
 pub struct AudioService {
@@ -120,6 +131,7 @@ pub struct AudioService {
     electronika: Option<ElectronikaSession>,
     electronika_player: Option<Player>,
     electronika_volume: f32,
+    electronika_music_gain: f32,
     electronika_last_error: Option<String>,
 }
 
@@ -140,49 +152,208 @@ impl AudioService {
             electronika: None,
             electronika_player: None,
             electronika_volume: 0.85,
+            electronika_music_gain: DEFAULT_MUSIC_GAIN,
             electronika_last_error: None,
         }
     }
 
     /// Builds (offline, lazily — no WASAPI device is opened) the audio package
-    /// for a game cartridge descriptor: suitable instruments, a theme score and
-    /// one beeper cue per declared game sound. Replaces any previous session.
+    /// for a game cartridge descriptor: suitable instruments, an 8-bar looping
+    /// theme and one beeper cue per declared game sound. Replaces any previous
+    /// session.
     pub fn prepare_electronika(&mut self, descriptor: &Value) -> Result<Value, String> {
         let parsed = crate::electronika_audio::GameDescriptor::parse(descriptor)?;
         let bundle = crate::electronika_audio::build_game_audio(&parsed)?;
+        self.stop_electronika_live();
         self.stop_electronika_player();
-        let mut cues = std::collections::BTreeMap::new();
-        for cue in &bundle.cues {
-            cues.insert(cue.name.clone(), cue.audio.clone());
+        let mut cue_index = std::collections::BTreeMap::new();
+        let mut cue_buffers = Vec::with_capacity(bundle.cues.len());
+        for (index, cue) in bundle.cues.iter().enumerate() {
+            cue_index.insert(cue.name.clone(), index);
+            cue_buffers.push(cue.audio.clone());
         }
         self.electronika_last_error = None;
         self.electronika = Some(ElectronikaSession {
             bundle,
-            cues,
+            cue_index,
+            cue_buffers,
+            live: None,
             last_event: None,
             played_events: 0,
+            last_outcome: None,
+            last_batch: None,
         });
         Ok(self.electronika_status_json())
     }
 
-    /// Plays one prepared game cue (opens WASAPI lazily on the first call).
+    /// Lazily creates the continuous live mixer (no device is opened until the
+    /// first event starts the WASAPI stream).
+    fn ensure_electronika_live(&mut self) -> Result<(), String> {
+        let volume = self.electronika_volume;
+        let music_gain = self.electronika_music_gain;
+        let need = match &self.electronika {
+            Some(session) => session.live.is_none(),
+            None => return Err("Звук игры не подготовлен".into()),
+        };
+        if !need {
+            return Ok(());
+        }
+        // A one-shot theme preview and the live game mix must not open two
+        // devices at the same time.
+        self.stop_electronika_player();
+        let (theme, cues) = {
+            let session = self
+                .electronika
+                .as_ref()
+                .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
+            (session.bundle.theme.clone(), session.cue_buffers.clone())
+        };
+        let live = LivePlayer::new(theme, cues, volume, music_gain)
+            .map_err(|e| format!("Live mixer: {e}"))?;
+        if let Some(session) = self.electronika.as_mut() {
+            session.live = Some(live);
+        }
+        Ok(())
+    }
+
+    /// Plays one prepared game cue through the continuous live mixer (starts
+    /// the looping theme on the first event; opens WASAPI lazily).
     pub fn play_electronika_event(&mut self, name: &str) -> Result<Value, String> {
-        let session = self
-            .electronika
-            .as_mut()
-            .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
-        let buffer = session
-            .cues
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("Звуковое событие {name:?} не подготовлено"))?;
-        session.last_event = Some(name.to_string());
-        session.played_events = session.played_events.saturating_add(1);
-        self.play_electronika_buffer(buffer)?;
+        let index = {
+            let session = self
+                .electronika
+                .as_ref()
+                .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
+            *session
+                .cue_index
+                .get(name)
+                .ok_or_else(|| format!("Звуковое событие {name:?} не подготовлено"))?
+        };
+        self.ensure_electronika_live()?;
+        let outcome: Result<LiveEventOutcome, String> = {
+            let session = self
+                .electronika
+                .as_mut()
+                .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
+            let live = session.live.as_mut().expect("live mixer was ensured");
+            match live.play_event(index) {
+                Ok(outcome) => Ok(outcome),
+                Err(error) => {
+                    let message = format!("WASAPI: {error}");
+                    session.last_outcome = Some("error".into());
+                    session.last_batch = None;
+                    self.electronika_last_error = Some(message.clone());
+                    Err(message)
+                }
+            }
+        };
+        let outcome = outcome?;
+        let session = self.electronika.as_mut().expect("session exists");
+        session.last_outcome = Some(outcome.id().to_string());
+        session.last_batch = None;
+        if outcome.accepted() {
+            session.last_event = Some(name.to_string());
+            session.played_events = session.played_events.saturating_add(1);
+            self.electronika_last_error = None;
+        }
         Ok(self.electronika_status_json())
     }
 
-    /// Plays the prepared theme score (instruments + arrangement).
+    /// Submits a batch of cue events (one HTTP round-trip per UI tick). The
+    /// live mixer enforces the rolling 128 events/s window and returns counts.
+    pub fn play_electronika_events(&mut self, names: &[String]) -> Result<Value, String> {
+        if names.len() > MAX_ELECTRONIKA_EVENT_BATCH {
+            return Err(format!(
+                "Слишком большая пачка событий ({} > {})",
+                names.len(),
+                MAX_ELECTRONIKA_EVENT_BATCH
+            ));
+        }
+        let mut indices = Vec::with_capacity(names.len());
+        {
+            let session = self
+                .electronika
+                .as_ref()
+                .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
+            for name in names {
+                let index = *session
+                    .cue_index
+                    .get(name)
+                    .ok_or_else(|| format!("Звуковое событие {name:?} не подготовлено"))?;
+                indices.push((index, name.as_str()));
+            }
+        }
+        if names.is_empty() {
+            return Ok(self.electronika_status_json());
+        }
+        self.ensure_electronika_live()?;
+        let mut accepted: u32 = 0;
+        let mut rate_limited: u32 = 0;
+        let mut queue_full: u32 = 0;
+        let mut last_accepted: Option<String> = None;
+        {
+            let session = self
+                .electronika
+                .as_mut()
+                .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
+            let live = session.live.as_mut().expect("live mixer was ensured");
+            for (index, name) in &indices {
+                match live.play_event(*index) {
+                    Ok(LiveEventOutcome::Accepted) => {
+                        accepted = accepted.saturating_add(1);
+                        last_accepted = Some((*name).to_string());
+                    }
+                    Ok(LiveEventOutcome::RateLimited) => rate_limited = rate_limited.saturating_add(1),
+                    Ok(LiveEventOutcome::QueueFull) => queue_full = queue_full.saturating_add(1),
+                    Err(error) => {
+                        let message = format!("WASAPI: {error}");
+                        session.last_outcome = Some("error".into());
+                        self.electronika_last_error = Some(message.clone());
+                        return Err(message);
+                    }
+                }
+            }
+            session.played_events = session.played_events.saturating_add(accepted as u64);
+            if let Some(name) = last_accepted {
+                session.last_event = Some(name);
+            }
+            session.last_batch = Some((accepted, rate_limited, queue_full));
+            session.last_outcome = Some(if rate_limited > 0 || queue_full > 0 {
+                "batch_limited".into()
+            } else {
+                "batch".into()
+            });
+        }
+        if rate_limited == 0 && queue_full == 0 {
+            self.electronika_last_error = None;
+        }
+        Ok(self.electronika_status_json())
+    }
+
+    /// Pauses the live mix (music and voices freeze, output fades to silence).
+    pub fn pause_electronika(&mut self) -> Result<Value, String> {
+        if let Some(session) = self.electronika.as_mut() {
+            if let Some(live) = session.live.as_mut() {
+                live.set_paused(true);
+            }
+            return Ok(self.electronika_status_json());
+        }
+        Err("Звук игры не подготовлен".into())
+    }
+
+    /// Resumes the paused live mix.
+    pub fn resume_electronika(&mut self) -> Result<Value, String> {
+        if let Some(session) = self.electronika.as_mut() {
+            if let Some(live) = session.live.as_mut() {
+                live.set_paused(false);
+            }
+            return Ok(self.electronika_status_json());
+        }
+        Err("Звук игры не подготовлен".into())
+    }
+
+    /// Plays the prepared theme score once (listening preview; stops the live
+    /// game mix so two WASAPI streams never overlap).
     pub fn play_electronika_theme(&mut self) -> Result<Value, String> {
         let buffer = self
             .electronika
@@ -191,11 +362,12 @@ impl AudioService {
             .bundle
             .theme
             .clone();
+        self.stop_electronika_live();
         self.play_electronika_buffer(buffer)?;
         Ok(self.electronika_status_json())
     }
 
-    /// Plays the full preview (theme followed by every effect cue).
+    /// Plays the full preview (theme loop followed by every effect cue).
     pub fn play_electronika_preview(&mut self) -> Result<Value, String> {
         let buffer = self
             .electronika
@@ -204,6 +376,7 @@ impl AudioService {
             .bundle
             .preview
             .clone();
+        self.stop_electronika_live();
         self.play_electronika_buffer(buffer)?;
         Ok(self.electronika_status_json())
     }
@@ -240,6 +413,25 @@ impl AudioService {
         if let Some(player) = &mut self.electronika_player {
             player.set_volume(volume).map_err(|e| e.to_string())?;
         }
+        if let Some(session) = self.electronika.as_mut() {
+            if let Some(live) = session.live.as_mut() {
+                live.set_volume(volume).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the base music gain of the live mix (0.0..=1.0; default 0.52).
+    pub fn set_electronika_music_gain(&mut self, gain: f32) -> Result<(), String> {
+        if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+            return Err("Громкость музыки должна быть в 0.0..=1.0".into());
+        }
+        self.electronika_music_gain = gain;
+        if let Some(session) = self.electronika.as_mut() {
+            if let Some(live) = session.live.as_mut() {
+                live.set_music_gain(gain).map_err(|e| e.to_string())?;
+            }
+        }
         Ok(())
     }
 
@@ -247,6 +439,7 @@ impl AudioService {
     /// instruments/score/effects stay available for export until the next
     /// prepare or app exit.
     pub fn stop_electronika(&mut self) {
+        self.stop_electronika_live();
         self.stop_electronika_player();
     }
 
@@ -256,7 +449,15 @@ impl AudioService {
         }
     }
 
-    /// Exports the prepared game preview (theme + cues) as WAV or FLAC offline.
+    fn stop_electronika_live(&mut self) {
+        if let Some(session) = self.electronika.as_mut() {
+            if let Some(mut live) = session.live.take() {
+                live.stop();
+            }
+        }
+    }
+
+    /// Exports the prepared game preview (theme loop + cues) as WAV or FLAC offline.
     pub fn export_electronika(
         &mut self,
         container: AudioExportContainer,
@@ -268,6 +469,7 @@ impl AudioService {
             .ok_or_else(|| "Звук игры не подготовлен".to_string())?;
         let id = session.bundle.descriptor.id.clone();
         let title = session.bundle.descriptor.title.clone();
+        let theme_id = session.bundle.theme_id;
         let buffer = session.bundle.preview.clone();
         let rate = buffer.sample_rate();
         let channels = buffer.channels();
@@ -292,6 +494,7 @@ impl AudioService {
                     "lufs": integrated_lufs(&buffer),
                     "filename": format!("{stem}-preview.wav"),
                     "game": {"id": id, "title": title},
+                    "theme": theme_id,
                 });
                 Ok((bytes, meta))
             }
@@ -320,6 +523,7 @@ impl AudioService {
                     "lufs": integrated_lufs(&buffer),
                     "filename": format!("{stem}-preview-flac{bits}.flac"),
                     "game": {"id": id, "title": title},
+                    "theme": theme_id,
                 });
                 Ok((bytes, meta))
             }
@@ -328,33 +532,83 @@ impl AudioService {
 
     /// JSON snapshot for the Electronika game-audio session/player.
     pub fn electronika_status_json(&mut self) -> Value {
-        let playback = match &mut self.electronika_player {
-            Some(player) => {
-                let status = player.status();
-                json!({
-                    "state": playback_state_id(status.state),
-                    "position_seconds": status.position_seconds,
-                    "duration_seconds": status.duration_seconds,
-                    "volume": status.volume,
-                    "recent_peak": status.recent_peak,
-                    "underruns": status.underruns,
-                    "last_error": status.last_error.clone(),
-                })
+        let volume = self.electronika_volume;
+        let music_gain = self.electronika_music_gain;
+        let mut live_info: Option<Value> = None;
+        let mut live_error: Option<String> = None;
+        let mut playback = json!({
+            "state": "idle",
+            "position_seconds": 0.0,
+            "duration_seconds": 0.0,
+            "volume": volume,
+            "recent_peak": 0.0,
+            "underruns": 0,
+            "last_error": null,
+        });
+        let has_live = self
+            .electronika
+            .as_ref()
+            .map_or(false, |session| session.live.is_some());
+        if has_live {
+            if let Some(session) = self.electronika.as_mut() {
+                if let Some(live) = session.live.as_mut() {
+                    let status = live.status();
+                    live_error = status.last_error.clone();
+                    playback = json!({
+                        "state": playback_state_id(status.state),
+                        "position_seconds": status.position_seconds,
+                        "duration_seconds": status.loop_seconds,
+                        "volume": status.volume,
+                        "recent_peak": status.recent_peak,
+                        "underruns": status.underruns,
+                        "last_error": status.last_error.clone(),
+                    });
+                    live_info = Some(json!({
+                        "music_position_seconds": status.position_seconds,
+                        "loop_seconds": status.loop_seconds,
+                        "music_gain": status.music_gain,
+                        "duck_gain": status.duck_gain,
+                        "ducked": status.duck_gain < 0.999,
+                        "active_voices": status.active_voices,
+                        "accepted_events": status.accepted_events,
+                        "played_events": status.played_events,
+                        "rate_limited_events": status.rate_limited_events,
+                        "dropped_events": status.dropped_events,
+                        "voice_steals": status.voice_steals,
+                        "events_last_second": status.events_last_second,
+                        "max_events_per_second": status.max_events_per_second,
+                        "max_voices": status.max_voices,
+                        "recent_peak": status.recent_peak,
+                        "underruns": status.underruns,
+                        "last_error": status.last_error.clone(),
+                    }));
+                }
             }
-            None => json!({
-                "state": "idle",
-                "position_seconds": 0.0,
-                "duration_seconds": 0.0,
-                "volume": self.electronika_volume,
-                "recent_peak": 0.0,
-                "underruns": 0,
-                "last_error": null,
-            }),
-        };
+        } else if let Some(player) = self.electronika_player.as_mut() {
+            let status = player.status();
+            playback = json!({
+                "state": playback_state_id(status.state),
+                "position_seconds": status.position_seconds,
+                "duration_seconds": status.duration_seconds,
+                "volume": status.volume,
+                "recent_peak": status.recent_peak,
+                "underruns": status.underruns,
+                "last_error": status.last_error.clone(),
+            });
+        }
         let stream_open = matches!(
             playback.get("state").and_then(Value::as_str),
             Some("playing" | "paused")
         );
+        let last_error = live_error
+            .clone()
+            .or_else(|| self.electronika_last_error.clone());
+        let limits = json!({
+            "max_events_per_second": LIVE_MAX_EVENTS_PER_SECOND,
+            "max_batch": MAX_ELECTRONIKA_EVENT_BATCH,
+            "voices": LIVE_MAX_VOICES,
+            "queue": LIVE_QUEUE_CAPACITY,
+        });
         match &self.electronika {
             Some(session) => json!({
                 "schema": "dsm.electronika.audio.v1",
@@ -363,8 +617,15 @@ impl AudioService {
                 "plan": session.bundle.plan,
                 "last_event": session.last_event,
                 "played_events": session.played_events,
-                "last_error": self.electronika_last_error,
+                "last_outcome": session.last_outcome,
+                "last_batch": session.last_batch.map(|(a, r, q)| json!({
+                    "accepted": a, "rate_limited": r, "queue_full": q
+                })),
+                "last_error": last_error,
                 "playback": playback,
+                "live": live_info,
+                "music_gain": music_gain,
+                "limits": limits,
             }),
             None => json!({
                 "schema": "dsm.electronika.audio.v1",
@@ -373,8 +634,13 @@ impl AudioService {
                 "plan": null,
                 "last_event": null,
                 "played_events": 0,
-                "last_error": self.electronika_last_error,
+                "last_outcome": null,
+                "last_batch": null,
+                "last_error": last_error,
                 "playback": playback,
+                "live": null,
+                "music_gain": music_gain,
+                "limits": limits,
             }),
         }
     }
@@ -577,6 +843,7 @@ impl AudioService {
         if let Some(mut player) = self.player.take() {
             player.stop();
         }
+        self.stop_electronika_live();
         self.last_error = None;
     }
 
@@ -1275,6 +1542,79 @@ mod tests {
         assert_eq!(after["prepared"], true);
         assert_eq!(after["playback"]["state"], "idle");
         // The main Audio-screen source remains untouched by game audio.
+        assert_eq!(service.status_json()["loaded"], false);
+    }
+
+    #[test]
+    fn electronika_live_mixer_handles_batch_rate_limit_pause_and_music_gain() {
+        let mut service = AudioService::new();
+        let descriptor = json!({
+            "id": "avtoslalom",
+            "title": "Автослалом",
+            "tag": "ИМ-23 · 1985",
+            "tick_ms": 50,
+            "controls": ["left", "right"],
+            "sounds": ["start", "pass", "crash", "over"]
+        });
+        let prepared = service.prepare_electronika(&descriptor).unwrap();
+        assert_eq!(prepared["plan"]["theme"]["id"], "tokyo-drift");
+        assert_eq!(prepared["plan"]["theme"]["continuous"], true);
+        assert_eq!(prepared["plan"]["events"]["max_per_second"], 128);
+        assert_eq!(prepared["plan"]["music"]["continuous"], true);
+        assert_eq!(prepared["live"], Value::Null);
+        assert_eq!(prepared["lazy"], true);
+        service.set_electronika_volume(0.05).unwrap();
+        service.set_electronika_music_gain(0.4).unwrap();
+        let gain = service.electronika_status_json()["music_gain"]
+            .as_f64()
+            .unwrap();
+        assert!((gain - 0.4).abs() < 1e-5, "music gain {gain}");
+        assert!(service.set_electronika_music_gain(1.5).is_err());
+        assert!(service.set_electronika_music_gain(f32::NAN).is_err());
+
+        // A burst of 128 events is accepted in one batch.
+        let burst = vec!["start".to_string(); 128];
+        match service.play_electronika_events(&burst) {
+            Ok(status) => {
+                assert_eq!(status["last_batch"]["accepted"], 128);
+                assert_eq!(status["last_batch"]["rate_limited"], 0);
+                assert_eq!(status["last_batch"]["queue_full"], 0);
+                assert!(status["live"]["accepted_events"].as_u64().unwrap() >= 128);
+                assert_eq!(status["live"]["max_events_per_second"], 128);
+                assert_eq!(status["live"]["loop_seconds"].as_f64().unwrap() > 7.0, true);
+                assert_eq!(status["playback"]["state"], "playing");
+                // The 129th event inside the same second is rate-limited.
+                let extra = service
+                    .play_electronika_event("pass")
+                    .expect("live player stays available");
+                assert_eq!(extra["last_outcome"], "rate_limited");
+                assert!(extra["live"]["rate_limited_events"].as_u64().unwrap() >= 1);
+                // Pause freezes the live state; resume restores playing.
+                let paused = service.pause_electronika().unwrap();
+                assert_eq!(paused["playback"]["state"], "paused");
+                let resumed = service.resume_electronika().unwrap();
+                assert_eq!(resumed["playback"]["state"], "playing");
+                // Batch validation: unknown cue and oversized batch are rejected.
+                assert!(service
+                    .play_electronika_events(&["nope".to_string()])
+                    .is_err());
+                let too_many = vec!["pass".to_string(); MAX_ELECTRONIKA_EVENT_BATCH + 1];
+                assert!(service.play_electronika_events(&too_many).is_err());
+            }
+            Err(error) => {
+                // Device-less VM: the live stream fails cleanly with WASAPI and
+                // the session stays prepared/lazy.
+                assert!(error.contains("WASAPI"), "unexpected error: {error}");
+                let status = service.electronika_status_json();
+                assert_eq!(status["prepared"], true);
+            }
+        }
+        // One-shot preview/theme still works offline after a live attempt.
+        service.stop_electronika();
+        let after = service.electronika_status_json();
+        assert_eq!(after["prepared"], true);
+        assert_eq!(after["playback"]["state"], "idle");
+        assert_eq!(after["live"], Value::Null);
         assert_eq!(service.status_json()["loaded"], false);
     }
 
