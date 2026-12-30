@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs;
 use std::io::Write;
@@ -131,7 +132,7 @@ const UPDATE_SIGNATURE_DOMAIN: &[u8] = b"DSM-UPDATE-MANIFEST-V1\0";
 const APP_SIGNATURE_DOMAIN: &[u8] = b"DSM-APP-EXECUTABLE-V1\0";
 const HELPER_SIGNATURE_DOMAIN: &[u8] = b"DSM-SECURITY-MODULE-V1\0";
 const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_SIGNATURE_BYTES: u64 = 2048;
+const MAX_SIGNATURE_BYTES: u64 = ROTATION_MAX_ENVELOPE_BYTES as u64;
 const HELPER_EXE: &str = "dsm-security.exe";
 const HELPER_SIG: &str = "dsm-security.sig";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -735,23 +736,287 @@ pub fn verify_rsa_pss_signature_ring(
     ))
 }
 
-fn verify_pinned_signature(domain: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
-    verify_rsa_pss_signature_ring(UPDATE_SIGNING_KEYS, domain, payload, signature).map(|_| ())
+/// Prefix of the rotating-token signature envelope (0.2.11-beta.3).
+pub const ROTATION_ENVELOPE_PREFIX: &str = "DSM-ROT1";
+/// Domain for the root-signed token certificate (`DSM-ROT1-CERT\0`).
+pub const ROTATION_CERT_DOMAIN: &[u8] = b"DSM-ROT1-CERT\0";
+/// Maximum lifetime of one delegated signing token (400 days).
+pub const ROTATION_MAX_TOKEN_LIFETIME_SECONDS: u64 = 400 * 86_400;
+/// Clock-skew grace window around the token validity period (like a TOTP ±1
+/// step, one day): tokens are accepted inside `issued..valid_until` ± skew.
+pub const ROTATION_CLOCK_SKEW_SECONDS: u64 = 86_400;
+/// Envelope size limit (certificate + two RSA-3072 signatures in hex).
+pub const ROTATION_MAX_ENVELOPE_BYTES: usize = 16 * 1024;
+
+/// A delegated signing token certified by a pinned root key that was inside
+/// its validity window when the signature was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedRotationToken {
+    pub token_id: String,
+    pub root_id: String,
+    pub generation: u32,
+    pub issued_unix: u64,
+    pub valid_until_unix: u64,
 }
 
-/// Verify the detached signature of `update-manifest.json` and return the id
-/// of the trusted key that verified it.
-pub fn verify_update_manifest_signature_with_key(
+/// Who vouched for a signature: a pinned root key directly (legacy raw bytes
+/// or `DSM-SIG2 key_id=<id>`) or a short-lived delegated token certified by a
+/// pinned root key (`DSM-ROT1` envelope).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifiedSigner {
+    Pinned(&'static str),
+    Rotating(VerifiedRotationToken),
+}
+
+impl VerifiedSigner {
+    /// Key id of the pinned root key or of the delegated token.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Pinned(id) => id,
+            Self::Rotating(token) => &token.token_id,
+        }
+    }
+
+    /// `true` when the signature came through a rotating delegated token.
+    pub fn is_rotating(&self) -> bool {
+        matches!(self, Self::Rotating(_))
+    }
+
+    /// Human-readable signer description for logs/JSON.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Pinned(id) => (*id).to_string(),
+            Self::Rotating(token) => format!(
+                "{} (rot token gen {}, root {}, valid until {})",
+                token.token_id, token.generation, token.root_id, token.valid_until_unix
+            ),
+        }
+    }
+}
+
+/// Current unix time in seconds (0 if the clock is before 1970).
+pub fn current_unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_rotation_envelope(signature: &[u8]) -> bool {
+    signature.len() > 512
+        && (signature.starts_with(b"DSM-ROT1\n") || signature.starts_with(b"DSM-ROT1\r\n"))
+}
+
+fn rotation_cert_payload(
+    token_id: &str,
+    generation: u32,
+    issued_unix: u64,
+    valid_until_unix: u64,
+    modulus_hex: &str,
+    exponent_hex: &str,
+) -> String {
+    format!(
+        "token_id={token_id}\ngeneration={generation}\nissued_unix={issued_unix}\nvalid_until_unix={valid_until_unix}\ntoken_modulus_hex={modulus_hex}\ntoken_exponent_hex={exponent_hex}\n"
+    )
+}
+
+/// Verify a `DSM-ROT1` envelope at an explicit time: the embedded short-lived
+/// token public key must be certified by a pinned root key (`root_id` from
+/// the ring), `token_id` must be bound to the token modulus, the token must be
+/// inside `issued_unix..valid_until_unix` ± clock skew, and the artifact
+/// signature is then verified with the token key in the artifact's domain.
+pub fn verify_rotation_envelope(
+    roots: &[PinnedRsaKey],
+    token_prefix: &str,
+    domain: &[u8],
+    payload: &[u8],
+    signature: &[u8],
+    now_unix: u64,
+) -> Result<VerifiedRotationToken, String> {
+    if roots.is_empty() {
+        return Err("нет доверенных корневых ключей".into());
+    }
+    if signature.len() > ROTATION_MAX_ENVELOPE_BYTES {
+        return Err("конверт ротации слишком большой".into());
+    }
+    let text = std::str::from_utf8(signature)
+        .map_err(|_| "конверт ротации повреждён (не UTF-8)".to_string())?;
+    let mut lines = text.lines();
+    if lines.next().unwrap_or("").trim_end_matches('\r') != ROTATION_ENVELOPE_PREFIX {
+        return Err("конверт ротации: неверный заголовок".into());
+    }
+    let mut fields: BTreeMap<&str, &str> = BTreeMap::new();
+    for raw in lines {
+        let line = raw.trim_end_matches('\r').trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| "конверт ротации: строка без '='".to_string())?;
+        match key {
+            "token_id" | "generation" | "issued_unix" | "valid_until_unix" | "root_id"
+            | "token_modulus_hex" | "token_exponent_hex" | "cert_sig" | "payload_sig" => {}
+            _ => return Err(format!("конверт ротации: неизвестное поле {key:?}")),
+        }
+        if fields.insert(key, value.trim()).is_some() {
+            return Err(format!("конверт ротации: повтор поля {key:?}"));
+        }
+    }
+    let field = |key: &str| -> Result<&str, String> {
+        fields
+            .get(key)
+            .copied()
+            .ok_or_else(|| format!("конверт ротации: нет поля {key:?}"))
+    };
+    let token_id = field("token_id")?;
+    let generation: u32 = field("generation")?
+        .parse()
+        .map_err(|_| "конверт ротации: generation не число".to_string())?;
+    let issued_unix: u64 = field("issued_unix")?
+        .parse()
+        .map_err(|_| "конверт ротации: issued_unix не число".to_string())?;
+    let valid_until_unix: u64 = field("valid_until_unix")?
+        .parse()
+        .map_err(|_| "конверт ротации: valid_until_unix не число".to_string())?;
+    let root_id = field("root_id")?;
+    let token_modulus_hex = field("token_modulus_hex")?;
+    let token_exponent_hex = field("token_exponent_hex")?;
+    let cert_sig_hex = field("cert_sig")?;
+    let payload_sig_hex = field("payload_sig")?;
+
+    if generation == 0 || generation > 1_000_000 {
+        return Err("конверт ротации: недопустимое поколение токена".into());
+    }
+    if issued_unix < 1_500_000_000 || valid_until_unix <= issued_unix {
+        return Err("конверт ротации: недопустимый срок действия токена".into());
+    }
+    if valid_until_unix - issued_unix > ROTATION_MAX_TOKEN_LIFETIME_SECONDS {
+        return Err("конверт ротации: срок действия токена превышает предел".into());
+    }
+    if now_unix.saturating_add(ROTATION_CLOCK_SKEW_SECONDS) < issued_unix {
+        return Err("токен подписи ещё не действует (проверьте системные часы)".into());
+    }
+    if now_unix > valid_until_unix.saturating_add(ROTATION_CLOCK_SKEW_SECONDS) {
+        return Err(format!(
+            "срок действия токена подписи истёк (valid_until={valid_until_unix})"
+        ));
+    }
+    let modulus = from_hex(token_modulus_hex)
+        .ok_or_else(|| "конверт ротации: битый modulus токена".to_string())?;
+    let exponent = from_hex(token_exponent_hex)
+        .ok_or_else(|| "конверт ротации: битый exponent токена".to_string())?;
+    if modulus.len() != 384 {
+        return Err("конверт ротации: токен должен быть RSA-3072 (modulus 384 байта)".into());
+    }
+    if exponent.is_empty() || exponent.len() > 8 {
+        return Err("конверт ротации: недопустимый exponent токена".into());
+    }
+    // token_id is bound to the key material: <prefix><first 8 hex SHA-256(modulus)>.
+    let mut ctx = Sha256Ctx::new()?;
+    ctx.update(&modulus)?;
+    let modulus_hash = to_hex(&ctx.finish()?);
+    let expected_id = format!("{token_prefix}{}", &modulus_hash[..8]);
+    if token_id != expected_id {
+        return Err(format!(
+            "конверт ротации: token_id {token_id:?} не соответствует ключу токена (ожидался {expected_id})"
+        ));
+    }
+    let root = roots.iter().find(|key| key.id == root_id).ok_or_else(|| {
+        format!("конверт ротации: корневой ключ {root_id:?} не входит в доверенное кольцо")
+    })?;
+    let cert_sig = from_hex(cert_sig_hex)
+        .ok_or_else(|| "конверт ротации: битая cert_sig".to_string())?;
+    let cert_body = rotation_cert_payload(
+        token_id,
+        generation,
+        issued_unix,
+        valid_until_unix,
+        token_modulus_hex,
+        token_exponent_hex,
+    );
+    verify_rsa_pss_signature(
+        root.modulus_hex,
+        root.exponent_hex,
+        ROTATION_CERT_DOMAIN,
+        cert_body.as_bytes(),
+        &cert_sig,
+    )
+    .map_err(|e| format!("сертификат токена подписи недействителен ({e})"))?;
+    let payload_sig = from_hex(payload_sig_hex)
+        .ok_or_else(|| "конверт ротации: битая payload_sig".to_string())?;
+    verify_rsa_pss_signature(
+        token_modulus_hex,
+        token_exponent_hex,
+        domain,
+        payload,
+        &payload_sig,
+    )
+    .map_err(|e| format!("подпись токена недействительна ({e})"))?;
+    Ok(VerifiedRotationToken {
+        token_id: token_id.to_string(),
+        root_id: root_id.to_string(),
+        generation,
+        issued_unix,
+        valid_until_unix,
+    })
+}
+
+/// Verifies a signature against a key ring at an explicit time: `DSM-ROT1`
+/// delegated-token envelope, `DSM-SIG2 key_id` envelope or legacy raw bytes.
+pub fn verify_rsa_pss_signature_ring_at(
+    keys: &[PinnedRsaKey],
+    token_prefix: &str,
+    domain: &[u8],
+    payload: &[u8],
+    signature: &[u8],
+    now_unix: u64,
+) -> Result<VerifiedSigner, String> {
+    if is_rotation_envelope(signature) {
+        return verify_rotation_envelope(keys, token_prefix, domain, payload, signature, now_unix)
+            .map(VerifiedSigner::Rotating);
+    }
+    verify_rsa_pss_signature_ring(keys, domain, payload, signature).map(VerifiedSigner::Pinned)
+}
+
+fn verify_pinned_signature(domain: &[u8], payload: &[u8], signature: &[u8]) -> Result<(), String> {
+    verify_rsa_pss_signature_ring_at(
+        UPDATE_SIGNING_KEYS,
+        "update-",
+        domain,
+        payload,
+        signature,
+        current_unix_time(),
+    )
+    .map(|_| ())
+}
+
+/// Verify the detached signature of `update-manifest.json` at `now_unix` and
+/// return a description of the signer (pinned key id or rotating token).
+pub fn verify_update_manifest_signature_with_key_at(
     manifest_bytes: &[u8],
     signature: &[u8],
-) -> Result<&'static str, String> {
-    verify_rsa_pss_signature_ring(
+    now_unix: u64,
+) -> Result<String, String> {
+    verify_rsa_pss_signature_ring_at(
         UPDATE_SIGNING_KEYS,
+        "update-",
         UPDATE_SIGNATURE_DOMAIN,
         manifest_bytes,
         signature,
+        now_unix,
     )
+    .map(|signer| signer.describe())
     .map_err(|e| format!("ЭЦП манифеста обновлений недействительна — обновление отклонено ({e})"))
+}
+
+/// Verify the detached signature of `update-manifest.json` and return a
+/// description of the trusted signer (pinned key id or rotating token).
+pub fn verify_update_manifest_signature_with_key(
+    manifest_bytes: &[u8],
+    signature: &[u8],
+) -> Result<String, String> {
+    verify_update_manifest_signature_with_key_at(manifest_bytes, signature, current_unix_time())
 }
 
 /// Verify the detached signature of `update-manifest.json`.
@@ -1868,6 +2133,7 @@ fn run_selftest(data_dir: &Path) -> (bool, String) {
 ///   device-info --out <file>                    (CNG device key JSON)
 ///   sign-challenge --challenge-hex <hex> --out <file>
 ///   verify-license --data-dir <path> --out <file>
+///   verify-rotation --domain <DOMAIN> --data <file> --sig <file> --out <file>
 ///   selftest --data-dir <path> --out <file>
 /// Exit codes: 0 = success, 1 = cancelled/invalid license, 2 = error.
 pub fn run_security_helper(args: &[String]) -> i32 {
@@ -1910,6 +2176,44 @@ pub fn run_security_helper(args: &[String]) -> i32 {
                 }
                 Err(_) => HELPER_EXIT_ERROR,
             }
+        }
+        Some("verify-rotation") => {
+            // verify-rotation --domain <DOMAIN> --data <file> --sig <file> --out <file>
+            if args.len() != 9
+                || args[1] != "--domain"
+                || args[3] != "--data"
+                || args[5] != "--sig"
+                || args[7] != "--out"
+            {
+                return HELPER_EXIT_ERROR;
+            }
+            let domain = format!("{}\0", args[2]);
+            let data = fs::read(&args[4]).unwrap_or_default();
+            let sig = fs::read(&args[6]).unwrap_or_default();
+            let result = verify_rsa_pss_signature_ring_at(
+                UPDATE_SIGNING_KEYS,
+                "update-",
+                domain.as_bytes(),
+                &data,
+                &sig,
+                current_unix_time(),
+            );
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            let (ok, json) = match result {
+                Ok(signer) => (
+                    true,
+                    format!(
+                        "{{\"ok\":true,\"rotating\":{},\"signer\":\"{}\"}}",
+                        signer.is_rotating(),
+                        esc(&signer.describe())
+                    ),
+                ),
+                Err(error) => (false, format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&error))),
+            };
+            if !write_output_file(&args[8], json.as_bytes()) {
+                return HELPER_EXIT_ERROR;
+            }
+            if ok { HELPER_EXIT_OK } else { HELPER_EXIT_CANCEL }
         }
         Some("selftest") => {
             if args.len() != 5 || args[1] != "--data-dir" || args[3] != "--out" {
@@ -2161,6 +2465,113 @@ mod tests {
         assert!(verify_update_manifest_signature_with_key(br#"{"schema":2}"#, envelope.as_bytes()).is_err());
         let bad_envelope = format!("{SIGNATURE_ENVELOPE_PREFIX}{UPDATE_SIGNING_KEY_ID}\nzzzz");
         assert!(verify_update_manifest_signature_with_key(payload, bad_envelope.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rotation_token_envelope_accepts_valid_window_and_rejects_tampering() {
+        // Test fixture generated by scripts/sign-release-binaries.ps1-equivalent
+        // flow (Sign-ArtifactWithRotatingToken) with the real root key:
+        // token update-002ed9ec gen 1, certified by update-5eb46e9a.
+        const ROT_ENVELOPE: &str = r#"DSM-ROT1
+token_id=update-002ed9ec
+generation=1
+issued_unix=1798637379
+valid_until_unix=1801229379
+root_id=update-5eb46e9a
+token_modulus_hex=b6145fa9e43ee0436ad61b195fe5c17522616fc04d5c375dc24216f612e9624523cba74aaca6ac7783930a226d660682cf56450def21fc91ae638bd288c063122613f5e8149f3dce1e4b758ddf0507434b25df4e30f81747facbff654f5a63a7d5599947c65c9a2d0c3fd95f1ab10aa6f00604fdb6b8839e2dcacdbf8a1cb63a24e9794a31b9bd4b5190cc7b85ed98253f97e7e3851f20824e8c984cbbd44440fdb4f4ac632f118bc27706e185c3662bdc371808358abf155383b80b6fe53727c5089bf2f5e781fdefb3a705f185efc4ee89fd1bff3b5527c7948bdeb3ced5d41c047c61e891aaddd4e128ba44279c8e6a3ec7916ed81c3042823e193eccf50a0e3b014bfff15ace3359eb161257d8c39428359d5274741f49a69cb6027b316f533dd1809c906e45527fb5c649226f01d9ca739087a2417be0c48e05c63f5daa5b0a5e601f6a32668944bc75a74daa7c2170f9a4893a09a44ba5eec55f468c936259761dc71270008434eeec54ba3089334194f019c55bc9d5af8b78f33309a5
+token_exponent_hex=010001
+cert_sig=6bf34ace7aaf1871b661e28e05433c5356479ca95494c324473c72a38098d8e9cda0114c841b494c90e210ea73d2ad5aa0573ee37e82ef5d34837a98265136a1c7695ae52fe3b5c080bc0340b238809566dd8ad2ce0d6e42c1396e04fcb795b21eb5cfcb282f9234c2e33b08503d890e6cf5b91901c98b2aeb4071cb1f9cfeeef4817ea965f22e53c9565bea8ee0784c3f658d087772b0350c4951d249a876cf5d8b7fdd76d90042751b7849283e2bcb6179ae09658e20f5451be5f3dff8c33854fe2509a2410bc8ed4f47798aa55b1f5c4f4f29f1e3f81487ca52f63af271ce2c80bb57e194dc98b8d1e99d9d7aab29810df1768d6dd687ea7e7b355d7dd7bc2bb372c7e8d6f20a3135c7ddcadbce022765a12bb125c594f8dcb74dc2319e5897e3247046ebe3244c5f1d67ee97e66dc299fd6a4f8bc6e7203d98985044373c1554520c5926c66d04556b576cfb3c8cb2144fb3b3f894fe9b71c59365cfed7c282eeb91265fe0eedf8859c3783211643da1e23f475263f3964045064e19d643
+payload_sig=15dbcc90327cb8e7580d827f065c7de4ba4137a458ce33ebd26fc7baaa3b70e87366c30f4e4e6c7392ba549bcb1be9cb5466741955e227f95db5ea71bde9bbccab8907cd799476940805a21e335153ab5e950c08e2a8de16d7aca1a77e1258fdecedd2f7b49bddaebc67ad0aff62d0b8ba039301299b4b3464a78ffa95c86f23abbbc1e9788791b6bc24fc1d6d363cf62c54a496b70e9a63dbe4a182228ed40d0aabc40b7d7bab34f0b3794eccbf981732f9dd01b47fc26cdba4fbdd78de54bd126e4e89f906c3a5998a8dc88aaac579a0569887b6576b6535aa3c094f4939bad2127416d904491b11e90e0dafad19d3439b59639422de67efd4b8b66836f9c0650bb706d7daa23504d294ea325e4a92779c21775aeeaba96ffb004db768a404c40e02816f894f35f190971f574bca53ce91e63ea7ac4750e110501018d08f08a00f243470355ca9a47b39cf0904eff0743cdc7e7507348d703cb1223c1d1822fb74f6096635f69085795b262cb80b3d726e3e2d7fbb1a8158bec23997cedbfd
+"#;
+        const ROT_PAYLOAD: &[u8] = br#"{"schema":1,"fixture":"rotation-unit-test"}"#;
+        const ROT_ISSUED: u64 = 1798637379;
+        const ROT_VALID_UNTIL: u64 = 1801229379;
+        let env = ROT_ENVELOPE.as_bytes();
+        let signer = verify_rsa_pss_signature_ring_at(
+            UPDATE_SIGNING_KEYS,
+            "update-",
+            UPDATE_SIGNATURE_DOMAIN,
+            ROT_PAYLOAD,
+            env,
+            ROT_ISSUED + 120,
+        )
+        .expect("valid rotation envelope");
+        assert!(signer.is_rotating());
+        match &signer {
+            VerifiedSigner::Rotating(token) => {
+                assert_eq!(token.token_id, "update-002ed9ec");
+                assert_eq!(token.root_id, UPDATE_SIGNING_KEY_ID);
+                assert_eq!(token.generation, 1);
+                assert_eq!(token.issued_unix, ROT_ISSUED);
+                assert_eq!(token.valid_until_unix, ROT_VALID_UNTIL);
+            }
+            _ => panic!("expected a rotating signer"),
+        }
+        assert!(signer.describe().contains("update-002ed9ec") && signer.describe().contains("gen 1"));
+        let desc = verify_update_manifest_signature_with_key_at(
+            ROT_PAYLOAD,
+            env,
+            ROT_VALID_UNTIL + ROTATION_CLOCK_SKEW_SECONDS,
+        )
+        .expect("valid until the end of the grace window");
+        assert!(desc.contains("update-002ed9ec") && desc.contains("rot token gen 1"));
+        // TOTP-style grace window: expired after valid_until + skew.
+        assert!(verify_update_manifest_signature_with_key_at(
+            ROT_PAYLOAD,
+            env,
+            ROT_VALID_UNTIL + ROTATION_CLOCK_SKEW_SECONDS + 1
+        )
+        .is_err());
+        // Not yet valid more than skew before issued_unix.
+        assert!(verify_update_manifest_signature_with_key_at(
+            ROT_PAYLOAD,
+            env,
+            ROT_ISSUED - ROTATION_CLOCK_SKEW_SECONDS - 1
+        )
+        .is_err());
+        // Tampered payload / wrong domain / wrong role prefix.
+        assert!(verify_update_manifest_signature_with_key_at(
+            br#"{"schema":1,"fixture":"tampered"}"#,
+            env,
+            ROT_ISSUED + 1
+        )
+        .is_err());
+        assert!(verify_rsa_pss_signature_ring_at(
+            UPDATE_SIGNING_KEYS,
+            "update-",
+            APP_SIGNATURE_DOMAIN,
+            ROT_PAYLOAD,
+            env,
+            ROT_ISSUED + 1
+        )
+        .is_err());
+        assert!(verify_rsa_pss_signature_ring_at(
+            UPDATE_SIGNING_KEYS,
+            "license-",
+            UPDATE_SIGNATURE_DOMAIN,
+            ROT_PAYLOAD,
+            env,
+            ROT_ISSUED + 1
+        )
+        .is_err());
+        // Structural tampering: key/id mismatch, bad generation, extra field,
+        // unknown root, missing field, flipped signature byte, lifetime limit.
+        let bad_mod = ROT_ENVELOPE.replace("token_modulus_hex=", "token_modulus_hex=00");
+        assert!(verify_update_manifest_signature_with_key_at(ROT_PAYLOAD, bad_mod.as_bytes(), ROT_ISSUED + 1).is_err());
+        let bad_gen = ROT_ENVELOPE.replace("generation=1", "generation=abc");
+        assert!(verify_update_manifest_signature_with_key_at(ROT_PAYLOAD, bad_gen.as_bytes(), ROT_ISSUED + 1).is_err());
+        let extra = format!("{ROT_ENVELOPE}bogus=1\n");
+        assert!(verify_update_manifest_signature_with_key_at(ROT_PAYLOAD, extra.as_bytes(), ROT_ISSUED + 1).is_err());
+        let unknown_root = ROT_ENVELOPE.replace("root_id=update-5eb46e9a", "root_id=update-deadbeef");
+        assert!(verify_update_manifest_signature_with_key_at(ROT_PAYLOAD, unknown_root.as_bytes(), ROT_ISSUED + 1).is_err());
+        let missing = ROT_ENVELOPE.lines().filter(|l| !l.starts_with("payload_sig=")).collect::<Vec<_>>().join("\n") + "\n";
+        assert!(verify_update_manifest_signature_with_key_at(ROT_PAYLOAD, missing.as_bytes(), ROT_ISSUED + 1).is_err());
+        let mut flipped = env.to_vec();
+        let last = flipped.len() - 2;
+        flipped[last] = if flipped[last] == b'0' { b'1' } else { b'0' };
+        assert!(verify_update_manifest_signature_with_key_at(ROT_PAYLOAD, &flipped, ROT_ISSUED + 1).is_err());
+        let too_long = ROT_ENVELOPE.replace(&format!("valid_until_unix={ROT_VALID_UNTIL}"), "valid_until_unix=18012293799");
+        assert!(verify_update_manifest_signature_with_key_at(ROT_PAYLOAD, too_long.as_bytes(), ROT_ISSUED + 1).is_err());
     }
 
     /// Release smoke test (ignored by default): verifies the actual signed

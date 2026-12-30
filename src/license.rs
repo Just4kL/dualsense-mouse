@@ -135,11 +135,15 @@ pub fn verify_token(
     if token_bytes.is_empty() || token_bytes.len() > 64 * 1024 {
         return Err("файл лицензии пуст или слишком большой".into());
     }
-    crate::secure_pin::verify_rsa_pss_signature_ring(
+    // 0.2.11-beta.3: accepts the rotating delegated-token envelope (DSM-ROT1,
+    // time-windowed like a TOTP step) as well as DSM-SIG2 and legacy raw sigs.
+    crate::secure_pin::verify_rsa_pss_signature_ring_at(
         LICENSE_SIGNING_KEYS,
+        "license-",
         LICENSE_TOKEN_DOMAIN,
         token_bytes,
         signature,
+        now,
     )
     .map_err(|e| format!("подпись лицензии недействительна ({e})"))?;
     let claims: LicenseClaims =

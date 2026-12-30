@@ -18,7 +18,11 @@
 #>
 param(
     [string]$DistDir = '',
-    [string]$SigningKeyPath = ''
+    [string]$SigningKeyPath = '',
+    [string]$TokenDir = '',
+    [switch]$NoTokenRotation,
+    [int]$TokenValidDays = 0,
+    [int]$TokenRotationDays = 0
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'signing-common.ps1')
@@ -36,11 +40,21 @@ try {
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing release binary: $exe" }
         $data = [System.IO.File]::ReadAllBytes($exe)
         if ($data.Length -eq 0) { throw "Empty release binary: $exe" }
-        $sig = Sign-UpdateData $rsa $t.Domain $data
         $sigPath = Join-Path $DistDir $t.Sig
-        Write-UpdateSignatureFile $sigPath $rsa 'update' $sig
-        if (-not (Test-UpdateSignature $rsa $t.Domain $data $sig)) { throw "Signature verification failed for $exe" }
-        Write-Host ("Signed {0} -> {1} ({2} bytes, {3}, key {4})" -f $t.Exe, $t.Sig, $sig.Length, $t.Domain, (Get-SigningKeyId $rsa 'update'))
+        $rotated = $false
+        if (-not $NoTokenRotation) {
+            $rotated = Sign-ArtifactWithRotatingToken -Path $sigPath -Role 'update' -Domain $t.Domain -Data $data -RootKeyPath $SigningKeyPath -TokenDir $TokenDir -ValidDays $TokenValidDays -RotationDays $TokenRotationDays
+        }
+        if ($rotated) {
+            $chk = [System.IO.File]::ReadAllBytes($sigPath)
+            if (-not (Test-EnvelopeSignatureWithRotation $rsa 'update' $t.Domain $data $chk)) { throw "Rotating signature verification failed for $exe" }
+            Write-Host ("Signed {0} -> {1} (rotating token envelope, {2})" -f $t.Exe, $t.Sig, $t.Domain)
+        } else {
+            $sig = Sign-UpdateData $rsa $t.Domain $data
+            Write-UpdateSignatureFile $sigPath $rsa 'update' $sig
+            if (-not (Test-UpdateSignature $rsa $t.Domain $data $sig)) { throw "Signature verification failed for $exe" }
+            Write-Host ("Signed {0} -> {1} ({2} bytes, {3}, key {4})" -f $t.Exe, $t.Sig, $sig.Length, $t.Domain, (Get-SigningKeyId $rsa 'update'))
+        }
     }
 } finally {
     $rsa.Dispose()

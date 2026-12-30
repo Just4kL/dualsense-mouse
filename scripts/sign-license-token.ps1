@@ -26,7 +26,11 @@
 param(
     [Parameter(Mandatory = $true)][string]$TokenPath,
     [Parameter(Mandatory = $true)][string]$SigPath,
-    [string]$SigningKeyPath = ''
+    [string]$SigningKeyPath = '',
+    [string]$TokenDir = '',
+    [switch]$NoTokenRotation,
+    [int]$TokenValidDays = 0,
+    [int]$TokenRotationDays = 0
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'signing-common.ps1')
@@ -38,9 +42,18 @@ if (-not (Test-Path -LiteralPath $TokenPath -PathType Leaf)) { throw "Token file
 $data = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $TokenPath).Path)
 $rsa = Import-UpdateSigningKey $SigningKeyPath
 try {
-    $sig = Sign-UpdateData $rsa 'DSM-ENTITLEMENT-TOKEN-V1' $data
-    Write-UpdateSignatureFile $SigPath $rsa 'license' $sig
-    Write-Host ("Signed license token -> {0} ({1} bytes, key {2})" -f $SigPath, $sig.Length, (Get-SigningKeyId $rsa 'license'))
+    $rotated = $false
+    if (-not $NoTokenRotation) {
+        $rotated = Sign-ArtifactWithRotatingToken -Path $SigPath -Role 'license' -Domain 'DSM-ENTITLEMENT-TOKEN-V1' -Data $data -RootKeyPath $SigningKeyPath -TokenDir $TokenDir -ValidDays $TokenValidDays -RotationDays $TokenRotationDays
+    }
+    if ($rotated) {
+        $chk = [System.IO.File]::ReadAllBytes($SigPath)
+        if (-not (Test-EnvelopeSignatureWithRotation $rsa 'license' 'DSM-ENTITLEMENT-TOKEN-V1' $data $chk)) { throw 'Rotating license signature verification failed' }
+    } else {
+        $sig = Sign-UpdateData $rsa 'DSM-ENTITLEMENT-TOKEN-V1' $data
+        Write-UpdateSignatureFile $SigPath $rsa 'license' $sig
+        Write-Host ("Signed license token -> {0} ({1} bytes, key {2})" -f $SigPath, $sig.Length, (Get-SigningKeyId $rsa 'license'))
+    }
 } finally {
     $rsa.Dispose()
 }

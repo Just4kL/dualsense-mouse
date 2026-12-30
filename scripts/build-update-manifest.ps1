@@ -47,7 +47,11 @@ param(
     [string]$SigningKeyPath = '',
     [ValidateSet('direct', 'free', 'shareware', 'steam')]
     [string]$Edition = 'direct',
-    [switch]$SkipModuleZips
+    [switch]$SkipModuleZips,
+    [string]$TokenDir = '',
+    [switch]$NoTokenRotation,
+    [int]$TokenValidDays = 0,
+    [int]$TokenRotationDays = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,7 +71,7 @@ function Assert-SignedBinary([string]$ExeName, [string]$Domain) {
     if (-not (Test-Path -LiteralPath $sig -PathType Leaf)) { throw "Missing signature: $sig (run scripts\sign-release-binaries.ps1)" }
     $data = [System.IO.File]::ReadAllBytes($exe)
     $sigData = [System.IO.File]::ReadAllBytes($sig)
-    if (-not (Test-UpdateSignature $signingRsa $Domain $data $sigData)) {
+    if (-not (Test-EnvelopeSignatureWithRotation $signingRsa 'update' $Domain $data $sigData)) {
         throw "$ExeName signature is invalid or stale (run scripts\sign-release-binaries.ps1, then rebuild MSI/portable zip)"
     }
 }
@@ -226,14 +230,26 @@ $json = ($manifest | ConvertTo-Json -Depth 12)
 $manifestPath = Join-Path $DistDir 'update-manifest.json'
 Write-Utf8NoBom $manifestPath ($json + "`n")
 $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
-$sig = Sign-UpdateData $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes
 $sigPath = Join-Path $DistDir 'update-manifest.json.sig'
-Write-UpdateSignatureFile $sigPath $signingRsa 'update' $sig
-if (-not (Test-UpdateSignature $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $sig)) {
-    $signingRsa.Dispose()
-    throw 'Internal error: manifest signature verification failed'
+$rotated = $false
+if (-not $NoTokenRotation) {
+    $rotated = Sign-ArtifactWithRotatingToken -Path $sigPath -Role 'update' -Domain 'DSM-UPDATE-MANIFEST-V1' -Data $manifestBytes -RootKeyPath $SigningKeyPath -TokenDir $TokenDir -ValidDays $TokenValidDays -RotationDays $TokenRotationDays
 }
-Write-Host ("Update manifest signing key id: {0}" -f (Get-SigningKeyId $signingRsa 'update'))
+if ($rotated) {
+    $envSig = [System.IO.File]::ReadAllBytes($sigPath)
+    if (-not (Test-EnvelopeSignatureWithRotation $signingRsa 'update' 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $envSig)) {
+        $signingRsa.Dispose()
+        throw 'Internal error: rotating manifest signature verification failed'
+    }
+} else {
+    $sig = Sign-UpdateData $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes
+    Write-UpdateSignatureFile $sigPath $signingRsa 'update' $sig
+    if (-not (Test-UpdateSignature $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $sig)) {
+        $signingRsa.Dispose()
+        throw 'Internal error: manifest signature verification failed'
+    }
+    Write-Host ("Update manifest signing key id: {0}" -f (Get-SigningKeyId $signingRsa 'update'))
+}
 $signingRsa.Dispose()
 
 # Update SHA256SUMS.txt for the release assets that exist (portable zip is optional).

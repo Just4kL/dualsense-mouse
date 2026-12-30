@@ -1,0 +1,241 @@
+version: 1
+project:
+  name: dualsense-mouse
+
+# Smart QA check cache: quietloop hashes each job's inputs (and keyCommands)
+# and skips a job that already passed on exactly the same inputs. It never
+# skips a failure, and --force runs everything.
+#
+# Usage (from the repo root):
+#   quietloop quick                     # unit + host smokes (no 17-minute web-ui)
+#   quietloop full                      # everything, including the web-ui CDP suite
+#   quietloop run web-ui --force        # re-run only the web-ui suite
+#   $env:DSM_QA_EXE = 'C:\...\stage\DualSenseMouse.exe'; quietloop full
+# Without DSM_QA_EXE the suites use dist\DualSenseMouse.exe as before.
+
+defaults:
+  timeout: 45m
+  # Docs and build output never influence the host QA checks; the built EXE
+  # is covered separately by keyCommands below (including the stage build).
+  inputs:
+    - "**"
+    - "!**/*.md"
+    - "!docs/**"
+    - "!target/**"
+    - "!**/target/**"
+    - "!tests/qa/reports/**"
+    - "!.claude/**"
+
+keyCommands:
+  - - powershell
+    - -NoProfile
+    - -Command
+    - '$p = if ($env:DSM_QA_EXE) { $env:DSM_QA_EXE } else { Join-Path (Get-Location) "dist\DualSenseMouse.exe" }; $h = if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash } else { "missing" }; $s = Join-Path (Get-Location) "dist\extensions\stt\stt.exe"; $sh = if (Test-Path -LiteralPath $s) { (Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash } else { "missing" }; "exe=$h stt=$sh"'
+
+jobs:
+  unit:
+    description: Cargo unit suites (host, dsm-audio, dsm-reporter, swipe-keypad, stt)
+    adapter: junit
+    timeout: 30m
+    inputs:
+      - "src/**"
+      - "crates/**"
+      - "extensions/**"
+      - "assets/**"
+      - "driver/**"
+      - "tests/fixtures/**"
+      - "tests/qa/suite-unit.ps1"
+      - "tests/qa/common.ps1"
+      - "tests/qa/quietloop-suite.ps1"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+    with:
+      run:
+        - powershell
+        - -NoProfile
+        - -ExecutionPolicy
+        - Bypass
+        - -File
+        - tests/qa/quietloop-suite.ps1
+        - -Suite
+        - unit
+        - -OutJson
+        - .claude/state/qa/unit.json
+        - -JunitOut
+        - .claude/state/qa/unit.junit.xml
+      report: .claude/state/qa/unit.junit.xml
+
+  web-ui:
+    description: Headless Edge / CDP web-ui suite (1440x900 and 390x844)
+    adapter: junit
+    timeout: 45m
+    inputs:
+      - "src/**"
+      - "scripts/**"
+      - "driver/**"
+      - "extensions/**"
+      - "assets/**"
+      - "dist/**"
+      - "tests/fixtures/**"
+      - "tests/qa/suite-web-ui.ps1"
+      - "tests/qa/common.ps1"
+      - "tests/qa/cdp-eval.ps1"
+      - "tests/qa/quietloop-suite.ps1"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+    with:
+      run:
+        - powershell
+        - -NoProfile
+        - -ExecutionPolicy
+        - Bypass
+        - -File
+        - tests/qa/quietloop-suite.ps1
+        - -Suite
+        - web-ui
+        - -OutJson
+        - .claude/state/qa/web-ui.json
+        - -JunitOut
+        - .claude/state/qa/web-ui.junit.xml
+      report: .claude/state/qa/web-ui.junit.xml
+
+  buttons:
+    description: Buttons / pause / watchdog smoke
+    adapter: junit
+    timeout: 10m
+    inputs:
+      - "tests/qa/suite-buttons-smoke.ps1"
+      - "tests/qa/common.ps1"
+      - "tests/qa/quietloop-suite.ps1"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "dist/**"
+    with:
+      run:
+        - powershell
+        - -NoProfile
+        - -ExecutionPolicy
+        - Bypass
+        - -File
+        - tests/qa/quietloop-suite.ps1
+        - -Suite
+        - buttons-smoke
+        - -OutJson
+        - .claude/state/qa/buttons-smoke.json
+        - -JunitOut
+        - .claude/state/qa/buttons-smoke.junit.xml
+      report: .claude/state/qa/buttons-smoke.junit.xml
+
+  reporter:
+    description: Reporter mock-server smoke
+    adapter: junit
+    timeout: 10m
+    inputs:
+      - "tests/qa/suite-reporter-smoke.ps1"
+      - "tests/qa/common.ps1"
+      - "tests/qa/quietloop-suite.ps1"
+      - "crates/dsm-reporter/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "dist/**"
+    with:
+      run:
+        - powershell
+        - -NoProfile
+        - -ExecutionPolicy
+        - Bypass
+        - -File
+        - tests/qa/quietloop-suite.ps1
+        - -Suite
+        - reporter-smoke
+        - -OutJson
+        - .claude/state/qa/reporter-smoke.json
+        - -JunitOut
+        - .claude/state/qa/reporter-smoke.junit.xml
+      report: .claude/state/qa/reporter-smoke.junit.xml
+
+  stt:
+    description: STT extension smoke
+    adapter: junit
+    timeout: 15m
+    inputs:
+      - "tests/qa/suite-stt-smoke.ps1"
+      - "tests/qa/common.ps1"
+      - "tests/qa/quietloop-suite.ps1"
+      - "extensions/stt/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "dist/**"
+    with:
+      run:
+        - powershell
+        - -NoProfile
+        - -ExecutionPolicy
+        - Bypass
+        - -File
+        - tests/qa/quietloop-suite.ps1
+        - -Suite
+        - stt-smoke
+        - -OutJson
+        - .claude/state/qa/stt-smoke.json
+        - -JunitOut
+        - .claude/state/qa/stt-smoke.junit.xml
+      report: .claude/state/qa/stt-smoke.junit.xml
+
+  artifacts:
+    description: dist artifact checks (release staging; optional outside a release)
+    adapter: junit
+    optional: true
+    timeout: 10m
+    inputs:
+      - "tests/qa/suite-artifacts.ps1"
+      - "tests/qa/common.ps1"
+      - "tests/qa/quietloop-suite.ps1"
+      - "dist/**"
+      - "installer/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+    with:
+      run:
+        - powershell
+        - -NoProfile
+        - -ExecutionPolicy
+        - Bypass
+        - -File
+        - tests/qa/quietloop-suite.ps1
+        - -Suite
+        - artifacts
+        - -OutJson
+        - .claude/state/qa/artifacts.json
+        - -JunitOut
+        - .claude/state/qa/artifacts.junit.xml
+      report: .claude/state/qa/artifacts.junit.xml
+
+workflows:
+  quick:
+    description: Fast host QA (cargo unit + smokes, no headless Edge web-ui)
+    jobs:
+      - - unit
+        - buttons
+        - reporter
+        - stt
+  full:
+    description: Full host QA including the headless Edge web-ui suite
+    jobs:
+      - - unit
+        - buttons
+        - reporter
+        - stt
+      - - web-ui
+  qa:
+    description: Alias for full
+    jobs:
+      - - unit
+        - buttons
+        - reporter
+        - stt
+      - - web-ui

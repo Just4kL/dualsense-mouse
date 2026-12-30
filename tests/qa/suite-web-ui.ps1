@@ -626,6 +626,52 @@ try {
                 Assert-Qa -Name 'security_signing_keys_rotation_ring_static' -Condition $keyRingOk -Detail ("updateRing=" + ($spSrc -match 'UPDATE_SIGNING_KEYS') + " licenseRing=" + ($licSrc -match 'LICENSE_SIGNING_KEYS') + " envelope=" + ($spSrc -match 'DSM-SIG2 key_id=') + " scripts=" + ($scSrc -match 'Write-UpdateSignatureFile')) -Severity 'severe' -Category 'security'
             } catch { Assert-Qa -Name 'security_signing_keys_rotation_ring_static' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'security' }
 
+            # 0.2.11-beta.3 (Security): rotating signing tokens (DSM-ROT1): root
+            # key certifies a short-lived RSA-3072 token, TOTP-like validity
+            # window +/- 1 day, automatic rotation in signing scripts.
+            $rotOk = $false; $rotDetail = ''
+            try {
+                $spR = Get-Content (Join-Path $repo 'src\secure_pin.rs') -Raw -Encoding UTF8
+                $licR = Get-Content (Join-Path $repo 'src\license.rs') -Raw -Encoding UTF8
+                $srFile = Join-Path $repo 'scripts\signing-rotation.ps1'
+                $sr = if (Test-Path -LiteralPath $srFile) { Get-Content $srFile -Raw -Encoding UTF8 } else { '' }
+                $rst = Join-Path $repo 'scripts\rotate-signing-token.ps1'
+                $rstTxt = if (Test-Path -LiteralPath $rst) { Get-Content $rst -Raw -Encoding UTF8 } else { '' }
+                $bumR = Get-Content (Join-Path $repo 'scripts\build-update-manifest.ps1') -Raw -Encoding UTF8
+                $srbR = Get-Content (Join-Path $repo 'scripts\sign-release-binaries.ps1') -Raw -Encoding UTF8
+                $sltR = Get-Content (Join-Path $repo 'scripts\sign-license-token.ps1') -Raw -Encoding UTF8
+                $scR = Get-Content (Join-Path $repo 'scripts\signing-common.ps1') -Raw -Encoding UTF8
+                $rotStatic = ($spR -match 'DSM-ROT1') -and ($spR -match 'ROTATION_CERT_DOMAIN') -and ($spR -match 'verify_rotation_envelope') -and ($spR -match 'ROTATION_CLOCK_SKEW_SECONDS') -and ($spR -match 'verify_rsa_pss_signature_ring_at') -and ($spR -match 'VerifiedRotationToken') -and ($licR -match 'verify_rsa_pss_signature_ring_at') -and ($sr -match 'Get-ActiveRotationToken') -and ($sr -match 'New-RotationToken') -and ($sr -match 'Sign-ArtifactWithRotatingToken') -and ($sr -match 'Write-RotationSignatureFile') -and ($sr -match 'Test-EnvelopeSignatureWithRotation') -and ($rstTxt -match 'ForceNew') -and ($scR -match 'signing-rotation\.ps1') -and ($bumR -match 'Sign-ArtifactWithRotatingToken') -and ($srbR -match 'Sign-ArtifactWithRotatingToken') -and ($sltR -match 'Sign-ArtifactWithRotatingToken') -and ($bumR -match 'Test-EnvelopeSignatureWithRotation')
+                # PowerShell round-trip with the real root key when present (skipped otherwise).
+                $rotRound = $true; $rotRoundDetail = 'skipped'
+                $rootKeyPath = Join-Path $env:LOCALAPPDATA 'DualSenseMouse\release-signing\update-signing-key.xml'
+                if ((Test-Path -LiteralPath $rootKeyPath -PathType Leaf) -and (Test-Path -LiteralPath $srFile -PathType Leaf)) {
+                    $rotTmp = Join-Path $env:TEMP ('dsm-rot-qa-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+                    try {
+                        . (Join-Path $repo 'scripts\signing-common.ps1')
+                        $tA = Get-ActiveRotationToken -Role update -RootKeyPath $rootKeyPath -TokenDir $rotTmp
+                        $tA2 = Get-ActiveRotationToken -Role update -RootKeyPath $rootKeyPath -TokenDir $rotTmp
+                        $tB = Get-ActiveRotationToken -Role update -RootKeyPath $rootKeyPath -TokenDir $rotTmp -ForceNew
+                        $pData = [Text.Encoding]::UTF8.GetBytes('{"qa":"rotation-roundtrip"}')
+                        $pSig = Join-Path $rotTmp 'payload.sig'
+                        $signed = Sign-ArtifactWithRotatingToken -Path $pSig -Role 'update' -Domain 'DSM-UPDATE-MANIFEST-V1' -Data $pData -RootKeyPath $rootKeyPath -TokenDir $rotTmp
+                        $envB = [IO.File]::ReadAllBytes($pSig)
+                        $rootR = Import-UpdateSigningKey $rootKeyPath
+                        try {
+                            $vGood = Test-EnvelopeSignatureWithRotation $rootR 'update' 'DSM-UPDATE-MANIFEST-V1' $pData $envB
+                            $vBad = Test-EnvelopeSignatureWithRotation $rootR 'update' 'DSM-UPDATE-MANIFEST-V1' ([Text.Encoding]::UTF8.GetBytes('{"qa":"tampered"}')) $envB
+                            $vWrongRole = Test-EnvelopeSignatureWithRotation $rootR 'license' 'DSM-UPDATE-MANIFEST-V1' $pData $envB
+                        } finally { $rootR.Dispose() }
+                        $envTxt = [Text.Encoding]::UTF8.GetString($envB)
+                        $rotRound = ($tA.token_id -like 'update-*') -and ([int]$tA.generation -eq 1) -and ($tA2.token_id -eq $tA.token_id) -and ([int]$tB.generation -eq 2) -and ($tB.token_id -ne $tA.token_id) -and ($tB.root_id -eq 'update-5eb46e9a') -and ($envTxt.StartsWith('DSM-ROT1')) -and ($envTxt -match 'payload_sig=') -and ($envTxt -match 'cert_sig=') -and $signed -and $vGood -and (-not $vBad) -and (-not $vWrongRole)
+                        $rotRoundDetail = ("id=" + $tA.token_id + " gen=" + $tA.generation + "->" + $tB.generation + " newId=" + ($tB.token_id -ne $tA.token_id) + " signed=" + $signed + " good=" + $vGood + " tampered=" + $vBad + " wrongRole=" + $vWrongRole)
+                    } finally { Remove-Item -LiteralPath $rotTmp -Recurse -Force -ErrorAction SilentlyContinue }
+                }
+                $rotOk = $rotStatic -and $rotRound
+                $rotDetail = ("static=" + $rotStatic + " roundtrip=" + $rotRound + " [" + $rotRoundDetail + "]")
+            } catch { $rotOk = $false; $rotDetail = "err=" + $_.Exception.Message }
+            Assert-Qa -Name 'security_rotation_token_static_and_script_roundtrip' -Condition $rotOk -Detail $rotDetail -Severity 'severe' -Category 'security'
+
             # 0.2.11-beta.2 (iteration 2): Master Orchestra themes + conductor maneuvers.
             $mxPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'pass', 'over'); theme = 'master-epic' } -TimeoutSec 90
             $mxPlan = $mxPrep.electronika.plan
@@ -1904,6 +1950,119 @@ new Promise(async res => {
                 $spOk = ($null -eq $sp.error) -and ($sp.active -eq 'screen-simple') -and ($sp.wrap -eq $true) -and (@('neutral','dualsense','xbox') -contains [string]$sp.shape0) -and ($sp.vis0 -eq 'block') -and ($sp.photo -eq $true) -and ($sp.xboxPhoto -eq $true) -and ([int]$sp.tags -ge 10) -and ([int]$sp.aux -eq 2) -and ($sp.oldDspad -eq $false) -and ([int]$sp.segBtns -eq 4) -and ($sp.remember -eq $true) -and ([string]$sp.modeStatus -match 'Режим') -and ([int]$sp.wPct -ge 300) -and ($sp.xbox.shape -eq 'xbox') -and ($sp.xbox.display -eq 'block') -and ($sp.xbox.advShape -eq 'xbox') -and ($sp.xbox.active -eq $true) -and ([string]$sp.xbox.modeStatus -match 'Xbox') -and ($sp.ds.shape -eq 'dualsense') -and ($sp.ds.display -eq 'block') -and ($sp.ds.photo -eq $true) -and ($sp.ds.active -eq $true) -and ($sp.linkOk -eq $true) -and ($sp.live.cross -eq $true) -and ($sp.live.l2 -eq $true) -and ($sp.live.advCross -eq $true) -and ([string]$sp.live.hint -match 'cross') -and ($sp.liveCleared -eq $true) -and ([int]$sp.docScroll -le [int]$sp.innerW + 1) -and ($sp.restored -eq 'screen-gamepad')
                 Assert-Qa -Name 'edge_cdp_0211_simple_mode_live_photo_gamepad_and_settings' -Condition $spOk -Detail ("active=" + $sp.active + " wrap=" + $sp.wrap + "/" + $sp.shape0 + "/vis=" + $sp.vis0 + " photo=" + $sp.photo + "/" + $sp.xboxPhoto + " tags=" + $sp.tags + " aux=" + $sp.aux + " old=" + $sp.oldDspad + " seg=" + $sp.segBtns + " rem=" + $sp.remember + " w=" + $sp.wPct + "/" + $sp.cardW + " xbox=" + $sp.xbox.shape + "/" + $sp.xbox.display + "/" + $sp.xbox.advShape + "/" + $sp.xbox.active + " ds=" + $sp.ds.shape + "/" + $sp.ds.display + "/" + $sp.ds.photo + " live=" + $sp.live.cross + "/" + $sp.live.l2 + "/" + $sp.live.advCross + "/cleared=" + $sp.liveCleared + " scroll=" + $sp.docScroll + "/" + $sp.innerW + " restored=" + $sp.restored + " modeStatus=" + $sp.modeStatus + " err=" + $sp.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0211_simple_mode_live_photo_gamepad_and_settings' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.11-beta.3 UX/UI refactor: Simple hierarchy (hero -> live gamepad ->
+            # scenarios -> gyro -> compact clock), folded clock colours, slim compact
+            # banner, Audio screen tiles/transport grid and Electronika select grid.
+            $uxRefPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    const out = {};
+    try {
+      const q = s => document.querySelector(s);
+      const rect = el => { const r = el.getBoundingClientRect(); return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) }; };
+      const overlap = (a, b) => !(a.r <= b.l + 1 || b.r <= a.l + 1 || a.b <= b.t + 1 || b.b <= a.t + 1);
+      const simpleBtn = q('#ui-mode-switch [data-ui-mode="simple"]'); if (simpleBtn) simpleBtn.click();
+      await sleep(1500);
+      const col = [...document.querySelectorAll('#screen-simple .simple-col-main > section')];
+      out.simpleOrder = col.map(s => s.id || s.className.replace(/\bcard\b/g, '').trim().split(/\s+/).join('-'));
+      const fold = q('#simple-clock-card details.clock-colors-fold');
+      out.fold = { exists: !!fold, open: fold ? fold.open : null, summary: fold ? (fold.querySelector('summary') || {}).textContent || '' : '', inputs: fold ? fold.querySelectorAll('[data-clock-color]').length : 0, inSimple: fold ? !!fold.closest('#simple-clock-card') : false };
+      out.simplePad = !!q('#simple-pad-wrap') && !!q('#simple-pad-wrap .pad-shape[data-shape] image.pad-photo');
+      const ban = q('#banners .banner.is-compact');
+      out.banner = ban ? { text: (ban.textContent || '').replace(/\s+/g, ' ').trim(), h: Math.round(ban.getBoundingClientRect().height), display: getComputedStyle(ban).display, align: getComputedStyle(ban).alignItems } : null;
+      out.bannerCount = document.querySelectorAll('#banners .banner').length;
+      const adv = q('#ui-mode-switch [data-ui-mode="advanced"]'); if (adv) adv.click();
+      await sleep(700);
+      const navA = q('#nav [data-nav="audio"]'); if (navA) navA.click();
+      await sleep(1100);
+      const meta = q('#screen-audio .audio-meta');
+      const tiles = meta ? [...meta.children] : [];
+      const tr = tiles.map(rect);
+      let tilesOverlap = false;
+      for (let i = 0; i < tr.length; i++) for (let j = i + 1; j < tr.length; j++) if (overlap(tr[i], tr[j])) tilesOverlap = true;
+      let labelBelowValue = true;
+      for (const tile of tiles) { const dt = tile.querySelector('dt'), dd = tile.querySelector('dd'); if (!dt || !dd) continue; const a = rect(dt), b = rect(dd); if (b.t + 1 < a.b) labelBelowValue = false; }
+      out.audio = {
+        metaTiles: tiles.length,
+        metaCols: meta ? getComputedStyle(meta).gridTemplateColumns.split(' ').length : 0,
+        tilesOverlap, labelBelowValue,
+        tileMinW: tr.length ? Math.min(...tr.map(x => x.w)) : 0,
+        btns: document.querySelectorAll('#screen-audio .audio-btns button').length,
+        gridCols: (() => { const t = q('#screen-audio .audio-transport'); return t ? getComputedStyle(t).gridTemplateColumns.split(' ').length : 0; })(),
+        seekTop: q('#screen-audio .audio-seek') ? rect(q('#screen-audio .audio-seek')).t : 0,
+        volTop: q('#screen-audio .audio-volume') ? rect(q('#screen-audio .audio-volume')).t : 0,
+        btnsTop: q('#screen-audio .audio-btns') ? rect(q('#screen-audio .audio-btns')).t : 0,
+        exportLabels: document.querySelectorAll('#screen-audio .audio-export label').length,
+        scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth), innerW: innerWidth,
+        cardW: q('#screen-audio .audio-card') ? rect(q('#screen-audio .audio-card')).w : 0,
+      };
+      const navE = q('#nav [data-nav="electronika"]'); if (navE) navE.click();
+      await sleep(1700);
+      const pick = q('#el-audio-pick') || q('.el-audio-pick');
+      const fields = pick ? [...pick.querySelectorAll('.el-audio-field')] : [];
+      const fr = fields.map(rect);
+      const card = q('#el-audio-card');
+      const cardR = card ? rect(card) : null;
+      out.electronika = {
+        fields: fields.length,
+        themeW: fr[0] ? fr[0].w : 0,
+        condTop: fr[1] ? fr[1].t : 0, bitTop: fr[2] ? fr[2].t : 0,
+        condW: fr[1] ? fr[1].w : 0, bitW: fr[2] ? fr[2].w : 0,
+        pickW: pick ? rect(pick).w : 0,
+        heights: [...(pick ? pick.querySelectorAll('select') : [])].map(s => Math.round(s.getBoundingClientRect().height)),
+        fits: !!(cardR && fr.length === 3 && fr.every(x => x.r <= cardR.r + 1 && x.l >= cardR.l - 1)),
+        scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth), innerW: innerWidth,
+      };
+      const navG = q('#nav [data-nav="gamepad"]'); if (navG) navG.click();
+      await sleep(500);
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__uxRef = JSON.stringify(out);
+    res(out);
+  })();
+})
+'@
+            try {
+                $ux = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $uxRefPre -Expression 'window.__uxRef || "{}"').Value | ConvertFrom-Json
+                $ord = @($ux.simpleOrder)
+                $iHero = [Array]::IndexOf($ord, 'simple-hero'); $iPad = [Array]::IndexOf($ord, 'simple-gamepad-card'); $iScen = [Array]::IndexOf($ord, 'simple-scenarios'); $iGyro = [Array]::IndexOf($ord, 'simple-gyro-card'); $iClock = [Array]::IndexOf($ord, 'simple-clock-card'); $iDrv = [Array]::IndexOf($ord, 'simple-driver-card')
+                $orderOk = ($iHero -eq 0) -and ($iPad -eq 1) -and ($iScen -eq 2) -and ($iGyro -eq 3) -and ($iClock -eq 4) -and ($iDrv -eq 5)
+                $foldOk = ($ux.fold.exists -eq $true) -and ($ux.fold.open -eq $false) -and ($ux.fold.inSimple -eq $true) -and ([int]$ux.fold.inputs -eq 9) -and ([string]$ux.fold.summary -match 'Цвета цифр')
+                $banOk = ($null -ne $ux.banner) -and ([string]$ux.banner.text -match 'dry-run') -and ([int]$ux.banner.h -le 48) -and ($ux.banner.display -eq 'flex') -and ($ux.banner.align -eq 'center')
+                $auOk = ([int]$ux.audio.metaTiles -eq 6) -and ([int]$ux.audio.metaCols -eq 3) -and ($ux.audio.tilesOverlap -eq $false) -and ($ux.audio.labelBelowValue -eq $true) -and ([int]$ux.audio.tileMinW -ge 90) -and ([int]$ux.audio.btns -eq 4) -and ([int]$ux.audio.gridCols -eq 3) -and ([math]::Abs([int]$ux.audio.seekTop - [int]$ux.audio.btnsTop) -le 14) -and ([math]::Abs([int]$ux.audio.volTop - [int]$ux.audio.btnsTop) -le 14) -and ([int]$ux.audio.exportLabels -eq 5) -and ([int]$ux.audio.scrollW -le [int]$ux.audio.innerW + 1)
+                $elOk = ([int]$ux.electronika.fields -eq 3) -and ([math]::Abs([int]$ux.electronika.themeW - [int]$ux.electronika.pickW) -le 2) -and ([math]::Abs([int]$ux.electronika.condTop - [int]$ux.electronika.bitTop) -le 2) -and ([math]::Abs([int]$ux.electronika.condW - [int]$ux.electronika.bitW) -le 3) -and ($ux.electronika.fits -eq $true) -and (@($ux.electronika.heights | Where-Object { $_ -lt 30 -or $_ -gt 46 }).Count -eq 0)
+                $uxOk = ($null -eq $ux.error) -and ($ux.simplePad -eq $true) -and $orderOk -and $foldOk -and $banOk -and $auOk -and $elOk
+                Assert-Qa -Name 'edge_cdp_0211_ux_refactor_simple_order_clock_fold_banner_audio_electronika' -Condition $uxOk -Detail ("order=" + ($ord -join '>') + " fold=" + $ux.fold.exists + "/" + $ux.fold.open + "/" + $ux.fold.inputs + " bannerH=" + $(if ($ux.banner) { $ux.banner.h } else { 'x' }) + " audioMeta=" + $ux.audio.metaTiles + "/" + $ux.audio.metaCols + "/ov=" + $ux.audio.tilesOverlap + "/lab=" + $ux.audio.labelBelowValue + "/minW=" + $ux.audio.tileMinW + " transport=" + $ux.audio.btns + "/" + $ux.audio.gridCols + "/" + $ux.audio.btnsTop + "," + $ux.audio.seekTop + "," + $ux.audio.volTop + " export=" + $ux.audio.exportLabels + " el=" + $ux.electronika.fields + "/" + $ux.electronika.themeW + "/" + $ux.electronika.pickW + "/" + $ux.electronika.condTop + "," + $ux.electronika.bitTop + "/" + $ux.electronika.condW + "," + $ux.electronika.bitW + "/" + ($ux.electronika.heights -join ',') + " scroll=" + $ux.audio.scrollW + "/" + $ux.audio.innerW + " err=" + $ux.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_ux_refactor_simple_order_clock_fold_banner_audio_electronika' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.11-beta.3: 390x844 audio screen keeps 2-column stat tiles and a
+            # single-column transport without horizontal page overflow.
+            $uxMobPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  await sleep(700);
+  const nav = document.querySelector('#nav [data-nav="audio"]'); if (nav) nav.click();
+  await sleep(1100);
+  res(1);
+})
+'@
+            $uxMobExpr = @'
+JSON.stringify((function(){
+  const q = s => document.querySelector(s);
+  const meta = q('#screen-audio .audio-meta'), tr = q('#screen-audio .audio-transport'), card = q('#screen-audio .audio-card');
+  const cr = card ? card.getBoundingClientRect() : null;
+  const tiles = meta ? [...meta.children].map(e => e.getBoundingClientRect()) : [];
+  let overlap = false;
+  for (let i = 0; i < tiles.length; i++) for (let j = i + 1; j < tiles.length; j++) { const a = tiles[i], b = tiles[j]; if (!(a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)) overlap = true; }
+  return { active: (document.querySelector('.screen.is-active') || {}).id || '', metaCols: meta ? getComputedStyle(meta).gridTemplateColumns.split(' ').length : 0, tiles: tiles.length, overlap, trCols: tr ? getComputedStyle(tr).gridTemplateColumns.split(' ').length : 0, cardW: cr ? Math.round(cr.width) : 0, cardR: cr ? Math.round(cr.right) : 0, innerW: innerWidth, scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) };
+})())
+'@
+            try {
+                $uxm = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 3600 -PreExpression $uxMobPre -Expression $uxMobExpr).Value | ConvertFrom-Json
+                $uxmOk = ($uxm.active -eq 'screen-audio') -and ([int]$uxm.metaCols -eq 2) -and ([int]$uxm.tiles -eq 6) -and ($uxm.overlap -eq $false) -and ([int]$uxm.trCols -eq 1) -and ([int]$uxm.cardW -gt 280) -and ([int]$uxm.cardR -le [int]$uxm.innerW) -and ([int]$uxm.scrollW -le [int]$uxm.innerW + 1)
+                Assert-Qa -Name 'edge_cdp_0211_ux_refactor_audio_mobile_390' -Condition $uxmOk -Detail ("active=" + $uxm.active + " meta=" + $uxm.metaCols + "/" + $uxm.tiles + "/ov=" + $uxm.overlap + " tr=" + $uxm.trCols + " card=" + $uxm.cardW + "/" + $uxm.cardR + "/" + $uxm.innerW + " scroll=" + $uxm.scrollW) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_ux_refactor_audio_mobile_390' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
             # 0.2.11-beta: Audio UI - MP3 source shown as MP3, FLAC container/bit-depth switch, render + download.
             $uiMp3Bytes = [IO.File]::ReadAllBytes((Join-Path $repo 'tests\fixtures\audio\tone-1s-stereo.mp3'))

@@ -5511,6 +5511,20 @@
       return '<label class="clock-color-item"><span>' + m[1] + '</span>' +
         '<input type="color" data-clock-color="' + m[0] + '" aria-label="' + m[1] + '" value="#edf3fd"></label>';
     }).join('');
+    const colorsInner =
+        '<div class="clock-color-all-row">' +
+          '<label class="clock-color-all-label" for="' + scope + '-clock-color-all"><span>Цвет для всех элементов</span>' +
+            '<input type="color" id="' + scope + '-clock-color-all" data-clock-color-all aria-label="Цвет для всех элементов" value="#edf3fd"></label>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-clock-apply-all>Применить ко всему</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-clock-reset-colors>Сбросить цвета</button>' +
+        '</div>' +
+        '<div class="clock-color-grid">' + markers + '</div>' +
+        '<span class="hint">Каждый маркер можно окрасить отдельно; «Применить ко всему» задаёт один цвет для всех цифр, двоеточий, дня и даты. Смена гаммы сбрасывает индивидуальные цвета.</span>';
+    // 0.2.11-beta.3 UX: in Simple the per-marker colours fold behind a summary so
+    // the home screen stays compact; Settings -> Appearance keeps them open.
+    const colorsPanel = '<div class="clock-colors-panel">' + (isSimple
+      ? '<details class="clock-colors-fold"><summary class="clock-colors-title">Цвета цифр и надписей</summary>' + colorsInner + '</details>'
+      : '<div class="clock-colors-title">Цвета цифр и надписей</div>' + colorsInner) + '</div>';
     return '<div class="clock-controls" data-clock-controls="' + scope + '">' +
       '<div class="clock-tuning-row">' +
         '<label class="mini-field clock-palette-field" for="' + selId + '"><span>Цветовая гамма часов</span>' +
@@ -5523,17 +5537,7 @@
         '</div>' +
       '</div>' +
       '<span class="hint clock-palette-note" id="' + noteId + '">' + initialClockPaletteNote() + '</span>' +
-      '<div class="clock-colors-panel">' +
-        '<div class="clock-colors-title">Цвета цифр и надписей</div>' +
-        '<div class="clock-color-all-row">' +
-          '<label class="clock-color-all-label" for="' + scope + '-clock-color-all"><span>Цвет для всех элементов</span>' +
-            '<input type="color" id="' + scope + '-clock-color-all" data-clock-color-all aria-label="Цвет для всех элементов" value="#edf3fd"></label>' +
-          '<button type="button" class="btn btn-soft btn-sm" data-clock-apply-all>Применить ко всему</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-clock-reset-colors>Сбросить цвета</button>' +
-        '</div>' +
-        '<div class="clock-color-grid">' + markers + '</div>' +
-        '<span class="hint">Каждый маркер можно окрасить отдельно; «Применить ко всему» задаёт один цвет для всех цифр, двоеточий, дня и даты. Смена гаммы сбрасывает индивидуальные цвета.</span>' +
-      '</div>' +
+      colorsPanel +
     '</div>';
   }
   function updateClockControlsDom(pref, resolved, colors, lean) {
@@ -6410,11 +6414,6 @@
     const app = (state.config && state.config.app) || {};
     return '<div class="simple-wrap">' +
       '<div class="simple-col simple-col-main">' +
-      '<section class="card simple-clock" id="simple-clock-card">' +
-        '<div class="card-head"><div><div class="eyebrow">Часы</div><h2 class="card-title">Ретро-часы</h2>' +
-          '<p class="card-desc">Цвет и наклон цифр в шапке. Большое окно часов и тонкая настройка — в разделе «Настройки → Оформление».</p></div></div>' +
-        '<div class="simple-clock-palette">' + clockControlsHtml('simple', app) + '</div>' +
-      '</section>' +
       '<section class="card simple-hero">' +
         '<div class="simple-hero-top">' +
           '<div class="simple-conn"><span class="status-dot" id="simple-conn-dot" data-state="idle" aria-hidden="true"></span>' +
@@ -6461,6 +6460,11 @@
         '<div class="card-head"><div><div class="eyebrow">Гироскоп</div><h2 class="card-title">Прицеливание движением</h2>' +
           '<p class="card-desc">Наклоняйте DualSense, чтобы двигать курсор. Включите прицеливание и проверьте направление по стрелке.</p></div></div>' +
         '<div id="simple-gyro-body">' + gyroSimpleBodyHtml() + '</div>' +
+      '</section>' +
+      '<section class="card simple-clock" id="simple-clock-card">' +
+        '<div class="card-head"><div><div class="eyebrow">Часы</div><h2 class="card-title">Ретро-часы</h2>' +
+          '<p class="card-desc">Цвет и наклон цифр в шапке. Большое окно часов и тонкая настройка — в разделе «Настройки → Оформление».</p></div></div>' +
+        '<div class="simple-clock-palette">' + clockControlsHtml('simple', app) + '</div>' +
       '</section>' +
       '<section class="card simple-driver-card" id="simple-driver-card" data-state="neutral">' +
         '<span class="simple-driver-icon" aria-hidden="true">' + ICON.info + '</span>' +
@@ -6855,10 +6859,12 @@
             '</dl>' +
           '</div>' +
           '<div class="audio-transport">' +
-            '<button type="button" class="btn btn-primary btn-sm" data-audio-play>Играть</button>' +
-            '<button type="button" class="btn btn-soft btn-sm" data-audio-pause>Пауза</button>' +
-            '<button type="button" class="btn btn-soft btn-sm" data-audio-resume>Продолжить</button>' +
-            '<button type="button" class="btn btn-soft btn-sm" data-audio-stop>Стоп</button>' +
+            '<div class="audio-btns">' +
+              '<button type="button" class="btn btn-primary btn-sm" data-audio-play>Играть</button>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-audio-pause>Пауза</button>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-audio-resume>Продолжить</button>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-audio-stop>Стоп</button>' +
+            '</div>' +
             '<label class="audio-seek"><span class="audio-label">Позиция</span>' +
               '<input type="range" min="0" max="1" step="0.05" value="0" data-audio-seek aria-label="Позиция">' +
               '<output data-audio-out="position">0.00</output></label>' +

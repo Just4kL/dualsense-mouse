@@ -86,3 +86,32 @@ WAV 4 формата × 2 частоты × 1/2 канала, `render`, `export-
 «Настроить без геймпада» (`#ob-skip`), если rc9.8 показывает стартовый экран
 подключения без живого контроллера (отключается ключом `-NoSkipOnboarding`).
 EN-аудит `rc96_english_ui_no_russian_leftovers` обходит и экран «Аудио».
+
+## Умный кэш проверок (quietloop)
+
+Чтобы не гонять одни и те же QA-проверки на неизменённых входах, в корне
+репозитория лежит `quietloop.yml`, а в `tests/qa/quietloop-suite.ps1` — адаптер
+между JSON-отчётами `suite-*.ps1` (они всегда выходят с кодом 0) и JUnit XML,
+который читает quietloop (`adapter: junit`). quietloop
+(https://github.com/litsense-labs/quietloop, MIT; Node.js 22+) установлен
+глобально (`npm install -g quietloop`), состояние кэша/логов — в
+`.claude/state/` (в `.gitignore`). Проверка считается по хэшу входов job'а,
+команде, манифестам и `keyCommands` (SHA-256 исполняемого EXE и `stt.exe`);
+успешный job на тех же входах пропускается, упавший — запускается снова;
+`--force` запускает всё принудительно.
+
+```powershell
+$env:Path = "$env:LOCALAPPDATA\Programs\nodejs;$env:Path"   # Node.js 22+ (если ещё не в PATH)
+$env:DSM_QA_EXE = 'C:\...\stage\DualSenseMouse.exe'         # stage-сборка; без переменной — dist\DualSenseMouse.exe
+quietloop quick          # unit + buttons + reporter + stt (без 15-минутного web-ui)
+quietloop full           # всё, включая web-ui (headless Edge/CDP)
+quietloop run web-ui --force
+quietloop why web-ui     # из чего состоит ключ и будет ли job пропущен
+```
+
+В `quick`/`full` шаги идут так: сначала параллельно `unit`, `buttons`,
+`reporter`, `stt`, затем `web-ui`. `artifacts` (проверка `dist`, версии и
+подписей) — отдельный optional-job, в рабочие workflow не входит: запускать
+`quietloop run artifacts` после staging релиза. Скрипты `suite-*.ps1` и
+`run-qa.ps1` остаются полностью самодостаточными; quietloop — надстройка для
+повторных прогонов QA.

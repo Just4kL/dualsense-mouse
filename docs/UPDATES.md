@@ -1346,3 +1346,69 @@ PIN, неверный PIN (счётчик попыток), обнаружени�
   `DSM-SIG2`, неизвестный `key_id` и испорченные данные; QA-проверка
   `security_signing_keys_rotation_ring_static` — наличие колец/конверта в коде и
   скриптах.
+
+## Внутренняя ротация токена подписи — DSM-ROT1 (0.2.11-beta.3)
+
+Замечание: «токен подписи не имеет ротации; необходим механизм по типу Google
+Authentication для внутренней ротации токена подписи».
+
+- **Модель.** Корневой RSA-3072 ключ (`UPDATE_SIGNING_KEYS` /
+  `LICENSE_SIGNING_KEYS`, приватная часть вне репозитория) выпускает
+  короткоживущий **токен подписи** — отдельную пару RSA-3072. Корень
+  подписывает сертификат токена (домен `DSM-ROT1-CERT\0`):
+  `token_id`, `generation`, `issued_unix`, `valid_until_unix`,
+  `token_modulus_hex`, `token_exponent_hex`; `token_id` =
+  `<update-|license->` + первые 8 hex SHA-256(модуля токена).
+- **Конверт подписи** (`*.sig`, `license.sig`):
+  ```
+  DSM-ROT1
+  token_id=update-xxxxxxxx
+  generation=7
+  issued_unix=1798637327
+  valid_until_unix=1801229327
+  root_id=update-5eb46e9a
+  token_modulus_hex=<768 hex>
+  token_exponent_hex=010001
+  cert_sig=<RSA-PSS/SHA-256 корня над каноническим текстом сертификата>
+  payload_sig=<RSA-PSS/SHA-256 токена в домене артефакта>
+  ```
+- **Проверка (`src/secure_pin.rs`).** `verify_rotation_envelope` /
+  `verify_rsa_pss_signature_ring_at`: `root_id` ищется в кольце, `cert_sig`
+  проверяется корневым ключом, `token_id` сверяется с модулем токена, срок
+  жизни ≤ 400 суток, время — в окне `issued_unix..valid_until_unix` с льготой
+  **±1 сутки** (аналог соседних шагов TOTP в Google Authenticator).
+  `DSM-SIG2 key_id=…` и legacy-сырые 384-байтные подписи по-прежнему
+  принимаются. `MAX_SIGNATURE_BYTES` поднят до 16 КБ (конверт ~2,5 КБ).
+  `verify_update_manifest_signature_with_key[_at]` возвращает описание
+  подписанта (`update-…` или `update-… (rot token gen N, root …, valid until
+  …)`), апдейтер пишет его в журнал. `license::verify_token` принимает
+  `DSM-ROT1` с токеном роли `license-`.
+- **Ротация в скриптах.** `scripts/signing-rotation.ps1` (подключается из
+  `signing-common.ps1`):
+  - `Get-ActiveRotationToken` / `New-RotationToken` — автоматически создают
+    токен при отсутствии и перевыпускают каждые `RotationDays` (обновления:
+    14 дней при сроке 30; лицензии: 180 при сроке 365), поколение +1; старый
+    токен остаётся действителен до `valid_until` (перекрытие);
+  - `Sign-ArtifactWithRotatingToken` пишет `DSM-ROT1`-конверт
+    (`Write-RotationSignatureFile`); `Test-EnvelopeSignatureWithRotation`
+    проверяет конверт в PowerShell;
+  - `build-update-manifest.ps1`, `sign-release-binaries.ps1`,
+    `sign-license-token.ps1` используют ротацию по умолчанию; флаги
+    `-NoTokenRotation`, `-TokenDir`, `-TokenValidDays`, `-TokenRotationDays`
+    управляют поведением (без токена/корня — откат к прямому `DSM-SIG2`);
+  - `scripts/rotate-signing-token.ps1 -Status` — статус активного токена,
+    `-ForceNew` — принудительная ротация.
+- **Хранение.** Токены (включая приватный ключ токена) — вне репозитория:
+  `%LOCALAPPDATA%\DualSenseMouse\release-signing\tokens\<role>-token.json`,
+  файл и папка с ACL только для текущего пользователя; корневой ключ остаётся
+  офлайн.
+- **Проверка вручную:** `dsm-security.exe verify-rotation --domain
+  DSM-UPDATE-MANIFEST-V1 --data <file> --sig <file> --out <result.json>`.
+- **Тесты:** `secure_pin::tests::rotation_token_envelope_accepts_valid_window_and_rejects_tampering`
+  (реальный конверт, подписанный тестовым токеном через корневой ключ);
+  PowerShell round-trip (создание → повторное использование → `-ForceNew`
+  gen+1 → подпись → `Test-EnvelopeSignatureWithRotation`: good=True,
+  tampered=False, wrongDomain=False); Rust `verify-rotation`: exit 0,
+  `rotating:true` для валидного конверта и exit 1 для изменённых данных;
+  лицензия: `sign-license-token.ps1` с ротацией → `dsm-security.exe
+  verify-license` valid=true, подмена JSON → valid=false.

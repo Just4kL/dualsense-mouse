@@ -93,13 +93,15 @@
 }
 
 /* 0.2.11-beta.1 (iteration 2): theme + conductor selects in the game audio card */
-.el-audio-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 4px; }
-.el-audio-pick .el-mini-label { margin: 0; }
-.el-audio-pick .el-select {
-  min-width: 0; max-width: 100%; flex: 1 1 140px; padding: 5px 8px; border-radius: 8px;
+.el-audio-pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; margin: 8px 0 6px; align-items: end; }
+.el-audio-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.el-audio-field-theme { grid-column: 1 / -1; }
+.el-audio-field .el-mini-label { margin: 0; }
+.el-audio-field .el-select {
+  width: 100%; min-width: 0; max-width: 100%; flex: none; padding: 6px 8px; border-radius: 9px;
   border: 1px solid var(--line, rgba(255,255,255,0.16));
   background: var(--surface-2, rgba(255,255,255,0.06));
-  color: inherit; font: inherit; font-size: 0.82rem;
+  color: inherit; font: inherit; font-size: 12.5px; min-height: 34px; height: 34px;
 }
-.el-audio-pick .el-select option { color: #111; background: #fff; }
-@media (max-width: 520px) { .el-audio-pick .el-select { flex-basis: 100%; } }
+.el-audio-field .el-select option { color: #111; background: #fff; }
+@media (max-width: 520px) { .el-audio-pick { grid-template-columns: minmax(0, 1fr); } }

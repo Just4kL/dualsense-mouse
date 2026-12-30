@@ -24,3 +24,6 @@
 /dist/extensions/stt/*.tzf
 /dist/extensions/stt/*.onnx
 /dist/extensions/stt/*.tpar
+
+# quietloop smart check cache, logs and journals
+/.claude/state/

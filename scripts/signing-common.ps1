@@ -74,3 +74,6 @@ function Test-UpdateSignature($Rsa, [string]$Domain, [byte[]]$Data, [byte[]]$Sig
     $payload = Get-UpdateSignPayload $Domain $Data
     return $Rsa.VerifyData($payload, $Signature, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pss)
 }
+
+# 0.2.11-beta.3: rotating signing tokens (DSM-ROT1 envelopes)
+. (Join-Path $PSScriptRoot 'signing-rotation.ps1')

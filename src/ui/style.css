@@ -284,29 +284,40 @@ h1, h2, h3, h4 { font-family: var(--font-display); }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: 600 13.5px/1 var(--font); white-space: nowrap; cursor: pointer; user-select: none; transition: background var(--t-med) ease, border-color var(--t-med) ease, color var(--t-med) ease, transform var(--t-fast) ease, opacity var(--t-med) ease; }
 
 /* ---------- 0.2.11 Audio Engine card (lazy WAV/MIDI player + export) ---------- */
-.audio-card { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+/* 0.2.11-beta.3 UX refactor: sectioned card (source + stat tiles, transport bar,
+   export row) so labels/values never collide on 1440 or 390. */
+.audio-card { padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; }
 .audio-card .card-head { margin-bottom: 0; }
-.audio-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px 22px; align-items: start; }
-.audio-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.audio-label { font-size: 12px; font-weight: 700; color: var(--text-2); letter-spacing: .01em; }
+.audio-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 14px 18px; align-items: stretch; }
+.audio-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg-soft); }
+.audio-label { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: .045em; text-transform: uppercase; }
 .audio-file { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
 .audio-source-name { font: 600 13px/1.4 var(--mono); color: var(--text); overflow-wrap: anywhere; min-width: 0; }
-.audio-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; margin: 0; }
-.audio-meta > div { display: flex; justify-content: space-between; gap: 10px; min-width: 0; border-bottom: 1px dashed var(--border); padding-bottom: 4px; }
-.audio-meta dt { color: var(--muted); font-size: 12px; }
-.audio-meta dd { margin: 0; font: 600 12px/1.35 var(--mono); color: var(--text); text-align: right; overflow-wrap: anywhere; }
-.audio-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.audio-seek { display: flex; align-items: center; gap: 10px; flex: 1 1 220px; min-width: 0; }
+.audio-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; align-content: stretch; }
+.audio-meta > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-soft); }
+.audio-meta dt { color: var(--muted); font-size: 11px; line-height: 1.25; font-weight: 600; }
+.audio-meta dd { margin: 0; font: 600 13px/1.3 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.audio-transport { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(150px, 210px); align-items: center; gap: 10px 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--bg-soft); }
+.audio-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.audio-seek { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .audio-seek input[type="range"], .audio-volume input[type="range"] { width: 100%; accent-color: var(--blue); }
-.audio-volume { display: flex; align-items: center; gap: 8px; flex: 0 1 190px; min-width: 150px; }
+.audio-seek output { min-width: 42px; text-align: right; font: 600 12px/1 var(--mono); color: var(--muted); }
+.audio-seek .audio-label, .audio-volume .audio-label { text-transform: none; letter-spacing: .01em; white-space: nowrap; }
+.audio-volume { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .audio-volume output { min-width: 38px; text-align: right; font: 600 12px/1 var(--mono); color: var(--muted); }
-.audio-export { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.audio-export { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .audio-export label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
 .audio-export .select { width: auto; min-width: 92px; min-height: 34px; padding: 6px 30px 6px 10px; font-size: 12.5px; }
 .audio-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .audio-message { min-height: 18px; margin: 0; }
+@media (max-width: 1080px) {
+  .audio-transport { grid-template-columns: minmax(0, 1fr); }
+  .audio-seek, .audio-volume { width: 100%; }
+}
 @media (max-width: 760px) {
+  .audio-card { padding: 16px 14px; }
   .audio-grid { grid-template-columns: minmax(0, 1fr); }
+  .audio-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .audio-actions { margin-left: 0; }
 }
 .btn svg { width: 16px; height: 16px; flex: none; }
@@ -3668,3 +3679,47 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
 #simple-pad-wrap .pad-aux-btn { pointer-events: none; }
 #simple-pad-wrap .pad-zone { cursor: default; }
 #simple-pad-wrap .pad-svg { max-width: 100%; }
+
+/* ==========================================================================
+   0.2.11-beta.3 UX/UI refactor: shared radius scale, compact controls
+   ========================================================================== */
+:root {
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+}
+.card { border-radius: var(--radius-xl); }
+.btn { border-radius: var(--radius-md); }
+.btn-sm { border-radius: var(--radius-sm); }
+.banner.is-compact { border-radius: var(--radius-lg); }
+
+/* Slim single-line info banner (dry-run notice etc.): override the legacy
+   .banner-copy/.banner-title rules and the two-line block layout. */
+.banner.is-compact { padding: 7px 12px; gap: 9px; font-size: 12.3px; line-height: 1.35; }
+.banner.is-compact > svg { width: 16px; height: 16px; margin-top: 0; }
+.banner.is-compact .banner-body { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1px 8px; }
+.banner.is-compact .banner-body b { display: inline; font-size: 12.5px; }
+.banner.is-compact .banner-text { color: var(--text-2); }
+
+/* Simple screen: collapsible per-marker clock colours keep the home card compact */
+.clock-colors-fold { border-top: 1px dashed var(--border); padding-top: 10px; }
+.clock-colors-fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 700; color: var(--text-2); border-radius: var(--radius-sm); }
+.clock-colors-fold > summary::-webkit-details-marker { display: none; }
+.clock-colors-fold > summary::after { content: '+'; font-weight: 700; color: var(--muted); padding: 0 4px; }
+.clock-colors-fold[open] > summary::after { content: '−'; }
+.clock-colors-fold[open] > summary { margin-bottom: 10px; }
+.clock-colors-fold[open] > .clock-color-all-row { margin-bottom: 8px; }
+.clock-colors-fold > .clock-color-grid { margin-bottom: 8px; }
+.simple-clock .clock-colors-panel { margin-top: 2px; }
+
+/* Electronika «Звук игры»: theme on its own row, tempo + bit depth side by side */
+.el-audio-pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; margin: 8px 0 6px; align-items: end; }
+.el-audio-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.el-audio-field-theme { grid-column: 1 / -1; }
+.el-audio-field .el-mini-label { margin: 0; }
+.el-audio-field .el-select { width: 100%; min-width: 0; flex: none; padding: 6px 8px; border-radius: var(--radius-sm, 9px); border: 1px solid var(--border); background: var(--surface-2); color: inherit; font: inherit; font-size: 12.5px; min-height: 34px; }
+.el-audio-field .el-select option { color: #111; background: #fff; }
+@media (max-width: 520px) { .el-audio-pick { grid-template-columns: minmax(0, 1fr); } }
