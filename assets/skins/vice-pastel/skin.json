@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "vice-pastel",
+  "name": "Vice Pastel · Palms & Neon",
+  "version": "1.0.0",
+  "author": "Just4Sense",
+  "description_ru": "Пастельный закат, пальмы, неон и плавные 3D-слои в духе GTA 6. Оригинальная шкурка Just4Sense.",
+  "description_en": "Pastel sunset, palms, neon and smooth 3D layers in a GTA 6 mood. Original Just4Sense skin.",
+  "license": "Just4Sense original assets",
+  "min_app_version": "0.2.12",
+  "palette": {
+    "bg": "#1B0F2E",
+    "bg2": "#3A1450",
+    "surface": "#2A1745",
+    "accent": "#FF7EB6",
+    "accent2": "#5CE1E6",
+    "text": "#FFF1E0",
+    "muted": "#F4C7DE",
+    "glow": "#FF9E7A"
+  },
+  "layers": [
+    { "id": "sky", "kind": "sky", "depth": 0.08, "opacity": 1.0, "speed": 0.35, "color_a": "#2B1756", "color_b": "#FF9E7A", "color_c": "#FFD37A" },
+    { "id": "sun", "kind": "sun", "depth": 0.18, "opacity": 0.95, "speed": 0.4, "color_a": "#FFE08A", "color_b": "#FF5FA2" },
+    { "id": "clouds", "kind": "clouds", "depth": 0.28, "opacity": 0.55, "speed": 0.35, "color_a": "#FFD1E8", "color_b": "#B58CFF" },
+    { "id": "ocean", "kind": "ocean", "depth": 0.38, "opacity": 0.78, "speed": 0.5, "color_a": "#5CE1E6", "color_b": "#3B2B8F" },
+    { "id": "grid", "kind": "grid", "depth": 0.5, "opacity": 0.42, "speed": 0.55, "color_a": "#FF7EB6", "color_b": "#7B4DFF" },
+    { "id": "palms", "kind": "image", "asset": "palms.svg", "depth": 0.68, "opacity": 0.92, "speed": 0.55, "color_a": "#FF7EB6", "color_b": "#5CE1E6" },
+    { "id": "cruiser", "kind": "image", "asset": "cruiser.svg", "depth": 0.62, "opacity": 0.96, "speed": 0.7, "color_a": "#FF7EB6", "color_b": "#5CE1E6" },
+    { "id": "sign", "kind": "image", "asset": "vice-sign.svg", "depth": 0.8, "opacity": 0.95, "speed": 0.45, "color_a": "#FFF1E0", "color_b": "#FF7EB6" },
+    { "id": "particles", "kind": "particles", "depth": 0.95, "opacity": 0.7, "speed": 0.75, "color_a": "#FFF1D6", "color_b": "#FF7EB6", "color_c": "#5CE1E6" },
+    { "id": "scanlines", "kind": "scanlines", "depth": 1.15, "opacity": 0.16, "speed": 0.2, "color_a": "#FFF1E0", "color_b": "#1B0F2E" },
+    { "id": "vignette", "kind": "vignette", "depth": 1.3, "opacity": 0.68, "speed": 0.0, "color_a": "#1B0F2E", "color_b": "#1B0F2E" }
+  ],
+  "reactions": [
+    { "trigger": "button-any", "effect": "ripple", "strength": 0.9 },
+    { "trigger": "button-cross", "effect": "glow-pulse", "target": "sun", "strength": 0.85 },
+    { "trigger": "button-circle", "effect": "particle-burst", "strength": 0.75 },
+    { "trigger": "button-square", "effect": "color-flash", "strength": 0.55 },
+    { "trigger": "button-triangle", "effect": "glow-pulse", "target": "sign", "strength": 0.8 },
+    { "trigger": "stick-left", "effect": "parallax-tilt", "strength": 1.0 },
+    { "trigger": "stick-right", "effect": "parallax-tilt", "strength": 0.55 },
+    { "trigger": "screen-change", "effect": "screen-shimmer", "strength": 0.55 },
+    { "trigger": "hover", "effect": "glow-pulse", "target": "sign", "strength": 0.3 },
+    { "trigger": "power-on", "effect": "color-flash", "strength": 0.6 },
+    { "trigger": "power-off", "effect": "color-flash", "strength": 0.45 },
+    { "trigger": "charging", "effect": "glow-pulse", "target": "sun", "strength": 0.35 }
+  ],
+  "audio": {
+    "enabled": true,
+    "ambient": "vice-sunset",
+    "ui": true,
+    "spatial": true,
+    "splash": "vice-splash",
+    "power_on": "vice-power-on",
+    "power_off": "vice-power-off",
+    "bpm": 96
+  }
+}

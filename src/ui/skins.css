@@ -1,0 +1,328 @@
+/* ==========================================================================
+   0.2.12 — animated UI skins (declarative manifest + trusted runtime)
+   Layout: full-viewport layers behind the app, translucent glass cards on top.
+   ========================================================================== */
+
+#skin-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  display: none;
+  background: #1B0F2E;
+  contain: strict;
+}
+body.has-skin #skin-stage { display: block; }
+body.has-skin .fx-under { opacity: 0.18; }
+body.has-skin {
+  background: var(--skin-bg, #1B0F2E) !important;
+  --bg: var(--skin-bg, #1B0F2E);
+  --bg-soft: var(--skin-bg2, #3A1450);
+  --surface: color-mix(in srgb, var(--skin-surface, #2A1745) 78%, transparent);
+  --surface-2: color-mix(in srgb, var(--skin-surface, #2A1745) 86%, #000 6%);
+  --surface-3: color-mix(in srgb, var(--skin-surface, #2A1745) 92%, #fff 4%);
+  --border: color-mix(in srgb, var(--skin-accent, #FF7EB6) 26%, transparent);
+  --border-strong: color-mix(in srgb, var(--skin-accent2, #5CE1E6) 44%, transparent);
+  --text: var(--skin-text, #FFF1E0);
+  --text-2: color-mix(in srgb, var(--skin-text, #FFF1E0) 88%, var(--skin-muted, #F4C7DE));
+  --muted: var(--skin-muted, #F4C7DE);
+  --faint: color-mix(in srgb, var(--skin-muted, #F4C7DE) 78%, transparent);
+  --blue-ink: var(--skin-accent2, #5CE1E6);
+  --violet-ink: var(--skin-accent, #FF7EB6);
+  --focus-ring: var(--skin-accent2, #5CE1E6);
+}
+body.has-skin .sidebar {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--skin-bg2, #3A1450) 72%, transparent),
+    color-mix(in srgb, var(--skin-bg, #1B0F2E) 82%, transparent) 72%);
+  border-right-color: color-mix(in srgb, var(--skin-accent, #FF7EB6) 28%, transparent);
+  backdrop-filter: blur(18px) saturate(1.15);
+}
+body.has-skin .topbar {
+  background: color-mix(in srgb, var(--skin-bg, #1B0F2E) 56%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--skin-accent, #FF7EB6) 26%, transparent);
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+body.has-skin .card {
+  background: color-mix(in srgb, var(--skin-surface, #2A1745) 72%, transparent);
+  border-color: color-mix(in srgb, var(--skin-accent, #FF7EB6) 22%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 16%, transparent), 0 16px 36px rgba(10, 4, 26, 0.32);
+  backdrop-filter: blur(14px) saturate(1.12);
+}
+body.has-skin .card:hover {
+  border-color: color-mix(in srgb, var(--skin-accent2, #5CE1E6) 42%, transparent);
+}
+body.has-skin .btn-primary {
+  background: linear-gradient(135deg, var(--skin-accent, #FF7EB6), var(--skin-glow, #FF9E7A));
+  border-color: transparent;
+  color: #23102F;
+}
+body.has-skin .nav-item.is-active {
+  background: color-mix(in srgb, var(--skin-accent, #FF7EB6) 22%, transparent);
+  color: var(--skin-text, #FFF1E0);
+}
+body.has-skin .topbar .save-pill { background: color-mix(in srgb, var(--skin-surface, #2A1745) 82%, transparent); }
+
+#skin-stage .skin-layer {
+  position: absolute;
+  inset: 0;
+  opacity: var(--sk-op, 1);
+  transform:
+    translate3d(calc(var(--sk-tilt-x, 0) * var(--sk-depth, 0.5) * -16px),
+                calc(var(--sk-tilt-y, 0) * var(--sk-depth, 0.5) * -11px), 0)
+    scale(calc(1 + var(--sk-depth, 0.5) * 0.028));
+  transition: transform 180ms ease-out, opacity 300ms ease, filter 180ms ease;
+  will-change: transform;
+}
+#skin-stage .skin-layer[data-blend="screen"] { mix-blend-mode: screen; }
+#skin-stage .skin-layer[data-blend="overlay"] { mix-blend-mode: overlay; }
+#skin-stage .skin-layer[data-blend="soft-light"] { mix-blend-mode: soft-light; }
+
+/* sky */
+#skin-stage .skin-kind-sky {
+  background: linear-gradient(180deg, var(--sk-a, #2B1756) 0%, var(--sk-b, #FF9E7A) 64%, var(--sk-c, #FFD37A) 100%);
+}
+#skin-stage .skin-kind-sky::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(90% 55% at 50% 96%, color-mix(in srgb, var(--sk-b, #FF9E7A) 55%, transparent), transparent 70%);
+  animation: skin-sky-breathe calc(14s / var(--sk-speed, 1)) ease-in-out infinite alternate;
+}
+
+/* sun */
+#skin-stage .skin-kind-sun {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#skin-stage .skin-kind-sun::before {
+  content: "";
+  width: min(34vw, 360px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 35%, #FFF4C2 0 8%, transparent 34%),
+    linear-gradient(180deg, var(--sk-a, #FFE08A) 0%, var(--sk-b, #FF5FA2) 78%);
+  box-shadow: 0 0 90px color-mix(in srgb, var(--sk-b, #FF5FA2) 55%, transparent),
+              0 0 190px color-mix(in srgb, var(--sk-a, #FFE08A) 32%, transparent);
+  transform: translateY(-8vh);
+  animation: skin-sun-pulse calc(7s / var(--sk-speed, 1)) ease-in-out infinite alternate;
+}
+#skin-stage .skin-kind-sun::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: calc(50% - 8vh);
+  width: min(34vw, 360px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: repeating-linear-gradient(180deg,
+    transparent 0 52%, color-mix(in srgb, #1B0F2E 78%, transparent) 52% 56%,
+    transparent 56% 62%, color-mix(in srgb, #1B0F2E 78%, transparent) 62% 67%,
+    transparent 67% 74%, color-mix(in srgb, #1B0F2E 78%, transparent) 74% 80%,
+    transparent 80% 88%, color-mix(in srgb, #1B0F2E 78%, transparent) 88% 96%);
+  opacity: 0.75;
+}
+
+/* clouds */
+#skin-stage .skin-kind-clouds .skin-cloud {
+  position: absolute;
+  height: 9vh;
+  min-height: 44px;
+  width: 28vw;
+  min-width: 210px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--sk-a, #FFD1E8), var(--sk-b, #B58CFF), transparent);
+  filter: blur(16px);
+  opacity: 0.8;
+  animation: skin-cloud-drift calc(42s / var(--sk-speed, 1)) linear infinite;
+}
+#skin-stage .skin-kind-clouds .skin-cloud:nth-child(1) { top: 12%; left: -30%; animation-delay: -4s; }
+#skin-stage .skin-kind-clouds .skin-cloud:nth-child(2) { top: 26%; left: -20%; width: 36vw; opacity: 0.55; animation-duration: calc(58s / var(--sk-speed, 1)); animation-delay: -19s; }
+#skin-stage .skin-kind-clouds .skin-cloud:nth-child(3) { top: 40%; left: -25%; width: 30vw; opacity: 0.45; animation-duration: calc(50s / var(--sk-speed, 1)); animation-delay: -31s; }
+#skin-stage .skin-kind-clouds .skin-cloud:nth-child(4) { top: 6%; left: -18%; width: 22vw; opacity: 0.5; animation-duration: calc(66s / var(--sk-speed, 1)); animation-delay: -12s; }
+
+/* ocean */
+#skin-stage .skin-kind-ocean {
+  top: 62%;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sk-a, #5CE1E6) 62%, transparent) 0%, var(--sk-b, #3B2B8F) 92%);
+  opacity: var(--sk-op, 0.78);
+}
+#skin-stage .skin-kind-ocean::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(180deg,
+    transparent 0 10px,
+    color-mix(in srgb, #FFF1E0 32%, transparent) 10px 11px,
+    transparent 11px 24px);
+  mask-image: linear-gradient(180deg, transparent, #000 30%, #000 85%, transparent);
+  animation: skin-ocean-shimmer calc(7s / var(--sk-speed, 1)) linear infinite;
+}
+
+/* synthwave perspective grid */
+#skin-stage .skin-kind-grid {
+  top: auto;
+  bottom: -6%;
+  height: 44%;
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--sk-a, #FF7EB6) 68%, transparent) 2px, transparent 2px),
+    linear-gradient(90deg, color-mix(in srgb, var(--sk-b, #7B4DFF) 68%, transparent) 2px, transparent 2px);
+  background-size: 64px 48px;
+  transform-origin: 50% 100%;
+  transform: perspective(380px) rotateX(62deg);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 26%, #000 100%);
+  animation: skin-grid-scroll calc(2.6s / var(--sk-speed, 1)) linear infinite;
+  opacity: var(--sk-op, 0.42);
+  transition: none;
+}
+
+/* image layer */
+#skin-stage .skin-kind-image { display: flex; align-items: flex-end; justify-content: center; }
+#skin-stage .skin-kind-image img {
+  max-width: 100%;
+  height: auto;
+  max-height: 62vh;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 12px 30px rgba(17, 7, 34, 0.5));
+}
+#skin-stage .skin-kind-image[data-layer="palms"] img {
+  width: 100%;
+  max-height: 46vh;
+  object-fit: contain;
+  object-position: center bottom;
+  animation: skin-palm-sway calc(9s / var(--sk-speed, 1)) ease-in-out infinite alternate;
+  transform-origin: 50% 100%;
+}
+#skin-stage .skin-kind-image[data-layer="cruiser"] {
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding-bottom: 7vh;
+}
+#skin-stage .skin-kind-image[data-layer="cruiser"] img {
+  width: min(34vw, 420px);
+  max-height: 24vh;
+  object-fit: contain;
+  animation: skin-cruiser-drive calc(19s / var(--sk-speed, 1)) linear infinite;
+}
+#skin-stage .skin-kind-image[data-layer="sign"] { align-items: flex-start; justify-content: flex-end; padding: 7vh 4vw 0 0; }
+#skin-stage .skin-kind-image[data-layer="sign"] img {
+  width: min(32vw, 420px);
+  max-height: 24vh;
+  animation: skin-neon-breathe calc(5.5s / var(--sk-speed, 1)) ease-in-out infinite alternate;
+}
+#skin-stage .skin-kind-particles { display: block; }
+#skin-stage .skin-particles-canvas { width: 100%; height: 100%; display: block; }
+
+/* scanlines / vignette / aurora */
+#skin-stage .skin-kind-scanlines {
+  background: repeating-linear-gradient(180deg,
+    color-mix(in srgb, var(--sk-a, #FFF1E0) 11%, transparent) 0 1px,
+    transparent 1px 3px);
+  animation: skin-scan-shift calc(5s / var(--sk-speed, 0.2)) linear infinite;
+}
+#skin-stage .skin-kind-vignette {
+  background: radial-gradient(ellipse at 50% 46%, transparent 38%, color-mix(in srgb, var(--sk-a, #1B0F2E) 88%, transparent) 118%);
+}
+#skin-stage .skin-kind-aurora {
+  background: linear-gradient(115deg,
+    transparent 18%, color-mix(in srgb, var(--sk-a, #5CE1E6) 32%, transparent) 42%,
+    color-mix(in srgb, var(--sk-b, #FF7EB6) 32%, transparent) 60%, transparent 82%);
+  filter: blur(28px);
+  animation: skin-aurora-drift calc(18s / var(--sk-speed, 1)) ease-in-out infinite alternate;
+}
+#skin-stage .skin-kind-glow {
+  background: radial-gradient(60% 45% at 50% 100%, color-mix(in srgb, var(--sk-a, #FF7EB6) 28%, transparent), transparent 72%);
+}
+
+/* reactions */
+#skin-stage .skin-layer.is-glow-pulse,
+body.has-skin .skin-layer.is-glow-pulse {
+  animation: skin-glow-pulse 520ms ease-out;
+}
+#skin-stage .skin-layer.is-neon-flicker { animation: skin-neon-flicker 460ms steps(2, end) 1; }
+#skin-stage.skin-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 35%, color-mix(in srgb, var(--skin-accent2, #5CE1E6) 26%, transparent) 50%, transparent 65%);
+  animation: skin-shimmer-sweep 620ms ease-out 1;
+}
+#skin-stage .skin-ripple {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 50%;
+  border: 2px solid var(--skin-accent2, #5CE1E6);
+  box-shadow: 0 0 22px var(--skin-accent, #FF7EB6);
+  animation: skin-ripple 620ms ease-out forwards;
+}
+body.has-skin.skin-color-flash::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 60%, color-mix(in srgb, var(--skin-accent, #FF7EB6) 26%, transparent), transparent 70%);
+  animation: skin-color-flash 520ms ease-out forwards;
+}
+body.has-skin .skin-kind-scanlines.is-scan-sweep::before {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; height: 14vh;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--skin-accent2, #5CE1E6) 22%, transparent), transparent);
+  animation: skin-scan-sweep 700ms linear 1;
+}
+body.has-skin .app.is-skin-parallax { transition: transform 160ms ease-out; }
+
+/* Settings -> Appearance skin card */
+.sys-skins-field { gap: 10px; }
+.skin-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.skin-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.skin-row .select { flex: 1 1 240px; min-width: 0; min-height: 34px; }
+.skin-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: color-mix(in srgb, var(--accent, #FF7EB6) 18%, transparent); color: var(--text-2); border: 1px solid color-mix(in srgb, var(--accent, #FF7EB6) 32%, transparent); }
+.skin-preview-strip { display: flex; gap: 6px; height: 10px; border-radius: 999px; overflow: hidden; margin-top: 2px; }
+.skin-preview-strip span { flex: 1; border-radius: 999px; }
+
+@keyframes skin-sky-breathe { from { opacity: 0.55; } to { opacity: 0.95; } }
+@keyframes skin-sun-pulse { from { filter: brightness(0.95); transform: translateY(-8vh) scale(0.985); } to { filter: brightness(1.08); transform: translateY(-8vh) scale(1.02); } }
+@keyframes skin-cloud-drift { from { transform: translateX(0); } to { transform: translateX(150vw); } }
+@keyframes skin-ocean-shimmer { from { background-position: 0 0; } to { background-position: 0 48px; } }
+@keyframes skin-grid-scroll { from { background-position: 0 0, 0 0; } to { background-position: 0 48px, 0 0; } }
+@keyframes skin-palm-sway { from { transform: rotate(-0.7deg) scale(1.01); } to { transform: rotate(0.8deg) scale(1.015); } }
+@keyframes skin-cruiser-drive {
+  0% { transform: translateX(-42vw) translateY(0) scale(0.92); }
+  50% { transform: translateX(38vw) translateY(-2px) scale(0.96); }
+  100% { transform: translateX(118vw) translateY(0) scale(0.92); }
+}
+@keyframes skin-neon-breathe { from { opacity: 0.86; filter: drop-shadow(0 0 4px #FF7EB6); } to { opacity: 1; filter: drop-shadow(0 0 16px #5CE1E6); } }
+@keyframes skin-scan-shift { from { background-position: 0 0; } to { background-position: 0 6px; } }
+@keyframes skin-aurora-drift { from { transform: translateX(-4%) scale(1.05); } to { transform: translateX(4%) scale(1.1); } }
+@keyframes skin-glow-pulse { 0% { filter: brightness(1); } 35% { filter: brightness(1.45) saturate(1.25); } 100% { filter: brightness(1); } }
+@keyframes skin-neon-flicker { 0%, 100% { opacity: var(--sk-op, 1); } 25% { opacity: 0.35; } 55% { opacity: 0.9; } 75% { opacity: 0.5; } }
+@keyframes skin-shimmer-sweep { from { transform: translateX(-45%); opacity: 0; } 30% { opacity: 1; } to { transform: translateX(45%); opacity: 0; } }
+@keyframes skin-ripple { from { transform: scale(0.5); opacity: 0.95; } to { transform: scale(10); opacity: 0; } }
+@keyframes skin-color-flash { from { opacity: 1; } to { opacity: 0; } }
+@keyframes skin-scan-sweep { from { top: -15vh; opacity: 0.9; } to { top: 110vh; opacity: 0; } }
+
+@media (max-width: 760px) {
+  #skin-stage .skin-kind-image[data-layer="sign"] { padding: 5vh 4vw 0 0; }
+  #skin-stage .skin-kind-image[data-layer="sign"] img { width: 46vw; max-height: 15vh; }
+  #skin-stage .skin-kind-sun::before, #skin-stage .skin-kind-sun::after { width: 54vw; }
+  body.has-skin .card { backdrop-filter: blur(10px) saturate(1.08); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #skin-stage .skin-layer,
+  #skin-stage .skin-layer::before,
+  #skin-stage .skin-layer::after,
+  #skin-stage .skin-cloud,
+  #skin-stage img,
+  #skin-stage.skin-shimmer::after,
+  body.has-skin.skin-color-flash::after { animation: none !important; transition: none !important; }
+  #skin-stage .skin-layer { transform: none !important; }
+}

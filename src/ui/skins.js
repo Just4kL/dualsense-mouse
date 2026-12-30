@@ -1,0 +1,882 @@
+/* ==========================================================================
+   0.2.12 — animated UI skins runtime (trusted renderer).
+   Skins are declarative manifests + inert assets served by the host after
+   validation; no code from a skin is ever evaluated. The Audio Engine renders
+   the skin soundscape through /api/skins/audio.
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  var TOKEN_KEY = 'dsm_token';
+  var reducedMq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var state = {
+    catalog: null,
+    activeId: 'default',
+    manifest: null,
+    manifestKey: '',
+    assets: {},
+    objectUrls: [],
+    layers: {},
+    stage: null,
+    particles: null,
+    particlesCtx: null,
+    particlesList: [],
+    bursts: [],
+    raf: 0,
+    pollTimer: 0,
+    pollBusy: false,
+    prevPressed: {},
+    lastSound: {},
+    lastTiltSound: 0,
+    soundOn: true,
+    splashPlayed: false,
+    message: '',
+    mountTimer: 0,
+    error: '',
+    liveCount: 0,
+    tiltX: 0,
+    tiltY: 0
+  };
+
+  function token() {
+    try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
+  }
+  function isEn() {
+    try { return !!(window.DSM_I18N && typeof window.DSM_I18N.getLang === 'function' && window.DSM_I18N.getLang() === 'en'); } catch (_) { return false; }
+  }
+  function t(ru, en) { return isEn() ? en : ru; }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function reducedMotion() { return !!(reducedMq && reducedMq.matches); }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    var headers = { 'X-DSM-Token': token() };
+    var init = { method: opts.method || 'GET', headers: headers, cache: 'no-store', credentials: 'omit' };
+    if (opts.body !== undefined) {
+      if (opts.raw !== undefined) {
+        init.body = opts.raw;
+      } else {
+        headers['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(opts.body);
+      }
+      if (opts.contentType) headers['Content-Type'] = opts.contentType;
+    }
+    var res = await fetch(path, init);
+    var data = null;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    if (data && data.ok === false) throw new Error(data.error || t('Операция не выполнена', 'Operation failed'));
+    return data;
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Stage and layer renderer
+   * ---------------------------------------------------------------------- */
+
+  function ensureStage() {
+    if (state.stage && document.body.contains(state.stage)) return state.stage;
+    var stage = document.getElementById('skin-stage');
+    if (!stage) {
+      stage = document.createElement('div');
+      stage.id = 'skin-stage';
+      stage.className = 'skin-stage';
+      stage.setAttribute('aria-hidden', 'true');
+      var app = document.getElementById('app');
+      if (app && app.parentNode) app.parentNode.insertBefore(stage, app);
+      else document.body.insertBefore(stage, document.body.firstChild);
+    }
+    state.stage = stage;
+    return stage;
+  }
+
+  function revokeAssets() {
+    for (var i = 0; i < state.objectUrls.length; i++) {
+      try { URL.revokeObjectURL(state.objectUrls[i]); } catch (_) { /* ignore */ }
+    }
+    state.objectUrls = [];
+    state.assets = {};
+  }
+
+  function teardownStage() {
+    stopParticles();
+    stopPoll();
+    revokeAssets();
+    if (state.stage) state.stage.innerHTML = '';
+    state.layers = {};
+    state.manifest = null;
+    state.manifestKey = '';
+    state.particles = null;
+    state.particlesCtx = null;
+    state.particlesList = [];
+    state.bursts = [];
+    state.tiltX = 0; state.tiltY = 0;
+    var b = document.body;
+    if (b) {
+      b.classList.remove('has-skin', 'skin-color-flash');
+      b.removeAttribute('data-skin');
+    }
+    var root = document.documentElement;
+    if (root) {
+      ['--skin-bg','--skin-bg2','--skin-surface','--skin-accent','--skin-accent2','--skin-text','--skin-muted','--skin-glow'].forEach(function (k) {
+        root.style.removeProperty(k);
+      });
+      root.style.removeProperty('--sk-tilt-x');
+      root.style.removeProperty('--sk-tilt-y');
+    }
+  }
+
+  function applyPalette(m) {
+    var p = m.palette || {};
+    var root = document.documentElement;
+    root.style.setProperty('--skin-bg', p.bg || '#1B0F2E');
+    root.style.setProperty('--skin-bg2', p.bg2 || '#3A1450');
+    root.style.setProperty('--skin-surface', p.surface || '#2A1745');
+    root.style.setProperty('--skin-accent', p.accent || '#FF7EB6');
+    root.style.setProperty('--skin-accent2', p.accent2 || '#5CE1E6');
+    root.style.setProperty('--skin-text', p.text || '#FFF1E0');
+    root.style.setProperty('--skin-muted', p.muted || '#F4C7DE');
+    root.style.setProperty('--skin-glow', p.glow || '#FF9E7A');
+    document.body.classList.add('has-skin');
+    document.body.setAttribute('data-skin', m.id);
+  }
+
+  async function loadAssets(m) {
+    var urls = {};
+    var layers = Array.isArray(m.layers) ? m.layers : [];
+    for (var i = 0; i < layers.length; i++) {
+      var asset = layers[i].asset;
+      if (!asset || urls[asset]) continue;
+      try {
+        var res = await fetch('/api/skins/asset/' + encodeURIComponent(m.id) + '/' + encodeURIComponent(asset), {
+          headers: { 'X-DSM-Token': token() }, cache: 'no-store', credentials: 'omit'
+        });
+        if (!res.ok) continue;
+        var blob = await res.blob();
+        var url = URL.createObjectURL(blob);
+        urls[asset] = url;
+        state.objectUrls.push(url);
+      } catch (_) { /* skip missing asset */ }
+    }
+    state.assets = urls;
+  }
+
+  function renderStage(m) {
+    var stage = ensureStage();
+    stage.innerHTML = '';
+    var layers = Array.isArray(m.layers) ? m.layers : [];
+    for (var i = 0; i < layers.length; i++) {
+      var l = layers[i];
+      var el = document.createElement('div');
+      el.className = 'skin-layer skin-kind-' + l.kind;
+      el.setAttribute('data-layer', l.id);
+      if (l.blend) el.setAttribute('data-blend', l.blend);
+      el.style.setProperty('--sk-op', String(l.opacity == null ? 1 : l.opacity));
+      el.style.setProperty('--sk-depth', String(l.depth == null ? 0.5 : l.depth));
+      el.style.setProperty('--sk-speed', String(l.speed == null ? 0.5 : l.speed));
+      el.style.zIndex = String(i + 1);
+      if (l.color_a) el.style.setProperty('--sk-a', l.color_a);
+      if (l.color_b) el.style.setProperty('--sk-b', l.color_b);
+      if (l.color_c) el.style.setProperty('--sk-c', l.color_c);
+      if (l.kind === 'clouds') {
+        for (var c = 0; c < 4; c++) {
+          var cl = document.createElement('span');
+          cl.className = 'skin-cloud';
+          el.appendChild(cl);
+        }
+      } else if (l.kind === 'particles') {
+        var cv = document.createElement('canvas');
+        cv.className = 'skin-particles-canvas';
+        el.appendChild(cv);
+        state.particles = cv;
+        state.particlesCtx = cv.getContext('2d');
+      } else if (l.kind === 'image') {
+        var img = document.createElement('img');
+        img.alt = '';
+        img.draggable = false;
+        img.decoding = 'async';
+        if (l.asset && state.assets[l.asset]) img.src = state.assets[l.asset];
+        el.appendChild(img);
+      }
+      stage.appendChild(el);
+      state.layers[l.id] = el;
+    }
+    if (state.particles) initParticles(m);
+  }
+
+  function resizeParticlesCanvas() {
+    var cv = state.particles;
+    if (!cv) return;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var w = Math.max(1, window.innerWidth);
+    var h = Math.max(1, window.innerHeight);
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+    if (state.particlesCtx) state.particlesCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function initParticles(m) {
+    resizeParticlesCanvas();
+    var count = 26;
+    var p = (m.palette || {});
+    var colors = [p.accent || '#FF7EB6', p.accent2 || '#5CE1E6', p.glow || '#FF9E7A', p.text || '#FFF1E0'];
+    var rnd = (function (seed) {
+      var s = (seed >>> 0) || 1;
+      return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+    })(hashString(m.id));
+    state.particlesList = [];
+    for (var i = 0; i < count; i++) {
+      state.particlesList.push({
+        x: rnd() * window.innerWidth,
+        y: rnd() * window.innerHeight,
+        r: 1.2 + rnd() * 3.4,
+        vx: (rnd() - 0.5) * 0.35,
+        vy: -0.12 - rnd() * 0.35,
+        phase: rnd() * Math.PI * 2,
+        color: colors[i % colors.length]
+      });
+    }
+    state.bursts = [];
+    if (reducedMotion()) { drawParticles(0, true); return; }
+    startParticles();
+  }
+
+  function hashString(s) {
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+
+  function drawParticles(ts, once) {
+    var cv = state.particles, ctx = state.particlesCtx;
+    if (!cv || !ctx) return;
+    var w = window.innerWidth, h = window.innerHeight;
+    ctx.clearRect(0, 0, w, h);
+    var list = state.particlesList;
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (!once) {
+        p.x += p.vx; p.y += p.vy;
+        if (p.y < -12) { p.y = h + 10; p.x = (p.x * 1.37 + 53) % w; }
+        if (p.x < -12) p.x = w + 10;
+        if (p.x > w + 12) p.x = -10;
+      }
+      var tw = 0.45 + 0.35 * Math.sin((ts || 0) * 0.0016 + p.phase);
+      ctx.globalAlpha = clamp(tw * 0.65, 0.05, 0.8);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x + state.tiltX * 10, p.y + state.tiltY * 6, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (var b = state.bursts.length - 1; b >= 0; b--) {
+      var q = state.bursts[b];
+      q.x += q.vx; q.y += q.vy; q.vy += 0.035; q.life -= 0.022;
+      if (q.life <= 0) { state.bursts.splice(b, 1); continue; }
+      ctx.globalAlpha = clamp(q.life, 0, 1) * 0.8;
+      ctx.fillStyle = q.color;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, q.r * q.life, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function startParticles() {
+    if (state.raf || !state.particles) return;
+    function tick(ts) {
+      if (!state.particles) { state.raf = 0; return; }
+      if (document.visibilityState === 'visible') drawParticles(ts, false);
+      state.raf = window.requestAnimationFrame(tick);
+    }
+    state.raf = window.requestAnimationFrame(tick);
+  }
+
+  function stopParticles() {
+    if (state.raf) { window.cancelAnimationFrame(state.raf); state.raf = 0; }
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Reactions and effects
+   * ---------------------------------------------------------------------- */
+
+  function fire(trigger, data) {
+    if (!state.manifest) return;
+    var list = Array.isArray(state.manifest.reactions) ? state.manifest.reactions : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].trigger === trigger) applyReaction(list[i], data || {});
+    }
+  }
+
+  function applyReaction(r, data) {
+    var strength = clamp(Number(r.strength) || 1, 0, 2);
+    var target = r.target && state.layers[r.target] ? state.layers[r.target] : null;
+    var stage = state.stage;
+    if (!stage) return;
+    if (r.effect === 'ripple') {
+      var el = document.createElement('span');
+      el.className = 'skin-ripple';
+      el.style.left = Math.round(data.x || window.innerWidth / 2) + 'px';
+      el.style.top = Math.round(data.y || window.innerHeight / 2) + 'px';
+      el.style.opacity = String(clamp(0.9 * strength, 0.25, 1));
+      stage.appendChild(el);
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 680);
+    } else if (r.effect === 'glow-pulse') {
+      var g = target || stage;
+      g.classList.remove('is-glow-pulse');
+      void g.offsetWidth;
+      g.classList.add('is-glow-pulse');
+      setTimeout(function () { g.classList.remove('is-glow-pulse'); }, 560);
+    } else if (r.effect === 'color-flash') {
+      var body = document.body;
+      body.classList.remove('skin-color-flash');
+      void body.offsetWidth;
+      body.classList.add('skin-color-flash');
+      setTimeout(function () { body.classList.remove('skin-color-flash'); }, 560);
+    } else if (r.effect === 'particle-burst') {
+      var p = (state.manifest.palette || {});
+      var colors = [p.accent || '#FF7EB6', p.accent2 || '#5CE1E6', p.glow || '#FF9E7A'];
+      var cx = data.x || window.innerWidth / 2, cy = data.y || window.innerHeight / 2;
+      var n = Math.round(8 + 10 * strength);
+      for (var i = 0; i < n; i++) {
+        var a = (Math.PI * 2 * i) / n + Math.random() * 0.4;
+        var sp = 1.2 + Math.random() * 2.4 * strength;
+        state.bursts.push({ x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1.2, r: 2 + Math.random() * 3, life: 1, color: colors[i % colors.length] });
+      }
+      if (state.bursts.length > 90) state.bursts.splice(0, state.bursts.length - 90);
+      if (reducedMotion()) drawParticles(0, true);
+    } else if (r.effect === 'screen-shimmer') {
+      stage.classList.remove('skin-shimmer');
+      void stage.offsetWidth;
+      stage.classList.add('skin-shimmer');
+      setTimeout(function () { stage.classList.remove('skin-shimmer'); }, 660);
+    } else if (r.effect === 'scan-sweep') {
+      var s = null;
+      for (var k in state.layers) if (state.layers[k].classList.contains('skin-kind-scanlines')) s = state.layers[k];
+      if (s) {
+        s.classList.remove('is-scan-sweep'); void s.offsetWidth; s.classList.add('is-scan-sweep');
+        setTimeout(function () { s.classList.remove('is-scan-sweep'); }, 720);
+      }
+    } else if (r.effect === 'neon-flicker') {
+      var n2 = target || stage;
+      n2.classList.remove('is-neon-flicker'); void n2.offsetWidth; n2.classList.add('is-neon-flicker');
+      setTimeout(function () { n2.classList.remove('is-neon-flicker'); }, 500);
+    } else if (r.effect === 'palm-sway') {
+      var palms = state.layers['palms'];
+      if (palms) { palms.classList.remove('is-glow-pulse'); void palms.offsetWidth; palms.classList.add('is-glow-pulse'); setTimeout(function () { palms.classList.remove('is-glow-pulse'); }, 560); }
+    }
+  }
+
+  function setTilt(x, y) {
+    state.tiltX = x; state.tiltY = y;
+    var root = document.documentElement;
+    root.style.setProperty('--sk-tilt-x', String(Math.round(x * 1000) / 1000));
+    root.style.setProperty('--sk-tilt-y', String(Math.round(y * 1000) / 1000));
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Live input polling -> reactions + spatial sound
+   * ---------------------------------------------------------------------- */
+
+  function stopPoll() {
+    if (state.pollTimer) { clearTimeout(state.pollTimer); state.pollTimer = 0; }
+  }
+
+  function schedulePoll() {
+    if (!state.activeId || state.activeId === 'default') return;
+    if (state.pollTimer) return;
+    state.pollTimer = setTimeout(function () {
+      state.pollTimer = 0;
+      pollLive();
+    }, 190);
+  }
+
+  async function pollLive() {
+    if (!state.activeId || state.activeId === 'default' || document.visibilityState !== 'visible' || state.pollBusy) {
+      if (state.activeId && state.activeId !== 'default' && document.visibilityState === 'visible') schedulePoll();
+      return;
+    }
+    if (!token()) { schedulePoll(); return; }
+    state.pollBusy = true;
+    try {
+      var res = await fetch('/api/live', { headers: { 'X-DSM-Token': token() }, cache: 'no-store', credentials: 'omit' });
+      if (res.ok) {
+        var data = await res.json();
+        state.liveCount++;
+        processLive(data && data.live ? data.live : null);
+      }
+    } catch (_) { /* keep quiet; next tick retries */ }
+    state.pollBusy = false;
+    schedulePoll();
+  }
+
+  function processLive(live) {
+    if (!live || !state.manifest) return;
+    var pressed = Array.isArray(live.pressed) ? live.pressed : [];
+    var seen = {};
+    for (var i = 0; i < pressed.length; i++) {
+      var name = String(pressed[i]);
+      seen[name] = true;
+      if (!state.prevPressed[name]) {
+        fire('button-' + name, { x: window.innerWidth / 2, y: window.innerHeight / 2 });
+        fire('button-any', { x: window.innerWidth / 2, y: window.innerHeight / 2 });
+      }
+    }
+    state.prevPressed = seen;
+
+    var lx = clamp(((Number(live.lx) || 128) - 128) / 127, -1, 1);
+    var ly = clamp(((Number(live.ly) || 128) - 128) / 127, -1, 1);
+    var rx = clamp(((Number(live.rx) || 128) - 128) / 127, -1, 1);
+    var ry = clamp(((Number(live.ry) || 128) - 128) / 127, -1, 1);
+    var tx = Math.abs(lx) > 0.12 ? lx : rx * 0.45;
+    var ty = Math.abs(ly) > 0.12 ? ly : ry * 0.45;
+    if (Math.abs(tx) < 0.06) tx = 0;
+    if (Math.abs(ty) < 0.06) ty = 0;
+    setTilt(tx, ty);
+    if (Math.abs(tx) > 0.18 || Math.abs(ty) > 0.18) {
+      fire('stick-left', { x: window.innerWidth / 2 + tx * 120, y: window.innerHeight / 2 + ty * 80 });
+      var now = Date.now();
+      if (now - state.lastTiltSound > 650) {
+        state.lastTiltSound = now;
+        sendSound('spatial', clamp(tx * 0.85, -1, 1));
+      }
+    }
+    var batt = live.battery && typeof live.battery.percent === 'number' ? live.battery.percent : null;
+    if (batt != null) {
+      if (batt <= 15 && !state.lowBatt) { state.lowBatt = true; fire('battery-low', {}); }
+      else if (batt > 25) state.lowBatt = false;
+    }
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Skin soundscape (host Audio Engine via API)
+   * ---------------------------------------------------------------------- */
+
+  function soundAllowed(kind) {
+    if (!state.soundOn || !state.activeId || state.activeId === 'default' || !state.manifest) return false;
+    var a = state.manifest.audio || {};
+    if (a.enabled === false) return false;
+    if ((kind === 'click' || kind === 'hover' || kind === 'transition' || kind === 'error') && a.ui === false) return false;
+    if (kind === 'spatial' && a.spatial === false) return false;
+    return true;
+  }
+
+  function sendSound(kind, pan) {
+    if (!token()) return Promise.resolve(null);
+    return fetch('/api/skins/audio', {
+      method: 'POST',
+      headers: { 'X-DSM-Token': token(), 'Content-Type': 'application/json' },
+      cache: 'no-store', credentials: 'omit',
+      body: JSON.stringify({ kind: kind, pan: typeof pan === 'number' ? pan : 0 })
+    }).then(function (r) { return r.json().catch(function () { return null; }); }).catch(function () { return null; });
+  }
+
+  function playSound(kind, pan) {
+    if (!soundAllowed(kind)) return;
+    var now = Date.now();
+    var minGap = kind === 'hover' ? 140 : (kind === 'click' ? 70 : (kind === 'transition' ? 160 : 0));
+    if (minGap && now - (state.lastSound[kind] || 0) < minGap) return;
+    state.lastSound[kind] = now;
+    sendSound(kind, pan);
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Settings card (Settings -> Appearance)
+   * ---------------------------------------------------------------------- */
+
+  function cardHtml() {
+    return '' +
+      '<div class="skin-card-head"><span class="el-mini-label">' + esc(t('Шкурка (анимация)', 'Skin (animated)')) + '</span>' +
+      '<span class="hint">' + esc(t('Как в WinAMP: слои, 3D-параллакс, реакции на геймпад и звук оболочки', 'WinAMP-like layers, 3D parallax, gamepad reactions and shell sound')) + '</span></div>' +
+      '<div class="skin-row">' +
+        '<select id="skin-select" class="select" aria-label="' + esc(t('Шкурка', 'Skin')) + '"></select>' +
+        '<button type="button" class="btn btn-soft btn-sm" id="skin-import-btn">' + esc(t('Импорт ZIP…', 'Import ZIP…')) + '</button>' +
+        '<input type="file" id="skin-import-file" accept=".zip,application/zip" hidden>' +
+        '<button type="button" class="btn btn-ghost btn-sm" id="skin-delete-btn">' + esc(t('Удалить', 'Delete')) + '</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" id="skin-preview-btn">' + esc(t('Послушать', 'Preview sound')) + '</button>' +
+      '</div>' +
+      '<div class="skin-preview-strip" id="skin-preview-strip" aria-hidden="true"></div>' +
+      '<label class="switch-row"><span class="switch"><input type="checkbox" id="skin-sound-toggle"><span class="switch-track"></span></span>' +
+        '<span class="switch-copy"><b>' + esc(t('Звук оболочки (Audio Engine)', 'Shell sound (Audio Engine)')) + '</b>' +
+        '<small>' + esc(t('Эмбиент, клики, пространственные эффекты, заставка и power-on/off; всё генерируется движком.', 'Ambient, clicks, spatial effects, splash and power-on/off; all generated by the engine.')) + '</small></span></label>' +
+      '<p class="hint" id="skin-status"></p>';
+  }
+
+  function mountCard() {
+    var look = document.getElementById('sys-look-card');
+    if (!look) return;
+    var field = document.getElementById('sys-skins-field');
+    if (!field) {
+      field = document.createElement('div');
+      field.className = 'mini-field sys-span2 sys-skins-field';
+      field.id = 'sys-skins-field';
+      field.innerHTML = cardHtml();
+      look.appendChild(field);
+    }
+    updateCard();
+  }
+
+  function updateCard() {
+    var field = document.getElementById('sys-skins-field');
+    if (!field) return;
+    var cat = state.catalog;
+    var sel = document.getElementById('skin-select');
+    if (sel) {
+      var active = cat ? (cat.active || 'default') : 'default';
+      var html = '<option value="default">' + esc(t('Без шкурки (по умолчанию)', 'No skin (default)')) + '</option>';
+      var skins = (cat && Array.isArray(cat.skins)) ? cat.skins : [];
+      for (var i = 0; i < skins.length; i++) {
+        var s = skins[i];
+        html += '<option value="' + esc(s.id) + '">' + esc(s.name) + (s.builtin ? ' · ' + esc(t('встроенная', 'built-in')) : '') + '</option>';
+      }
+      if (sel.innerHTML !== html) sel.innerHTML = html;
+      sel.value = active;
+      var item = null;
+      for (var j = 0; j < skins.length; j++) if (skins[j].id === active) item = skins[j];
+      var del = document.getElementById('skin-delete-btn');
+      if (del) del.disabled = !item || !!item.builtin || active === 'default';
+      var prev = document.getElementById('skin-preview-btn');
+      if (prev) prev.disabled = active === 'default';
+      var strip = document.getElementById('skin-preview-strip');
+      if (strip) {
+        strip.innerHTML = '';
+        if (item && item.manifest && item.manifest.palette) {
+          var p = item.manifest.palette;
+          [p.bg2, p.accent, p.glow, p.accent2, p.surface].forEach(function (c) {
+            var sp = document.createElement('span'); sp.style.background = c; strip.appendChild(sp);
+          });
+        }
+      }
+      var st = document.getElementById('skin-status');
+      if (st) {
+        var text = '';
+        if (item && item.manifest) {
+          var m = item.manifest;
+          var desc = isEn() ? (m.description_en || m.description_ru) : (m.description_ru || m.description_en);
+          text = m.name + ' v' + m.version + ' · ' + m.author + ' · ' + m.license + ' · ' +
+            (m.layers ? m.layers.length : 0) + ' ' + t('слоёв', 'layers') + ' · ' +
+            (m.reactions ? m.reactions.length : 0) + ' ' + t('реакций', 'reactions') +
+            (desc ? ' — ' + desc : '');
+        } else {
+          text = t('Шкурка выключена: используется стандартное оформление.', 'No skin active: standard appearance is used.');
+        }
+        if (cat && cat.workshop) {
+          var wsNote = isEn() ? (cat.workshop.note_en || '') : (cat.workshop.note_ru || cat.workshop.note || '');
+          if (wsNote) text += ' · ' + wsNote;
+        }
+        if (state.message) text += ' · ' + state.message;
+        if (state.error) text += ' · ' + t('Ошибка: ', 'Error: ') + state.error;
+        st.textContent = text;
+      }
+    }
+    var snd = document.getElementById('skin-sound-toggle');
+    if (snd) snd.checked = !!(cat && cat.skin_sounds !== false);
+  }
+
+  function ensureSystemObserver() {
+    if (typeof MutationObserver === 'undefined' || !document.body) return;
+    var obs = new MutationObserver(function () {
+      if (document.getElementById('sys-look-card') && !document.getElementById('sys-skins-field')) mountCard();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function onSkinFile(ev) {
+    var input = ev.target;
+    if (!input || input.id !== 'skin-import-file' || !input.files || !input.files[0]) return;
+    var file = input.files[0];
+    state.message = t('Проверяем и устанавливаем…', 'Validating and installing…');
+    state.error = '';
+    updateCard();
+    if (file.size > 8 * 1024 * 1024) {
+      state.error = t('ZIP больше 8 МБ', 'ZIP is larger than 8 MB');
+      state.message = '';
+      updateCard();
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      api('/api/skins/import', { method: 'POST', raw: reader.result, contentType: 'application/zip' }).then(function (data) {
+        state.catalog = data.catalog;
+        state.message = t('Установлена: ', 'Installed: ') + data.installed.name;
+        state.error = '';
+        updateCard();
+        activateSkin(data.installed.id);
+      }).catch(function (err) {
+        state.error = String(err && err.message || err);
+        state.message = '';
+        updateCard();
+      });
+    };
+    reader.onerror = function () {
+      state.error = t('Не удалось прочитать файл', 'Could not read the file');
+      state.message = '';
+      updateCard();
+    };
+    reader.readAsArrayBuffer(file);
+    try { input.value = ''; } catch (_) { /* ignore */ }
+  }
+
+  function refreshLive() {
+    if (!token()) return Promise.resolve();
+    return api('/api/skins').then(function (cat) {
+      state.catalog = cat;
+      updateCard();
+    }).catch(function () {});
+  }
+
+  async function refreshAll() {
+    if (!token()) return;
+    try {
+      state.catalog = await api('/api/skins');
+      await applyCatalog();
+      mountCard();
+    } catch (err) {
+      state.error = String(err && err.message || err);
+      updateCard();
+    }
+  }
+
+  function activateSkin(id) {
+    var prev = state.activeId;
+    state.message = t('Применяем…', 'Applying…');
+    state.error = '';
+    updateCard();
+    if (prev && prev !== 'default' && prev !== id && state.soundOn) sendSound('power-off', 0);
+    if (prev && prev !== 'default' && prev !== id) sendSound('ambient-stop', 0);
+    if (id === 'default' && prev && prev !== 'default' && state.soundOn) {
+      sendSound('power-off', 0);
+      sendSound('ambient-stop', 0);
+    }
+    api('/api/skins/activate', { method: 'POST', body: { id: id } }).then(function (data) {
+      state.catalog = data.catalog;
+      state.message = '';
+      state.error = '';
+      applyCatalog({ autoSound: false }).then(function () {
+        if (id !== 'default' && state.soundOn) {
+          sendSound('power-on', 0);
+          if (state.manifest && state.manifest.audio && state.manifest.audio.ambient) {
+            setTimeout(function () { if (state.activeId === id && state.soundOn) sendSound('ambient', 0); }, 760);
+          }
+        }
+        updateCard();
+      });
+    }).catch(function (err) {
+      state.error = String(err && err.message || err);
+      state.message = '';
+      updateCard();
+    });
+  }
+
+  function deleteActiveSkin() {
+    var id = state.activeId;
+    if (!id || id === 'default') return;
+    api('/api/skins/delete', { method: 'POST', body: { id: id } }).then(function (data) {
+      state.catalog = data.catalog;
+      state.message = t('Шкурка удалена', 'Skin deleted');
+      state.error = '';
+      applyCatalog().then(updateCard);
+    }).catch(function (err) {
+      state.error = String(err && err.message || err);
+      updateCard();
+    });
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Apply catalog / active manifest
+   * ---------------------------------------------------------------------- */
+
+  async function applyCatalog(opts) {
+    opts = opts || {};
+    var autoSound = opts.autoSound !== false;
+    var cat = state.catalog;
+    if (!cat) return;
+    state.soundOn = cat.skin_sounds !== false;
+    var activeId = cat.active || 'default';
+    if (activeId === 'default') {
+      var had = state.activeId;
+      teardownStage();
+      state.activeId = 'default';
+      if (had && had !== 'default' && state.soundOn) sendSound('ambient-stop', 0);
+      updateCard();
+      return;
+    }
+    var item = null;
+    var skins = Array.isArray(cat.skins) ? cat.skins : [];
+    for (var i = 0; i < skins.length; i++) if (skins[i].id === activeId) item = skins[i];
+    if (!item || !item.manifest) {
+      teardownStage();
+      state.activeId = 'default';
+      updateCard();
+      return;
+    }
+    var key = JSON.stringify(item.manifest);
+    if (state.activeId === activeId && state.manifestKey === key && state.stage && state.stage.childElementCount > 0) {
+      updateCard();
+      return;
+    }
+    teardownStage();
+    state.activeId = activeId;
+    state.manifest = item.manifest;
+    state.manifestKey = key;
+    state.prevPressed = {};
+    await loadAssets(item.manifest);
+    if (state.activeId !== activeId || !state.manifest) return;
+    applyPalette(item.manifest);
+    renderStage(item.manifest);
+    var audio = item.manifest.audio || {};
+    if (autoSound && state.soundOn && audio.enabled !== false) {
+      if (!state.splashPlayed) {
+        state.splashPlayed = true;
+        setTimeout(function () { if (state.activeId === activeId) sendSound('splash', 0); }, 220);
+      }
+      if (audio.ambient) setTimeout(function () { if (state.activeId === activeId && state.soundOn) sendSound('ambient', 0); }, 700);
+    }
+    schedulePoll();
+    updateCard();
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Global events: UI sounds, reactions, screen changes
+   * ---------------------------------------------------------------------- */
+
+  var lastScreenKey = '';
+  function wireGlobal() {
+    document.addEventListener('click', function (ev) {
+      var tgt = ev.target;
+      if (!tgt || !tgt.closest) return;
+      var skinBtn = tgt.closest('#skin-import-btn');
+      if (skinBtn) { var file = document.getElementById('skin-import-file'); if (file) file.click(); return; }
+      if (tgt.closest('#skin-delete-btn')) { deleteActiveSkin(); return; }
+      if (tgt.closest('#skin-preview-btn')) {
+        if (state.activeId && state.activeId !== 'default') {
+          state.message = t('Звук заставки…', 'Playing splash…');
+          sendSound('splash', 0);
+          setTimeout(function () { state.message = ''; updateCard(); }, 1200);
+          updateCard();
+        }
+        return;
+      }
+      var nav = tgt.closest('.nav-item, .sys-tab, [data-ui-mode], [data-hdr-theme], [data-lang]');
+      if (nav) {
+        fire('screen-change', { x: ev.clientX, y: ev.clientY });
+        playSound('transition', 0);
+        return;
+      }
+      if (tgt.closest('#hdr-lang-seg [data-lang], [data-lang]')) {
+        setTimeout(function () { updateCard(); }, 180);
+      }
+      if (tgt.closest('button, .btn, .card, a, label, select')) {
+        fire('click', { x: ev.clientX, y: ev.clientY });
+        if (tgt.closest('button, .btn, [role="button"]')) {
+          fire('button-any', { x: ev.clientX, y: ev.clientY });
+          playSound('click', 0);
+        }
+      }
+    }, true);
+    document.addEventListener('change', function (ev) {
+      var el = ev.target;
+      if (!el) return;
+      if (el.id === 'skin-select') { activateSkin(el.value || 'default'); return; }
+      if (el.id === 'skin-sound-toggle') {
+        var on = !!el.checked;
+        api('/api/skins/settings', { method: 'POST', body: { sounds: on } }).then(function (data) {
+          state.catalog = data.catalog;
+          state.soundOn = data.catalog.skin_sounds !== false;
+          if (state.soundOn) {
+            if (state.manifest && state.manifest.audio && state.manifest.audio.ambient) sendSound('ambient', 0);
+          } else {
+            sendSound('ambient-stop', 0);
+          }
+          updateCard();
+        }).catch(function (err) { state.error = String(err && err.message || err); updateCard(); });
+        return;
+      }
+      if (el.id === 'skin-import-file') { onSkinFile(ev); return; }
+      playSound('click', 0);
+    }, true);
+    document.addEventListener('mouseover', function (ev) {
+      var tgt = ev.target;
+      if (!tgt || !tgt.closest) return;
+      if (tgt.closest('button, .btn, .nav-item, .sys-tab, .card')) {
+        fire('hover', { x: ev.clientX, y: ev.clientY });
+        playSound('hover', 0);
+      }
+    }, true);
+    window.addEventListener('resize', function () { resizeParticlesCanvas(); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        if (state.manifest) { resizeParticlesCanvas(); schedulePoll(); if (!reducedMotion()) startParticles(); }
+      } else {
+        stopParticles();
+      }
+    });
+    window.addEventListener('pagehide', function () {
+      if (state.activeId && state.activeId !== 'default' && token()) {
+        try {
+          fetch('/api/skins/audio', {
+            method: 'POST', keepalive: true, credentials: 'omit',
+            headers: { 'X-DSM-Token': token(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'ambient-stop', pan: 0 })
+          }).catch(function () {});
+        } catch (_) { /* ignore */ }
+      }
+    });
+  }
+
+  /* ---------------------------------------------------------------------- *
+   *  Boot
+   * ---------------------------------------------------------------------- */
+
+  async function boot() {
+    ensureStage();
+    ensureSystemObserver();
+    if (!token()) {
+      setTimeout(boot, 450);
+      return;
+    }
+    try {
+      state.catalog = await api('/api/skins');
+      await applyCatalog();
+      mountCard();
+    } catch (err) {
+      state.error = String(err && err.message || err);
+      setTimeout(boot, 900);
+    }
+  }
+
+  window.Skins = {
+    refresh: refreshAll,
+    fire: fire,
+    sound: function (kind, pan) { return sendSound(kind, pan); },
+    setTilt: setTilt,
+    __test: {
+      state: function () {
+        return {
+          activeId: state.activeId,
+          manifestId: state.manifest ? state.manifest.id : null,
+          layers: Object.keys(state.layers),
+          reactions: state.manifest && state.manifest.reactions ? state.manifest.reactions.length : 0,
+          soundOn: state.soundOn,
+          catalogCount: state.catalog && state.catalog.skins ? state.catalog.skins.length : 0,
+          catalogActive: state.catalog ? state.catalog.active : null,
+          hasStage: !!state.stage,
+          particles: !!state.particles,
+          liveCount: state.liveCount,
+          tiltX: state.tiltX,
+          tiltY: state.tiltY,
+          message: state.message,
+          error: state.error,
+          hasSettingsCard: !!document.getElementById('sys-skins-field'),
+          cardStatus: (document.getElementById('skin-status') || {}).textContent || ''
+        };
+      }
+    }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { wireGlobal(); setTimeout(boot, 120); });
+  else { wireGlobal(); setTimeout(boot, 120); }
+})();

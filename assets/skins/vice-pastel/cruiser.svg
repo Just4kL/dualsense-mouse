@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 210" preserveAspectRatio="xMidYMax meet">
+  <defs>
+    <linearGradient id="carBody" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE3F1"/>
+      <stop offset="0.45" stop-color="#FF8CC6"/>
+      <stop offset="1" stop-color="#7B4DFF"/>
+    </linearGradient>
+    <linearGradient id="carGlass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5CE1E6" stop-opacity="0.92"/>
+      <stop offset="1" stop-color="#2B1756" stop-opacity="0.9"/>
+    </linearGradient>
+    <linearGradient id="underGlow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5CE1E6" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#5CE1E6"/>
+      <stop offset="0.5" stop-color="#FF7EB6"/>
+      <stop offset="0.8" stop-color="#FFD37A"/>
+      <stop offset="1" stop-color="#5CE1E6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wheel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#8F7AC4"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="280" cy="192" rx="238" ry="12" fill="url(#underGlow)" opacity="0.75"/>
+  <path d="M62 164 C58 142 70 128 96 124 L154 118 C182 88 220 72 272 70 C326 68 364 84 396 112 L468 124 C494 128 506 142 504 160 C502 172 490 178 474 178 L96 178 C76 178 64 174 62 164 Z" fill="url(#carBody)" stroke="#2A1248" stroke-width="3"/>
+  <path d="M170 116 C192 92 220 82 258 80 L258 116 Z" fill="url(#carGlass)" stroke="#2A1248" stroke-width="2"/>
+  <path d="M268 80 C310 78 342 90 368 114 L268 116 Z" fill="url(#carGlass)" stroke="#2A1248" stroke-width="2"/>
+  <rect x="80" y="140" width="52" height="5" rx="2.5" fill="#FFF1E0" opacity="0.9"/>
+  <rect x="438" y="142" width="54" height="5" rx="2.5" fill="#FF5FA2" opacity="0.9"/>
+  <path d="M56 150 C40 150 34 160 38 168 C42 176 54 178 68 176 L66 154 Z" fill="#FFE08A" opacity="0.85"/>
+  <circle cx="164" cy="178" r="31" fill="#1B0F2E" stroke="#2A1248" stroke-width="4"/>
+  <circle cx="164" cy="178" r="16" fill="url(#wheel)"/>
+  <circle cx="164" cy="178" r="5" fill="#FF7EB6"/>
+  <circle cx="414" cy="178" r="31" fill="#1B0F2E" stroke="#2A1248" stroke-width="4"/>
+  <circle cx="414" cy="178" r="16" fill="url(#wheel)"/>
+  <circle cx="414" cy="178" r="5" fill="#5CE1E6"/>
+  <path d="M244 148 L288 148" stroke="#FFF1E0" stroke-width="3" stroke-linecap="round" opacity="0.65"/>
+  <circle cx="72" cy="174" r="4" fill="#5CE1E6"/>
+  <circle cx="498" cy="174" r="4" fill="#FF7EB6"/>
+</svg>

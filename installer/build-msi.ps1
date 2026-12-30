@@ -50,10 +50,10 @@ New-Item -ItemType Directory -Force -Path $obj | Out-Null
 # RC9.2: single payload list, also verified against the UpgradeDlg text in the
 # WXS so the replaced-files list shown on upgrade cannot drift from the
 # payload the MSI really installs.
-$payloadFiles = @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')
+$payloadFiles = @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig')
 foreach ($f in $payloadFiles) {
     $p = Join-Path $dist $f
-    if (-not (Test-Path $p)) { throw "Missing payload file: $p (build the app/DOOM first)." }
+    if (-not (Test-Path $p)) { throw "Missing payload file: $p (build the app first)." }
 }
 $wxsText = Get-Content -LiteralPath $wxs -Raw -Encoding UTF8
 if ($wxsText -notmatch '(?s)<Dialog Id="UpgradeDlg".*?</Dialog>') { throw 'UpgradeDlg dialog is missing in DualSenseMouse.wxs.' }

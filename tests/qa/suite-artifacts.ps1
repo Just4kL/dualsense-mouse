@@ -15,7 +15,7 @@ $msiName = "DualSenseMouse-$Version-x64.msi"
 $portableName = "DualSenseMouse-$Version-win64.zip"
 $required = @(
     'DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig',
-    'doom.exe', 'doom1.wad', $msiName, $portableName,
+    $msiName, $portableName,
     'update-manifest.json', 'update-manifest.json.sig', 'SHA256SUMS.txt'
 )
 # Every extension package in dist\extensions must contain its manifest and entry exe.
@@ -134,7 +134,7 @@ if (Test-Path -LiteralPath $msi) {
         $upgSame = @($upg | Where-Object { $_[0] -eq '{8E4B7C2A-5D3F-4A6E-9C1B-2F7A0D6E4B91}' -and $_[1] -eq '0.2.10' -and $_[2] -eq 'WIX_UPGRADE_DETECTED' }).Count -ge 1
         $ctrl = @(Get-MsiRows "SELECT Control, Text FROM Control WHERE Dialog_='UpgradeDlg'" 2)
         $dlgText = (@($ctrl | ForEach-Object { [string]$_[1] }) -join "`n")
-        $payload = @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig', 'doom.exe', 'doom1.wad')
+        $payload = @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig')
         $missingFiles = @($payload | Where-Object { $dlgText.IndexOf($_, [System.StringComparison]::OrdinalIgnoreCase) -lt 0 })
         $ev = @(Get-MsiRows 'SELECT Dialog_, Control_, Event, Argument, Condition FROM ControlEvent' 5)
         $hasNext = @($ev | Where-Object { $_[0] -eq 'OptionsDlg' -and $_[1] -eq 'Next' -and $_[2] -eq 'NewDialog' -and $_[3] -eq 'UpgradeDlg' -and $_[4] -match 'WIX_UPGRADE_DETECTED' }).Count -ge 1
@@ -182,5 +182,10 @@ if (Test-Path -LiteralPath $exePath) {
     $icoDetail += (" exeRes=" + $exeResOk + " ver=" + $(if ($vi) { [string]$vi.ProductVersion } else { '' }))
 }
 Assert-Qa -Name 'rc93_app_icon_multisize_and_exe_resources' -Condition ($icoOk -and $exeResOk) -Detail $icoDetail -Severity 'severe' -Category 'artifacts'
+
+$msiScript = Get-Content (Join-Path $repo 'installer\build-msi.ps1') -Raw -Encoding UTF8
+$wxsText = Get-Content (Join-Path $repo 'installer\DualSenseMouse.wxs') -Raw -Encoding UTF8
+$noDoom = ($msiScript -notmatch 'doom\.exe|doom1\.wad') -and ($wxsText -notmatch 'doom\.exe|doom1\.wad')
+Assert-Qa -Name 'installer_excludes_doom_from_payload' -Condition $noDoom -Detail ("msiNoDoom=" + ($msiScript -notmatch 'doom\.exe|doom1\.wad') + " wxsNoDoom=" + ($wxsText -notmatch 'doom\.exe|doom1\.wad')) -Severity 'severe' -Category 'artifacts'
 
 [void](Save-QaReport -Path $OutFile)

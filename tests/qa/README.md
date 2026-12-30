@@ -70,7 +70,7 @@ roundtrip `/api/stt/config` (`toggle`, `max_record_secs` 1–300), `--check-conf
 `edge_cdp_rc97_clock_digits_auto_theme_and_palette_switch` (CDP 1440×900: цифры и
 секунды горят, «Авто» = зелёный днём / серебро с золотом ночью, выбор `amber`
 сразу применяется к шапке и карточке и возвращается к `auto`).
-`run-qa.ps1` хранит последние 12 отчётов (`-KeepReports N`), старые папки
+`run-qa.ps1` по умолчанию хранит только последний отчёт (`-KeepReports 1`; можно задать N), старые папки
 `reports/qa-*` удаляются автоматически; текущий прогон не удаляется.
 Временные данные приложений создаются в `%TEMP%\dsm-qa-*` и удаляются в `finally`.
 
@@ -115,3 +115,11 @@ quietloop why web-ui     # из чего состоит ключ и будет �
 `quietloop run artifacts` после staging релиза. Скрипты `suite-*.ps1` и
 `run-qa.ps1` остаются полностью самодостаточными; quietloop — надстройка для
 повторных прогонов QA.
+
+0.2.12-beta.1: шкурки (`src/skins.rs`, `src/ui/skins.js`, `src/ui/skins.css`) —
+`suite-web-ui.ps1` проверяет каталог/активацию встроенной `vice-pastel`, выдачу
+SVG-ассета с CSP и токеном, отказ чужого пути/без токена, офлайн-рендер звуков
+оболочки (`click`, `splash`, `power-on`, `power-off`, `ambient`, `ambient-stop`),
+импорт/удаление ZIP (`qa-mini`), отказ битого ZIP, переключатель звука, а также
+CDP-слои/реакции/параллакс/teardown и адаптив 390×844; статическая проверка
+санитайзера/лимитов/документов Workshop.

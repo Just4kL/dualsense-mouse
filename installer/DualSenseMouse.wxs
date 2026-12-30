@@ -122,8 +122,6 @@
               <File Id="MainExeSig" Name="DualSenseMouse.exe.sig" Source="$(var.DistDir)\DualSenseMouse.exe.sig" KeyPath="no" />
               <File Id="SecurityExe" Name="dsm-security.exe" Source="$(var.DistDir)\dsm-security.exe" KeyPath="no" />
               <File Id="SecurityExeSig" Name="dsm-security.sig" Source="$(var.DistDir)\dsm-security.sig" KeyPath="no" />
-              <File Id="DoomExe" Name="doom.exe" Source="$(var.DistDir)\doom.exe" KeyPath="no" />
-              <File Id="DoomWad" Name="doom1.wad" Source="$(var.DistDir)\doom1.wad" KeyPath="no" />
               <RegistryValue Root="HKCU" Key="Software\DualSenseMouse\Installer" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
               <!-- RC9.2: full and numeric versions + previous version for the
                    next upgrade dialog; written on every install. -->
@@ -242,7 +240,7 @@
            ends the UI sequence (same as VerifyReadyDlg Install), so the old
            managed files are removed through the cached MSI (Major Upgrade)
            and the fresh package is installed right after. -->
-      <Dialog Id="UpgradeDlg" Width="370" Height="300" Title="[ProductName] — обновление версии">
+      <Dialog Id="UpgradeDlg" Width="370" Height="270" Title="[ProductName] — обновление версии">
         <Control Id="Title" Type="Text" X="15" Y="8" Width="340" Height="16" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Обновление DualSense Mouse" />
         <Control Id="BannerLine" Type="Line" X="0" Y="26" Width="370" Height="0" />
         <Control Id="OldVersionFull" Type="Text" X="20" Y="33" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Обнаружена установленная версия: [OLD_FULL_VERSION]">
@@ -258,16 +256,14 @@
         <Control Id="File2" Type="Text" X="30" Y="138" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• DualSenseMouse.exe.sig — подпись основной программы" />
         <Control Id="File3" Type="Text" X="30" Y="152" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• dsm-security.exe — помощник безопасности (обновления, PIN)" />
         <Control Id="File4" Type="Text" X="30" Y="166" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• dsm-security.sig — подпись помощника безопасности" />
-        <Control Id="File5" Type="Text" X="30" Y="180" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• doom.exe — встроенная игра DOOM" />
-        <Control Id="File6" Type="Text" X="30" Y="194" Width="320" Height="12" Transparent="yes" NoPrefix="yes" Text="• doom1.wad — данные игры DOOM (будут перезаписаны)" />
-        <Control Id="UserData" Type="Text" X="20" Y="212" Width="330" Height="32" Transparent="yes" NoPrefix="yes" Text="Пользовательские данные не удаляются: настройки, сохранения DOOM и расширения в %LOCALAPPDATA%\DualSenseMouse остаются на месте." />
-        <Control Id="DirNote" Type="Text" X="20" Y="247" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Папка установки: [INSTALLDIR]" />
-        <Control Id="BottomLine" Type="Line" X="0" Y="264" Width="370" Height="0" />
+        <Control Id="UserData" Type="Text" X="20" Y="184" Width="330" Height="32" Transparent="yes" NoPrefix="yes" Text="Пользовательские данные не удаляются: настройки и расширения в %LOCALAPPDATA%\DualSenseMouse остаются на месте." />
+        <Control Id="DirNote" Type="Text" X="20" Y="219" Width="330" Height="12" Transparent="yes" NoPrefix="yes" Text="Папка установки: [INSTALLDIR]" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="236" Width="370" Height="0" />
         <!-- Install is declared first so it gets initial focus / is the Enter
              default; Back and Cancel follow in the tab order. -->
-        <Control Id="Install" Type="PushButton" X="236" Y="273" Width="64" Height="17" Default="yes" Text="Установить" />
-        <Control Id="Back" Type="PushButton" X="180" Y="273" Width="56" Height="17" Text="Назад" />
-        <Control Id="Cancel" Type="PushButton" X="304" Y="273" Width="56" Height="17" Cancel="yes" Text="Отмена">
+        <Control Id="Install" Type="PushButton" X="236" Y="243" Width="64" Height="17" Default="yes" Text="Установить" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Назад" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Отмена">
           <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
         </Control>
       </Dialog>

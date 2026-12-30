@@ -1412,3 +1412,22 @@ Authentication для внутренней ротации токена подп�
   `rotating:true` для валидного конверта и exit 1 для изменённых данных;
   лицензия: `sign-license-token.ps1` с ротацией → `dsm-security.exe
   verify-license` valid=true, подмена JSON → valid=false.
+
+## Анимированные шкурки и звук оболочки (0.2.12-beta.1)
+
+- **Шкурки** — отдельный модуль (`src/skins.rs`, `src/ui/skins.js`,
+  `src/ui/skins.css`): декларативный `skin.json` + инертные SVG/PNG/GIF/WebP
+  ассеты, слои/параллакс/частицы/реакции, строгий SVG-санитайзер, безопасный
+  импорт ZIP (лимиты 8/12 МБ, 48 файлов, 24 слоя, 32 реакции, 16 Мпикс),
+  атомарная установка, API `/api/skins/*` с токеном и CSP, карточка в
+  Настройки → Оформление. Встроенная шкурка `vice-pastel` (GTA 6 mood,
+  оригинальная графика): 10 слоёв, 12 реакций.
+- **Звук оболочки Audio Engine:** процедурный эмбиент (20 с), оригинальный
+  splash, power-on/off, UI-звуки и пространственные эффекты; `POST
+  /api/skins/audio`, настройка `app.ui_skin_sounds`, dry-run рендер в QA.
+- **Steam Workshop:** `docs/STEAM-WORKSHOP.md` (ISteamUGC, Workshop Legal
+  Agreement, обновления/откат, модерация), EULA раздел 13, `docs/SKINS.md`;
+  до подключения AppID — локальный импорт ZIP и `workshop.available=false`.
+- **QA/очистка:** новые unit/CDP/API/static проверки; `run-qa.ps1` по
+  умолчанию хранит только последний отчёт (`-KeepReports 1`).
+- **DOOM не входит в сборку (RC9.8):** `doom.exe`/`doom1.wad` исключены из `installer/build-msi.ps1`, `installer/DualSenseMouse.wxs` и `suite-artifacts.ps1`; обновление ядра их не трогает, локальный запуск — только если файлы уже лежат рядом с EXE.

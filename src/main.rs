@@ -53,6 +53,7 @@ mod updater;
 mod v2config;
 mod version;
 mod wallpaper;
+mod skins;
 mod watcher;
 mod web;
 mod win;

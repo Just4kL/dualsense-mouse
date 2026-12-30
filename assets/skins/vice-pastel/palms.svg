@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" preserveAspectRatio="xMidYMax slice">
+  <defs>
+    <linearGradient id="palmInk" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A1248"/>
+      <stop offset="1" stop-color="#110722"/>
+    </linearGradient>
+    <linearGradient id="palmGlow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FF7EB6" stop-opacity="0.65"/>
+      <stop offset="0.5" stop-color="#FFD37A" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#5CE1E6" stop-opacity="0.65"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#palmInk)">
+    <path d="M55 360 C70 290 82 220 78 140 C76 95 68 55 55 22 C88 52 104 90 108 138 C116 210 104 290 128 360 Z"/>
+    <path d="M76 92 C30 58 2 66 -8 88 C24 84 48 94 70 118 Z"/>
+    <path d="M78 84 C42 20 4 10 -22 22 C16 34 46 58 70 104 Z"/>
+    <path d="M82 80 C96 12 138 -12 174 0 C134 18 108 48 90 98 Z"/>
+    <path d="M86 90 C134 34 182 30 208 50 C168 48 130 68 96 112 Z"/>
+    <path d="M84 104 C124 90 168 104 184 132 C150 116 120 116 90 126 Z"/>
+  </g>
+  <g fill="url(#palmInk)">
+    <path d="M1105 360 C1090 285 1076 216 1082 142 C1086 92 1098 52 1114 18 C1078 46 1058 82 1052 130 C1042 206 1058 286 1032 360 Z"/>
+    <path d="M1084 86 C1132 50 1164 56 1178 78 C1142 74 1114 88 1094 114 Z"/>
+    <path d="M1082 80 C1114 14 1154 2 1182 14 C1140 30 1108 58 1088 102 Z"/>
+    <path d="M1078 78 C1062 12 1020 -10 984 2 C1026 20 1054 50 1070 98 Z"/>
+    <path d="M1074 92 C1024 38 976 34 950 54 C990 52 1028 70 1066 112 Z"/>
+    <path d="M1076 106 C1036 94 992 108 976 136 C1010 120 1042 120 1072 128 Z"/>
+  </g>
+  <g fill="url(#palmInk)" opacity="0.88">
+    <path d="M330 360 C340 300 350 250 344 190 C340 150 332 118 320 92 C350 118 364 150 368 190 C376 250 366 304 388 360 Z"/>
+    <path d="M340 132 C306 104 282 110 272 128 C300 124 318 132 336 152 Z"/>
+    <path d="M342 126 C318 78 288 70 268 80 C296 90 320 110 336 144 Z"/>
+    <path d="M346 124 C358 72 392 50 422 58 C390 72 370 96 354 138 Z"/>
+    <path d="M350 134 C386 90 424 86 444 102 C414 100 386 116 358 152 Z"/>
+  </g>
+  <g fill="url(#palmInk)" opacity="0.82">
+    <path d="M852 360 C842 304 832 252 838 196 C842 156 852 124 866 98 C830 126 814 160 810 198 C802 254 812 304 790 360 Z"/>
+    <path d="M844 136 C876 108 902 114 912 132 C884 128 864 136 848 156 Z"/>
+    <path d="M842 130 C866 82 898 74 918 84 C888 94 864 112 848 148 Z"/>
+    <path d="M838 128 C826 76 792 54 762 62 C794 76 814 100 830 142 Z"/>
+    <path d="M834 138 C798 94 760 90 740 106 C770 104 798 120 826 156 Z"/>
+  </g>
+  <rect x="0" y="318" width="1200" height="6" rx="3" fill="url(#palmGlow)" opacity="0.55"/>
+  <g fill="url(#palmGlow)" opacity="0.5">
+    <circle cx="190" cy="332" r="2"/>
+    <circle cx="470" cy="340" r="1.6"/>
+    <circle cx="720" cy="330" r="2.2"/>
+    <circle cx="980" cy="338" r="1.8"/>
+  </g>
+</svg>

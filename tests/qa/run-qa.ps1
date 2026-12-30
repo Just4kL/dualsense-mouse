@@ -4,7 +4,7 @@
     [switch]$SkipUnit,
     [switch]$SkipArtifacts,
     [switch]$SkipHostSmoke,
-    [int]$KeepReports = 12
+    [int]$KeepReports = 1
 )
 $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'common.ps1')

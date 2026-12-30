@@ -32,6 +32,8 @@ const DS_XB_PNG: &[u8] = include_bytes!("../assets/xbox-reference.png");
 const ELECTRONIKA_JS: &str = include_str!("ui/electronika.js");
 const ELECTRONIKA_GAMES_JS: &str = include_str!("ui/electronika-games.js");
 const ELECTRONIKA_CSS: &str = include_str!("ui/electronika.css");
+const SKINS_CSS: &str = include_str!("ui/skins.css");
+const SKINS_JS: &str = include_str!("ui/skins.js");
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -40,6 +42,8 @@ const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_AUDIO_BODY_BYTES: usize = crate::audio_service::MAX_AUDIO_SOURCE_BYTES;
 /// 0.2.11: raw GIF/SVG/JPEG/PNG upload for `POST /api/wallpaper/custom`.
 const MAX_WALLPAPER_BODY_BYTES: usize = crate::wallpaper::MAX_CUSTOM_BYTES;
+/// 0.2.12: raw skin ZIP package upload for `POST /api/skins/import`.
+const MAX_SKIN_BODY_BYTES: usize = crate::skins::MAX_SKIN_ZIP_BYTES;
 const IO_TIMEOUT: Duration = Duration::from_secs(6);
 /// Bounded thread/connection budget: a local process cannot exhaust threads by
 /// opening many slow or streaming loopback connections.
@@ -113,6 +117,8 @@ fn embedded_asset(name: &str) -> Option<&'static str> {
         "electronika.css" => Some(ELECTRONIKA_CSS),
         "electronika.js" => Some(ELECTRONIKA_JS),
         "electronika-games.js" => Some(ELECTRONIKA_GAMES_JS),
+        "skins.css" => Some(SKINS_CSS),
+        "skins.js" => Some(SKINS_JS),
         _ => None,
     }
 }
@@ -918,6 +924,7 @@ fn bootstrap_json(shared: &Shared) -> Value {
         "battery_health": crate::battery::json(shared),
         "locator": crate::locator::json(shared),
         "wallpaper": wallpaper_status_response(shared),
+        "skins": crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds),
         "license": crate::license::status_json(&crate::v2config::data_dir()),
         "reports": crate::reporter::status_json(shared),
         "logs": log::entries(200),
@@ -1036,6 +1043,8 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
         MAX_AUDIO_BODY_BYTES
     } else if method == "POST" && path == "/api/wallpaper/custom" {
         MAX_WALLPAPER_BODY_BYTES
+    } else if method == "POST" && path == "/api/skins/import" {
+        MAX_SKIN_BODY_BYTES
     } else {
         MAX_BODY_BYTES
     };
@@ -1254,6 +1263,8 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             "/electronika.css" => ("electronika.css", "text/css; charset=utf-8"),
             "/electronika.js" => ("electronika.js", "application/javascript; charset=utf-8"),
             "/electronika-games.js" => ("electronika-games.js", "application/javascript; charset=utf-8"),
+            "/skins.css" => ("skins.css", "text/css; charset=utf-8"),
+            "/skins.js" => ("skins.js", "application/javascript; charset=utf-8"),
             "/favicon.ico" => {
                 send_response(stream, 200, "image/x-icon", APP_ICO, &[]);
                 return Ok(());
@@ -1272,7 +1283,7 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             return Err((404, "Не найдено".into()));
         };
         shared.ui_cache_loaded.store(true, Ordering::Relaxed);
-        let csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+        let csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
         send_response(stream, 200, ctype, &bytes, &[("Content-Security-Policy", csp)]);
         return Ok(());
     }
@@ -1286,9 +1297,190 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
 
     let method = req.method.as_str();
     let path = req.path.as_str();
+    // Skin asset bytes are served only after bearer-token auth and only from a
+    // validated installed/builtin package; the UI fetches them as blob URLs.
+    if method == "GET" {
+        if let Some(rest) = path.strip_prefix("/api/skins/asset/") {
+            let mut parts = rest.splitn(2, '/');
+            let skin_id = parts.next().unwrap_or("");
+            let name = parts.next().unwrap_or("");
+            if skin_id.is_empty() || name.is_empty() || name.contains('/') {
+                return Err((404, "Ассет не найден".into()));
+            }
+            match crate::skins::asset_bytes(skin_id, name) {
+                Ok((mime, bytes)) => {
+                    let csp = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+                    send_response(
+                        stream,
+                        200,
+                        &mime,
+                        &bytes,
+                        &[
+                            ("Content-Security-Policy", csp),
+                            ("Content-Disposition", "inline"),
+                        ],
+                    );
+                    return Ok(());
+                }
+                Err(_) => return Err((404, "Ассет не найден".into())),
+            }
+        }
+    }
     match (method, path) {
         ("GET", "/api/bootstrap") => {
             send_json(stream, 200, &bootstrap_json(shared));
+        }
+        ("GET", "/api/skins") => {
+            let cfg = shared.cfg_arc();
+            send_json(stream, 200, &crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds));
+        }
+        ("GET", "/api/skins/active") => {
+            let cfg = shared.cfg_arc();
+            send_json(stream, 200, &crate::skins::active_manifest_json(&cfg.app.ui_skin));
+        }
+        ("POST", "/api/skins/import") => {
+            match crate::skins::import_zip(&req.body) {
+                Ok(manifest) => {
+                    let cfg = shared.cfg_arc();
+                    log::info(format!("Шкурка установлена: {} v{}", manifest.id, manifest.version));
+                    send_json(stream, 200, &json!({
+                        "ok": true,
+                        "installed": manifest,
+                        "catalog": crate::skins::catalog_json(&cfg.app.ui_skin, cfg.app.ui_skin_sounds),
+                    }));
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/skins/activate") => {
+            #[derive(serde::Deserialize)]
+            struct B { id: String }
+            let b: B = parse_json(&req)?;
+            let id = b.id.trim().to_string();
+            let valid = id == crate::skins::DEFAULT_SKIN_ID
+                || crate::skins::find_skin(&id).is_ok();
+            if !valid {
+                send_json(stream, 200, &json!({"ok": false, "error": "Шкурка не найдена"}));
+            } else {
+                let mut cfg = (*shared.cfg_arc()).clone();
+                cfg.app.ui_skin = id.clone();
+                let clean = shared.replace_cfg(cfg);
+                log::info(format!("Шкурка переключена: {id}"));
+                send_json(stream, 200, &json!({
+                    "ok": true,
+                    "active": id,
+                    "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds),
+                    "config": clean,
+                    "save": save_json(shared),
+                    "cfg_seq": shared.cfg_seq(),
+                }));
+            }
+        }
+        ("POST", "/api/skins/settings") => {
+            #[derive(serde::Deserialize)]
+            struct B { #[serde(default)] sounds: Option<bool> }
+            let b: B = parse_json(&req)?;
+            let mut cfg = (*shared.cfg_arc()).clone();
+            if let Some(sounds) = b.sounds {
+                cfg.app.ui_skin_sounds = sounds;
+            }
+            let clean = shared.replace_cfg(cfg);
+            send_json(stream, 200, &json!({
+                "ok": true,
+                "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds),
+                "config": clean,
+                "save": save_json(shared),
+                "cfg_seq": shared.cfg_seq(),
+            }));
+        }
+        ("POST", "/api/skins/delete") => {
+            #[derive(serde::Deserialize)]
+            struct B { id: String }
+            let b: B = parse_json(&req)?;
+            match crate::skins::delete_skin(b.id.trim()) {
+                Ok(()) => {
+                    let mut cfg = (*shared.cfg_arc()).clone();
+                    if cfg.app.ui_skin == b.id.trim() {
+                        cfg.app.ui_skin = crate::skins::DEFAULT_SKIN_ID.into();
+                    }
+                    let clean = shared.replace_cfg(cfg);
+                    send_json(stream, 200, &json!({
+                        "ok": true,
+                        "catalog": crate::skins::catalog_json(&clean.app.ui_skin, clean.app.ui_skin_sounds),
+                        "config": clean,
+                        "save": save_json(shared),
+                        "cfg_seq": shared.cfg_seq(),
+                    }));
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/skins/audio") => {
+            #[derive(serde::Deserialize)]
+            struct B {
+                kind: String,
+                #[serde(default)]
+                pan: f32,
+            }
+            let b: B = parse_json(&req)?;
+            let cfg = shared.cfg_arc();
+            let silent = shared.dry_run
+                || std::env::var("DSM_SKIN_AUDIO_SILENT").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+            if b.kind == "ambient-stop" || b.kind == "ambient_stop" {
+                // Stopping the ambient bed must always work, even when the sound
+                // toggle was just turned off (config already false in that call).
+                if let Ok(mut audio) = shared.audio.lock() {
+                    audio.stop_skin_audio();
+                }
+                send_json(stream, 200, &json!({
+                    "ok": true,
+                    "audio": {"kind": "ambient-stop", "state": "stopped", "dry_run": silent}
+                }));
+            } else if !cfg.app.ui_skin_sounds {
+                send_json(stream, 200, &json!({"ok": true, "audio": {"state": "disabled"}}));
+            } else if silent {
+                // QA/dry-run: render offline with the Audio Engine but never open WASAPI.
+                match crate::skins::SkinSoundKind::parse(&b.kind) {
+                    Some(kind) => match crate::skins::render_skin_sound(kind, b.pan) {
+                        Ok(buffer) => send_json(stream, 200, &json!({
+                            "ok": true,
+                            "audio": {
+                                "kind": kind.id(),
+                                "state": "rendered",
+                                "dry_run": true,
+                                "duration_seconds": buffer.duration_seconds(),
+                                "frames": buffer.frames(),
+                                "peak": buffer.peak(),
+                                "sample_rate": buffer.sample_rate(),
+                                "channels": buffer.channels(),
+                            }
+                        })),
+                        Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+                    },
+                    None => send_json(stream, 200, &json!({"ok": false, "error": format!("Неизвестный звук шкурки {:?}", b.kind)})),
+                }
+            } else {
+                let result = shared
+                    .audio
+                    .lock()
+                    .map_err(|_| "Audio Engine недоступен".to_string())
+                    .and_then(|mut audio| audio.play_skin_sound(&b.kind, b.pan));
+                match result {
+                    Ok(status) => send_json(stream, 200, &json!({"ok": true, "audio": status})),
+                    Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+                }
+            }
+        }
+        ("GET", "/api/skins/audio/status") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .map(|mut audio| audio.skin_audio_status_json());
+            match result {
+                Ok(status) => send_json(stream, 200, &json!({"ok": true, "audio": status})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
         }
         ("GET", "/api/live") => {
             send_json(stream, 200, &live_payload_json(shared));

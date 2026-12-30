@@ -671,6 +671,22 @@ try {
                 $rotDetail = ("static=" + $rotStatic + " roundtrip=" + $rotRound + " [" + $rotRoundDetail + "]")
             } catch { $rotOk = $false; $rotDetail = "err=" + $_.Exception.Message }
             Assert-Qa -Name 'security_rotation_token_static_and_script_roundtrip' -Condition $rotOk -Detail $rotDetail -Severity 'severe' -Category 'security'
+            # 0.2.12-beta.1: skins package security guards (declarative manifest,
+            # SVG/raster allowlists, ZIP limits, no eval, CSP, docs/Workshop).
+            $skStaticOk = $false; $skStaticDetail = ''
+            try {
+                $skRust = Get-Content (Join-Path $repo 'src\skins.rs') -Raw -Encoding UTF8
+                $skJs = Get-Content (Join-Path $repo 'src\ui\skins.js') -Raw -Encoding UTF8
+                $skCss = Get-Content (Join-Path $repo 'src\ui\skins.css') -Raw -Encoding UTF8
+                $skIdx = Get-Content (Join-Path $repo 'src\ui\index.html') -Raw -Encoding UTF8
+                $skMan = Get-Content (Join-Path $repo 'assets\skins\vice-pastel\skin.json') -Raw -Encoding UTF8
+                $skWeb = Get-Content (Join-Path $repo 'src\web.rs') -Raw -Encoding UTF8
+                $skDoc = if (Test-Path (Join-Path $repo 'docs\SKINS.md')) { Get-Content (Join-Path $repo 'docs\SKINS.md') -Raw -Encoding UTF8 } else { '' }
+                $skWsDoc = if (Test-Path (Join-Path $repo 'docs\STEAM-WORKSHOP.md')) { Get-Content (Join-Path $repo 'docs\STEAM-WORKSHOP.md') -Raw -Encoding UTF8 } else { '' }
+                $skStaticOk = ($skRust -match 'sanitize_svg') -and ($skRust -match 'validate_svg_attrs') -and ($skRust -match 'MAX_SKIN_ZIP_BYTES') -and ($skRust -match 'MAX_SKIN_UNPACKED_BYTES') -and ($skRust -match 'deny_unknown_fields') -and ($skRust -match 'import_zip') -and ($skRust -match 'render_skin_sound') -and ($skJs -notmatch '\beval\s*\(') -and ($skJs -notmatch 'new Function') -and ($skJs -match 'window\.Skins') -and ($skJs -match 'api/skins/audio') -and ($skCss -match 'skin-stage') -and ($skCss -match 'prefers-reduced-motion') -and ($skIdx -match 'skins\.css') -and ($skIdx -match 'skins\.js') -and ($skMan -match '"id":\s*"vice-pastel"') -and ($skMan -match '"schema_version":\s*1') -and ($skWeb -match 'api/skins/import') -and ($skWeb -match 'api/skins/asset/') -and ($skWeb -match "default-src 'none'") -and ($skWeb -match 'img-src ''self'' data: blob:') -and ($skDoc -match 'skin\.json') -and ($skDoc -match 'Steam Workshop') -and ($skWsDoc -match 'ISteamUGC') -and ($skWsDoc -match 'SubmitItemUpdate') -and ($skWsDoc -match 'Legal Agreement')
+                $skStaticDetail = ("rust=" + ($skRust -match 'sanitize_svg') + " jsNoEval=" + ($skJs -notmatch '\beval\s*\(') + " css=" + ($skCss -match 'skin-stage') + " index=" + ($skIdx -match 'skins\.js') + " manifest=" + ($skMan -match 'vice-pastel') + " docs=" + ($skDoc.Length -gt 500) + "/" + ($skWsDoc.Length -gt 500))
+            } catch { $skStaticOk = $false; $skStaticDetail = "err=" + $_.Exception.Message }
+            Assert-Qa -Name 'skins_static_security_guards_and_docs' -Condition $skStaticOk -Detail $skStaticDetail -Severity 'severe' -Category 'security'
 
             # 0.2.11-beta.2 (iteration 2): Master Orchestra themes + conductor maneuvers.
             $mxPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'pass', 'over'); theme = 'master-epic' } -TimeoutSec 90
@@ -741,6 +757,65 @@ try {
             $lcOk = $lc32Ok -and $lcWav32Ok -and $lc16Ok -and $lc8Ok -and $lcWav8Ok -and $lcWav16Ok -and $lcRgOk -and $lcRcOk -and $lcFsOk -and $lcIsOk -and ($lcBadBit.ok -eq $false) -and $lcBadWavBits
             Assert-Qa -Name 'electronika_learned_cards_8_16_32_bit_composition_and_export' -Condition $lcOk -Detail ("c32=" + $lc32Ok + " wav32=" + $lcWav32Ok + " c16=" + $lc16Ok + " c8=" + $lc8Ok + " wav8=" + $lcWav8Ok + " wav16=" + $lcWav16Ok + " renegade=" + $lcRgOk + " radcat=" + $lcRcOk + " firestarter=" + $lcFsOk + " interstellar=" + $lcIsOk + " badBit=" + $lcBadBit.ok + " badWavBits=" + $lcBadWavBits + " card=" + $lc.theme.card.id + "/" + $lc.theme.card.key_name + "/" + $lc.theme.card.bpm + " parts=" + $lc.orchestra.parts + " err=" + $lcPrep.error + $lcPrep8.error + $lcPrep16.error) -Severity 'severe' -Category 'audio'
 
+
+            # 0.2.12-beta.1: animated skins module — catalog, builtin skin, assets,
+            # Audio Engine soundscape (dry-run offline render), ZIP import/delete.
+            $skCat = Invoke-QaApi -App $app -Path '/api/skins'
+            $skBuiltin = @($skCat.skins | Where-Object { $_.id -eq 'vice-pastel' }) | Select-Object -First 1
+            $skCatOk = ($skCat.ok -eq $true) -and ($skCat.active -eq 'default') -and ($null -ne $skBuiltin) -and ($skBuiltin.builtin -eq $true) -and ([int]@($skBuiltin.manifest.layers).Count -ge 8) -and ([int]@($skBuiltin.manifest.reactions).Count -ge 10) -and ($skCat.workshop.available -eq $false)
+            $skAct = Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'vice-pastel' }
+            $skActive = Invoke-QaApi -App $app -Path '/api/skins/active'
+            $skBoot = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $skActOk = ($skAct.ok -eq $true) -and ($skAct.active -eq 'vice-pastel') -and ($skActive.ok -eq $true) -and ($skActive.id -eq 'vice-pastel') -and ($skActive.active -eq $true) -and ($skActive.builtin -eq $true) -and ($skActive.manifest.id -eq 'vice-pastel') -and ($skBoot.config.app.ui_skin -eq 'vice-pastel') -and ([int]@($skActive.manifest.layers).Count -eq 11) -and ([int]@($skActive.manifest.reactions).Count -eq 12)
+            $skAssetResp = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/api/skins/asset/vice-pastel/palms.svg') -Headers $app.Headers -TimeoutSec 20
+            $skSvg = if ($skAssetResp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString([byte[]]$skAssetResp.Content) } else { [string]$skAssetResp.Content }
+            $skCsp = [string]$skAssetResp.Headers['Content-Security-Policy']
+            $skCruiserResp = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/api/skins/asset/vice-pastel/cruiser.svg') -Headers $app.Headers -TimeoutSec 20
+            $skCruiserSvg = if ($skCruiserResp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString([byte[]]$skCruiserResp.Content) } else { [string]$skCruiserResp.Content }
+            $skAssetOk = ($skAssetResp.StatusCode -eq 200) -and ([string]$skAssetResp.Headers['Content-Type'] -match 'image/svg\+xml') -and ($skSvg -match '<svg') -and ($skSvg -notmatch '<script') -and ($skCsp -match "default-src 'none'") -and ($skCsp -match 'sandbox') -and ($skCruiserResp.StatusCode -eq 200) -and ($skCruiserSvg -match '<svg') -and ($skCruiserSvg -notmatch '<script')
+            $skAssetDenied = $false
+            try { [void](Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/api/skins/asset/vice-pastel/palms.svg') -TimeoutSec 10) } catch { $skAssetDenied = $true }
+            $skAssetMissing = $false
+            try { [void](Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/api/skins/asset/vice-pastel/evil.svg') -Headers $app.Headers -TimeoutSec 10) } catch { $skAssetMissing = ([int]$_.Exception.Response.StatusCode -eq 404) }
+            $skA1 = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'click'; pan = 0.3 } -TimeoutSec 30
+            $skA2 = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'splash'; pan = 0 } -TimeoutSec 30
+            $skA3 = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'power-on'; pan = 0 } -TimeoutSec 30
+            $skA4 = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'power-off'; pan = 0 } -TimeoutSec 30
+            $skA5 = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'ambient'; pan = 0 } -TimeoutSec 60
+            $skA6 = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'ambient-stop'; pan = 0 } -TimeoutSec 30
+            $skABad = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'nope'; pan = 0 } -TimeoutSec 30
+            $skAudioOk = ($skA1.ok -eq $true) -and ($skA1.audio.kind -eq 'click') -and ($skA1.audio.state -eq 'rendered') -and ([double]$skA1.audio.peak -gt 0.01) -and ([double]$skA1.audio.duration_seconds -gt 0.04) -and ($skA2.ok -eq $true) -and ($skA2.audio.kind -eq 'splash') -and ([double]$skA2.audio.duration_seconds -gt 2.0) -and ($skA3.ok -eq $true) -and ($skA3.audio.kind -eq 'power-on') -and ([double]$skA3.audio.peak -gt 0.01) -and ($skA4.ok -eq $true) -and ($skA4.audio.kind -eq 'power-off') -and ($skA5.ok -eq $true) -and ($skA5.audio.kind -eq 'ambient') -and ([double]$skA5.audio.duration_seconds -gt 19.0) -and ([double]$skA5.audio.peak -le 0.98) -and ($skA6.ok -eq $true) -and ($skA6.audio.state -eq 'stopped') -and ($skABad.ok -eq $false)
+            $skTmp = Join-Path $env:TEMP ('dsm-skin-qa-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Force -Path $skTmp | Out-Null
+            $skManifest = @'
+{"schema_version":1,"id":"qa-mini","name":"QA Mini","version":"1.0.0","author":"QA","license":"MIT","palette":{"bg":"#101020","bg2":"#202040","surface":"#181830","accent":"#FF7EB6","accent2":"#5CE1E6","text":"#FFFFFF","muted":"#CCCCCC","glow":"#FFAA88"},"layers":[{"id":"sky","kind":"sky","depth":0.1,"opacity":1.0,"speed":0.4,"color_a":"#223355","color_b":"#FFAA88"}],"reactions":[]}
+'@
+            $zipPath = Join-Path $skTmp 'qa-mini.zip'
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
+            $entry = $zip.CreateEntry('skin.json')
+            $sw = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
+            $sw.Write($skManifest.Trim()); $sw.Close(); $zip.Dispose()
+            $zipBytes = [IO.File]::ReadAllBytes($zipPath)
+            $impResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/import') -Headers $app.Headers -ContentType 'application/zip' -Body $zipBytes -TimeoutSec 30
+            $imp = if ($impResp.Content -is [byte[]]) { ([Text.Encoding]::UTF8.GetString([byte[]]$impResp.Content)) | ConvertFrom-Json } else { ([string]$impResp.Content) | ConvertFrom-Json }
+            $skImpAct = Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'qa-mini' } -TimeoutSec 20
+            $skImpActive = Invoke-QaApi -App $app -Path '/api/skins/active'
+            $skDel = Invoke-QaApi -App $app -Method POST -Path '/api/skins/delete' -Body @{ id = 'qa-mini' } -TimeoutSec 20
+            $skDelCfg = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $skImpOk = ($imp.ok -eq $true) -and ($imp.installed.id -eq 'qa-mini') -and (@($imp.catalog.skins | Where-Object { $_.id -eq 'qa-mini' }).Count -eq 1) -and ($skImpAct.ok -eq $true) -and ($skImpActive.id -eq 'qa-mini') -and ([int]@($skImpActive.manifest.layers).Count -eq 1) -and ($skDel.ok -eq $true) -and ($skDelCfg.config.app.ui_skin -eq 'default') -and (@($skDel.catalog.skins | Where-Object { $_.id -eq 'qa-mini' }).Count -eq 0)
+            $skBadImpResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/import') -Headers $app.Headers -ContentType 'application/zip' -Body ([Text.Encoding]::ASCII.GetBytes('not-a-zip-payload')) -TimeoutSec 20
+            $skBadImp = if ($skBadImpResp.Content -is [byte[]]) { ([Text.Encoding]::UTF8.GetString([byte[]]$skBadImpResp.Content)) | ConvertFrom-Json } else { ([string]$skBadImpResp.Content) | ConvertFrom-Json }
+            $skBadZipOk = ($skBadImp.ok -eq $false)
+            $skSndOff = Invoke-QaApi -App $app -Method POST -Path '/api/skins/settings' -Body @{ sounds = $false }
+            $skSndAud = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'click' } -TimeoutSec 20
+            $skSndStop = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'ambient-stop' } -TimeoutSec 20
+            $skSndOn = Invoke-QaApi -App $app -Method POST -Path '/api/skins/settings' -Body @{ sounds = $true }
+            $skSndOk = ($skSndOff.ok -eq $true) -and ($skSndOff.catalog.skin_sounds -eq $false) -and ($skSndAud.ok -eq $true) -and ($skSndAud.audio.state -eq 'disabled') -and ($skSndStop.ok -eq $true) -and ($skSndStop.audio.state -eq 'stopped') -and ($skSndOn.ok -eq $true) -and ($skSndOn.catalog.skin_sounds -eq $true)
+            [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 20)
+            Remove-Item -LiteralPath $skTmp -Recurse -Force -ErrorAction SilentlyContinue
+            $skOk = $skCatOk -and $skActOk -and $skAssetOk -and $skAssetDenied -and $skAssetMissing -and $skAudioOk -and $skImpOk -and $skBadZipOk -and $skSndOk
+            Assert-Qa -Name 'skins_catalog_assets_audio_zip_import_and_settings' -Condition $skOk -Detail ("cat=" + $skCatOk + " act=" + $skActOk + " asset=" + $skAssetOk + "/" + $skAssetDenied + "/" + $skAssetMissing + " audio=" + $skAudioOk + " click=" + $skA1.audio.peak + "/" + $skA1.audio.duration_seconds + " splash=" + $skA2.audio.duration_seconds + " ambient=" + $skA5.audio.duration_seconds + "/" + $skA5.audio.peak + " import=" + $skImpOk + " badzip=" + $skBadZipOk + " sound=" + $skSndOk + " err=" + $skA1.error + $imp.error + $skAct.error) -Severity 'severe' -Category 'ui'
 
             $seekIdle = Invoke-QaApi -App $app -Method POST -Path '/api/audio/seek' -Body @{ seconds = 0.1 }
             $volBad = Invoke-QaApi -App $app -Method POST -Path '/api/audio/volume' -Body @{ volume = 3.0 }
@@ -1887,6 +1962,114 @@ new Promise(async res => {
                 $muiOk = ($null -eq $mui.error) -and ($mui.theme0 -eq 'tokyo-drift') -and ([int]$mui.optTheme -eq 22) -and ([int]$mui.optCond -eq 7) -and ([int]$mui.optBit -eq 4) -and ($mui.hybrid.id -eq 'master-hybrid') -and ($mui.hybrid.kind -eq 'orchestra') -and ($mui.hybrid.style -eq 'hybrid') -and ($mui.hybrid.moves -eq 'hold,ritardando,rubato,accelerando') -and ([string]$mui.hybrid.families -match 'synth') -and ([string]$mui.hybrid.families -match 'strings') -and ([double]$mui.hybrid.min -lt 100) -and ([double]$mui.hybrid.max -gt 120) -and ([string]$mui.hybrid.status -match 'Мастер-оркестр · Гибридный') -and ([string]$mui.hybrid.status -match 'темп ') -and ([string]$mui.hybrid.plan -match 'Дирижёр') -and ([string]$mui.hybrid.plan -match 'лавирование') -and ($mui.winter.id -eq 'learned-winter') -and ($mui.winter.kind -eq 'learned') -and ([int]$mui.winter.bit -eq 8) -and ($mui.winter.renderer -eq 'nes_apu') -and ($mui.winter.card -eq 'winter') -and ([string]$mui.winter.families -eq 'nes_apu') -and ([int]$mui.winter.moves -eq 4) -and ([string]$mui.winter.status -match 'Выучено: Winter') -and ([string]$mui.winter.plan -match '8 бит') -and ([string]$mui.winter.plan -match 'NES/APU') -and ([string]$mui.winter.plan -match 'Дирижёр') -and ($mui.endfield.id -eq 'learned-endfield') -and ($mui.endfield.kind -eq 'learned') -and ([int]$mui.endfield.bit -eq 32) -and ($mui.endfield.renderer -eq 'orchestra') -and ($mui.endfield.card -eq 'endfield') -and ([string]$mui.endfield.key -match 'минор') -and ([double]$mui.endfield.build -gt 0.1) -and ([string]$mui.endfield.families -match 'strings') -and ([string]$mui.endfield.families -match 'choir') -and ($mui.endfield.moves -eq 'hold,tension,hold,ritardando') -and ([string]$mui.endfield.status -match 'Выучено: Arknights Endfield') -and ([string]$mui.endfield.plan -match '32 бит') -and ([string]$mui.endfield.plan -match 'Дирижёр') -and ([string]$mui.endfield.plan -match 'Струнные') -and ($mui.chamber.id -eq 'master-chamber') -and ($mui.chamber.style -eq 'chamber') -and ($mui.chamber.moves -eq 'hold') -and ($mui.chamber.choice -eq 'hold') -and ([string]$mui.chamber.status -match 'Держать темп')
                 Assert-Qa -Name 'edge_cdp_0211_master_orchestra_learned_and_bit_selects' -Condition $muiOk -Detail ("theme0=" + $mui.theme0 + " opts=" + $mui.optTheme + "/" + $mui.optCond + "/" + $mui.optBit + " hybrid=" + $mui.hybrid.style + "/" + $mui.hybrid.moves + "/" + $mui.hybrid.min + ".." + $mui.hybrid.max + " winter=" + $mui.winter.bit + "/" + $mui.winter.renderer + "/" + $mui.winter.card + " endfield=" + $mui.endfield.bit + "/" + $mui.endfield.card + "/" + $mui.endfield.moves + " chamber=" + $mui.chamber.moves + " err=" + $mui.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0211_master_orchestra_learned_and_bit_selects' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.12-beta.1: animated skin in Settings -> Appearance: live switch,
+            # layers, reactions, parallax and teardown back to default; mobile width.
+            $skUiPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    const out = {};
+    try {
+      const q = s => document.querySelector(s);
+      const snap = () => (window.Skins && window.Skins.__test) ? window.Skins.__test.state() : null;
+      const waitState = async (pred, ms) => { const end = Date.now() + (ms || 10000); while (Date.now() < end) { const st = snap(); if (st && pred(st)) return st; await sleep(150); } return snap(); };
+      const nav = q('.nav-item[data-nav="system"]'); if (nav) nav.click();
+      await sleep(500);
+      const tab = q('#sys-tab-look'); if (tab) tab.click();
+      await sleep(700);
+      out.card = !!q('#sys-skins-field');
+      out.options = q('#skin-select') ? q('#skin-select').options.length : 0;
+      const sel = q('#skin-select');
+      if (sel) { sel.value = 'vice-pastel'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+      let st = await waitState(s => s.activeId === 'vice-pastel' && s.layers && s.layers.length >= 11 && !s.error, 12000);
+      await sleep(350);
+      out.activeId = st && st.activeId;
+      out.manifest = st && st.manifestId;
+      out.layers = st && st.layers ? st.layers.slice() : [];
+      out.reactions = st && st.reactions;
+      out.hasSkin = document.body.classList.contains('has-skin');
+      out.skinAttr = document.body.getAttribute('data-skin');
+      out.stageLayers = q('#skin-stage') ? q('#skin-stage').children.length : 0;
+      out.stageKinds = [...document.querySelectorAll('#skin-stage .skin-layer')].map(e => e.getAttribute('data-layer'));
+      out.imgCount = document.querySelectorAll('#skin-stage img').length;
+      out.imgLoaded = [...document.querySelectorAll('#skin-stage img')].some(i => i.src.indexOf('blob:') === 0);
+      out.canvas = !!q('#skin-stage canvas.skin-particles-canvas');
+      out.accent = getComputedStyle(document.documentElement).getPropertyValue('--skin-accent').trim();
+      out.cardStatus = (q('#skin-status') || {}).textContent || '';
+      out.cardText = (q('#sys-skins-field') || {}).textContent || '';
+      out.soundToggle = !!(q('#skin-sound-toggle') && q('#skin-sound-toggle').checked);
+      out.soundOn = st && st.soundOn;
+      if (window.Skins) {
+        window.Skins.fire('button-any', { x: 500, y: 400 });
+      }
+      out.ripple = document.querySelectorAll('#skin-stage .skin-ripple').length;
+      if (window.Skins) window.Skins.fire('button-cross', {});
+      out.glow = document.querySelectorAll('#skin-stage .is-glow-pulse').length;
+      if (window.Skins) window.Skins.setTilt(0.5, -0.3);
+      out.tiltVar = getComputedStyle(document.documentElement).getPropertyValue('--sk-tilt-x').trim();
+      if (window.Skins) window.Skins.fire('screen-change', {});
+      out.shimmer = q('#skin-stage') ? q('#skin-stage').classList.contains('skin-shimmer') : false;
+      out.overflow = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth;
+      for (let li = 0; li < 15; li++) { const cur = snap(); if (cur && cur.liveCount > 0) { st = cur; break; } await sleep(150); }
+      out.liveCount = !!(st && st.liveCount > 0);
+      // Back to default: stage and body classes are removed.
+      const sel2 = q('#skin-select');
+      if (sel2) { sel2.value = 'default'; sel2.dispatchEvent(new Event('change', { bubbles: true })); }
+      st = await waitState(s => s.activeId === 'default', 10000);
+      out.afterDefault = { activeId: st && st.activeId, hasSkin: document.body.classList.contains('has-skin'), stageLayers: q('#skin-stage') ? q('#skin-stage').children.length : -1 };
+      window.__skUi = JSON.stringify(out);
+      res(out);
+    } catch (e) { out.error = String(e && e.message || e); window.__skUi = JSON.stringify(out); res(out); }
+  })();
+})
+'@
+            try {
+                $sku = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $skUiPre -Expression 'window.__skUi || "{}"').Value | ConvertFrom-Json
+                $skLayersJoined = (@($sku.layers) -join ',')
+                $skKindsJoined = (@($sku.stageKinds) -join ',')
+                $skUiOk = ($null -eq $sku.error) -and ($sku.card -eq $true) -and ([int]$sku.options -eq 2) -and ($sku.activeId -eq 'vice-pastel') -and ($sku.manifest -eq 'vice-pastel') -and ([int]@($sku.layers).Count -eq 11) -and ($skLayersJoined -match 'sky') -and ($skLayersJoined -match 'palms') -and ($skLayersJoined -match 'cruiser') -and ($skLayersJoined -match 'particles') -and ([int]$sku.reactions -eq 12) -and ($sku.hasSkin -eq $true) -and ($sku.skinAttr -eq 'vice-pastel') -and ([int]$sku.stageLayers -eq 11) -and ($skKindsJoined -match 'sky') -and ($skKindsJoined -match 'sun') -and ($skKindsJoined -match 'ocean') -and ($skKindsJoined -match 'grid') -and ($skKindsJoined -match 'palms') -and ($skKindsJoined -match 'cruiser') -and ($skKindsJoined -match 'particles') -and ([int]$sku.imgCount -eq 3) -and ($sku.imgLoaded -eq $true) -and ($sku.canvas -eq $true) -and ($sku.accent -eq '#FF7EB6') -and ([string]$sku.cardStatus -match 'Vice Pastel') -and ([string]$sku.cardStatus -match '11') -and ([string]$sku.cardStatus -match '12') -and ($sku.soundToggle -eq $true) -and ($sku.soundOn -eq $true) -and ([int]$sku.ripple -ge 1) -and ([int]$sku.glow -ge 1) -and ([double]$sku.tiltVar -gt 0.4) -and ($sku.shimmer -eq $true) -and ([int]$sku.overflow -le 1) -and ($sku.liveCount -eq $true) -and ($sku.afterDefault.activeId -eq 'default') -and ($sku.afterDefault.hasSkin -eq $false) -and ([int]$sku.afterDefault.stageLayers -eq 0)
+                Assert-Qa -Name 'edge_cdp_0212_skins_vice_pastel_layers_reactions_and_teardown' -Condition $skUiOk -Detail ("card=" + $sku.card + " opts=" + $sku.options + " id=" + $sku.activeId + "/" + $sku.manifest + " layers=" + @($sku.layers).Count + " reactions=" + $sku.reactions + " stage=" + $sku.stageLayers + " imgs=" + $sku.imgCount + "/" + $sku.imgLoaded + " canvas=" + $sku.canvas + " accent=" + $sku.accent + " ripple=" + $sku.ripple + " glow=" + $sku.glow + " tilt=" + $sku.tiltVar + " sound=" + $sku.soundToggle + "/" + $sku.soundOn + " shimmer=" + $sku.shimmer + " live=" + $sku.liveCount + " overflow=" + $sku.overflow + " default=" + $sku.afterDefault.activeId + "/" + $sku.afterDefault.hasSkin + "/" + $sku.afterDefault.stageLayers + " status=" + ([string]$sku.cardStatus).Substring(0, [Math]::Min(120, ([string]$sku.cardStatus).Length)) + " err=" + $sku.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0212_skins_vice_pastel_layers_reactions_and_teardown' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.12-beta.1: skin active at 390x844: no horizontal overflow and stage stays behind the UI.
+            $skMobPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    try {
+      const token = sessionStorage.getItem('dsm_token') || '';
+      await fetch('/api/skins/activate', { method: 'POST', headers: { 'X-DSM-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'vice-pastel' }) });
+      if (window.Skins && window.Skins.refresh) await window.Skins.refresh();
+      await sleep(1200);
+    } catch (_) {}
+    res(1);
+  })();
+})
+'@
+            $skMobExpr = @'
+JSON.stringify((function(){
+  const q = s => document.querySelector(s);
+  const st = (window.Skins && window.Skins.__test) ? window.Skins.__test.state() : null;
+  const stage = q('#skin-stage');
+  return {
+    active: st ? st.activeId : null,
+    layers: stage ? stage.children.length : 0,
+    hasSkin: document.body.classList.contains('has-skin'),
+    accent: getComputedStyle(document.documentElement).getPropertyValue('--skin-accent').trim(),
+    stageW: stage ? Math.round(stage.getBoundingClientRect().width) : 0,
+    innerW: innerWidth,
+    scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+    cardOverflow: (() => { const c = q('#sys-look-card'); if (!c) return 0; return Math.max(0, Math.round(c.getBoundingClientRect().right - innerWidth)); })()
+  };
+})())
+'@
+            try {
+                $skm = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 4200 -PreExpression $skMobPre -Expression $skMobExpr).Value | ConvertFrom-Json
+                $skMobOk = ($skm.active -eq 'vice-pastel') -and ([int]$skm.layers -eq 11) -and ($skm.hasSkin -eq $true) -and ($skm.accent -eq '#FF7EB6') -and ([int]$skm.innerW -eq 390) -and ([int]$skm.stageW -eq 390) -and ([int]$skm.scrollW -le [int]$skm.innerW + 1) -and ([int]$skm.cardOverflow -le 1)
+                Assert-Qa -Name 'edge_cdp_0212_skins_mobile_390_no_overflow' -Condition $skMobOk -Detail ("active=" + $skm.active + " layers=" + $skm.layers + " hasSkin=" + $skm.hasSkin + " stageW=" + $skm.stageW + "/" + $skm.innerW + " scroll=" + $skm.scrollW + " cardOverflow=" + $skm.cardOverflow) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0212_skins_mobile_390_no_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+            try { [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 20) } catch { }
 
             # 0.2.11-beta.2: Simple mode shows the same live photo/vector gamepad as
             # Advanced and carries the same settings (mode switch, remember, facts).

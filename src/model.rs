@@ -1136,6 +1136,10 @@ pub struct AppSettings {
     pub ui_effects: UiEffectsMode,
     /// Seasonal effect theme: `auto` by month, or explicit snow/rain/leaves/pollen.
     pub ui_effect_theme: UiEffectTheme,
+    /// Animated skin id (`default` = no skin, or an installed/builtin skin).
+    pub ui_skin: String,
+    /// Skin soundscape (ambient, UI sounds, spatial reactions) enabled.
+    pub ui_skin_sounds: bool,
     /// Opt-in local Steam wallpaper in the lower layer: top games of the last
     /// 2 weeks from local Steam files only (no network). Default off.
     pub ui_steam_wallpaper: bool,
@@ -1225,6 +1229,8 @@ impl Default for AppSettings {
             ui_theme: ThemeMode::Auto,
             ui_effects: UiEffectsMode::Auto,
             ui_effect_theme: UiEffectTheme::Auto,
+            ui_skin: "default".into(),
+            ui_skin_sounds: true,
             ui_steam_wallpaper: false,
             ui_custom_wallpaper: false,
             ui_wallpaper_blur: 8,
@@ -1266,6 +1272,15 @@ impl AppSettings {
         a.ui_wallpaper_blur = a.ui_wallpaper_blur.min(30);
         a.ui_wallpaper_brightness = a.ui_wallpaper_brightness.clamp(15, 100);
         a.clock_colors = a.clock_colors.clamped();
+        let skin_id: String = a
+            .ui_skin
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+            .take(32)
+            .collect();
+        a.ui_skin = if skin_id.is_empty() { "default".into() } else { skin_id };
         a
     }
 }

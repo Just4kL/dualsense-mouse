@@ -133,6 +133,10 @@ pub struct AudioService {
     electronika_volume: f32,
     electronika_music_gain: f32,
     electronika_last_error: Option<String>,
+    skin_player: Option<Player>,
+    skin_ambient: Option<LivePlayer>,
+    skin_last_sound: Option<String>,
+    skin_last_error: Option<String>,
 }
 
 impl Default for AudioService {
@@ -154,7 +158,107 @@ impl AudioService {
             electronika_volume: 0.85,
             electronika_music_gain: DEFAULT_MUSIC_GAIN,
             electronika_last_error: None,
+            skin_player: None,
+            skin_ambient: None,
+            skin_last_sound: None,
+            skin_last_error: None,
         }
+    }
+
+    /// Renders and plays a skin soundscape event (original procedural sounds).
+    /// Offline failures (no WASAPI device) degrade gracefully into the status.
+    pub fn play_skin_sound(&mut self, kind: &str, pan: f32) -> Result<Value, String> {
+        let parsed = crate::skins::SkinSoundKind::parse(kind)
+            .ok_or_else(|| format!("Неизвестный звук шкурки {kind:?}"))?;
+        self.skin_last_sound = Some(parsed.id().to_string());
+        self.skin_last_error = None;
+        match parsed {
+            crate::skins::SkinSoundKind::AmbientStop => {
+                self.stop_skin_audio();
+                return Ok(self.skin_audio_status_json());
+            }
+            crate::skins::SkinSoundKind::Ambient => {
+                if let Some(mut old) = self.skin_ambient.take() {
+                    old.stop();
+                }
+                let buffer = crate::skins::render_skin_sound(parsed, 0.0)?;
+                let mut live = LivePlayer::new(buffer, Vec::new(), 0.32, 0.85)
+                    .map_err(|e| format!("Skin ambient: {e}"))?;
+                let outcome = live.start();
+                let (state, error) = match outcome {
+                    Ok(()) => ("playing", None),
+                    Err(e) => {
+                        let message = format!("WASAPI: {e}");
+                        self.skin_last_error = Some(message.clone());
+                        ("unavailable", Some(message))
+                    }
+                };
+                self.skin_ambient = Some(live);
+                let mut status = self.skin_audio_status_json();
+                status["state"] = json!(state);
+                if let Some(error) = error {
+                    status["error"] = json!(error);
+                }
+                return Ok(status);
+            }
+            _ => {
+                let buffer = crate::skins::render_skin_sound(parsed, pan)?;
+                if self.skin_player.is_none() {
+                    self.skin_player = Some(Player::new());
+                }
+                let player = self.skin_player.as_mut().expect("skin player");
+                let _ = player.set_volume(0.55);
+                match player.play_buffer(buffer) {
+                    Ok(()) => {
+                        self.skin_last_error = None;
+                        Ok(self.skin_audio_status_json())
+                    }
+                    Err(error) => {
+                        let message = format!("WASAPI: {error}");
+                        self.skin_last_error = Some(message.clone());
+                        let mut status = self.skin_audio_status_json();
+                        status["state"] = json!("unavailable");
+                        status["error"] = json!(message);
+                        Ok(status)
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn stop_skin_audio(&mut self) {
+        if let Some(mut player) = self.skin_player.take() {
+            player.stop();
+        }
+        if let Some(mut live) = self.skin_ambient.take() {
+            live.stop();
+        }
+    }
+
+    pub fn skin_audio_status_json(&mut self) -> Value {
+        let playback = self.skin_player.as_mut().map(|player| {
+            let status = player.status();
+            json!({
+                "state": playback_state_id(status.state),
+                "position_seconds": status.position_seconds,
+                "duration_seconds": status.duration_seconds,
+            })
+        });
+        let ambient_playing = self.skin_ambient.as_mut().map(|live| {
+            let st = live.status();
+            json!({
+                "state": playback_state_id(st.state),
+                "position_seconds": st.position_seconds,
+                "loop_seconds": st.loop_seconds,
+                "music_gain": st.music_gain,
+            })
+        });
+        json!({
+            "last_sound": self.skin_last_sound,
+            "last_error": self.skin_last_error,
+            "playback": playback,
+            "ambient": ambient_playing,
+        })
     }
 
     /// Builds (offline, lazily — no WASAPI device is opened) the audio package
