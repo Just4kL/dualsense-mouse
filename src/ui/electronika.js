@@ -607,6 +607,17 @@
                 '<option value="master-hybrid">' + esc(uiT('Мастер-оркестр · Гибридный', 'Master Orchestra · Hybrid')) + '</option>' +
                 '<option value="master-chamber">' + esc(uiT('Мастер-оркестр · Камерный', 'Master Orchestra · Chamber')) + '</option>' +
                 '<option value="master-arcade">' + esc(uiT('Мастер-оркестр · Аркадный', 'Master Orchestra · Arcade')) + '</option>' +
+                '<option value="learned-endfield">' + esc(uiT('Выучено: Endfield (32 бит)', 'Learned: Endfield (32-bit)')) + '</option>' +
+                '<option value="learned-shirabe">' + esc(uiT('Выучено: Shirabe (16 бит)', 'Learned: Shirabe (16-bit)')) + '</option>' +
+                '<option value="learned-winter">' + esc(uiT('Выучено: Winter (8 бит)', 'Learned: Winter (8-bit)')) + '</option>' +
+                '<option value="learned-threelaps">' + esc(uiT('Выучено: Three Laps (32 бит)', 'Learned: Three Laps (32-bit)')) + '</option>' +
+                '<option value="learned-renegade">' + esc(uiT('Выучено: Renegade (16 бит)', 'Learned: Renegade (16-bit)')) + '</option>' +
+                '<option value="learned-radcat">' + esc(uiT('Выучено: Rad Cat (8 бит)', 'Learned: Rad Cat (8-bit)')) + '</option>' +
+                '<option value="learned-interstellar">' + esc(uiT('Выучено: Interstellar (32 бит)', 'Learned: Interstellar (32-bit)')) + '</option>' +
+                '<option value="learned-theline">' + esc(uiT('Выучено: The Line (16 бит)', 'Learned: The Line (16-bit)')) + '</option>' +
+                '<option value="learned-popstars">' + esc(uiT('Выучено: POP/STARS (16 бит)', 'Learned: POP/STARS (16-bit)')) + '</option>' +
+                '<option value="learned-knowmyname">' + esc(uiT('Выучено: Know My Name (32 бит)', 'Learned: Know My Name (32-bit)')) + '</option>' +
+                '<option value="learned-firestarter">' + esc(uiT('Выучено: Firestarter (8 бит)', 'Learned: Firestarter (8-bit)')) + '</option>' +
               '</select>' +
               '<label class="el-mini-label" for="el-audio-conductor">' + esc(uiT('Темп', 'Tempo')) + '</label>' +
               '<select id="el-audio-conductor" class="el-select" data-el-audio-pick="conductor">' +
@@ -617,6 +628,13 @@
                 '<option value="suspense">' + esc(uiT('Держать в напряжении', 'Hold in suspense')) + '</option>' +
                 '<option value="maneuver">' + esc(uiT('Лавировать', 'Manoeuvre')) + '</option>' +
                 '<option value="master-arc">' + esc(uiT('Мастер-дуга', 'Master arc')) + '</option>' +
+              '</select>' +
+              '<label class="el-mini-label" for="el-audio-bit">' + esc(uiT('Битность', 'Bit depth')) + '</label>' +
+              '<select id="el-audio-bit" class="el-select" data-el-audio-pick="bit">' +
+                '<option value="">' + esc(uiT('Авто', 'Auto')) + '</option>' +
+                '<option value="8">' + esc(uiT('8 бит · NES/APU', '8-bit · NES/APU')) + '</option>' +
+                '<option value="16">' + esc(uiT('16 бит · консоль', '16-bit · console')) + '</option>' +
+                '<option value="32">' + esc(uiT('32 бит · оркестр', '32-bit · orchestra')) + '</option>' +
               '</select>' +
             '</div>' +
             '<div id="el-audio-plan" class="el-audio-plan"></div>' +
@@ -662,6 +680,7 @@
       if (!pick) return;
       if (pick.dataset.elAudioPick === 'theme') ui.audio.themeChoice = pick.value || '';
       else if (pick.dataset.elAudioPick === 'conductor') ui.audio.conductorChoice = pick.value || '';
+      else if (pick.dataset.elAudioPick === 'bit') ui.audio.bitChoice = pick.value || '';
       if (ui.game) prepareGameAudio(ui.game.cart);
     });
     host.addEventListener('pointerdown', function (e) {
@@ -872,6 +891,20 @@
       'master-arcade': ['Мастер-оркестр · Аркадный', 'Master Orchestra · Arcade']
     };
     if (th.id && masters[th.id]) return uiT(masters[th.id][0], masters[th.id][1]);
+    var learned = {
+      'learned-endfield': ['Выучено: Arknights Endfield', 'Learned: Arknights Endfield'],
+      'learned-shirabe': ['Выучено: Shirabe', 'Learned: Shirabe'],
+      'learned-winter': ['Выучено: Winter', 'Learned: Winter'],
+      'learned-threelaps': ['Выучено: Three Laps', 'Learned: Three Laps'],
+      'learned-renegade': ['Выучено: Renegade', 'Learned: Renegade'],
+      'learned-radcat': ['Выучено: Rad Cat', 'Learned: Rad Cat'],
+      'learned-interstellar': ['Выучено: Interstellar', 'Learned: Interstellar'],
+      'learned-theline': ['Выучено: The Line', 'Learned: The Line'],
+      'learned-popstars': ['Выучено: POP/STARS', 'Learned: POP/STARS'],
+      'learned-knowmyname': ['Выучено: Know My Name', 'Learned: Know My Name'],
+      'learned-firestarter': ['Выучено: Firestarter', 'Learned: Firestarter']
+    };
+    if (th.id && learned[th.id]) return uiT(learned[th.id][0], learned[th.id][1]);
     return String(th.title || '');
   }
   function audioConductor(plan) {
@@ -924,6 +957,7 @@
       return;
     }
     var id = cart.id;
+    var seq = (ui.audio.reqSeq = (ui.audio.reqSeq || 0) + 1);
     ui.audio.busy = true;
     var payload = {
       id: cart.id, title: cart.title, tag: cart.tag || '', tick_ms: cart.tickMs,
@@ -931,8 +965,9 @@
     };
     if (ui.audio.themeChoice) payload.theme = ui.audio.themeChoice;
     if (ui.audio.conductorChoice) payload.conductor = ui.audio.conductorChoice;
+    if (ui.audio.bitChoice === '8' || ui.audio.bitChoice === '16' || ui.audio.bitChoice === '32') payload.bit = Number(ui.audio.bitChoice);
     bridge.prepare(payload).then(function (st) {
-      if (!ui || !ui.game || ui.game.cart.id !== id) return;
+      if (!ui || !ui.game || ui.game.cart.id !== id || seq !== ui.audio.reqSeq) return;
       ui.audio.busy = false;
       if (st && st.plan) {
         ui.audio.plan = st.plan;
@@ -948,7 +983,7 @@
       ui.lastDom = 0;
       updateDom();
     }).catch(function (err) {
-      if (!ui || !ui.game || ui.game.cart.id !== id) return;
+      if (!ui || !ui.game || ui.game.cart.id !== id || seq !== ui.audio.reqSeq) return;
       ui.audio.busy = false;
       ui.audio.error = String((err && err.message) || err || 'error');
       ui.lastDom = 0;
@@ -1048,9 +1083,13 @@
       if (typeof hostBridge.download !== 'function') return;
       ui.audio.busy = true;
       ui.audio.error = '';
-      ui.audio.message = uiT('Сохраняем ', 'Saving ') + action.toUpperCase() + '…';
+      var exportBits = 16;
+      if (ui.audio.bitChoice === '8' || ui.audio.bitChoice === '16' || ui.audio.bitChoice === '32') exportBits = Number(ui.audio.bitChoice);
+      else if (ui.audio.plan && ui.audio.plan.theme && ui.audio.plan.theme.kind === 'learned' && ui.audio.plan.theme.bit) exportBits = Number(ui.audio.plan.theme.bit.bits) || 16;
+      if (action === 'flac' && exportBits !== 8 && exportBits !== 16) exportBits = 16;
+      ui.audio.message = uiT('Сохраняем ', 'Saving ') + action.toUpperCase() + ' (' + exportBits + ' ' + uiT('бит', 'bit') + ')…';
       updateDom();
-      hostBridge.download(action, 16).then(function (res) {
+      hostBridge.download(action, exportBits).then(function (res) {
         ui.audio.busy = false;
         ui.audio.message = uiT('Сохранено: ', 'Saved: ') + res.filename + ' (' + res.bytes + ' ' + uiT('байт', 'bytes') + ')';
         ui.lastDom = 0;
@@ -1253,7 +1292,7 @@
         var loopLabel = loopSec > 0 ? (loopSec.toFixed(1).replace('.', ',') + ' ' + uiT('с · ', 's · ')) : '';
         aPlan.innerHTML =
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Инструменты', 'Instruments')) + '</span><div class="el-audio-chips">' + inst + '</div></div>' +
-          '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Партитура', 'Score')) + ': ' + esc(audioThemeTitle(p)) + ' · ' + esc(String(k.root || '')) + ' ' + esc(String(k.scale || '')) + ' · ' + esc(String(th.bpm || k.bpm || '')) + ' BPM · ' + esc(loopLabel) + esc(uiT('непрерывный луп', 'continuous loop')) + '</span></div>' +
+          '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Партитура', 'Score')) + ': ' + esc(audioThemeTitle(p)) + ' · ' + esc(String(k.root || '')) + ' ' + esc(String(k.scale || '')) + ' · ' + esc(String(th.bpm || k.bpm || '')) + ' BPM · ' + esc(loopLabel) + esc(uiT('непрерывный луп', 'continuous loop')) + (th.bit ? ' · ' + esc(uiT(String(th.bit.label || ''), String(th.bit.label_en || th.bit.label || ''))) : '') + '</span></div>' +
           (function () {
             var cT = audioConductorText(p), fT = audioFamiliesText(p);
             if (!cT && !fT) return '';
@@ -1300,7 +1339,7 @@
       host: host, canvas: canvas, ctx: ctx, active: false, raf: 0, lastTs: 0, lastDom: 0,
       carts: carts, currentId: '', game: null, bests: loadBests(), sound: [],
       awaitingStart: true,
-      audio: { plan: null, prepared: false, busy: false, error: '', message: '', playback: null, live: null, lastEvent: null, pending: [], outbox: [], flushTimer: null, statusTimer: null, themeChoice: '', conductorChoice: '' },
+      audio: { plan: null, prepared: false, busy: false, error: '', message: '', playback: null, live: null, lastEvent: null, pending: [], outbox: [], flushTimer: null, statusTimer: null, themeChoice: '', conductorChoice: '', bitChoice: '', reqSeq: 0 },
       padConnected: false, padState: padStateFromLive(null),
       padDown: { left: false, right: false, up: false, down: false },
       padPrev: emptyPadEdges()
@@ -1524,6 +1563,12 @@
             tempoMax: (function () { var c = audioConductor(ui.audio.plan); return c ? c.max_bpm : null; })(),
             themeChoice: ui.audio.themeChoice || '',
             conductorChoice: ui.audio.conductorChoice || '',
+            bitChoice: ui.audio.bitChoice || '',
+            bit: ui.audio.plan && ui.audio.plan.theme && ui.audio.plan.theme.bit ? ui.audio.plan.theme.bit.bits : null,
+            bitRenderer: ui.audio.plan && ui.audio.plan.theme && ui.audio.plan.theme.bit ? ui.audio.plan.theme.bit.renderer : null,
+            cardId: ui.audio.plan && ui.audio.plan.theme && ui.audio.plan.theme.card ? ui.audio.plan.theme.card.id : null,
+            cardKey: ui.audio.plan && ui.audio.plan.theme && ui.audio.plan.theme.card ? ui.audio.plan.theme.card.key_name : null,
+            cardBuild: ui.audio.plan && ui.audio.plan.theme && ui.audio.plan.theme.card ? ui.audio.plan.theme.card.build_index : null,
             queued: (ui.audio.outbox || []).length,
             live: ui.audio.live ? {
               state: ui.audio.live.active_voices !== undefined ? 'live' : null,

@@ -20,13 +20,15 @@
 //! Playback/lifecycle lives in `AudioService` (`src/audio_service.rs`, using
 //! `dsm_audio::LivePlayer`); HTTP routes in `src/web.rs`.
 
+use crate::learned_cards;
 use dsm_audio::{
-    compose_orchestra_conducted, compose_pattern, default_conductor_preset, factory_preset_info,
-    orchestra_plan_frames, render_beeps, render_composer_plan, render_orchestra, section_spec,
-    AudioBuffer, BeeperPattern, BeeperSpeaker, BeeperStep, ComposerNote, ComposerPlan,
-    ComposerTrack, ConductorPlan, ConductorPreset, EdgeMode, ElectronikaOptions, Limiter,
-    OrchestraSectionSpec, OrchestraStyle, PatternRequest, PatternScale, COMPOSER_STEPS_PER_BAR,
-    CONDUCTOR_SCHEMA,
+    compose_from_style_card, compose_orchestra_conducted, compose_pattern,
+    default_conductor_preset, factory_preset_info, learned_bpm, learned_loop_frames,
+    orchestra_plan_frames, render_beeps, render_bit_score, render_composer_plan, render_orchestra,
+    section_spec, AudioBuffer, BeeperPattern, BeeperSpeaker, BeeperStep, BitCharacter,
+    ComposerNote, ComposerPlan, ComposerTrack, ConductorPlan, ConductorPreset, EdgeMode,
+    ElectronikaOptions, Limiter, OrchestraSectionSpec, OrchestraStyle, PatternRequest,
+    PatternScale, StyleMode, COMPOSER_STEPS_PER_BAR, CONDUCTOR_SCHEMA,
 };
 use serde_json::{json, Value};
 
@@ -52,8 +54,9 @@ pub const MASTER_THEME_IDS: [&str; 4] = [
     "master-arcade",
 ];
 
-/// All theme ids known to the audio planner (6 chiptune + 4 Master Orchestra).
-pub const THEME_IDS: [&str; 10] = [
+/// All theme ids known to the audio planner (6 chiptune + 4 Master Orchestra +
+/// 11 learned 8/16/32-bit compositions from style cards).
+pub const THEME_IDS: [&str; 21] = [
     "tokyo-drift",
     "variant-1",
     "variant-2",
@@ -64,6 +67,17 @@ pub const THEME_IDS: [&str; 10] = [
     "master-hybrid",
     "master-chamber",
     "master-arcade",
+    "learned-endfield",
+    "learned-shirabe",
+    "learned-winter",
+    "learned-threelaps",
+    "learned-renegade",
+    "learned-radcat",
+    "learned-interstellar",
+    "learned-theline",
+    "learned-popstars",
+    "learned-knowmyname",
+    "learned-firestarter",
 ];
 
 /// Maps a Master Orchestra theme id to its arrangement style.
@@ -102,6 +116,8 @@ pub struct GameDescriptor {
     /// Optional conductor maneuver for Master Orchestra themes (`hold`, `build`,
     /// `slowdown`, `suspense`, `maneuver`, `master-arc`).
     pub conductor: Option<String>,
+    /// Optional bit character override for learned themes: 8, 16 or 32.
+    pub bit: Option<u8>,
 }
 
 impl GameDescriptor {
@@ -199,6 +215,20 @@ impl GameDescriptor {
             }
             _ => None,
         };
+        let bit = match obj.get("bit") {
+            None | Some(Value::Null) => None,
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(8) => Some(8),
+                Some(16) => Some(16),
+                Some(32) => Some(32),
+                _ => return Err("Битность композиции должна быть 8, 16 или 32".into()),
+            },
+            Some(Value::String(raw)) => match BitCharacter::parse(raw) {
+                Some(bit) => Some(bit.bits()),
+                None => return Err("Битность композиции должна быть 8, 16 или 32".into()),
+            },
+            Some(_) => return Err("Битность композиции должна быть 8, 16 или 32".into()),
+        };
         Ok(Self {
             id,
             title,
@@ -208,6 +238,7 @@ impl GameDescriptor {
             sounds,
             theme,
             conductor,
+            bit,
         })
     }
 
@@ -225,6 +256,9 @@ impl GameDescriptor {
         }
         if let Some(conductor) = &self.conductor {
             value["conductor"] = json!(conductor);
+        }
+        if let Some(bit) = self.bit {
+            value["bit"] = json!(bit);
         }
         value
     }
@@ -262,7 +296,7 @@ pub struct GameAudioBundle {
     pub scale: PatternScale,
     pub bpm: u16,
     pub theme_id: &'static str,
-    pub theme_title: &'static str,
+    pub theme_title: String,
     pub theme_loop_seconds: f64,
     pub instruments: Vec<Instrument>,
     /// Chiptune composer plan (A part); `None` for Master Orchestra themes.
@@ -1018,6 +1052,9 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
     if let Some(style) = master_style(theme_id) {
         return build_master_orchestra_audio(descriptor, theme_id, style, seed);
     }
+    if learned_cards::learned_card(theme_id).is_some() {
+        return build_learned_audio(descriptor, theme_id, seed);
+    }
     let spec = theme_spec(theme_id).ok_or_else(|| format!("Тема {theme_id:?} не найдена"))?;
     let speaker = BeeperSpeaker::Piezo;
     let root_midi = spec.root_midi;
@@ -1237,7 +1274,7 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         scale,
         bpm,
         theme_id: spec.id,
-        theme_title: spec.title,
+        theme_title: spec.title.to_string(),
         theme_loop_seconds,
         instruments,
         score: Some(plan_a),
@@ -1518,6 +1555,388 @@ fn build_master_orchestra_audio(
         scale,
         bpm,
         theme_id,
+        theme_title: title.to_string(),
+        theme_loop_seconds,
+        instruments,
+        score: None,
+        theme,
+        beep_theme,
+        cues,
+        preview,
+        plan,
+    })
+}
+
+fn learned_theme_title(theme_id: &str, card_title: &str) -> String {
+    let short = match theme_id {
+        "learned-endfield" => "Arknights Endfield",
+        "learned-shirabe" => "Shirabe",
+        "learned-winter" => "Winter",
+        "learned-threelaps" => "Three Laps",
+        "learned-renegade" => "Renegade",
+        "learned-radcat" => "Rad Cat",
+        "learned-interstellar" => "Interstellar",
+        "learned-theline" => "The Line",
+        "learned-popstars" => "POP/STARS",
+        "learned-knowmyname" => "Know My Name",
+        "learned-firestarter" => "Firestarter",
+        _ => card_title,
+    };
+    format!("Выучено: {short}")
+}
+
+fn card_json(card: &dsm_audio::StyleCard) -> Value {
+    json!({
+        "id": card.id,
+        "title": card.title,
+        "duration_seconds": card.duration_seconds,
+        "bpm": card.bpm,
+        "composition_bpm": learned_bpm(card),
+        "tempo_confidence": card.tempo_confidence,
+        "tempo_candidates": card.tempo_candidates,
+        "tonic": card.tonic,
+        "mode": card.mode.id(),
+        "mode_label": card.mode.label_ru(),
+        "key_name": card.key_name,
+        "chroma": card.chroma,
+        "brightness": card.brightness,
+        "energy": card.energy,
+        "dynamic_range": card.dynamic_range,
+        "build_index": card.build_index,
+        "onset_density": card.onset_density,
+        "intensity_curve": card.intensity_curve,
+    })
+}
+
+/// Builds a learned composition: a style card (tempo, key, dynamics, …)
+/// drives an original score rendered in the 8/16/32-bit character.
+fn build_learned_audio(
+    descriptor: &GameDescriptor,
+    theme_id: &'static str,
+    seed: u64,
+) -> Result<GameAudioBundle, String> {
+    let card = learned_cards::learned_card(theme_id)
+        .ok_or_else(|| format!("Выученная карта для {theme_id:?} не найдена"))?;
+    let default_bits = learned_cards::learned_default_bit(theme_id).unwrap_or(32);
+    let bits = descriptor.bit.unwrap_or(default_bits);
+    let bit = BitCharacter::parse(&bits.to_string())
+        .ok_or_else(|| format!("Битность {bits} не поддерживается (8, 16 или 32)"))?;
+    let score = compose_from_style_card(&card, bit, THEME_LOOP_BARS as u16, seed)
+        .map_err(|e| format!("Композиция по карте: {e}"))?;
+    let plan_frames = learned_loop_frames(&score, PLANNER_RATE)
+        .map_err(|e| format!("Длина композиции: {e}"))? as usize;
+    let (rendered, info) = render_bit_score(&score, bit, PLANNER_RATE)
+        .map_err(|e| format!("Рендер {}-бит композиции: {e}", bit.bits()))?;
+    if plan_frames == 0 || rendered.channels() != 2 || rendered.sample_rate() != PLANNER_RATE {
+        return Err("Рендер композиции: ожидался стерео 48 кГц".into());
+    }
+    let mut out = vec![0.0_f32; plan_frames * 2];
+    let samples = rendered.samples();
+    let copy_frames = rendered.frames().min(plan_frames);
+    out[..copy_frames * 2].copy_from_slice(&samples[..copy_frames * 2]);
+    let tail = rendered.frames().saturating_sub(plan_frames).min(plan_frames);
+    for frame in 0..tail {
+        out[frame * 2] += samples[(plan_frames + frame) * 2];
+        out[frame * 2 + 1] += samples[(plan_frames + frame) * 2 + 1];
+    }
+    for sample in &mut out {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
+    let theme = AudioBuffer::stereo(PLANNER_RATE, out).map_err(|e| format!("Тема-карта: {e}"))?;
+    let theme_loop_seconds = theme.duration_seconds();
+
+    let root_midi = 60 + card.tonic % 12;
+    let scale = match card.mode {
+        StyleMode::Major => PatternScale::Major,
+        StyleMode::Minor => PatternScale::NaturalMinor,
+    };
+    let bpm = learned_bpm(&card);
+    let speaker = BeeperSpeaker::Piezo;
+    let request = PatternRequest {
+        seed: seed ^ 0x9E37_79B9_7F4A_7C15,
+        bpm,
+        bars: 2,
+        root_midi,
+        scale,
+        repeats: 1,
+    };
+    let beep_pattern = compose_pattern(&request).map_err(|e| format!("Партитура: {e}"))?;
+    let beep_options = ElectronikaOptions {
+        sample_rate: PLANNER_RATE,
+        speaker,
+        edge_mode: EdgeMode::Clean,
+        gain: 0.68,
+        tail_ms: 90.0,
+    };
+    let beep_theme = render_beeps(&beep_pattern, &beep_options)
+        .map_err(|e| format!("Рендер темы-пищалки: {e}"))?;
+    let sound_names: Vec<String> = if descriptor.sounds.is_empty() {
+        vec!["start".to_string(), "over".to_string()]
+    } else {
+        descriptor.sounds.clone()
+    };
+    let mut cues = Vec::with_capacity(sound_names.len());
+    for name in &sound_names {
+        cues.push(build_cue(descriptor, name, seed, root_midi, scale)?);
+    }
+    let mut preview_samples = Vec::new();
+    append_with_gap(&mut preview_samples, &theme, PREVIEW_GAP_MS);
+    for cue in &cues {
+        append_with_gap(&mut preview_samples, &cue.audio, PREVIEW_GAP_MS);
+    }
+    let raw_preview = AudioBuffer::stereo(PLANNER_RATE, preview_samples)
+        .map_err(|e| format!("Превью: {e}"))?;
+    let preview = Limiter::safe_master()
+        .process(&raw_preview, 1.0)
+        .map_err(|e| format!("Превью: {e}"))?;
+
+    let conductor = score
+        .conductor
+        .as_ref()
+        .ok_or_else(|| "Композиция без дирижёра".to_string())?;
+    let conductor_value = conductor_json(conductor);
+    let bit_value = json!({
+        "bits": bit.bits(),
+        "id": bit.id(),
+        "label": bit.label_ru(),
+        "label_en": bit.label_en(),
+        "renderer": info.renderer,
+        "format": bit.format_id(),
+        "default": bits == default_bits,
+        "default_bits": default_bits,
+        "override": descriptor.bit.is_some(),
+    });
+
+    let mut instruments = vec![Instrument {
+        id: "piezo",
+        name: "Пьезо-пищалка ИМ".to_string(),
+        name_en: None,
+        role: "effects",
+        source: "electronika_beeper",
+        program: None,
+    }];
+    let tracks_json: Vec<Value>;
+    let families: Vec<Value>;
+    let renderer_label_ru;
+    let renderer_label_en;
+    if bit == BitCharacter::Eight {
+        let chip_parts: [(&'static str, &'static str, &'static str, &'static str); 4] = [
+            ("pulse1", "Пульс 1 (ведущий)", "Pulse 1 (lead)", "melody"),
+            ("pulse2", "Пульс 2 (гармония)", "Pulse 2 (harmony)", "harmony"),
+            ("triangle", "Треугольник (бас)", "Triangle (bass)", "bass"),
+            ("noise", "Шум (ударные)", "Noise (drums)", "rhythm"),
+        ];
+        for (id, name, name_en, role) in chip_parts {
+            instruments.push(Instrument {
+                id,
+                name: name.to_string(),
+                name_en: Some(name_en.to_string()),
+                role,
+                source: "nes_apu",
+                program: None,
+            });
+        }
+        tracks_json = score
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let (id, name, name_en, role) = chip_parts[index.min(3)];
+                json!({
+                    "instrument": {
+                        "id": id, "name": name, "name_en": name_en, "family": role,
+                        "program": Value::Null, "drum": part.section == "drums",
+                    },
+                    "notes": part.notes.len(),
+                    "drum": part.section == "drums",
+                })
+            })
+            .collect();
+        families = vec![json!({
+            "id": "nes_apu",
+            "label": "8-бит NES/APU",
+            "label_en": "8-bit NES/APU",
+            "sections": [
+                {"id": "pulse1", "name": "Пульс 1", "name_en": "Pulse 1"},
+                {"id": "pulse2", "name": "Пульс 2", "name_en": "Pulse 2"},
+                {"id": "triangle", "name": "Треугольник", "name_en": "Triangle"},
+                {"id": "noise", "name": "Шум", "name_en": "Noise"},
+            ],
+        })];
+        renderer_label_ru = "8-бит NES/APU (2 пульса + треугольник + шум)";
+        renderer_label_en = "8-bit NES/APU (2 pulse + triangle + noise)";
+    } else {
+        let mut section_specs: Vec<&'static OrchestraSectionSpec> = Vec::new();
+        for part in &score.parts {
+            let spec = section_spec(&part.section)
+                .ok_or_else(|| format!("Секция оркестра {:?} не найдена", part.section))?;
+            section_specs.push(spec);
+            instruments.push(Instrument {
+                id: spec.id,
+                name: spec.name_ru.to_string(),
+                name_en: Some(spec.name_en.to_string()),
+                role: spec.family.id(),
+                source: if spec.drum { "drum_kit" } else { "synth" },
+                program: if spec.drum { None } else { Some(spec.program) },
+            });
+        }
+        tracks_json = score
+            .parts
+            .iter()
+            .zip(section_specs.iter())
+            .map(|(part, spec)| {
+                json!({
+                    "instrument": {
+                        "id": spec.id, "name": spec.name_ru, "name_en": spec.name_en,
+                        "family": spec.family.id(), "family_label": spec.family.label_ru(),
+                        "program": if spec.drum { Value::Null } else { json!(spec.program) },
+                        "drum": spec.drum, "pan": spec.pan, "gain": spec.gain,
+                    },
+                    "notes": part.notes.len(),
+                    "drum": spec.drum,
+                })
+            })
+            .collect();
+        families = dsm_audio::OrchestraFamily::ALL
+            .iter()
+            .filter_map(|family| {
+                let members: Vec<&'static OrchestraSectionSpec> = section_specs
+                    .iter()
+                    .copied()
+                    .filter(|spec| spec.family == *family)
+                    .collect();
+                if members.is_empty() {
+                    return None;
+                }
+                Some(json!({
+                    "id": family.id(), "label": family.label_ru(), "label_en": family.label_en(),
+                    "sections": members.iter().map(|s| json!({
+                        "id": s.id, "name": s.name_ru, "name_en": s.name_en,
+                    })).collect::<Vec<_>>(),
+                }))
+            })
+            .collect();
+        if bit == BitCharacter::Sixteen {
+            renderer_label_ru = "16-бит консольный ансамбль";
+            renderer_label_en = "16-bit console ensemble";
+        } else {
+            renderer_label_ru = "32-бит мастер-оркестр";
+            renderer_label_en = "32-bit master orchestra";
+        }
+    }
+    let title = learned_theme_title(theme_id, &card.title);
+    let root_label = format!("{}4", dsm_audio::PITCH_CLASS_NAMES[card.tonic as usize]);
+    let score_json = json!({
+        "name": title,
+        "theme_id": theme_id,
+        "style": format!("learned-{}-bit", bit.bits()),
+        "bpm": bpm,
+        "bars": THEME_LOOP_BARS,
+        "parts": score.parts.len(),
+        "steps_per_bar": COMPOSER_STEPS_PER_BAR,
+        "loop_seconds": theme_loop_seconds,
+        "tracks": tracks_json,
+        "beep_steps": beep_pattern.steps.len(),
+        "duration_ms": theme_loop_seconds * 1000.0,
+        "conductor": conductor_value,
+        "bit": bit_value,
+    });
+    let orchestra_json = json!({
+        "style": format!("learned-{}-bit", bit.bits()),
+        "style_label": format!("{} · {}", title, renderer_label_ru),
+        "style_label_en": format!("{} · {}", title, renderer_label_en),
+        "families": families,
+        "parts": score.parts.len(),
+        "notes": score.note_count(),
+        "conductor": conductor_value,
+        "bit": bit_value,
+        "stats": {
+            "renderer": info.renderer,
+            "sample_rate": info.sample_rate,
+            "frames": info.frames,
+            "duration_seconds": info.duration_seconds,
+            "output_peak": info.peak,
+            "output_rms": info.rms,
+        },
+    });
+    let plan = json!({
+        "schema": ELECTRONIKA_AUDIO_SCHEMA,
+        "game": descriptor.to_json(),
+        "theme": {
+            "id": theme_id,
+            "title": title,
+            "kind": "learned",
+            "source": "Style card, выученная движком из референса владельца → оригинальная 8/16/32-битная композиция",
+            "bpm": bpm,
+            "root": root_label,
+            "scale": scale.label(),
+            "key_name": card.key_name,
+            "bars": THEME_LOOP_BARS,
+            "loop_seconds": theme_loop_seconds,
+            "continuous": true,
+            "available": THEME_IDS,
+            "conductor": conductor_value,
+            "bit": bit_value,
+            "card": card_json(&card),
+        },
+        "speaker": {
+            "id": speaker.label(),
+            "name": "Пьезо-пищалка ИМ",
+            "hardware": speaker.hardware_note(),
+        },
+        "key": {
+            "root": root_label,
+            "root_midi": root_midi,
+            "scale": scale.label(),
+            "key_name": card.key_name,
+            "scale_id": scale.label(),
+            "bpm": bpm,
+        },
+        "instruments": instruments.iter().map(|inst| json!({
+            "id": inst.id,
+            "name": inst.name,
+            "name_en": inst.name_en,
+            "role": inst.role,
+            "source": inst.source,
+            "program": inst.program,
+        })).collect::<Vec<_>>(),
+        "score": score_json,
+        "orchestra": orchestra_json,
+        "effects": cues.iter().map(|cue| json!({
+            "name": cue.name,
+            "kind": cue.kind,
+            "label": effect_kind_label(cue.kind),
+            "pattern": cue.pattern_name,
+            "notes": cue.notes,
+            "duration_ms": cue.duration_ms,
+        })).collect::<Vec<_>>(),
+        "music": {
+            "loop_seconds": theme_loop_seconds,
+            "base_gain": dsm_audio::DEFAULT_MUSIC_GAIN,
+            "duck_gain": dsm_audio::LIVE_DUCK_GAIN,
+            "duck_hold_ms": 120,
+            "duck_release_ms": 300,
+            "continuous": true,
+            "conductor": conductor_value,
+        },
+        "events": {
+            "max_per_second": dsm_audio::LIVE_MAX_EVENTS_PER_SECOND,
+            "batch_max": 256,
+            "voices": dsm_audio::LIVE_MAX_VOICES,
+        },
+        "beep_theme_ms": beep_theme.duration_seconds() * 1000.0,
+        "theme_ms": theme_loop_seconds * 1000.0,
+        "preview_ms": preview.duration_seconds() * 1000.0,
+        "preview_bytes_f32": preview.samples().len() * 4,
+    });
+
+    Ok(GameAudioBundle {
+        descriptor: descriptor.clone(),
+        speaker,
+        root_midi,
+        scale,
+        bpm,
+        theme_id,
         theme_title: title,
         theme_loop_seconds,
         instruments,
@@ -1559,6 +1978,13 @@ mod tests {
         let mastered = GameDescriptor::parse(&json!({"id": "ok", "title": "X", "theme": "master-epic", "conductor": "manoeuvre"})).unwrap();
         assert_eq!(mastered.conductor.as_deref(), Some("maneuver"));
         assert_eq!(mastered.to_json()["conductor"], "maneuver");
+        assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "theme": "learned-winter", "bit": 24})).is_err());
+        assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "bit": "7"})).is_err());
+        let bit8 = GameDescriptor::parse(&json!({"id": "ok", "title": "X", "theme": "learned-winter", "bit": 8})).unwrap();
+        assert_eq!(bit8.bit, Some(8));
+        assert_eq!(bit8.to_json()["bit"], 8);
+        let bit_str = GameDescriptor::parse(&json!({"id": "ok", "title": "X", "bit": "32"})).unwrap();
+        assert_eq!(bit_str.bit, Some(32));
         let many: Vec<String> = (0..=MAX_GAME_SOUNDS).map(|i| format!("s{i}")).collect();
         assert!(GameDescriptor::parse(&json!({"id": "ok", "title": "X", "sounds": many})).is_err());
         let parsed = GameDescriptor::parse(&json!({
@@ -1771,8 +2197,182 @@ mod tests {
         badc.conductor = Some("warp".into());
         assert!(build_game_audio(&badc).is_err());
         // Every theme id is reachable.
-        assert_eq!(THEME_IDS.len(), 10);
+        assert_eq!(THEME_IDS.len(), 21);
         assert_eq!(master_style("master-epic"), Some(OrchestraStyle::Epic));
         assert_eq!(master_style("nope"), None);
+    }
+
+    #[test]
+    fn learned_style_cards_compose_8_16_32_bit_themes() {
+        // Default 32-bit master orchestra from the Endfield card (F minor,
+        // 156 BPM, builds up → master-arc conductor, 18 sections).
+        let mut d = descriptor("avtoslalom", "Автослалом", &["start", "pass", "over"]);
+        d.theme = Some("learned-endfield".into());
+        let e32 = build_game_audio(&d).unwrap();
+        assert_eq!(e32.theme_id, "learned-endfield");
+        assert_eq!(e32.plan["theme"]["kind"], "learned");
+        assert_eq!(e32.plan["theme"]["bit"]["bits"], 32);
+        assert_eq!(e32.plan["theme"]["bit"]["renderer"], "orchestra");
+        assert_eq!(e32.plan["theme"]["bit"]["format"], "f32");
+        assert_eq!(e32.plan["theme"]["bit"]["default"], true);
+        assert_eq!(e32.plan["theme"]["card"]["id"], "endfield");
+        assert_eq!(e32.plan["theme"]["card"]["key_name"], "F минор");
+        assert_eq!(e32.plan["theme"]["card"]["bpm"], 156);
+        assert_eq!(e32.plan["theme"]["card"]["mode"], "minor");
+        assert!(e32.plan["theme"]["card"]["build_index"].as_f64().unwrap() > 0.1);
+        assert_eq!(e32.bpm, 156);
+        assert!(e32.score.is_none());
+        assert!(e32.plan["orchestra"]["parts"].as_u64().unwrap() >= 14);
+        let fam: Vec<&str> = e32.plan["orchestra"]["families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_str().unwrap())
+            .collect();
+        assert!(fam.contains(&"strings") && fam.contains(&"choir") && fam.contains(&"drums"), "{fam:?}");
+        let cond = &e32.plan["theme"]["conductor"];
+        assert_eq!(cond["moves"].as_array().unwrap().len(), 4);
+        assert_eq!(cond["moves"][0]["kind"], "hold");
+        assert_eq!(cond["moves"][1]["kind"], "tension");
+        assert!(cond["min_bpm"].as_f64().unwrap() < 156.0 * 0.8);
+        assert!(cond["max_bpm"].as_f64().unwrap() > 156.0);
+        assert!((e32.theme.duration_seconds() - e32.theme_loop_seconds).abs() < 0.001);
+        assert!(e32.theme.peak() > 0.05 && e32.theme.peak() <= 1.0);
+        assert_eq!(e32.cues.len(), 3);
+
+        // Default 16-bit console ensemble from the Shirabe card (F major,
+        // half-time 60 → composition 120 BPM, 7 sections, i16 export).
+        let mut s = descriptor("tainy-okeana", "Тайны океана", &["start", "pearl", "over"]);
+        s.theme = Some("learned-shirabe".into());
+        let s16 = build_game_audio(&s).unwrap();
+        assert_eq!(s16.plan["theme"]["bit"]["bits"], 16);
+        assert_eq!(s16.plan["theme"]["bit"]["renderer"], "orchestra");
+        assert_eq!(s16.plan["theme"]["bit"]["format"], "i16");
+        assert_eq!(s16.plan["theme"]["card"]["key_name"], "F мажор");
+        assert_eq!(s16.plan["theme"]["card"]["bpm"], 60);
+        assert_eq!(s16.bpm, 120);
+        assert_eq!(s16.plan["orchestra"]["parts"], 7);
+        let parts16: Vec<&str> = s16.plan["score"]["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["instrument"]["id"].as_str().unwrap())
+            .collect();
+        assert!(parts16.contains(&"organ") && parts16.contains(&"piano") && parts16.contains(&"synth_bass") && parts16.contains(&"drums"), "{parts16:?}");
+        assert!(s16.theme.peak() > 0.05);
+
+        // Default 8-bit NES/APU from the Winter card (F major, 81 BPM, builds
+        // up strongly → 4 chip channels, u8 export, still conducted).
+        let mut w = descriptor("vesely-povar", "Весёлый повар", &["start", "catch", "over"]);
+        w.theme = Some("learned-winter".into());
+        let w8 = build_game_audio(&w).unwrap();
+        assert_eq!(w8.plan["theme"]["bit"]["bits"], 8);
+        assert_eq!(w8.plan["theme"]["bit"]["renderer"], "nes_apu");
+        assert_eq!(w8.plan["theme"]["bit"]["format"], "u8");
+        assert_eq!(w8.plan["theme"]["card"]["id"], "winter");
+        assert_eq!(w8.bpm, 161);
+        assert_eq!(w8.plan["orchestra"]["parts"], 4);
+        assert_eq!(w8.plan["orchestra"]["families"].as_array().unwrap().len(), 1);
+        assert_eq!(w8.plan["orchestra"]["families"][0]["id"], "nes_apu");
+        assert_eq!(w8.plan["instruments"].as_array().unwrap().len(), 5);
+        assert_eq!(w8.plan["instruments"][1]["id"], "pulse1");
+        let tracks8: Vec<&str> = w8.plan["score"]["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["instrument"]["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(tracks8, vec!["pulse1", "pulse2", "triangle", "noise"]);
+        assert_eq!(w8.plan["theme"]["conductor"]["moves"].as_array().unwrap().len(), 4);
+        assert!(w8.theme_loop_seconds > 8.0 && w8.theme_loop_seconds < 20.0, "winter loop {}", w8.theme_loop_seconds);
+        assert!((w8.theme.duration_seconds() - w8.theme_loop_seconds).abs() < 0.001);
+        assert!(w8.theme.peak() > 0.02 && w8.theme.samples().iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+
+        // Explicit bit override: the same learned card rendered as 8-bit.
+        let mut o = d.clone();
+        o.bit = Some(8);
+        let e8 = build_game_audio(&o).unwrap();
+        assert_eq!(e8.plan["theme"]["bit"]["bits"], 8);
+        assert_eq!(e8.plan["theme"]["bit"]["renderer"], "nes_apu");
+        assert_eq!(e8.plan["theme"]["bit"]["override"], true);
+        assert_eq!(e8.plan["theme"]["bit"]["default"], false);
+        assert_eq!(e8.plan["orchestra"]["parts"], 4);
+        assert!(e8.theme.peak() > 0.02);
+        // Unknown bit value is rejected before composing.
+        let mut bad = d.clone();
+        bad.bit = Some(24);
+        assert!(build_game_audio(&bad).is_err());
+
+        // Two more references added by the owner: Renegade (16-bit default,
+        // C major, 77→154 BPM, high energy/build) and Rad Cat (8-bit default,
+        // D minor, 61→122 BPM, dense onsets).
+        let mut r = descriptor("avtoslalom", "Автослалом", &["start", "over"]);
+        r.theme = Some("learned-renegade".into());
+        let rg = build_game_audio(&r).unwrap();
+        assert_eq!(rg.plan["theme"]["bit"]["bits"], 16);
+        assert_eq!(rg.plan["theme"]["bit"]["renderer"], "orchestra");
+        assert_eq!(rg.plan["theme"]["card"]["id"], "renegade");
+        assert_eq!(rg.plan["theme"]["card"]["key_name"], "C мажор");
+        assert_eq!(rg.plan["theme"]["card"]["bpm"], 77);
+        assert_eq!(rg.bpm, 154);
+        assert!(rg.plan["theme"]["card"]["energy"].as_f64().unwrap() > 0.7);
+        assert!(rg.plan["theme"]["card"]["build_index"].as_f64().unwrap() > 0.3);
+        assert_eq!(rg.plan["orchestra"]["parts"], 7);
+        assert_eq!(rg.plan["theme"]["conductor"]["moves"].as_array().unwrap().len(), 4);
+        assert!(rg.theme.peak() > 0.05);
+        let mut rc = descriptor("nu-pogodi", "Ну, погоди!", &["start", "over"]);
+        rc.theme = Some("learned-radcat".into());
+        let rd = build_game_audio(&rc).unwrap();
+        assert_eq!(rd.plan["theme"]["bit"]["bits"], 8);
+        assert_eq!(rd.plan["theme"]["bit"]["renderer"], "nes_apu");
+        assert_eq!(rd.plan["theme"]["bit"]["format"], "u8");
+        assert_eq!(rd.plan["theme"]["card"]["id"], "radcat");
+        assert_eq!(rd.plan["theme"]["card"]["key_name"], "D минор");
+        assert_eq!(rd.plan["theme"]["card"]["bpm"], 61);
+        assert_eq!(rd.bpm, 122);
+        assert_eq!(rd.plan["orchestra"]["parts"], 4);
+        assert!(rd.theme.peak() > 0.02);
+
+        // Five more references added by the owner (Interstellar, The Line,
+        // POP/STARS, Know My Name, Firestarter): cards and defaults are
+        // wired into the planner; Firestarter is rendered as default 8-bit.
+        let inter = learned_cards::learned_card("learned-interstellar").expect("interstellar card");
+        assert_eq!(inter.bpm, 99);
+        assert_eq!(inter.key_name, "C мажор");
+        assert_eq!(learned_bpm(&inter), 99);
+        assert_eq!(inter.conductor_preset(), ConductorPreset::Maneuver);
+        assert_eq!(inter.orchestra_style(), OrchestraStyle::Hybrid);
+        assert!(inter.energy < 0.3 && inter.dynamic_range > 0.8);
+        let line = learned_cards::learned_card("learned-theline").expect("theline card");
+        assert_eq!(line.bpm, 71);
+        assert_eq!(learned_bpm(&line), 142);
+        assert_eq!(line.conductor_preset(), ConductorPreset::Maneuver);
+        let pop = learned_cards::learned_card("learned-popstars").expect("popstars card");
+        assert_eq!(pop.bpm, 170);
+        assert_eq!(learned_bpm(&pop), 170);
+        assert_eq!(pop.orchestra_style(), OrchestraStyle::Epic);
+        assert!(pop.energy > 0.7);
+        let know = learned_cards::learned_card("learned-knowmyname").expect("knowmyname card");
+        assert_eq!(know.bpm, 138);
+        assert_eq!(learned_bpm(&know), 138);
+        assert!(know.brightness > 0.79 && know.onset_density > 5.0);
+        let fire = learned_cards::learned_card("learned-firestarter").expect("firestarter card");
+        assert_eq!(fire.bpm, 131);
+        assert_eq!(fire.key_name, "F мажор");
+        assert_eq!(learned_bpm(&fire), 131);
+        assert_eq!(fire.conductor_preset(), ConductorPreset::Maneuver);
+        assert_eq!(learned_cards::LEARNED_THEME_IDS.len(), 11);
+        let mut f = descriptor("avtoslalom", "Автослалом", &["start", "over"]);
+        f.theme = Some("learned-firestarter".into());
+        let fb = build_game_audio(&f).unwrap();
+        assert_eq!(fb.plan["theme"]["bit"]["bits"], 8);
+        assert_eq!(fb.plan["theme"]["bit"]["renderer"], "nes_apu");
+        assert_eq!(fb.plan["theme"]["card"]["id"], "firestarter");
+        assert_eq!(fb.bpm, 131);
+        assert_eq!(fb.plan["orchestra"]["parts"], 4);
+        assert_eq!(fb.plan["theme"]["conductor"]["moves"].as_array().unwrap().len(), 4);
+        assert_eq!(fb.plan["theme"]["conductor"]["moves"][0]["kind"], "hold");
+        assert_eq!(fb.plan["theme"]["conductor"]["moves"][1]["kind"], "ritardando");
+        assert!(fb.theme.peak() > 0.02);
     }
 }

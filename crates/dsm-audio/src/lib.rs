@@ -223,6 +223,7 @@ pub mod error;
 pub(crate) mod fft;
 pub mod flac;
 pub(crate) mod interpolate;
+pub mod learn;
 pub mod limiter;
 pub mod midi;
 pub mod mixer;
@@ -308,6 +309,12 @@ pub use flac::{
     DEFAULT_FLAC_BLOCK_SIZE, DEFAULT_MAX_FLAC_DECODED_SAMPLES, DEFAULT_MAX_FLAC_FILE_BYTES,
     ENCODE_FLAC_BIT_DEPTHS, FLAC_MAGIC, MAX_FLAC_BITS_PER_SAMPLE, MAX_FLAC_SAMPLE_RATE,
     MIN_FLAC_BITS_PER_SAMPLE,
+};
+pub use learn::{
+    analyze_style, compose_from_style_card, encode_bit_wav, learned_bpm, learned_loop_frames,
+    render_bit_score, BitCharacter, BitRenderInfo, StyleCard, StyleMode, LEARNED_CHIP_SAMPLE_RATE,
+    MAX_ANALYSIS_SAMPLE_RATE, MAX_ANALYSIS_SECONDS, MAX_LEARNED_BPM, MIN_ANALYSIS_SAMPLE_RATE,
+    MIN_LEARNED_BPM, PITCH_CLASS_NAMES, STYLE_CARD_SCHEMA,
 };
 pub use limiter::Limiter;
 pub use midi::{

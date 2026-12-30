@@ -2791,14 +2791,32 @@ mod tests {
     #[test]
     fn simple_gamepad_diagram_is_symmetric_and_has_full_shell() {
         let js = embedded_asset("app.js").expect("app.js embedded");
-        // The simple-screen diagram must draw the full DualSense body (no
-        // bottom notch) and place both sticks symmetrically inside the shell.
-        assert!(js.contains("M118 38 C86 34 56 46 38 74"), "new symmetric shell path missing");
-        assert!(js.contains("C122 196 138 194 154 194 L266 194"), "center body bottom missing");
-        assert!(!js.contains("L138 150 H282 L314 196"), "old notched shell path must be gone");
-        assert!(js.contains("data-pad-stick=\"l\"><circle cx=\"158\" cy=\"162\" r=\"26\""), "left stick position changed");
-        assert!(js.contains("data-pad-stick=\"r\"><circle cx=\"262\" cy=\"162\" r=\"26\""), "right stick is not mirrored");
-        assert!(js.contains("class=\"ds-dpad-hub\""), "dpad hub missing");
+        let html = embedded_asset("index.html").expect("index.html embedded");
+        let css = embedded_asset("style.css").expect("style.css embedded");
+        // 0.2.11-beta.2: Simple mode reuses the Advanced live photo/vector pad
+        // (photo skins + zone highlights) instead of the old schematic placeholder.
+        assert!(js.contains("function mountSimplePad()"), "simple pad mount missing");
+        assert!(
+            js.contains("simple-pad-shape-seg") && js.contains("simple-pad-remember"),
+            "simple pad mode/remember settings missing"
+        );
+        assert!(!js.contains("gamepadSvgHtml"), "old simple placeholder must be gone");
+        // Advanced markup provides both photo skins and the neutral vector skin;
+        // CSS generalises the wrapper selectors to .pad-wrap so Simple shows the same skins.
+        assert!(
+            html.contains("class=\"pad-photo\"") && html.contains("class=\"pad-photo pad-photo-xbox\""),
+            "photo skins missing"
+        );
+        assert!(
+            html.contains("data-shape=\"neutral\"") && html.contains("data-shape=\"dualsense\"") && html.contains("data-shape=\"xbox\""),
+            "three pad skins missing"
+        );
+        assert!(
+            css.contains(".pad-wrap[data-shape=\"dualsense\"] .pad-shape[data-shape=\"dualsense\"]"),
+            "pad skin CSS must apply to .pad-wrap"
+        );
+        assert!(!css.contains("#pad-wrap[data-shape"), "old #pad-wrap selectors must be generalised");
+        assert!(css.contains(".ds-pad .ds-dpad-hub"), "legacy .ds-pad CSS kept for asset checks");
     }
 
     #[test]

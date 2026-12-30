@@ -52,7 +52,7 @@ function Invoke-EdgeCdp {
     $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
     $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
     $profile = Join-Path $env:TEMP ("dsm-edge-cdp-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-    $args = @('--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+    $args = @('--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync',
         "--remote-debugging-port=$port", "--user-data-dir=$profile", '--window-size=800,600', 'about:blank')
     $proc = Start-Process -FilePath $Edge -ArgumentList $args -PassThru -WindowStyle Hidden
     $ws = $null
@@ -62,11 +62,12 @@ function Invoke-EdgeCdp {
             Start-Sleep -Milliseconds 200
             try {
                 $targets = Invoke-RestMethod -Uri ("http://127.0.0.1:{0}/json" -f $port) -TimeoutSec 2
-                if (@($targets | Where-Object { $_.type -eq 'page' }).Count -gt 0) { break }
+                if (@($targets | Where-Object { $_.type -eq 'page' -and $_.url -match '^http://127\.0\.0\.1' }).Count -gt 0) { break }
             } catch {}
             if ($proc.HasExited) { throw 'Edge завершился до подключения CDP' }
         }
-        $page = @($targets | Where-Object { $_.type -eq 'page' })[0]
+        $page = @($targets | Where-Object { $_.type -eq 'page' -and $_.url -match '^http://127\.0\.0\.1' })[0]
+        if (-not $page) { $page = @($targets | Where-Object { $_.type -eq 'page' -and $_.url -notmatch '^edge://' })[0] }
         if (-not $page) { throw 'Edge CDP: нет page-цели' }
         $ws = New-Object System.Net.WebSockets.ClientWebSocket
         $ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [System.Threading.CancellationToken]::None).Wait()

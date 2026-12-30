@@ -279,3 +279,32 @@ CDP QA дополнительно проверяет рендер Canvas, пер
 2. Описать `ghosts(f)` (раскладка LCD) и `render(f, g)` (зажжённые элементы +
    `hudLit`), правила в `step(g, tickMs)`, звуковые события в `sounds`.
 3. Проверить `Electronika.__test.run()` и добавить id в QA-проверки.
+
+## 8. Master-оркестр, дирижёр и выученные темы (0.2.11-beta.2)
+
+- **Темы (21):** 6 chiptune (`tokyo-drift`, `variant-1`..`variant-5`) +
+  4 оркестровые (`master-epic`, `master-hybrid`, `master-chamber`,
+  `master-arcade`) + 11 выученных (`learned-endfield`, `learned-shirabe`,
+  `learned-winter`, `learned-threelaps`, `learned-renegade`,
+  `learned-radcat`, `learned-interstellar`, `learned-theline`,
+  `learned-popstars`, `learned-knowmyname`, `learned-firestarter`).
+  Оркестровые и выученные темы — 8-тактовые лупы (хвост-реверб заворачивается
+  в начало), ключ/лад/темп берутся из базовой темы игры или из `StyleCard`.
+- **Дирижёр:** `descriptor.conductor` (`hold`, `build`, `slowdown`,
+  `suspense`, `maneuver`, `master-arc`) — манёвр темпа и динамики (CC11);
+  по умолчанию epic → `master-arc`, hybrid → `maneuver`, arcade → `build`,
+  chamber → `hold`. План содержит `theme.conductor {moves, min_bpm, max_bpm,
+  duration_seconds}`, `orchestra {style, families, parts, notes, conductor,
+  stats}`.
+- **Битность выученных тем:** `descriptor.bit` (`8|16|32`) или селектор
+  «Битность»; по умолчанию — `LEARNED_THEME_DEFAULT_BIT` (endfield 32,
+  shirabe 16, winter 8, threelaps 32, renegade 16, radcat 8, interstellar 32,
+  theline 16, popstars 16, knowmyname 32, firestarter 8). 8 бит — 4 канала
+  NES/APU (`pulse1/pulse2/triangle/noise`, `renderer=nes_apu`, `format=u8`),
+  16 бит — 7 секций консольного ансамбля (`i16`), 32 бит — полный
+  мастер-оркестр (`f32`).
+- **Экспорт:** `POST /api/electronika/audio/export {container:"wav",
+  bits:8|16|32}` → `u8`/`i16`/`f32` (имена `…-preview-u8.wav` /
+  `…-preview.wav` / `…-preview-f32.wav`); FLAC — 8/16/24; кнопка WAV в
+  карточке использует выбранную битность. Подробности — `docs/ORCHESTRA.md`,
+  `docs/ROUNDTABLE-0.2.11-AUDIO-3.md`.

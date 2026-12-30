@@ -544,6 +544,7 @@
   Object.assign(window.DSM_I18N_EN, {
     "Что нажимаете сейчас": "What you are pressing now",
     "Схема DualSense подсвечивает нажатые кнопки и положение стиков — помогает понять раскладку и записать макросы в профиле.": "The DualSense diagram highlights pressed buttons and stick positions — it helps you understand the layout and record macros in a profile.",
+    "Живое изображение геймпада, как в продвинутом режиме: подсвечивает нажатые кнопки, стики и триггеры. Режим и схема переключаются здесь же.": "The live gamepad view from Advanced mode: highlights pressed buttons, sticks and triggers. Switch the mode and layout right here.",
     "Схема Xbox-геймпада подсвечивает нажатые кнопки (A/B/X/Y) и положение стиков — помогает понять раскладку и записать макросы в профиле.": "The Xbox gamepad diagram highlights pressed buttons (A/B/X/Y) and stick positions — it helps you understand the layout and record macros in a profile.",
     "Сценарии": "Scenarios", "Что настроить": "What to configure",
     "Что умеют кнопки": "What the buttons do",

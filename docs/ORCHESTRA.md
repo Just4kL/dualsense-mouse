@@ -166,3 +166,121 @@ drum, pan, gain, reverb_send }`: панорама `-1..1`, гейн микса, 
   `master-hybrid`+`hold` (ровный темп,
   длина = 8 тактов), `master-chamber`+`maneuver` (rubato/ritardando/
   accelerando, 0.85×..1.05×), отказ неизвестного манёвра/темы.
+
+## Итерация 3 — Обучение на музыкальных файлах и 8/16/32-битные композиции (`crates/dsm-audio/src/learn.rs`)
+
+### Анализ `analyze_style(id, title, &AudioBuffer) -> StyleCard`
+
+- Вход — декодированный PCM (моно/стерео, 8–192 кГц, до 300 с); запись не
+  копируется и не хранится.
+- Кадры ~90 мс (Ханн, 75% перекрытие, radix-2 FFT движка):
+  - **темп**: автокорреляция спектрального потока (лаги 1/0.5/2/4 доли),
+    лучший BPM 50–200, топ-3 кандидата (разнесены ≥4 BPM), уверенность;
+  - **тональность/лад**: хрома 55–2000 Гц + корреляция с мажорным/минорным
+    профилем (Krumhansl-подобные шаблоны) → тоника, лад, `key_name`,
+    нормированная хроматика;
+  - **яркость** (логарифм спектрального центроида 100 Гц–6 кГц → 0..1),
+    **энергия** (RMS×2.5), **динамический диапазон** `(p95−p10)/p95` по 64
+    блокам, **наклон нагнетания** `build_index` (регрессия громкости по
+    времени, −1..1), **плотность атак** (пики потока над mean+0.5σ в секунду),
+    **кривая интенсивности** из 8 ступеней.
+- `StyleCard::to_json()` — ручной стабильный JSON (`dsm.audio.stylecard.v1`).
+- `StyleCard::conductor_preset()`: `build_index > 0.12` → `master-arc`;
+  `< −0.12` → `slowdown`; широкая динамика (`>0.55`) → `maneuver`; иначе
+  `hold`. `orchestra_style()`: энергия >0.55 и яркость >0.45 → `epic`, иначе
+  `hybrid`. `learned_bpm()`: оценки <70 BPM удваиваются (60→120, 61→122,
+  55→110), а также оценки <90 BPM, если точный двойник есть в кандидатах
+  (77→154); 170 (`popstars`) и 161 (`winter`) остаются как есть. Оценки >180
+  BPM складываются вдвое, если половинный темп объясняет пульс почти так же
+  (199→99 у `interstellar`). Анализ ограничен первыми 300 с записи.
+
+### Композиция и рендер по карте
+
+- `compose_from_style_card(card, bit, bars, seed)` — оригинальная партитура в
+  тональности/ладу/темпе карты с её дугой дирижёра (ноты записи не
+  используются):
+  - `BitCharacter::Eight` — 8 бит: 4 канала NES/APU (лид, пэд, бас, ударные),
+    рендер `nes_apu::render_smf_chip` (2 пульса + треугольник + LFSR-шум),
+    экспорт WAV `u8`;
+  - `BitCharacter::Sixteen` — 16 бит: консольный ансамбль из 7 секций (лид,
+    фортепиано, орган, пэд, бас, челеста, ударные), рендер `render_orchestra`,
+    экспорт WAV `i16`;
+  - `BitCharacter::ThirtyTwo` — 32 бит: полный мастер-оркестр (18 или 15
+    секций + дирижёр), рендер `render_orchestra`, экспорт WAV `f32`.
+- `render_bit_score(score, bit, sample_rate) -> (AudioBuffer, BitRenderInfo)`
+  и `encode_bit_wav(buffer, bit)`; `learned_loop_frames(score, rate)` — точная
+  длина цикла по карте темпа.
+
+### Обученные карты (11 референсов владельца, сырые файлы не в репозитории)
+
+Пример `crates/dsm-audio/examples/learn_reference.rs` читает WAV, вызванный
+из ffmpeg-декода, и печатает JSON карт; результат — `docs/audio-style-cards.json`
+и сгенерированный `src/learned_cards.rs`:
+
+| Карта | Тема | BPM (оценка → композиция) | Тональность | Яркость | Энергия | Динамика | Нагнетание | Атак/с | Стиль/дирижёр | Бит по умолчанию |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| `endfield` | `learned-endfield` | 156 → 156 | F минор | 0.78 | 0.35 | 0.79 | +0.18 | 4.17 | hybrid (32) / master-arc | 32 |
+| `shirabe` | `learned-shirabe` | 60 → 120 | F мажор | 0.51 | 0.55 | 0.84 | +0.35 | 2.97 | epic (32) / master-arc | 16 |
+| `winter` | `learned-winter` | 161 → 161 | F мажор | 0.60 | 0.39 | 0.89 | +0.78 | 2.77 | hybrid (32) / master-arc | 8 |
+| `threelaps` | `learned-threelaps` | 55 → 110 | D минор | 0.68 | 0.52 | 0.66 | −0.22 | 3.49 | hybrid (32) / slowdown | 32 |
+| `renegade` | `learned-renegade` | 77 → 154 | C мажор | 0.80 | 0.75 | 0.69 | +0.42 | 4.33 | epic (32) / master-arc | 16 |
+| `radcat` | `learned-radcat` | 61 → 122 | D минор | 0.79 | 0.31 | 0.80 | +0.35 | 5.13 | hybrid (32) / master-arc | 8 |
+| `interstellar` | `learned-interstellar` | 99 → 99 | C мажор | 0.54 | 0.24 | 0.90 | +0.09 | 3.21 | hybrid (32) / maneuver | 32 |
+| `theline` | `learned-theline` | 71 → 142 | C мажор | 0.70 | 0.55 | 1.00 | +0.03 | 3.43 | hybrid (32) / maneuver | 16 |
+| `popstars` | `learned-popstars` | 170 → 170 | C мажор | 0.79 | 0.72 | 0.66 | −0.04 | 4.41 | epic (32) / maneuver | 16 |
+| `knowmyname` | `learned-knowmyname` | 138 → 138 | C мажор | 0.80 | 0.34 | 0.80 | −0.10 | 5.18 | hybrid (32) / maneuver | 32 |
+| `firestarter` | `learned-firestarter` | 131 → 131 | F мажор | 0.80 | 0.41 | 0.75 | +0.04 | 4.52 | hybrid (32) / maneuver | 8 |
+
+(В `compose_from_style_card` стиль 32-бит выбирается `orchestra_style()`;
+16-бит всегда `hybrid`-подмножество из 7 секций; 8-бит всегда
+`arcade`-подмножество из 4 каналов NES.)
+
+### Интеграция в «Электронику»
+
+- `THEME_IDS` = 21: 6 chiptune + 4 мастера + 11 выученных (`learned-endfield`,
+  `learned-shirabe`, `learned-winter`, `learned-threelaps`,
+  `learned-renegade`, `learned-radcat`, `learned-interstellar`,
+  `learned-theline`, `learned-popstars`, `learned-knowmyname`,
+  `learned-firestarter`).
+- `descriptor.bit` (`8|16|32`, число или строка) переопределяет битность;
+  по умолчанию — `learned_default_bit`: endfield 32, shirabe 16, winter 8,
+  threelaps 32, renegade 16, radcat 8, interstellar 32, theline 16,
+  popstars 16, knowmyname 32, firestarter 8. Владелец добавлял референсы
+  партиями (сначала 4, затем 2, затем ещё 5: `Renegade`, `Rad Cat`,
+  `Interstellar`, `The Line`, `POP/STARS`, `Know My Name`, `Firestarter`) —
+  движок каждый раз анализировал их тем же `learn_reference` без изменения
+  кода. Это статистическое «обучение» на признаках (темп, тональность,
+  динамика, яркость, атаки), а не нейросетевые веса; сырые записи в
+  репозиторий и продукт не копируются.
+- План: `theme.kind = "learned"`, `theme.bit {bits, id, label, label_en,
+  renderer, format, default, default_bits, override}`, `theme.card` (вся
+  статистика карты), `orchestra {style, families, parts, notes, conductor,
+  bit, stats}`, `score.tracks` (4 чип-канала или секции), `instruments`
+  (пищалка + 4 канала `pulse1/pulse2/triangle/noise` для 8-бит или пищалка +
+  секции для 16/32).
+- `POST /api/electronika/audio/export {container:"wav", bits:8|16|32}` →
+  `u8`/`i16` (TPDF)/`f32`, имена `…-preview-u8.wav`, `…-preview.wav`,
+  `…-preview-f32.wav`; FLAC — 8/16/24 как раньше; другие значения — ошибка 400.
+- UI карточки «Звук игры»: в селектор «Тема» добавлены 11 выученных тем (22 опции с «Авто»), новый
+  селектор **«Битность»** (Авто / 8 бит NES/APU / 16 бит консоль / 32 бит
+  оркестр); кнопка WAV сохраняет превью в выбранной битности; в партитуре
+  показывается метка битности и характеристики карты (дирижёр, семейства).
+
+### Проверки итерации 3
+
+- `cargo test -p dsm-audio --lib learn`: 4 теста — синтетический клик-трек
+  120 BPM / A minor (темп ±2, тоника/лад/хрома, энергия/яркость/атаки, JSON,
+  отказ плохих id/короткого буфера), наклон нагнетания (crescendo >0.2 /
+  diminuendo <−0.2, пресеты `master-arc`/`slowdown`), форматы битностей,
+  композиции 8/16/32 бит из карты (4 канала NES → пик, WAV `u8`; 7 секций →
+  WAV `i16`; 18 секций → WAV `f32` с тегом IEEE float; детерминизм).
+- `electronika_audio::tests::learned_style_cards_compose_8_16_32_bit_themes`:
+  `learned-endfield` (32 бит, card F минор/156, master-arc, 8 семейств),
+  `learned-shirabe` (16 бит, 7 секций, 60→120 BPM), `learned-winter` (8 бит,
+  NES/APU, 4 канала, 81 BPM, луп ~16–32 с), переопределение `bit=8` для
+  endfield и отказ `bit=24`.
+- QA `suite-web-ui.ps1`: `electronika_master_orchestra_themes_and_conductor_api`,
+  `electronika_learned_cards_8_16_32_bit_composition_and_export` (заголовки
+  WAV u8/i16/f32, имена файлов, отказ bit=24), `edge_cdp_0211_master_orchestra_learned_and_bit_selects`
+  (UI: 14/7/4 опции, hybrid-маневр, winter 8 бит NES, endfield 32 бит,
+  chamber + hold).

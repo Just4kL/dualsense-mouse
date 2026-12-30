@@ -241,7 +241,7 @@ try {
         $hasLicUi = ($js.Content -match 'data-license-source') -and ($js.Content -match 'sys-license-card') -and ($js.Content -match 'data-battery-export') -and ($js.Content -match '/api/battery/export.csv') -and ($js.Content -match 'data-battery-residual-status')
         Assert-Qa -Name 'license_and_battery_rc2_ui_present' -Condition $hasLicUi -Detail '' -Severity 'severe' -Category 'ui'
         # 0.2.10-rc3: first-run theme, daypart widget, snow layer, SOS find-gamepad, gamepad diagram.
-        $hasRc3Ui = ($js.Content -match 'data-ob-theme') -and ($js.Content -match 'dataset\.daypart') -and ($js.Content -match 'fx-over') -and ($js.Content -match 'startFx') -and ($js.Content -match 'data-find-gamepad') -and ($js.Content -match '/api/gamepad/find') -and ($js.Content -match 'gamepadSvgHtml') -and ($js.Content -match 'data-pad-btn') -and ($js.Content -match 'data-simple-effects') -and ($js.Content -match 'data-app-effects')
+        $hasRc3Ui = ($js.Content -match 'data-ob-theme') -and ($js.Content -match 'dataset\.daypart') -and ($js.Content -match 'fx-over') -and ($js.Content -match 'startFx') -and ($js.Content -match 'data-find-gamepad') -and ($js.Content -match '/api/gamepad/find') -and ($js.Content -match 'mountSimplePad') -and ($js.Content -match 'simple-pad-wrap') -and ($js.Content -match 'data-pad-shape') -and ($js.Content -match 'data-simple-effects') -and ($js.Content -match 'data-app-effects')
         Assert-Qa -Name 'rc3_theme_daypart_fx_gamepad_js_present' -Condition $hasRc3Ui -Detail '' -Severity 'severe' -Category 'ui'
         $hasRc3Css = ($css.Content -match 'fx-under') -and ($css.Content -match 'fx-over') -and ($css.Content -match '\.daypart-chip') -and ($css.Content -match '\.ds-pad') -and ($css.Content -match 'data-slot="0"') -and ($css.Content -match 'data-slot="11"')
         Assert-Qa -Name 'rc3_theme_daypart_fx_gamepad_css_present' -Condition $hasRc3Css -Detail '' -Severity 'severe' -Category 'ui'
@@ -298,7 +298,7 @@ try {
         # 0.2.10-beta-rc7: simple updates balance, version compare, Xbox simple mode, stale copy removed.
         $hasRc7Updates = ($js.Content -match 'function versionCmp') -and ($js.Content -match 'upd-simple-more') -and ($js.Content -match 'updateModuleRowHtml\(m, i, true\)') -and ($js.Content -match "shortTime\(u\.checked_at\)") -and ($css.Content -match '\.upd-simple-more')
         Assert-Qa -Name 'rc7_simple_updates_and_version_compare_present' -Condition $hasRc7Updates -Detail '' -Severity 'severe' -Category 'ui'
-        $hasRc7XboxSimple = ($js.Content -match 'effectiveSimplePadKind') -and ($js.Content -match 'xbox_wireless') -and ($js.Content -match 'simple-conn-title') -and ($js.Content -match 'Схема Xbox-геймпада')
+        $hasRc7XboxSimple = ($js.Content -match 'effectiveSimplePadKind') -and ($js.Content -match 'xbox_wireless') -and ($js.Content -match 'simple-conn-title') -and ($js.Content -match 'simple-pad-shape-seg') -and ($js.Content -match 'simple-pad-remember')
         Assert-Qa -Name 'rc7_xbox_simple_diagram_and_gyro_hidden_js' -Condition $hasRc7XboxSimple -Detail '' -Severity 'moderate' -Category 'ui'
         $devJargon = ($js.Content -match 'выключен \(rc2\)') -or ($js.Content -match 'не включён \(rc2\)') -or ($js.Content -match 'В rc2') -or ($js.Content -match 'rc2 skeleton') -or ($js.Content -match 'гейтинг') -or ($js.Content -match 'install\.ps1') -or ($js.Content -match 'driver/ репозитор') -or ($js.Content -match 'localconfig\.vdf') -or ($js.Content -match 'librarycache')
         Assert-Qa -Name 'rc7_no_dev_jargon_in_user_copy' -Condition (-not $devJargon) -Detail ("jargon=" + $devJargon) -Severity 'severe' -Category 'ui'
@@ -370,7 +370,7 @@ try {
         $driverC = Get-Content (Join-Path $repo 'driver\vmouse\dsmvmouse.c') -Raw -Encoding UTF8
         $driverH = Get-Content (Join-Path $repo 'driver\dsm_vmouse_ioctl.h') -Raw -Encoding UTF8
         $driverInf = Get-Content (Join-Path $repo 'driver\vmouse\dsmvmouse.inf') -Raw -Encoding UTF8
-        $hasRc91Assets = ($i18nJs.StatusCode -eq 200) -and ($i18nEn.StatusCode -eq 200) -and ($i18nJs.Content -match 'MutationObserver') -and ($i18nJs.Content -match 'window\.DSM_I18N') -and ($i18nEn.Content -match 'DSM_I18N_EN') -and ($i18nEn.Content -match 'Виртуальный геймпад') -and ($page.Content -match 'id="hdr-lang-seg"') -and ($page.Content -match 'src="i18n\.js"') -and ($js.Content -match 'applyUiLang') -and ($js.Content -match 'sys-legacy-gamepad') -and ($js.Content -match 'M118 38 C86 34') -and ($js.Content -match 'ds-dpad-hub') -and ($js.Content -match 'data-pad-stick="r"><circle cx="262" cy="162"') -and ($css.Content -match '\.lang-toggle') -and ($css.Content -match '\.ds-pad \.ds-dpad-hub')
+        $hasRc91Assets = ($i18nJs.StatusCode -eq 200) -and ($i18nEn.StatusCode -eq 200) -and ($i18nJs.Content -match 'MutationObserver') -and ($i18nJs.Content -match 'window\.DSM_I18N') -and ($i18nEn.Content -match 'DSM_I18N_EN') -and ($i18nEn.Content -match 'Виртуальный геймпад') -and ($page.Content -match 'id="hdr-lang-seg"') -and ($page.Content -match 'src="i18n\.js"') -and ($js.Content -match 'applyUiLang') -and ($js.Content -match 'sys-legacy-gamepad') -and ($js.Content -match 'mountSimplePad') -and ($page.Content -match 'class="pad-photo"') -and ($css.Content -match '\.pad-photo') -and ($css.Content -match '\.lang-toggle') -and ($css.Content -match '\.ds-pad \.ds-dpad-hub')
         Assert-Qa -Name 'rc91_i18n_and_legacy_gamepad_ui_assets' -Condition $hasRc91Assets -Detail ("i18n=" + $i18nJs.Content.Length + " en=" + $i18nEn.Content.Length + " lang=" + ($page.Content -match 'hdr-lang-seg') + " toggle=" + ($js.Content -match 'sys-legacy-gamepad')) -Severity 'severe' -Category 'ui'
         # 0.2.10-beta-rc9.3: multi-size application icon (favicon + page link).
         $fav = Invoke-WebRequest -UseBasicParsing -Uri ($app.BaseUrl + '/favicon.ico') -TimeoutSec 15
@@ -625,6 +625,75 @@ try {
                 $keyRingOk = ($spSrc -match 'UPDATE_SIGNING_KEYS') -and ($spSrc -match 'verify_rsa_pss_signature_ring') -and ($spSrc -match 'SIGNATURE_ENVELOPE_PREFIX') -and ($spSrc -match 'DSM-SIG2 key_id=') -and ($licSrc -match 'LICENSE_SIGNING_KEYS') -and ($licSrc -match 'verify_rsa_pss_signature_ring') -and ($scSrc -match 'Get-SigningKeyId') -and ($scSrc -match 'Write-UpdateSignatureFile') -and ($bumSrc -match "Write-UpdateSignatureFile .* 'update'")
                 Assert-Qa -Name 'security_signing_keys_rotation_ring_static' -Condition $keyRingOk -Detail ("updateRing=" + ($spSrc -match 'UPDATE_SIGNING_KEYS') + " licenseRing=" + ($licSrc -match 'LICENSE_SIGNING_KEYS') + " envelope=" + ($spSrc -match 'DSM-SIG2 key_id=') + " scripts=" + ($scSrc -match 'Write-UpdateSignatureFile')) -Severity 'severe' -Category 'security'
             } catch { Assert-Qa -Name 'security_signing_keys_rotation_ring_static' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'security' }
+
+            # 0.2.11-beta.2 (iteration 2): Master Orchestra themes + conductor maneuvers.
+            $mxPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'pass', 'over'); theme = 'master-epic' } -TimeoutSec 90
+            $mxPlan = $mxPrep.electronika.plan
+            $mxFam = @($mxPlan.orchestra.families | ForEach-Object { $_.id })
+            $mxMoves = @($mxPlan.theme.conductor.moves | ForEach-Object { $_.kind })
+            $mxBase = [double]$mxPlan.theme.bpm
+            $mxEpicOk = ($mxPrep.ok -eq $true) -and ($mxPrep.electronika.lazy -eq $true) -and ($mxPlan.theme.kind -eq 'orchestra') -and ($mxPlan.theme.style -eq 'epic') -and ([string]$mxPlan.theme.title -match 'Мастер-оркестр') -and ([int]$mxPlan.orchestra.parts -ge 16) -and (@($mxPlan.instruments).Count -ge 16) -and ($mxFam -contains 'strings') -and ($mxFam -contains 'choir') -and ($mxFam -contains 'brass') -and ($mxFam -contains 'woodwinds') -and ($mxFam -contains 'keyboards') -and ($mxFam -contains 'percussion') -and ($mxFam -contains 'drums') -and (($mxMoves -join ',') -eq 'hold,tension,hold,ritardando') -and ([double]$mxPlan.theme.conductor.min_bpm -lt $mxBase * 0.8) -and ([double]$mxPlan.theme.conductor.max_bpm -gt $mxBase * 1.05) -and ([double]$mxPlan.theme.loop_seconds -gt 8.0 * 4.0 * 60.0 / $mxBase - 0.5)
+            $mxHybPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'nu-pogodi'; title = 'Ну, погоди!'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'master-hybrid'; conductor = 'hold' } -TimeoutSec 90
+            $mxHyb = $mxHybPrep.electronika.plan
+            $mxHybMoves = @($mxHyb.theme.conductor.moves | ForEach-Object { $_.kind })
+            $mxHybFamilies = @($mxHyb.orchestra.families | ForEach-Object { $_.id })
+            $mxHybOk = ($mxHybPrep.ok -eq $true) -and ($mxHyb.theme.style -eq 'hybrid') -and ([int]$mxHyb.orchestra.parts -ge 12) -and (($mxHybMoves -join ',') -eq 'hold') -and ([math]::Abs([double]$mxHyb.theme.conductor.min_bpm - [double]$mxHyb.theme.bpm) -lt 0.01) -and ([math]::Abs([double]$mxHyb.theme.conductor.max_bpm - [double]$mxHyb.theme.bpm) -lt 0.01) -and ([math]::Abs([double]$mxHyb.theme.loop_seconds - 8.0 * 4.0 * 60.0 / [double]$mxHyb.theme.bpm) -lt 0.05) -and ($mxHybFamilies -contains 'synth') -and ($mxHybFamilies -contains 'strings')
+            $mxManPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'tainy-okeana'; title = 'Тайны океана'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'master-chamber'; conductor = 'maneuver' } -TimeoutSec 90
+            $mxMan = $mxManPrep.electronika.plan
+            $mxManMoves = @($mxMan.theme.conductor.moves | ForEach-Object { $_.kind })
+            $mxManOk = ($mxManPrep.ok -eq $true) -and ($mxMan.theme.style -eq 'chamber') -and ([int]$mxMan.orchestra.parts -ge 9) -and ($mxManMoves -contains 'rubato') -and ($mxManMoves -contains 'ritardando') -and ($mxManMoves -contains 'accelerando') -and ([double]$mxMan.theme.conductor.min_bpm -lt [double]$mxMan.theme.bpm * 0.85) -and ([double]$mxMan.theme.conductor.max_bpm -gt [double]$mxMan.theme.bpm * 1.05)
+            $mxArcPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'vesely-povar'; title = 'Весёлый повар'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'master-arcade'; conductor = 'build' } -TimeoutSec 90
+            $mxArc = $mxArcPrep.electronika.plan
+            $mxArcMoves = @($mxArc.theme.conductor.moves | ForEach-Object { $_.kind })
+            $mxArcOk = ($mxArcPrep.ok -eq $true) -and ($mxArc.theme.style -eq 'arcade') -and ($mxArcMoves -contains 'tension') -and ([double]$mxArc.theme.conductor.max_bpm -gt [double]$mxArc.theme.bpm * 1.2) -and ([double]$mxArc.theme.loop_seconds -gt 8.0 * 4.0 * 60.0 / [double]$mxArc.theme.bpm)
+            $mxBadCond = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start'); theme = 'master-epic'; conductor = 'warp' } -TimeoutSec 30
+            $mxBadTheme = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start'); theme = 'master-nope' } -TimeoutSec 30
+            $mxOk = $mxEpicOk -and $mxHybOk -and $mxManOk -and $mxArcOk -and ($mxBadCond.ok -eq $false) -and ($mxBadTheme.ok -eq $false)
+            Assert-Qa -Name 'electronika_master_orchestra_themes_and_conductor_api' -Condition $mxOk -Detail ("epic=" + $mxEpicOk + " parts=" + $mxPlan.orchestra.parts + " moves=" + ($mxMoves -join '/') + " range=" + $mxPlan.theme.conductor.min_bpm + ".." + $mxPlan.theme.conductor.max_bpm + " hybrid=" + $mxHybOk + " maneuver=" + $mxManOk + " arcade=" + $mxArcOk + " badCond=" + $mxBadCond.ok) -Severity 'severe' -Category 'audio'
+
+            # 0.2.11-beta.2 (iteration 3): learned style cards -> 8/16/32-bit compositions
+            # and 8/16/32-bit WAV export (u8 / i16 / f32).
+            $lcPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'learned-endfield' } -TimeoutSec 90
+            $lc = $lcPrep.electronika.plan
+            $lcFam = @($lc.orchestra.families | ForEach-Object { $_.id })
+            $lcMoves = @($lc.theme.conductor.moves | ForEach-Object { $_.kind })
+            $lc32Ok = ($lcPrep.ok -eq $true) -and ($lcPrep.electronika.lazy -eq $true) -and ($lc.theme.kind -eq 'learned') -and ([int]$lc.theme.bit.bits -eq 32) -and ($lc.theme.bit.renderer -eq 'orchestra') -and ($lc.theme.bit.format -eq 'f32') -and ($lc.theme.card.id -eq 'endfield') -and ([int]$lc.theme.card.bpm -eq 156) -and ([string]$lc.theme.card.key_name -match 'минор') -and ($lc.theme.card.mode -eq 'minor') -and ([double]$lc.theme.card.build_index -gt 0.1) -and (($lcMoves -join ',') -eq 'hold,tension,hold,ritardando') -and ([int]$lc.orchestra.parts -ge 14) -and ($lcFam -contains 'strings') -and ($lcFam -contains 'choir') -and ([double]$lc.theme.loop_seconds -gt 5.0)
+            $lcWav32 = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/electronika/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"wav","bits":32}'))
+            $lcWav32Bytes = [byte[]]$lcWav32.Content
+            $lcWav32Ok = ([Text.Encoding]::ASCII.GetString($lcWav32Bytes[0..3]) -eq 'RIFF') -and ([BitConverter]::ToUInt16($lcWav32Bytes, 20) -eq 3) -and ([BitConverter]::ToUInt16($lcWav32Bytes, 34) -eq 32) -and ([BitConverter]::ToUInt16($lcWav32Bytes, 22) -eq 2) -and ([string]$lcWav32.Headers['Content-Disposition'] -match 'preview-f32\.wav') -and ($lcWav32Bytes.Length -gt 100000)
+            $lcPrep16 = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'tainy-okeana'; title = 'Тайны океана'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'learned-shirabe' } -TimeoutSec 90
+            $lc16 = $lcPrep16.electronika.plan
+            $lc16Parts = @($lc16.score.tracks | ForEach-Object { $_.instrument.id })
+            $lc16Ok = ($lcPrep16.ok -eq $true) -and ([int]$lc16.theme.bit.bits -eq 16) -and ($lc16.theme.bit.renderer -eq 'orchestra') -and ($lc16.theme.bit.format -eq 'i16') -and ($lc16.theme.card.id -eq 'shirabe') -and ([int]$lc16.theme.card.bpm -eq 60) -and ([int]$lc16.theme.bpm -eq 120) -and ([string]$lc16.theme.card.key_name -match 'мажор') -and ([int]$lc16.orchestra.parts -eq 7) -and ($lc16Parts -contains 'organ') -and ($lc16Parts -contains 'synth_bass') -and ($lc16Parts -contains 'drums')
+            $lcPrep8 = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'vesely-povar'; title = 'Весёлый повар'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'learned-winter' } -TimeoutSec 90
+            $lc8 = $lcPrep8.electronika.plan
+            $lc8Tracks = @($lc8.score.tracks | ForEach-Object { $_.instrument.id })
+            $lc8Fam = @($lc8.orchestra.families | ForEach-Object { $_.id })
+            $lc8Ok = ($lcPrep8.ok -eq $true) -and ([int]$lc8.theme.bit.bits -eq 8) -and ($lc8.theme.bit.renderer -eq 'nes_apu') -and ($lc8.theme.bit.format -eq 'u8') -and ($lc8.theme.card.id -eq 'winter') -and ([int]$lc8.theme.bpm -eq 161) -and ([int]$lc8.orchestra.parts -eq 4) -and (($lc8Tracks -join ',') -eq 'pulse1,pulse2,triangle,noise') -and (@($lc8.instruments).Count -eq 5) -and (($lc8Fam -join ',') -eq 'nes_apu') -and (@($lc8.theme.conductor.moves).Count -eq 4)
+            $lcWav8 = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/electronika/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"wav","bits":8}'))
+            $lcWav8Bytes = [byte[]]$lcWav8.Content
+            $lcWav8Ok = ([Text.Encoding]::ASCII.GetString($lcWav8Bytes[0..3]) -eq 'RIFF') -and ([BitConverter]::ToUInt16($lcWav8Bytes, 20) -eq 1) -and ([BitConverter]::ToUInt16($lcWav8Bytes, 34) -eq 8) -and ([string]$lcWav8.Headers['Content-Disposition'] -match 'preview-u8\.wav') -and ($lcWav8Bytes.Length -gt 100000)
+            $lcWav16 = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/electronika/audio/export') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes('{"container":"wav","bits":16}'))
+            $lcWav16Bytes = [byte[]]$lcWav16.Content
+            $lcWav16Ok = ([Text.Encoding]::ASCII.GetString($lcWav16Bytes[0..3]) -eq 'RIFF') -and ([BitConverter]::ToUInt16($lcWav16Bytes, 20) -eq 1) -and ([BitConverter]::ToUInt16($lcWav16Bytes, 34) -eq 16) -and ([string]$lcWav16.Headers['Content-Disposition'] -match 'preview\.wav')
+            $lcBadBit = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start'); theme = 'learned-winter'; bit = 24 } -TimeoutSec 30
+            $lcBadWav = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/export' -Body @{ container = 'wav'; bits = 24 } -TimeoutSec 30
+            $lcBadWavBits = ($lcBadWav.ok -eq $false) -and ([string]$lcBadWav.error -match '8, 16')
+            $lcPrepRG = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'learned-renegade' } -TimeoutSec 90
+            $lcRG = $lcPrepRG.electronika.plan
+            $lcRgOk = ($lcPrepRG.ok -eq $true) -and ([int]$lcRG.theme.bit.bits -eq 16) -and ($lcRG.theme.bit.renderer -eq 'orchestra') -and ($lcRG.theme.bit.format -eq 'i16') -and ($lcRG.theme.card.id -eq 'renegade') -and ([int]$lcRG.theme.card.bpm -eq 77) -and ([int]$lcRG.theme.bpm -eq 154) -and ([string]$lcRG.theme.card.key_name -match 'мажор') -and ([int]$lcRG.orchestra.parts -eq 7) -and (@($lcRG.theme.conductor.moves).Count -eq 4)
+            $lcPrepRC = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'nu-pogodi'; title = 'Ну, погоди!'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'learned-radcat' } -TimeoutSec 90
+            $lcRC = $lcPrepRC.electronika.plan
+            $lcRcOk = ($lcPrepRC.ok -eq $true) -and ([int]$lcRC.theme.bit.bits -eq 8) -and ($lcRC.theme.bit.renderer -eq 'nes_apu') -and ($lcRC.theme.bit.format -eq 'u8') -and ($lcRC.theme.card.id -eq 'radcat') -and ([int]$lcRC.theme.card.bpm -eq 61) -and ([int]$lcRC.theme.bpm -eq 122) -and ([string]$lcRC.theme.card.key_name -match 'минор') -and ([int]$lcRC.orchestra.parts -eq 4)
+            $lcPrepFS = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'avtoslalom'; title = 'Автослалом'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'learned-firestarter' } -TimeoutSec 90
+            $lcFS = $lcPrepFS.electronika.plan
+            $lcFsOk = ($lcPrepFS.ok -eq $true) -and ([int]$lcFS.theme.bit.bits -eq 8) -and ($lcFS.theme.bit.renderer -eq 'nes_apu') -and ($lcFS.theme.card.id -eq 'firestarter') -and ([int]$lcFS.theme.bpm -eq 131) -and ([string]$lcFS.theme.card.key_name -match 'мажор') -and ([int]$lcFS.orchestra.parts -eq 4) -and (@($lcFS.theme.conductor.moves).Count -eq 4)
+            $lcPrepIS = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'tainy-okeana'; title = 'Тайны океана'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'over'); theme = 'learned-interstellar' } -TimeoutSec 90
+            $lcIS = $lcPrepIS.electronika.plan
+            $lcISMoves = @($lcIS.theme.conductor.moves | ForEach-Object { $_.kind })
+            $lcIsOk = ($lcPrepIS.ok -eq $true) -and ([int]$lcIS.theme.bit.bits -eq 32) -and ($lcIS.theme.bit.renderer -eq 'orchestra') -and ($lcIS.theme.bit.format -eq 'f32') -and ($lcIS.theme.card.id -eq 'interstellar') -and ([int]$lcIS.theme.card.bpm -eq 99) -and ([string]$lcIS.theme.card.key_name -match 'мажор') -and ([int]$lcIS.orchestra.parts -ge 12) -and (($lcISMoves -join ',') -eq 'hold,ritardando,rubato,accelerando') -and ([double]$lcIS.theme.card.dynamic_range -gt 0.8)
+            $lcOk = $lc32Ok -and $lcWav32Ok -and $lc16Ok -and $lc8Ok -and $lcWav8Ok -and $lcWav16Ok -and $lcRgOk -and $lcRcOk -and $lcFsOk -and $lcIsOk -and ($lcBadBit.ok -eq $false) -and $lcBadWavBits
+            Assert-Qa -Name 'electronika_learned_cards_8_16_32_bit_composition_and_export' -Condition $lcOk -Detail ("c32=" + $lc32Ok + " wav32=" + $lcWav32Ok + " c16=" + $lc16Ok + " c8=" + $lc8Ok + " wav8=" + $lcWav8Ok + " wav16=" + $lcWav16Ok + " renegade=" + $lcRgOk + " radcat=" + $lcRcOk + " firestarter=" + $lcFsOk + " interstellar=" + $lcIsOk + " badBit=" + $lcBadBit.ok + " badWavBits=" + $lcBadWavBits + " card=" + $lc.theme.card.id + "/" + $lc.theme.card.key_name + "/" + $lc.theme.card.bpm + " parts=" + $lc.orchestra.parts + " err=" + $lcPrep.error + $lcPrep8.error + $lcPrep16.error) -Severity 'severe' -Category 'audio'
 
 
             $seekIdle = Invoke-QaApi -App $app -Method POST -Path '/api/audio/seek' -Body @{ seconds = 0.1 }
@@ -950,7 +1019,7 @@ try {
             Assert-Qa -Name 'edge_battery_card_renders_external_measurement' -Condition $hasBattCard -Detail ("card=" + ($dom -match 'simple-battery-card') + " rec=" + ($dom -match 'data-battery-recommendation="replace"')) -Severity 'severe' -Category 'ui'
             $hasLicLine = ($dom -match 'simple-license-line') -and ($dom -match 'data-license-source="none"') -and ($dom -match 'data-license-gating="off"') -and ($dom -match 'data-battery-residual-status="external"') -and ($dom -match 'data-battery-export="1"')
             Assert-Qa -Name 'edge_license_and_battery_rc2_markers' -Condition $hasLicLine -Detail ("lic=" + ($dom -match 'simple-license-line') + " exp=" + ($dom -match 'data-battery-export="1"')) -Severity 'severe' -Category 'ui'
-            $hasRc3Simple = ($dom -match 'id="hdr-daypart"') -and ($dom -match 'data-daypart="(morning|day|evening|night)"') -and ($dom -match 'data-slot="([0-9]|1[01])"') -and ($dom -match 'fx-under') -and ($dom -match 'fx-over') -and ($dom -match 'data-fx="(snow|none)"') -and ($dom -match 'simple-gamepad-card') -and ($dom -match 'data-pad-btn="cross"') -and ($dom -match 'data-pad-btn="touch_click"') -and ($dom -match 'data-pad-stick="l"') -and ($dom -match 'data-find-gamepad="1"') -and ($dom -match 'data-simple-effects="on"')
+            $hasRc3Simple = ($dom -match 'id="hdr-daypart"') -and ($dom -match 'data-daypart="(morning|day|evening|night)"') -and ($dom -match 'data-slot="([0-9]|1[01])"') -and ($dom -match 'fx-under') -and ($dom -match 'fx-over') -and ($dom -match 'data-fx="(snow|none)"') -and ($dom -match 'simple-gamepad-card') -and ($dom -match 'simple-pad-wrap') -and ($dom -match 'simple-pad-shape-seg') -and ($dom -match 'pad-photo') -and ($dom -match 'data-source="cross"') -and ($dom -match 'data-find-gamepad="1"') -and ($dom -match 'data-simple-effects="on"')
             Assert-Qa -Name 'edge_rc3_daypart_snow_gamepad_rendered' -Condition $hasRc3Simple -Detail ("daypart=" + ($dom -match 'data-daypart="') + " fx=" + ($dom -match 'data-fx="') + " pad=" + ($dom -match 'simple-gamepad-card') + " find=" + ($dom -match 'data-find-gamepad="1"')) -Severity 'severe' -Category 'ui'
             $hasRc4Simple = ($dom -match 'class="daypart-scene"') -and ($dom -match 'data-scene="[a-z-]+"') -and ($dom -match 'data-scene-index="([0-9]|1[01])"') -and ($dom -match 'data-fx-theme="auto"') -and ($dom -match 'id="simple-effect-theme"') -and ($dom -match 'data-simple-steam-wallpaper') -and ($dom -match 'data-steam-wallpaper="(on|empty)"') -and ($dom -match 'data-battery-reminder="(ok|due)"') -and ($dom -match 'data-battery-history="1"')
             Assert-Qa -Name 'edge_rc4_scenes_steam_battery_rendered' -Condition $hasRc4Simple -Detail ("scene=" + ($dom -match 'daypart-scene') + " steam=" + ($dom -match 'data-steam-wallpaper=') + " hist=" + ($dom -match 'data-battery-history=')) -Severity 'severe' -Category 'ui'
@@ -1719,6 +1788,122 @@ new Promise(async res => {
                 $luiOk = ($null -eq $lui.error) -and ($lui.theme0 -eq 'tokyo-drift') -and ([math]::Abs([double]$lui.loop0 - 15.0) -lt 0.02) -and ([string]$lui.status0 -match 'дрифт') -and ([string]$lui.plan0 -match 'непрерывный луп') -and ($lui.playing.paused -eq $false) -and ($lui.playing.pb -eq 'playing') -and ($lui.playing.last -eq 'start') -and ([int]$lui.playing.live.accepted -ge 1) -and ([int]$lui.playing.live.played -ge 1) -and ([int]$lui.playing.queued -eq 0) -and ([string]$lui.statusPlaying -match 'играет') -and ($lui.paused.paused -eq $true) -and ($lui.paused.pb -eq 'paused') -and ([string]$lui.statusPaused -match 'пауза') -and ($lui.resumed.paused -eq $false) -and ($lui.resumed.pb -eq 'playing') -and ($lui.ocean.id -eq 'tainy-okeana') -and ($lui.ocean.paused -eq $true) -and ($lui.ocean.prepared -eq $true) -and ($lui.ocean.theme -eq 'variant-4') -and ([math]::Abs([double]$lui.ocean.loop - 15.36) -lt 0.03) -and ([string]$lui.statusOcean -match 'Вариант 4') -and ([string]$lui.planOcean -match 'Вариант 4')
                 Assert-Qa -Name 'edge_cdp_0211_electronika_live_music_batch_pause_resume' -Condition $luiOk -Detail ("theme0=" + $lui.theme0 + " loop0=" + $lui.loop0 + " play=" + $lui.playing.pb + "/last=" + $lui.playing.last + "/acc=" + $lui.playing.live.accepted + "/played=" + $lui.playing.live.played + "/q=" + $lui.playing.queued + " paused=" + $lui.paused.pb + " resumed=" + $lui.resumed.pb + " ocean=" + $lui.ocean.theme + "/" + $lui.ocean.loop + "/" + $lui.ocean.paused + " err=" + $lui.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0211_electronika_live_music_batch_pause_resume' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.11-beta.2: UI selects for Master Orchestra themes, conductor maneuver and
+            # bit depth; learned 8/16/32-bit themes switch live through the card.
+            $mxUiPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    const out = {};
+    try {
+      const q = s => document.querySelector(s);
+      const snap = () => (window.Electronika && window.Electronika.__test) ? window.Electronika.__test.state() : null;
+      const setPick = (sel, val) => { const el = q(sel); if (!el) return false; el.value = val; el.dispatchEvent(new Event('change', { bubbles: true })); return true; };
+      const waitState = async (pred, ms) => { const end = Date.now() + (ms || 15000); while (Date.now() < end) { const st = snap(); if (st && st.audio && pred(st.audio)) return st; await sleep(200); } return snap(); };
+      const nav = q('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
+      await sleep(2400);
+      let st = snap();
+      out.theme0 = st && st.audio ? st.audio.themeId : null;
+      out.optTheme = q('#el-audio-theme') ? q('#el-audio-theme').options.length : 0;
+      out.optCond = q('#el-audio-conductor') ? q('#el-audio-conductor').options.length : 0;
+      out.optBit = q('#el-audio-bit') ? q('#el-audio-bit').options.length : 0;
+      // Master Orchestra: hybrid + default maneuver conductor (hold -> ritardando -> rubato -> accelerando).
+      setPick('#el-audio-theme', 'master-hybrid');
+      st = await waitState(s => s.prepared && s.themeId === 'master-hybrid' && s.orchestraStyle === 'hybrid' && s.conductorMoves && s.conductorMoves.length === 4 && !s.busy, 15000);
+      out.hybrid = { id: st.audio.themeId, kind: st.audio.themeKind, style: st.audio.orchestraStyle, moves: (st.audio.conductorMoves || []).join(','), families: (st.audio.families || []).join(','), min: st.audio.tempoMin, max: st.audio.tempoMax, status: (q('#el-audio-status') || {}).textContent || '', plan: (q('#el-audio-plan') || {}).textContent || '' };
+      // Learned 8-bit NES theme: winter (card bpm 81, build -> master-arc).
+      setPick('#el-audio-bit', '8');
+      setPick('#el-audio-theme', 'learned-winter');
+      st = await waitState(s => s.prepared && s.themeId === 'learned-winter' && s.bit === 8 && s.bitRenderer === 'nes_apu' && s.cardId === 'winter' && !s.busy, 15000);
+      out.winter = { id: st.audio.themeId, kind: st.audio.themeKind, bit: st.audio.bit, renderer: st.audio.bitRenderer, card: st.audio.cardId, key: st.audio.cardKey, families: (st.audio.families || []).join(','), moves: (st.audio.conductorMoves || []).length, status: (q('#el-audio-status') || {}).textContent || '', plan: (q('#el-audio-plan') || {}).textContent || '' };
+      // Learned 32-bit orchestra theme with auto bit: endfield (F minor, 156 BPM).
+      setPick('#el-audio-bit', '');
+      setPick('#el-audio-theme', 'learned-endfield');
+      st = await waitState(s => s.prepared && s.themeId === 'learned-endfield' && s.bit === 32 && s.bitRenderer === 'orchestra' && s.cardId === 'endfield' && !s.busy, 15000);
+      out.endfield = { id: st.audio.themeId, kind: st.audio.themeKind, bit: st.audio.bit, renderer: st.audio.bitRenderer, card: st.audio.cardId, key: st.audio.cardKey, build: st.audio.cardBuild, families: (st.audio.families || []).join(','), moves: (st.audio.conductorMoves || []).join(','), status: (q('#el-audio-status') || {}).textContent || '', plan: (q('#el-audio-plan') || {}).textContent || '' };
+      // Conductor override via the second select on a master theme: hold.
+      setPick('#el-audio-bit', '');
+      setPick('#el-audio-conductor', 'hold');
+      setPick('#el-audio-theme', 'master-chamber');
+      st = await waitState(s => s.prepared && s.themeId === 'master-chamber' && s.orchestraStyle === 'chamber' && s.conductorMoves && s.conductorMoves.join(',') === 'hold' && !s.busy, 15000);
+      out.chamber = { id: st.audio.themeId, style: st.audio.orchestraStyle, moves: (st.audio.conductorMoves || []).join(','), choice: st.audio.conductorChoice, min: st.audio.tempoMin, max: st.audio.tempoMax, status: (q('#el-audio-status') || {}).textContent || '' };
+      const nav2 = q('.nav-item[data-nav="about"]'); if (nav2) nav2.click();
+      await sleep(400);
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__mxUi = JSON.stringify(out);
+    res(out);
+  })();
+})
+'@
+            try {
+                $mui = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $mxUiPre -Expression 'window.__mxUi || "{}"').Value | ConvertFrom-Json
+                $muiOk = ($null -eq $mui.error) -and ($mui.theme0 -eq 'tokyo-drift') -and ([int]$mui.optTheme -eq 22) -and ([int]$mui.optCond -eq 7) -and ([int]$mui.optBit -eq 4) -and ($mui.hybrid.id -eq 'master-hybrid') -and ($mui.hybrid.kind -eq 'orchestra') -and ($mui.hybrid.style -eq 'hybrid') -and ($mui.hybrid.moves -eq 'hold,ritardando,rubato,accelerando') -and ([string]$mui.hybrid.families -match 'synth') -and ([string]$mui.hybrid.families -match 'strings') -and ([double]$mui.hybrid.min -lt 100) -and ([double]$mui.hybrid.max -gt 120) -and ([string]$mui.hybrid.status -match 'Мастер-оркестр · Гибридный') -and ([string]$mui.hybrid.status -match 'темп ') -and ([string]$mui.hybrid.plan -match 'Дирижёр') -and ([string]$mui.hybrid.plan -match 'лавирование') -and ($mui.winter.id -eq 'learned-winter') -and ($mui.winter.kind -eq 'learned') -and ([int]$mui.winter.bit -eq 8) -and ($mui.winter.renderer -eq 'nes_apu') -and ($mui.winter.card -eq 'winter') -and ([string]$mui.winter.families -eq 'nes_apu') -and ([int]$mui.winter.moves -eq 4) -and ([string]$mui.winter.status -match 'Выучено: Winter') -and ([string]$mui.winter.plan -match '8 бит') -and ([string]$mui.winter.plan -match 'NES/APU') -and ([string]$mui.winter.plan -match 'Дирижёр') -and ($mui.endfield.id -eq 'learned-endfield') -and ($mui.endfield.kind -eq 'learned') -and ([int]$mui.endfield.bit -eq 32) -and ($mui.endfield.renderer -eq 'orchestra') -and ($mui.endfield.card -eq 'endfield') -and ([string]$mui.endfield.key -match 'минор') -and ([double]$mui.endfield.build -gt 0.1) -and ([string]$mui.endfield.families -match 'strings') -and ([string]$mui.endfield.families -match 'choir') -and ($mui.endfield.moves -eq 'hold,tension,hold,ritardando') -and ([string]$mui.endfield.status -match 'Выучено: Arknights Endfield') -and ([string]$mui.endfield.plan -match '32 бит') -and ([string]$mui.endfield.plan -match 'Дирижёр') -and ([string]$mui.endfield.plan -match 'Струнные') -and ($mui.chamber.id -eq 'master-chamber') -and ($mui.chamber.style -eq 'chamber') -and ($mui.chamber.moves -eq 'hold') -and ($mui.chamber.choice -eq 'hold') -and ([string]$mui.chamber.status -match 'Держать темп')
+                Assert-Qa -Name 'edge_cdp_0211_master_orchestra_learned_and_bit_selects' -Condition $muiOk -Detail ("theme0=" + $mui.theme0 + " opts=" + $mui.optTheme + "/" + $mui.optCond + "/" + $mui.optBit + " hybrid=" + $mui.hybrid.style + "/" + $mui.hybrid.moves + "/" + $mui.hybrid.min + ".." + $mui.hybrid.max + " winter=" + $mui.winter.bit + "/" + $mui.winter.renderer + "/" + $mui.winter.card + " endfield=" + $mui.endfield.bit + "/" + $mui.endfield.card + "/" + $mui.endfield.moves + " chamber=" + $mui.chamber.moves + " err=" + $mui.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_master_orchestra_learned_and_bit_selects' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+
+            # 0.2.11-beta.2: Simple mode shows the same live photo/vector gamepad as
+            # Advanced and carries the same settings (mode switch, remember, facts).
+            $simplePadPre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    const out = {};
+    try {
+      const q = s => document.querySelector(s);
+      const token = sessionStorage.getItem('dsm_token') || '';
+      const api = async (path, method, body) => { const r = await fetch(path, { method: method || 'GET', headers: Object.assign({ 'X-DSM-Token': token }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit' }); return r.json(); };
+      const shapeVisible = shape => { const svgs = [...document.querySelectorAll('#simple-pad-wrap .pad-shape')]; const v = svgs.filter(s => s.dataset.shape === shape)[0]; return v ? getComputedStyle(v).display : ''; };
+      const modeBtn = q('#ui-mode-switch [data-ui-mode="simple"]'); if (modeBtn) modeBtn.click();
+      await sleep(1600);
+      const wrap = q('#simple-pad-wrap');
+      const shape0 = wrap ? wrap.dataset.shape : '';
+      out.active = (q('.screen.is-active') || {}).id || '';
+      out.wrap = !!wrap;
+      out.shape0 = shape0;
+      out.vis0 = shapeVisible(shape0);
+      out.photo = !!(wrap && wrap.querySelector('.pad-shape[data-shape="dualsense"] image.pad-photo'));
+      out.xboxPhoto = !!(wrap && wrap.querySelector('.pad-shape[data-shape="xbox"] image.pad-photo'));
+      out.tags = wrap ? wrap.querySelectorAll('.pad-tags .pad-tag').length : 0;
+      out.aux = wrap ? wrap.querySelectorAll('.pad-aux .pad-aux-btn').length : 0;
+      out.oldDspad = !!(q('#simple-gamepad-body .ds-pad'));
+      out.segBtns = q('#simple-pad-shape-seg') ? q('#simple-pad-shape-seg').querySelectorAll('[data-pad-shape]').length : 0;
+      out.remember = !!(q('#simple-pad-remember'));
+      out.modeStatus = (q('#simple-pad-mode-status') || {}).textContent || '';
+      out.modeHid = (q('#simple-pad-mode-hid') || {}).textContent || '';
+      out.wPct = wrap ? Math.round(wrap.getBoundingClientRect().width) : 0;
+      out.cardW = q('#simple-gamepad-card') ? Math.round(q('#simple-gamepad-card').getBoundingClientRect().width) : 0;
+      const xb = q('#simple-pad-shape-seg [data-pad-shape="xbox"]'); if (xb) xb.click();
+      await sleep(1100);
+      const w2 = q('#simple-pad-wrap');
+      out.xbox = { shape: w2 ? w2.dataset.shape : '', display: shapeVisible('xbox'), advShape: (q('#pad-wrap') || { dataset: {} }).dataset.shape, active: (q('#simple-pad-shape-seg [data-pad-shape="xbox"]') || { classList: { contains: () => false } }).classList.contains('is-active'), modeStatus: (q('#simple-pad-mode-status') || {}).textContent || '' };
+      const ds = q('#simple-pad-shape-seg [data-pad-shape="dualsense"]'); if (ds) ds.click();
+      await sleep(1100);
+      const w3 = q('#simple-pad-wrap');
+      out.ds = { shape: w3 ? w3.dataset.shape : '', display: shapeVisible('dualsense'), photo: !!(w3 && w3.querySelector('.pad-shape[data-shape="dualsense"] image.pad-photo')), active: (q('#simple-pad-shape-seg [data-pad-shape="dualsense"]') || { classList: { contains: () => false } }).classList.contains('is-active') };
+      const link = await api('/api/dev/link', 'POST', { display: { connected: true, has_state: true, full_mode: true, transport: 'usb', controller_kind: 'dualsense' }, live: { has_state: true, full: true, pressed: ['cross', 'l2'], lx: 128, ly: 128, rx: 128, ry: 128, l2: 200, r2: 0 } });
+      await sleep(1400);
+      out.linkOk = !!(link && link.ok !== false);
+      out.live = { cross: !!q('#simple-pad-wrap .pad-zone[data-source="cross"].is-pressed'), l2: !!q('#simple-pad-wrap .pad-zone[data-source="l2"].is-pressed'), hint: (q('#simple-pad-pressed') || {}).textContent || '', advCross: !!q('#pad-wrap .pad-zone[data-source="cross"].is-pressed') };
+      await api('/api/dev/link', 'POST', { display: { connected: true, has_state: true, full_mode: true, transport: 'usb', controller_kind: 'dualsense' }, live: { has_state: true, full: true, pressed: [], lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0 } });
+      await sleep(500);
+      out.liveCleared = !q('#simple-pad-wrap .pad-zone[data-source="cross"].is-pressed');
+      out.docScroll = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
+      out.innerW = innerWidth;
+      const ab = q('#ui-mode-switch [data-ui-mode="advanced"]'); if (ab) ab.click();
+      await sleep(700);
+      out.restored = (q('.screen.is-active') || {}).id || '';
+    } catch (e) { out.error = String(e && e.message || e); }
+    window.__simplePad = JSON.stringify(out);
+    res(out);
+  })();
+})
+'@
+            try {
+                $sp = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $simplePadPre -Expression 'window.__simplePad || "{}"').Value | ConvertFrom-Json
+                $spOk = ($null -eq $sp.error) -and ($sp.active -eq 'screen-simple') -and ($sp.wrap -eq $true) -and (@('neutral','dualsense','xbox') -contains [string]$sp.shape0) -and ($sp.vis0 -eq 'block') -and ($sp.photo -eq $true) -and ($sp.xboxPhoto -eq $true) -and ([int]$sp.tags -ge 10) -and ([int]$sp.aux -eq 2) -and ($sp.oldDspad -eq $false) -and ([int]$sp.segBtns -eq 4) -and ($sp.remember -eq $true) -and ([string]$sp.modeStatus -match 'Режим') -and ([int]$sp.wPct -ge 300) -and ($sp.xbox.shape -eq 'xbox') -and ($sp.xbox.display -eq 'block') -and ($sp.xbox.advShape -eq 'xbox') -and ($sp.xbox.active -eq $true) -and ([string]$sp.xbox.modeStatus -match 'Xbox') -and ($sp.ds.shape -eq 'dualsense') -and ($sp.ds.display -eq 'block') -and ($sp.ds.photo -eq $true) -and ($sp.ds.active -eq $true) -and ($sp.linkOk -eq $true) -and ($sp.live.cross -eq $true) -and ($sp.live.l2 -eq $true) -and ($sp.live.advCross -eq $true) -and ([string]$sp.live.hint -match 'cross') -and ($sp.liveCleared -eq $true) -and ([int]$sp.docScroll -le [int]$sp.innerW + 1) -and ($sp.restored -eq 'screen-gamepad')
+                Assert-Qa -Name 'edge_cdp_0211_simple_mode_live_photo_gamepad_and_settings' -Condition $spOk -Detail ("active=" + $sp.active + " wrap=" + $sp.wrap + "/" + $sp.shape0 + "/vis=" + $sp.vis0 + " photo=" + $sp.photo + "/" + $sp.xboxPhoto + " tags=" + $sp.tags + " aux=" + $sp.aux + " old=" + $sp.oldDspad + " seg=" + $sp.segBtns + " rem=" + $sp.remember + " w=" + $sp.wPct + "/" + $sp.cardW + " xbox=" + $sp.xbox.shape + "/" + $sp.xbox.display + "/" + $sp.xbox.advShape + "/" + $sp.xbox.active + " ds=" + $sp.ds.shape + "/" + $sp.ds.display + "/" + $sp.ds.photo + " live=" + $sp.live.cross + "/" + $sp.live.l2 + "/" + $sp.live.advCross + "/cleared=" + $sp.liveCleared + " scroll=" + $sp.docScroll + "/" + $sp.innerW + " restored=" + $sp.restored + " modeStatus=" + $sp.modeStatus + " err=" + $sp.error) -Severity 'severe' -Category 'ui'
+            } catch { Assert-Qa -Name 'edge_cdp_0211_simple_mode_live_photo_gamepad_and_settings' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
             # 0.2.11-beta: Audio UI - MP3 source shown as MP3, FLAC container/bit-depth switch, render + download.
             $uiMp3Bytes = [IO.File]::ReadAllBytes((Join-Path $repo 'tests\fixtures\audio\tone-1s-stereo.mp3'))

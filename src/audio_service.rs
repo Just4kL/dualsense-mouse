@@ -476,15 +476,24 @@ impl AudioService {
         let stem = format!("electronika-{id}");
         match container {
             AudioExportContainer::Wav => {
-                let bytes = encode_wav(
-                    &buffer,
-                    SampleFormat::I16,
-                    WavWriteOptions::with_dither(Dither::Tpdf { seed: DITHER_SEED }),
-                )
-                .map_err(|e| format!("WAV encode: {e}"))?;
+                // 0.2.11-beta.2: 8/16/32-bit WAV (8 => u8, 16 => i16 + TPDF, 32 => f32).
+                let (format, format_id, dither) = match bits {
+                    8 => (SampleFormat::U8, "u8", Dither::None),
+                    16 => (SampleFormat::I16, "i16", Dither::Tpdf { seed: DITHER_SEED }),
+                    32 => (SampleFormat::F32, "f32", Dither::None),
+                    _ => return Err("Разрядность WAV должна быть 8, 16 или 32 бит".into()),
+                };
+                let bytes = encode_wav(&buffer, format, WavWriteOptions::with_dither(dither))
+                    .map_err(|e| format!("WAV encode: {e}"))?;
+                let filename = if bits == 16 {
+                    format!("{stem}-preview.wav")
+                } else {
+                    format!("{stem}-preview-{format_id}.wav")
+                };
                 let meta = json!({
                     "container": "wav",
-                    "format": "i16",
+                    "format": format_id,
+                    "bits": bits,
                     "rate": rate,
                     "channels": channels,
                     "frames": buffer.frames(),
@@ -492,7 +501,7 @@ impl AudioService {
                     "bytes": bytes.len(),
                     "peak": buffer.peak(),
                     "lufs": integrated_lufs(&buffer),
-                    "filename": format!("{stem}-preview.wav"),
+                    "filename": filename,
                     "game": {"id": id, "title": title},
                     "theme": theme_id,
                 });

@@ -575,9 +575,12 @@
     const shape = effectivePadShape();
     const pm = state.display && state.display.pad_mode;
     const activeVal = (pm && pm.auto_mode) ? 'auto' : shape;
-    const wrap = $('#pad-wrap');
-    if (wrap && wrap.dataset.shape !== shape) wrap.dataset.shape = shape;
-    $$('#pad-shape-seg [data-pad-shape]').forEach(function (b) {
+    // Advanced (#pad-wrap) and Simple (#simple-pad-wrap) share the same live
+    // photo/vector skins and the same Auto / Neutral / DualSense / Xbox switch.
+    $$('.pad-wrap').forEach(function (wrap) {
+      if (wrap.dataset.shape !== shape) wrap.dataset.shape = shape;
+    });
+    $$('#pad-shape-seg [data-pad-shape], #simple-pad-shape-seg [data-pad-shape]').forEach(function (b) {
       const on = b.dataset.padShape === activeVal;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -609,8 +612,10 @@
     const panel = $('#pad-mode-panel'); if (!panel) return;
     const pm = state.display && state.display.pad_mode;
     const cb = $('#pad-remember-toggle');
+    const cbSimple = $('#simple-pad-remember');
     const remember = pm ? pm.remember_choice !== false : (!state.config || !state.config.app || state.config.app.pad_remember_choice !== false);
     if (cb && cb.checked !== remember) cb.checked = remember;
+    if (cbSimple && cbSimple.checked !== remember) cbSimple.checked = remember;
     const eff = pm && pm.effective ? pm.effective : effectivePadShape();
     const src = pm && pm.source ? pm.source : 'manual_saved';
     const srcLabel = src === 'auto_hid' ? pmL('авто по HID-устройству', 'auto from HID device')
@@ -642,6 +647,12 @@
     setIfDiff($('#pad-mode-touch'), pm && pm.touchpad_enabled
       ? pmL('Логика тачпада включена (жесты и клик обрабатываются).', 'Touchpad logic is on (gestures and click handled).')
       : pmL('Логика тачпада отключена для этого семейства (как у геймпада без тачпада).', 'Touchpad logic is off for this family (like a gamepad without a touchpad).'));
+    // Mirror the same facts into the Simple screen panel.
+    [['pad-mode-status', 'simple-pad-mode-status'], ['pad-mode-hid', 'simple-pad-mode-hid'],
+     ['pad-mode-bridge', 'simple-pad-mode-bridge'], ['pad-mode-touch', 'simple-pad-mode-touch']].forEach(function (pair) {
+      const a = $('#' + pair[0]), s = $('#' + pair[1]);
+      if (a && s && s.textContent !== a.textContent) s.textContent = a.textContent;
+    });
   }
   function syncPadModeUi() {
     const pm = state.display && state.display.pad_mode;
@@ -660,7 +671,9 @@
   }
   async function setPadMode(mode, rememberOverride) {
     if (state._padModeBusy || !state.config) return;
-    const cb = $('#pad-remember-toggle');
+    const cb = uiMode() === 'simple'
+      ? ($('#simple-pad-remember') || $('#pad-remember-toggle'))
+      : ($('#pad-remember-toggle') || $('#simple-pad-remember'));
     const remember = rememberOverride != null ? !!rememberOverride : (cb ? !!cb.checked : true);
     state._padModeBusy = true;
     try {
@@ -2356,6 +2369,8 @@
   function updateLiveDom() {
     if (state.booted && typeof syncPadModeUi === 'function') syncPadModeUi();
     if (state.booted && typeof trackWallpaperSecret === 'function') trackWallpaperSecret();
+    const padModeNow = (state.display && state.display.mode) || 'normal';
+    $$('.pad-wrap').forEach(function (w) { if (w.dataset.mode !== padModeNow) w.dataset.mode = padModeNow; });
     const l = state.live || { lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, pressed: [], touch: [], full: true };
     const p = activeProfile();
     const l2t = p ? clampInt(num(p.l2_threshold, 96), 1, 255) : 96;
@@ -2367,7 +2382,7 @@
     if (l2on) shown.add('l2');
     if (r2on) shown.add('r2');
 
-    $$('#pad-wrap .pad-zone').forEach(function (z) {
+    $$('.pad-wrap .pad-zone').forEach(function (z) {
       const src = z.dataset.source;
       const on = src === 'l2' ? (l2on || pressed.has('l2')) : src === 'r2' ? (r2on || pressed.has('r2')) : pressed.has(src);
       if (z.classList.contains('is-pressed') !== on) z.classList.toggle('is-pressed', on);
@@ -6343,75 +6358,51 @@
     return true;
   }
 
-  // ---- 0.2.10-rc3: DualSense diagram in the simple screen ----
-  function gamepadSvgHtml(kind) {
-    const xbox = kind === 'xbox_wireless';
-    const t = xbox
-      ? { aria: 'Схема Xbox-геймпада: кнопки A/B/X/Y, стики и триггеры', l2: 'LT', r2: 'RT', l1: 'LB', r1: 'RB', touch: '', triangle: 'Y', circle: 'B', cross: 'A', square: 'X' }
-      : { aria: 'Схема DualSense: кнопки, стики и триггеры', l2: 'L2', r2: 'R2', l1: 'L1', r1: 'R1', touch: 'тачпад', triangle: '△', circle: '○', cross: '×', square: '□' };
-    return '<svg class="ds-pad" viewBox="0 0 420 240" role="img" aria-label="' + t.aria + '">' +
-      /* Full symmetric DualSense silhouette: the center body continues below
-         the sticks (no cutout/notch), so the sticks and PS/mute row sit inside
-         the shell and the left/right grips are mirror images. */
-      '<path class="ds-shell" d="M118 38 C86 34 56 46 38 74 C16 108 12 160 34 198 C48 221 82 224 106 204 C122 196 138 194 154 194 L266 194 C282 194 298 196 314 204 C338 224 372 221 386 198 C408 160 404 108 382 74 C364 46 334 34 302 38 C262 43 158 43 118 38 Z"/>' +
-      '<g class="ds-btn ds-trigger" data-pad-trigger="l2"><rect class="ds-trigger-bg" x="42" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="l2" x="42" y="8" width="42" height="22" rx="9"/><text x="63" y="23">' + t.l2 + '</text></g>' +
-      '<g class="ds-btn ds-trigger" data-pad-trigger="r2"><rect class="ds-trigger-bg" x="336" y="8" width="42" height="22" rx="9"/><rect class="ds-trigger-fill" data-trigger-fill="r2" x="336" y="8" width="42" height="22" rx="9"/><text x="357" y="23">' + t.r2 + '</text></g>' +
-      '<g class="ds-btn" data-pad-btn="l1"><rect x="84" y="27" width="52" height="17" rx="8"/><text x="110" y="39">' + t.l1 + '</text></g>' +
-      '<g class="ds-btn" data-pad-btn="r1"><rect x="284" y="27" width="52" height="17" rx="8"/><text x="310" y="39">' + t.r1 + '</text></g>' +
-      '<g class="ds-btn ds-touch" data-pad-btn="touch_click"><rect x="148" y="42" width="124" height="54" rx="11"/><text x="210" y="73">' + t.touch + '</text></g>' +
-      '<g class="ds-btn ds-small" data-pad-btn="create"><rect x="118" y="50" width="18" height="9" rx="4"/><text x="127" y="72">⋯</text></g>' +
-      '<g class="ds-btn ds-small" data-pad-btn="options"><rect x="284" y="50" width="18" height="9" rx="4"/><text x="293" y="72">≡</text></g>' +
-      '<g class="ds-btn ds-small" data-pad-btn="mute"><rect x="198" y="98" width="24" height="8" rx="4"/><text x="210" y="117">mute</text></g>' +
-      '<g class="ds-btn ds-small" data-pad-btn="ps"><circle cx="210" cy="134" r="8"/><text x="210" y="154">PS</text></g>' +
-      '<g class="ds-dpad">' +
-        '<g class="ds-btn" data-pad-btn="dpad_up"><rect x="107" y="84" width="18" height="28" rx="4"/></g>' +
-        '<g class="ds-btn" data-pad-btn="dpad_down"><rect x="107" y="112" width="18" height="28" rx="4"/></g>' +
-        '<g class="ds-btn" data-pad-btn="dpad_left"><rect x="88" y="103" width="28" height="18" rx="4"/></g>' +
-        '<g class="ds-btn" data-pad-btn="dpad_right"><rect x="116" y="103" width="28" height="18" rx="4"/></g>' +
-        '<circle class="ds-dpad-hub" cx="116" cy="112" r="8" aria-hidden="true"/>' +
-      '</g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="triangle"><circle cx="304" cy="88" r="13"/><text x="304" y="94">' + t.triangle + '</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="circle"><circle cx="330" cy="112" r="13"/><text x="330" y="118">' + t.circle + '</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="cross"><circle cx="304" cy="136" r="13"/><text x="304" y="143">' + t.cross + '</text></g>' +
-      '<g class="ds-btn ds-face" data-pad-btn="square"><circle cx="278" cy="112" r="13"/><text x="278" y="118">' + t.square + '</text></g>' +
-      '<g class="ds-stick" data-pad-stick="l"><circle cx="158" cy="162" r="26"/><circle class="ds-stick-dot" data-stick-dot="l" cx="158" cy="162" r="12"/></g>' +
-      '<g class="ds-stick" data-pad-stick="r"><circle cx="262" cy="162" r="26"/><circle class="ds-stick-dot" data-stick-dot="r" cx="262" cy="162" r="12"/></g>' +
-      '</svg>';
+  // ---- 0.2.11-beta.2: Simple mode uses the same live photo/vector gamepad as Advanced ----
+  function mountSimplePad() {
+    const scroll = $('#simple-pad-scroll');
+    const src = $('#pad-wrap');
+    if (!scroll || !src || $('#simple-pad-wrap')) return;
+    const clone = src.cloneNode(true);
+    // Prefix every id inside the clone (SVG gradients/patterns keep working
+    // standalone, no duplicate ids in the document).
+    const ids = [];
+    clone.querySelectorAll('[id]').forEach(function (el) { ids.push(el.id); });
+    clone.querySelectorAll('[id]').forEach(function (el) { el.id = 'sp-' + el.id; });
+    if (ids.length) {
+      clone.querySelectorAll('*').forEach(function (el) {
+        for (let i = 0; i < el.attributes.length; i++) {
+          const a = el.attributes[i];
+          if (!a.value || a.value.indexOf('#') < 0) continue;
+          let v = a.value;
+          ids.forEach(function (id) { v = v.split('#' + id).join('#sp-' + id); });
+          if (v !== a.value) el.setAttribute(a.name, v);
+        }
+      });
+    }
+    clone.id = 'simple-pad-wrap';
+    // The Simple screen is read-only: zones highlight live input but do not
+    // open the Advanced inspector on click.
+    clone.querySelectorAll('.pad-zone').forEach(function (z) {
+      z.removeAttribute('tabindex');
+      z.removeAttribute('role');
+    });
+    clone.querySelectorAll('.pad-tags, .pad-aux').forEach(function (el) {
+      el.setAttribute('aria-hidden', 'true');
+    });
+    scroll.appendChild(clone);
+    state._padSig = '';
+    state._pressedSig = '';
   }
+  // The rich pad is updated by updateLiveDom/applyPadShape for both wraps; here
+  // we only refresh the human-readable "pressed" hint under the Simple pad.
   function refreshGamepadDiagram() {
-    const wrap = $('#simple-gamepad-card');
-    if (!wrap) return;
+    const txt = $('#simple-pad-pressed');
+    if (!txt) return;
     const live = state.live || {};
     const pressed = new Set(Array.isArray(live.pressed) ? live.pressed : []);
-    const touchOn = !!(live.touch && live.touch[0] && live.touch[0].active);
-    const sig = JSON.stringify([
-      Array.from(pressed).sort(), live.l2 | 0, live.r2 | 0, live.lx | 0, live.ly | 0,
-      live.rx | 0, live.ry | 0, touchOn,
-    ]);
-    if (state._padSig === sig) return;
-    state._padSig = sig;
-    $$('[data-pad-btn]', wrap).forEach(function (el) {
-      const on = pressed.has(el.dataset.padBtn) || (el.dataset.padBtn === 'touch_click' && touchOn);
-      el.classList.toggle('is-pressed', on);
-    });
-    function setStick(which, x, y) {
-      const base = wrap.querySelector('[data-pad-stick="' + which + '"] > circle');
-      const dot = wrap.querySelector('[data-stick-dot="' + which + '"]');
-      if (!base || !dot) return;
-      const cx = Number(base.getAttribute('cx')), cy = Number(base.getAttribute('cy'));
-      const dx = ((Number(x) || 128) - 128) / 128 * 15;
-      const dy = ((Number(y) || 128) - 128) / 128 * 15;
-      dot.setAttribute('cx', (cx + dx).toFixed(1));
-      dot.setAttribute('cy', (cy + dy).toFixed(1));
-    }
-    setStick('l', live.lx, live.ly);
-    setStick('r', live.rx, live.ry);
-    ['l2', 'r2'].forEach(function (k) {
-      const f = wrap.querySelector('[data-trigger-fill="' + k + '"]');
-      if (f) f.setAttribute('opacity', (0.12 + 0.88 * ((Number(live[k]) || 0) / 255)).toFixed(2));
-    });
-    const txt = $('#simple-pad-pressed');
-    if (txt) txt.textContent = pressed.size ? 'Сейчас: ' + Array.from(pressed).join(', ') : 'Нажмите кнопку или сдвиньте стик';
+    const txtNext = pressed.size ? 'Сейчас: ' + Array.from(pressed).join(', ') : 'Нажмите кнопку или сдвиньте стик';
+    if (txt.textContent !== txtNext) txt.textContent = txtNext;
   }
 
   // ---- Simple screen ----
@@ -6439,9 +6430,25 @@
       '</section>' +
       '<section class="card simple-gamepad" id="simple-gamepad-card">' +
         '<div class="card-head"><div><div class="eyebrow">Геймпад</div><h2 class="card-title">Что нажимаете сейчас</h2>' +
-          '<p class="card-desc">Схема DualSense подсвечивает нажатые кнопки и положение стиков — помогает понять раскладку и записать макросы в профиле.</p></div></div>' +
-        '<div class="gamepad-stage" id="simple-gamepad-body">' + gamepadSvgHtml(effectiveSimplePadKind()) + '</div>' +
+          '<p class="card-desc">Живое изображение геймпада, как в продвинутом режиме: подсвечивает нажатые кнопки, стики и триггеры. Режим и схема переключаются здесь же.</p></div></div>' +
+        '<div class="simple-pad-tools">' +
+          '<div class="seg seg-xs pad-shape-seg" id="simple-pad-shape-seg" role="group" aria-label="Режим геймпада: авто по HID или семейство эмуляции">' +
+            '<button type="button" class="seg-btn is-active" data-pad-shape="auto" aria-pressed="true" title="Авто — режим по HID-идентификатору и INF подключённого устройства">Авто</button>' +
+            '<button type="button" class="seg-btn" data-pad-shape="neutral" aria-pressed="false" title="Нейтральная — универсальный HID-режим (Generic HID Game Pad)">Нейтральная</button>' +
+            '<button type="button" class="seg-btn" data-pad-shape="dualsense" aria-pressed="false" title="DualSense — логика DualSense с тачпадом и схемой">DualSense</button>' +
+            '<button type="button" class="seg-btn" data-pad-shape="xbox" aria-pressed="false" title="Xbox — логика Xbox Wireless и схема A/B/X/Y">Xbox</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="gamepad-stage simple-gamepad-stage" id="simple-gamepad-body"><div class="pad-scroll" id="simple-pad-scroll"></div></div>' +
         '<p class="hint" id="simple-pad-pressed">Нажмите кнопку или сдвиньте стик</p>' +
+        '<div class="pad-mode-panel simple-pad-mode-panel" id="simple-pad-mode-panel">' +
+          '<p class="pad-mode-line" id="simple-pad-mode-status">Режим: …</p>' +
+          '<p class="pad-mode-line" id="simple-pad-mode-hid"></p>' +
+          '<p class="pad-mode-line" id="simple-pad-mode-bridge"></p>' +
+          '<p class="pad-mode-line" id="simple-pad-mode-touch"></p>' +
+          '<label class="switch-row pad-remember-row"><span class="switch"><input type="checkbox" id="simple-pad-remember" checked><span class="switch-track"></span></span>' +
+            '<span class="switch-copy"><b>Сохранять выбор после перезагрузки</b><small>Если выключено, выбор действует только до перезапуска программы и не перезаписывает сохранённую настройку.</small></span></label>' +
+        '</div>' +
       '</section>' +
       '<section class="card simple-scenarios">' +
         '<div class="card-head"><div><div class="eyebrow">Сценарии</div><h2 class="card-title">Что настроить</h2>' +
@@ -6619,15 +6626,12 @@
     const connected = d.connected === true;
     const kind = effectiveSimplePadKind();
     const gcard = $('#simple-gamepad-card');
-    if (gcard && gcard.dataset.controllerKind !== kind) {
-      gcard.dataset.controllerKind = kind;
-      const gbody = $('#simple-gamepad-body');
-      if (gbody) gbody.innerHTML = gamepadSvgHtml(kind);
-      const gdesc = gcard.querySelector('.card-desc');
-      if (gdesc) gdesc.textContent = kind === 'xbox_wireless'
-        ? 'Схема Xbox-геймпада подсвечивает нажатые кнопки (A/B/X/Y) и положение стиков — помогает понять раскладку и записать макросы в профиле.'
-        : 'Схема DualSense подсвечивает нажатые кнопки и положение стиков — помогает понять раскладку и записать макросы в профиле.';
-      state._padSig = '';
+    if (gcard && gcard.dataset.controllerKind !== kind) gcard.dataset.controllerKind = kind;
+    if (!$('#simple-pad-wrap') || !$('#simple-pad-wrap .pad-tags')) {
+      mountSimplePad();
+      renderPadTags();
+      applyPadShape(false);
+      if (state.live) updateLiveDom();
     }
     const gyroCard = $('#simple-gyro-card');
     if (gyroCard) gyroCard.hidden = kind === 'xbox_wireless';
@@ -6679,6 +6683,7 @@
     refreshBatteryDom();
     updateLicenseDom();
     refreshLocatorDom();
+    syncPadModeUi();
     refreshGamepadDiagram();
   }
   function renderSimpleScreen() {
@@ -6699,6 +6704,13 @@
     if (handleUpdateControlClick(e)) return;
     if (handleBatteryControlClick(e)) return;
     if (handleFindGamepadClick(e)) return;
+    const shapeBtn = e.target.closest('#simple-pad-shape-seg [data-pad-shape]');
+    if (shapeBtn) {
+      if (state._padModeBusy) return;
+      const val = shapeBtn.dataset.padShape;
+      if (val === 'auto' || PAD_SHAPES.indexOf(val) >= 0) setPadMode(val);
+      return;
+    }
     const sc = e.target.closest('[data-simple-scenario]');
     if (sc) {
       const id = sc.dataset.simpleScenario;
@@ -6742,6 +6754,7 @@
     const el = e.target;
     if (!el || !el.matches || !state.config) return;
     if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
+    if (el.id === 'simple-pad-remember') { setPadMode(currentPadModeSelection(), !!el.checked); return; }
     if (el.matches('[data-simple-clock-palette]')) {
       setClockPaletteValue(el.value);
       updateSimpleDom();
@@ -7264,7 +7277,9 @@
    *  GAMEPAD SCREEN
    * ====================================================================== */
   function renderPadTags() {
-    const host = $('#pad-tags'); if (!host) return;
+    const advHost = $('#pad-tags');
+    const simpleHost = document.querySelector('#simple-pad-wrap .pad-tags');
+    if (!advHost && !simpleHost) return;
     const p = activeProfile();
     const parts = [];
     Object.keys(PAD_TAGS).forEach(function (src) {
@@ -7276,7 +7291,9 @@
       parts.push('<button type="button" class="' + cls + '" data-source="' + escAttr(src) + '" tabindex="-1" aria-hidden="true" title="' + escAttr(title) + '">' +
         (cfg.prefix ? '<b>' + cfg.prefix + '</b>' : '') + '<span>' + esc(shortAction(action)) + '</span></button>');
     });
-    host.innerHTML = parts.join('');
+    const html = parts.join('');
+    if (advHost) advHost.innerHTML = html;
+    if (simpleHost) simpleHost.innerHTML = html;
     renderPadBaseStrip();
   }
 

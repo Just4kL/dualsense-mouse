@@ -1317,9 +1317,9 @@ kbd { font: 600 11px/1 var(--mono); padding: 3px 6px; border-radius: 6px; backgr
 .seg-xs .seg-btn { min-height: 26px; padding: 0 9px; font-size: 11.5px; border-radius: 8px; }
 .pad-art { position: relative; }
 .pad-shape { display: none; }
-#pad-wrap[data-shape="neutral"] .pad-shape[data-shape="neutral"],
-#pad-wrap[data-shape="dualsense"] .pad-shape[data-shape="dualsense"],
-#pad-wrap[data-shape="xbox"] .pad-shape[data-shape="xbox"] { display: block; }
+.pad-wrap[data-shape="neutral"] .pad-shape[data-shape="neutral"],
+.pad-wrap[data-shape="dualsense"] .pad-shape[data-shape="dualsense"],
+.pad-wrap[data-shape="xbox"] .pad-shape[data-shape="xbox"] { display: block; }
 
 /* Realistic DualSense */
 .ds-shadow { fill: var(--pad-shadow); filter: blur(5px); }
@@ -1396,30 +1396,30 @@ kbd { font: 600 11px/1 var(--mono); padding: 3px 6px; border-radius: 6px; backgr
 .pad-zone.is-pressed .xb-guide { stroke: var(--blue); }
 
 /* Xbox photo skin: callouts live outside the photo, leader lines point at the real buttons */
-#pad-wrap[data-shape="xbox"] .pad-tag { max-width: 17cqw; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l2"] { left: 8.667%; top: 12.857%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r2"] { left: 91.333%; top: 12.857%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l1"] { left: 8.667%; top: 20.357%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r1"] { left: 91.333%; top: 20.357%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="l3"] { left: 8.667%; top: 30%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_up"] { left: 8.667%; top: 39.286%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_left"] { left: 8.667%; top: 46.786%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_down"] { left: 8.667%; top: 54.286%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_right"] { left: 8.667%; top: 61.786%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="triangle"] { left: 91.333%; top: 28.929%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="circle"] { left: 91.333%; top: 36.429%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="square"] { left: 91.333%; top: 43.929%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="cross"] { left: 91.333%; top: 51.429%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="r3"] { left: 91.333%; top: 60.714%; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="create"] { left: 33.333%; top: 5%; max-width: 15cqw; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="ps"] { left: 50%; top: 5%; max-width: 15cqw; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="options"] { left: 66.667%; top: 5%; max-width: 15cqw; }
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="touch_click"],
-#pad-wrap[data-shape="xbox"] .pad-tag[data-source="mute"] { display: none; }
+.pad-wrap[data-shape="xbox"] .pad-tag { max-width: 17cqw; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="l2"] { left: 8.667%; top: 12.857%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="r2"] { left: 91.333%; top: 12.857%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="l1"] { left: 8.667%; top: 20.357%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="r1"] { left: 91.333%; top: 20.357%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="l3"] { left: 8.667%; top: 30%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_up"] { left: 8.667%; top: 39.286%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_left"] { left: 8.667%; top: 46.786%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_down"] { left: 8.667%; top: 54.286%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="dpad_right"] { left: 8.667%; top: 61.786%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="triangle"] { left: 91.333%; top: 28.929%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="circle"] { left: 91.333%; top: 36.429%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="square"] { left: 91.333%; top: 43.929%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="cross"] { left: 91.333%; top: 51.429%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="r3"] { left: 91.333%; top: 60.714%; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="create"] { left: 33.333%; top: 5%; max-width: 15cqw; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="ps"] { left: 50%; top: 5%; max-width: 15cqw; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="options"] { left: 66.667%; top: 5%; max-width: 15cqw; }
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="touch_click"],
+.pad-wrap[data-shape="xbox"] .pad-tag[data-source="mute"] { display: none; }
 
 /* DualSense-only zones that have no Xbox counterpart stay selectable as pills */
 .pad-aux { display: none; position: absolute; left: 50%; bottom: 1.4%; transform: translateX(-50%); z-index: 4; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; width: max-content; max-width: 72%; }
-#pad-wrap[data-shape="xbox"] .pad-aux { display: flex; }
+.pad-wrap[data-shape="xbox"] .pad-aux { display: flex; }
 .pad-aux-btn { display: inline-flex; align-items: center; gap: 5px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--pad-tag-bd); background: var(--pad-tag-bg); color: var(--pad-tag-text); font: 600 11px/1 var(--font); cursor: pointer; backdrop-filter: blur(5px); transition: background var(--t-med) ease, border-color var(--t-med) ease, box-shadow var(--t-med) ease; }
 .pad-aux-btn b { color: var(--pad-tag-muted); font-weight: 600; }
 .pad-aux-btn:hover { border-color: var(--pad-tag-sel-bd); }
@@ -1460,26 +1460,26 @@ kbd { font: 600 11px/1 var(--mono); padding: 3px 6px; border-radius: 6px; backgr
 
 
 /* DualSense photo skin: callouts live outside the photo, leader lines point at the real buttons */
-#pad-wrap[data-shape="dualsense"] .pad-tag { max-width: 17cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l2"] { left: 8.667%; top: 12.857%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r2"] { left: 91.333%; top: 12.857%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l1"] { left: 8.667%; top: 20.357%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r1"] { left: 91.333%; top: 20.357%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_up"] { left: 8.667%; top: 29.286%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_left"] { left: 8.667%; top: 36.786%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_down"] { left: 8.667%; top: 44.286%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_right"] { left: 8.667%; top: 51.786%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="triangle"] { left: 91.333%; top: 28.929%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="circle"] { left: 91.333%; top: 36.429%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="square"] { left: 91.333%; top: 43.929%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="cross"] { left: 91.333%; top: 51.429%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="create"] { left: 27.778%; top: 5%; max-width: 16cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="touch_click"] { left: 50%; top: 5%; max-width: 15cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="options"] { left: 72.222%; top: 5%; max-width: 16cqw; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l3"] { left: 16.667%; top: 89.643%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="ps"] { left: 38.889%; top: 89.643%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="mute"] { left: 61.111%; top: 89.643%; }
-#pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r3"] { left: 83.333%; top: 89.643%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag { max-width: 17cqw; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l2"] { left: 8.667%; top: 12.857%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r2"] { left: 91.333%; top: 12.857%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l1"] { left: 8.667%; top: 20.357%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r1"] { left: 91.333%; top: 20.357%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_up"] { left: 8.667%; top: 29.286%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_left"] { left: 8.667%; top: 36.786%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_down"] { left: 8.667%; top: 44.286%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="dpad_right"] { left: 8.667%; top: 51.786%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="triangle"] { left: 91.333%; top: 28.929%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="circle"] { left: 91.333%; top: 36.429%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="square"] { left: 91.333%; top: 43.929%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="cross"] { left: 91.333%; top: 51.429%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="create"] { left: 27.778%; top: 5%; max-width: 16cqw; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="touch_click"] { left: 50%; top: 5%; max-width: 15cqw; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="options"] { left: 72.222%; top: 5%; max-width: 16cqw; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="l3"] { left: 16.667%; top: 89.643%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="ps"] { left: 38.889%; top: 89.643%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="mute"] { left: 61.111%; top: 89.643%; }
+.pad-wrap[data-shape="dualsense"] .pad-tag[data-source="r3"] { left: 83.333%; top: 89.643%; }
 
 
 /* ==========================================================================
@@ -3657,3 +3657,14 @@ html[data-clock-lean="straight"] .dsm-clock .ck-colon,
   .ob-art, #ob-art-host { background: transparent; border: 0; box-shadow: none; }
   .ob-aurora, .ob-code-canvas { display: none; }
 }
+
+/* 0.2.11-beta.2: Simple mode shows the same live photo/vector gamepad as Advanced */
+.simple-gamepad-stage { display: block; margin: 8px 0 4px; }
+.simple-pad-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 2px; }
+.simple-pad-tools .pad-shape-seg { max-width: 100%; flex-wrap: wrap; }
+.simple-pad-mode-panel { margin-top: 10px; }
+.simple-pad-mode-panel .pad-mode-line { margin: 0; }
+#simple-pad-wrap .pad-tag,
+#simple-pad-wrap .pad-aux-btn { pointer-events: none; }
+#simple-pad-wrap .pad-zone { cursor: default; }
+#simple-pad-wrap .pad-svg { max-width: 100%; }

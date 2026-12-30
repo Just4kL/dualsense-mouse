@@ -432,3 +432,16 @@ follow-up онбординга Шага 1 добавил ~20 КБ UI-строк/
   «Электроники») возвращает понятную ошибку WASAPI, сессия остаётся
   `lazy:true`/`prepared:true`, офлайн-рендер и экспорт продолжают работать
   (проверяется QA-тестом `audio_live_play_or_clean_no_device_degradation`).
+
+### Follow-up 0.2.11-beta.2: Master-оркестр, дирижёр, обучение и 8/16/32 бит
+
+`dsm_audio::orchestra` (32 секции/9 семейств, рендер по секциям, `epic`/
+`chamber`/`hybrid`/`arcade`), `dsm_audio::conductor` (темповые ходы `hold`/
+`accelerando`/`ritardando`/`tension`/`suspense`/`rubato`/`release`, пресеты
+`hold`/`build`/`slowdown`/`suspense`/`maneuver`/`master-arc`, CC11-динамика) и
+`dsm_audio::learn` (`analyze_style` → `StyleCard`, `compose_from_style_card`,
+`render_bit_score`/`encode_bit_wav` для 8 бит NES/APU `u8`, 16 бит `i16`,
+32 бит `f32`). В «Электронике» 21 тема (6 chiptune + 4 `master-*` + 11
+`learned-*`), `descriptor.conductor`/`bit`, селекторы «Тема»/«Темп»/
+«Битность», WAV-экспорт 8/16/32 бит. Подробности, таблица 11 карт и проверки —
+`docs/ORCHESTRA.md` и `docs/ROUNDTABLE-0.2.11-AUDIO-3.md`.

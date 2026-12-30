@@ -30,6 +30,7 @@ mod game_feedback;
 mod hid;
 mod hw_info;
 mod inject2;
+mod learned_cards;
 mod license;
 mod locator;
 mod log;
