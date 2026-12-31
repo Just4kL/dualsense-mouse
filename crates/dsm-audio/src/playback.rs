@@ -26,6 +26,7 @@ use crate::resample::resample;
 use crate::synth::InstrumentBank;
 use crate::wav::read_wav_file;
 use crate::wasapi::WasapiOutput;
+use crate::surround::{SurroundBuffer, SURROUND_51_CHANNELS};
 
 /// Engine output sample rate for live playback (Windows converts to the
 /// endpoint format via `AUTOCONVERTPCM`).
@@ -286,6 +287,237 @@ impl PlaybackCore {
             out[out_index + 1] = right;
         }
 
+        state.gain = gain;
+        state.gate = gate;
+        self.position.store(position as u64, Ordering::Release);
+        if position >= total {
+            self.finished.store(true, Ordering::Release);
+        }
+        self.recent_peak_bits.store(peak.to_bits(), Ordering::Release);
+    }
+
+    pub(crate) fn end_reached(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn volume(&self) -> f32 {
+        f32::from_bits(self.volume_bits.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn set_volume(&self, volume: f32) {
+        self.volume_bits.store(volume.to_bits(), Ordering::Release);
+    }
+
+    pub(crate) fn inc_underrun(&self) {
+        self.underruns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_error(&self, stage: u8, hr: i32) {
+        self.error_hr.store(hr, Ordering::Release);
+        self.error_stage.store(stage, Ordering::Release);
+    }
+
+    fn position_frames(&self) -> u64 {
+        self.position.load(Ordering::Acquire).min(self.frames)
+    }
+
+    fn duration_frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+
+    pub(crate) fn request_stop(&self) {
+        self.stop_request.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn stop_requested(&self) -> bool {
+        self.stop_request.load(Ordering::Acquire)
+    }
+
+    fn request_seek(&self, frame: u64) {
+        let target = frame.min(self.frames) as i64;
+        self.seek_request.store(target, Ordering::Release);
+    }
+
+    fn recent_peak(&self) -> f32 {
+        f32::from_bits(self.recent_peak_bits.load(Ordering::Acquire))
+    }
+
+    fn underruns(&self) -> u64 {
+        self.underruns.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn error_description(&self) -> Option<String> {
+        let stage = self.error_stage.load(Ordering::Acquire);
+        if stage == ERR_STAGE_NONE {
+            return None;
+        }
+        let hr = self.error_hr.load(Ordering::Acquire);
+        Some(if hr != 0 {
+            format!("WASAPI {} failed (0x{:08X})", error_stage_name(stage), hr as u32)
+        } else {
+            format!("WASAPI {} failed", error_stage_name(stage))
+        })
+    }
+}
+
+/// Lock-free 48 kHz 5.1 playback core (same declick/volume transport as
+/// [`PlaybackCore`], storing six interleaved channels).
+pub(crate) struct SurroundCore {
+    samples: Vec<f32>, // always 48 kHz, 6 channels, non-empty
+    frames: u64,
+    position: AtomicU64,
+    seek_request: AtomicI64,
+    paused: AtomicBool,
+    stop_request: AtomicBool,
+    volume_bits: AtomicU32,
+    finished: AtomicBool,
+    recent_peak_bits: AtomicU32,
+    underruns: AtomicU64,
+    error_stage: AtomicU8,
+    error_hr: AtomicI32,
+}
+
+impl SurroundCore {
+    fn new(buffer: &SurroundBuffer, volume: f32) -> Result<Arc<Self>> {
+        if buffer.sample_rate() != OUTPUT_SAMPLE_RATE {
+            return Err(AudioError::InvalidArgument(format!(
+                "5.1 playback requires {OUTPUT_SAMPLE_RATE} Hz, got {} Hz",
+                buffer.sample_rate()
+            )));
+        }
+        if buffer.is_empty() {
+            return Err(AudioError::InvalidArgument(
+                "5.1 playback buffer is empty".into(),
+            ));
+        }
+        let frames = buffer.frames() as u64;
+        Ok(Arc::new(Self {
+            samples: buffer.samples().to_vec(),
+            frames,
+            position: AtomicU64::new(0),
+            seek_request: AtomicI64::new(-1),
+            paused: AtomicBool::new(false),
+            stop_request: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(volume.to_bits()),
+            finished: AtomicBool::new(false),
+            recent_peak_bits: AtomicU32::new(0),
+            underruns: AtomicU64::new(0),
+            error_stage: AtomicU8::new(ERR_STAGE_NONE),
+            error_hr: AtomicI32::new(0),
+        }))
+    }
+
+    /// Audio callback for 48 kHz 5.1 interleaved `f32` frames. Lock-free and
+    /// allocation-free; applies the 20 ms volume ramp and 5 ms declick gate.
+    pub(crate) fn fill(&self, state: &mut RenderState, out: &mut [f32]) {
+        debug_assert_eq!(out.len() % SURROUND_51_CHANNELS, 0);
+        let frames_out = out.len() / SURROUND_51_CHANNELS;
+        if frames_out == 0 {
+            self.recent_peak_bits.store(0, Ordering::Release);
+            return;
+        }
+        let request = self.seek_request.swap(-1, Ordering::AcqRel);
+        if request >= 0 {
+            state.pending_seek = Some((request as u64).min(self.frames));
+        }
+        let total = self.frames as usize;
+        let stop_requested = self.stop_requested();
+        let paused = self.paused.load(Ordering::Acquire);
+        let target_gain = f32::from_bits(self.volume_bits.load(Ordering::Acquire))
+            .clamp(0.0, MAX_VOLUME);
+        let gain_step = 1.0_f32 / (GAIN_RAMP_SECONDS * OUTPUT_SAMPLE_RATE as f32);
+        let declick = DECLICK_FRAMES as usize;
+        let gate_step = 1.0_f32 / DECLICK_FRAMES as f32;
+        let mut position = self.position.load(Ordering::Acquire) as usize;
+        if position > total {
+            position = total;
+        }
+        let mut gain = state.gain;
+        let mut gate = state.gate;
+        let mut peak = 0.0_f32;
+        for frame in 0..frames_out {
+            if state.pending_seek.is_some() && (gate <= 0.0 || position >= total) {
+                if let Some(target) = state.pending_seek.take() {
+                    if position >= total {
+                        gate = 0.0;
+                    }
+                    position = target as usize;
+                    self.finished.store(position >= total, Ordering::Release);
+                }
+            }
+            let seek_pending = state.pending_seek.is_some();
+            let target_gate = if stop_requested || paused || seek_pending {
+                0.0
+            } else {
+                1.0
+            };
+            let silent_hold = (paused || stop_requested) && gate <= 0.0;
+            let out_index = frame * SURROUND_51_CHANNELS;
+            if gain < target_gain {
+                gain = (gain + gain_step).min(target_gain);
+            } else if gain > target_gain {
+                gain = (gain - gain_step).max(target_gain);
+            }
+            if silent_hold {
+                for ch in 0..SURROUND_51_CHANNELS {
+                    out[out_index + ch] = 0.0;
+                }
+                continue;
+            }
+            const GATE_EPS: f32 = 1.0e-6;
+            if gate < target_gate {
+                gate += gate_step;
+                if target_gate - gate <= GATE_EPS {
+                    gate = target_gate;
+                }
+            } else if gate > target_gate {
+                gate -= gate_step;
+                if gate - target_gate <= GATE_EPS {
+                    gate = target_gate;
+                }
+            }
+            if gate <= 0.0 {
+                for ch in 0..SURROUND_51_CHANNELS {
+                    out[out_index + ch] = 0.0;
+                }
+                continue;
+            }
+            let end_gain = if position < total {
+                let remaining = total - position;
+                if !seek_pending && !paused && !stop_requested && remaining <= declick {
+                    ((remaining as f32 - 1.0) / (declick as f32 - 1.0).max(1.0)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            let scale = gain * gate * end_gain;
+            if position < total {
+                let index = position * SURROUND_51_CHANNELS;
+                for ch in 0..SURROUND_51_CHANNELS {
+                    let value = (self.samples[index + ch] * scale).clamp(-1.0, 1.0);
+                    let magnitude = value.abs();
+                    if magnitude > peak {
+                        peak = magnitude;
+                    }
+                    out[out_index + ch] = value;
+                }
+                position += 1;
+            } else {
+                for ch in 0..SURROUND_51_CHANNELS {
+                    out[out_index + ch] = 0.0;
+                }
+            }
+        }
         state.gain = gain;
         state.gate = gate;
         self.position.store(position as u64, Ordering::Release);
@@ -708,6 +940,230 @@ impl Drop for Player {
     }
 }
 
+
+struct SurroundSession {
+    core: Arc<SurroundCore>,
+    output: WasapiOutput,
+}
+
+/// Live 5.1 playback controller (shared-mode WASAPI, 48 kHz 6-channel float).
+///
+/// Like [`Player`], `SurroundPlayer::new()` never opens a device; the stream is
+/// opened lazily on [`SurroundPlayer::play_surround`] and released on stop,
+/// end, error or drop. On stereo-only endpoints WASAPI may reject the 6-channel
+/// shared-mode format; the error is surfaced through the status snapshot.
+pub struct SurroundPlayer {
+    session: Option<SurroundSession>,
+    volume: f32,
+    idle: IdleInfo,
+}
+
+impl Default for SurroundPlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SurroundPlayer {
+    pub fn new() -> Self {
+        Self {
+            session: None,
+            volume: 1.0,
+            idle: IdleInfo::idle(),
+        }
+    }
+
+    fn inactive_error(&self) -> AudioError {
+        let what = match self.idle.state {
+            PlaybackState::Finished => "playback has finished",
+            PlaybackState::Error => "playback is not active after an error",
+            _ => "no active playback",
+        };
+        AudioError::InvalidArgument(what.into())
+    }
+
+    fn reap(&mut self) {
+        let ready = self
+            .session
+            .as_ref()
+            .map_or(false, |session| session.output.is_finished());
+        if !ready {
+            return;
+        }
+        let SurroundSession { core, output } = self.session.take().expect("session was checked above");
+        output.join();
+        let last_error = core.error_description();
+        let state = if last_error.is_some() {
+            PlaybackState::Error
+        } else {
+            PlaybackState::Finished
+        };
+        self.idle = IdleInfo {
+            state,
+            position_frames: core.position_frames(),
+            duration_frames: core.duration_frames(),
+            recent_peak: core.recent_peak(),
+            underruns: core.underruns(),
+            midi_stats: None,
+            last_error,
+        };
+    }
+
+    /// Starts 5.1 playback of a 48 kHz [`SurroundBuffer`]. Any previous 5.1
+    /// stream is stopped first. Errors on wrong sample rate or empty buffer
+    /// without opening a device.
+    pub fn play_surround(&mut self, buffer: &SurroundBuffer) -> Result<()> {
+        let core = SurroundCore::new(buffer, self.volume)?;
+        let frames = buffer.frames() as u64;
+        self.stop();
+        match WasapiOutput::start_51(Arc::clone(&core)) {
+            Ok(output) => {
+                self.session = Some(SurroundSession { core, output });
+                Ok(())
+            }
+            Err(err) => {
+                let message = match err {
+                    AudioError::Output(message) => message,
+                    other => other.to_string(),
+                };
+                self.idle = IdleInfo {
+                    state: PlaybackState::Error,
+                    position_frames: 0,
+                    duration_frames: frames,
+                    recent_peak: 0.0,
+                    underruns: 0,
+                    midi_stats: None,
+                    last_error: Some(message.clone()),
+                };
+                Err(AudioError::Output(message))
+            }
+        }
+    }
+
+    pub fn pause(&mut self) -> Result<()> {
+        self.reap();
+        match &self.session {
+            Some(session) => {
+                session.core.set_paused(true);
+                Ok(())
+            }
+            None => Err(self.inactive_error()),
+        }
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        self.reap();
+        match &self.session {
+            Some(session) => {
+                session.core.set_paused(false);
+                Ok(())
+            }
+            None => Err(self.inactive_error()),
+        }
+    }
+
+    pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        if !seconds.is_finite() {
+            return Err(AudioError::InvalidArgument(
+                "seek position must be finite".into(),
+            ));
+        }
+        self.reap();
+        let Some(session) = &self.session else {
+            return Err(self.inactive_error());
+        };
+        let frames = session.core.duration_frames();
+        let target = if seconds <= 0.0 {
+            0
+        } else {
+            let frame = (seconds * OUTPUT_SAMPLE_RATE as f64).round();
+            if frame >= frames as f64 {
+                frames
+            } else {
+                frame as u64
+            }
+        };
+        session.core.request_seek(target);
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.output.join();
+        }
+        self.idle = IdleInfo::idle();
+    }
+
+    pub fn set_volume(&mut self, volume: f32) -> Result<()> {
+        if !volume.is_finite() || !(0.0..=MAX_VOLUME).contains(&volume) {
+            return Err(AudioError::InvalidArgument(format!(
+                "volume must be in 0.0..={MAX_VOLUME}, got {volume}"
+            )));
+        }
+        self.volume = volume;
+        if let Some(session) = &self.session {
+            session.core.set_volume(volume);
+        }
+        Ok(())
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
+    /// Status snapshot; `output_channels` is 6 (including idle/error states).
+    pub fn status(&mut self) -> PlaybackStatus {
+        self.reap();
+        if let Some(session) = &self.session {
+            let core = &session.core;
+            let state = if core.is_paused() {
+                PlaybackState::Paused
+            } else {
+                PlaybackState::Playing
+            };
+            let duration_frames = core.duration_frames();
+            let position_frames = core.position_frames();
+            PlaybackStatus {
+                state,
+                position_frames,
+                duration_frames,
+                position_seconds: position_frames as f64 / OUTPUT_SAMPLE_RATE as f64,
+                duration_seconds: duration_frames as f64 / OUTPUT_SAMPLE_RATE as f64,
+                output_sample_rate: OUTPUT_SAMPLE_RATE,
+                output_channels: SURROUND_51_CHANNELS as u16,
+                volume: self.volume,
+                recent_peak: core.recent_peak(),
+                underruns: core.underruns(),
+                midi_stats: None,
+                last_error: core.error_description(),
+            }
+        } else {
+            let duration_frames = self.idle.duration_frames;
+            let position_frames = self.idle.position_frames.min(duration_frames);
+            PlaybackStatus {
+                state: self.idle.state,
+                position_frames,
+                duration_frames,
+                position_seconds: position_frames as f64 / OUTPUT_SAMPLE_RATE as f64,
+                duration_seconds: duration_frames as f64 / OUTPUT_SAMPLE_RATE as f64,
+                output_sample_rate: OUTPUT_SAMPLE_RATE,
+                output_channels: SURROUND_51_CHANNELS as u16,
+                volume: self.volume,
+                recent_peak: self.idle.recent_peak,
+                underruns: self.idle.underruns,
+                midi_stats: None,
+                last_error: self.idle.last_error.clone(),
+            }
+        }
+    }
+}
+
+impl Drop for SurroundPlayer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1095,5 +1551,51 @@ mod tests {
         let mono48 = AudioBuffer::mono(48_000, vec![0.25, -0.25]).unwrap();
         let prepared = prepare_playback_buffer(mono48).unwrap();
         assert_eq!(prepared.samples(), &[0.25, 0.25, -0.25, -0.25]);
+    }
+
+    #[test]
+    fn surround_core_fills_six_channels_with_declick_and_pause() {
+        let frames = 600;
+        let mut samples = Vec::with_capacity(frames * 6);
+        for f in 0..frames {
+            for ch in 0..6 {
+                let v = (f as f32 / frames as f32) * 0.25 * (ch as f32 + 1.0) / 6.0;
+                samples.push(if ch % 2 == 0 { v } else { -v });
+            }
+        }
+        let buffer = SurroundBuffer::new(OUTPUT_SAMPLE_RATE, samples).unwrap();
+        let core = SurroundCore::new(&buffer, 1.0).unwrap();
+        let mut state = RenderState::new(1.0);
+        let declick = DECLICK_FRAMES as usize;
+        let mut out = vec![0.0_f32; 6 * (declick + 100)];
+        core.fill(&mut state, &mut out);
+        assert!(out[0..6].iter().all(|v| v.abs() < 1e-6), "starts silent");
+        let mid = (declick + 50) * 6;
+        assert!(out[mid..mid + 6].iter().any(|v| v.abs() > 1e-4), "audible after gate");
+        // Channel 6 should be the largest (ch index 5, odd -> negative).
+        assert!(out[mid + 5].abs() > out[mid].abs());
+        assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        // Pause fades to silence and holds position.
+        core.set_paused(true);
+        let mut paused = vec![0.0_f32; 6 * 400];
+        core.fill(&mut state, &mut paused);
+        let tail = &paused[paused.len() - 6..];
+        assert!(tail.iter().all(|v| v.abs() < 1e-6), "paused should hold silence");
+        let held = core.position_frames();
+        core.fill(&mut state, &mut paused);
+        assert_eq!(core.position_frames(), held);
+        assert!(core.error_description().is_none());
+        // Wrong sample rate / empty buffers are rejected.
+        let mono_44 = SurroundBuffer::silence(44_100, 10).unwrap();
+        assert!(SurroundCore::new(&mono_44, 1.0).is_err());
+        let empty = SurroundBuffer::silence(OUTPUT_SAMPLE_RATE, 0).unwrap();
+        assert!(SurroundCore::new(&empty, 1.0).is_err());
+        let mut player = SurroundPlayer::new();
+        let status = player.status();
+        assert_eq!(status.output_channels, 6);
+        assert_eq!(status.output_sample_rate, OUTPUT_SAMPLE_RATE);
+        assert_eq!(status.state, PlaybackState::Idle);
+        assert!(player.play_surround(&mono_44).is_err());
+        assert!(player.pause().is_err());
     }
 }

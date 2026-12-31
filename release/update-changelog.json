@@ -3,6 +3,15 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.14-beta.3",
+        "date": "2026-12-31",
+        "notes": [
+          "Surround 5.1 (crates/dsm-audio/src/surround.rs): ITU-R BS.775 FL/FR/FC/LFE/BL/BR, корреляционный центр (20 мс), декорелированные тылы (HP 150 / LP 7 кГц, delay 12 мс, Off/Delay/Allpass), mid-bleed −18 дБ, LFE −6 дБ · LP4 80 Гц; апмикс моно (Center/FrontPair/Wide), bass management LR4 80 Гц (Fronts/FrontsAndCentre/AllMain, Add/Replace/Keep), ObjectPanner, downmix 5.1→stereo через Limiter::safe_master, связанный 6-канальный лимитер, BS.1770-метрики (BL/BR ×1.41, LFE=0) и валидация LFE ≤120 Гц.",
+          "6-канальный WAV (WAVE_FORMAT_EXTENSIBLE, mask 0x003F, fact, F32/I24 TPDF), render_song_51, render_ambient_spatial_51, render_waiting_51; SurroundPlayer — WASAPI shared 5.1 (48 кГц float, WAVEFORMATEXTENSIBLE).",
+          "API/UI: /api/audio/surround/{render,export,downmix,status,play,pause,resume,stop}; карточка «Surround 5.1 · ITU-R BS.775» в «Аудио» (источник, bass management, LUFS/true-peak/LFE/даунмикс, экспорт 5.1 WAV F32/24 бит и стерео-даунмикса, play/pause/stop); 762 unit-теста passed; QA 263/263 web-ui, 27/27 artifacts; релиз без DOOM/драйвера."
+        ]
+      },
+      {
         "version": "0.2.14-beta.2",
         "date": "2026-12-31",
         "notes": [

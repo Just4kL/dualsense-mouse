@@ -1618,3 +1618,37 @@ Authentication для внутренней ротации токена подп�
   waiting_status_json}`; маршруты `/api/audio/ambient/*` и
   `/api/audio/waiting/*` (render/export/status); карточка «Generative · Step 3»
   в экране «Аудио». 5.1-варианты — Шаг 4 (`surround.rs`).
+
+## Surround 5.1 (ITU-R BS.775) (0.2.14-beta.3)
+
+- **`crates/dsm-audio/src/surround.rs`**: `SurroundBuffer` (FL, FR, FC, LFE,
+  BL, BR; 8–192 кГц, финитность, peak/true-peak/RMS), `upmix_stereo_to_51`
+  (корреляционный центр 20 мс, `c=clamp((r−0.25)/0.75,0,1)`, FL/FR −3 дБ,
+  тылы `HPF 150 → LPF 7 кГц → delay 12 мс` + `Off/Delay/Allpass`, mid-bleed
+  −18 дБ, LFE `−6 дБ · LP4 80 Гц(FL+FR+FC)`), `upmix_mono_to_51`
+  (`Center/FrontPair/Wide`), `apply_bass_management` (LR4 80 Гц, маршруты
+  `Fronts/FrontsAndCentre/AllMain`, отдельный LR4 HP, `LFE ≤120 Гц`,
+  `Add/Replace/Keep`), `ObjectPanner`/`render_objects_51` (constant-power
+  `[-110,-30,0,30,110]°`, elevation/distance/air LP, `lfe_send`),
+  `downmix_51_to_stereo` (−3.01 дБ, delay 0–50 мс, `LfeDownmix::Mute/Add`,
+  `Limiter::safe_master`), `Limiter::process_channels/process_surround`,
+  `measure_51`/`validate_surround_51` (BS.1770: FL/FR/FC=1.0, BL/BR=1.41,
+  LFE=0; true-peak ≤0.95; LFE >180 Гц ≤ −20 дБ при RMS ≥ −46 dBFS),
+  `encode_wav_51`/`write_wav_51_file`/`read_wav_51` (`WAVE_FORMAT_EXTENSIBLE`,
+  40-байтный `fmt `, `fact`, 80-байтный заголовок, mask `0x003F`, F32/I24
+  TPDF), `render_song_51`.
+- **Генеративные 5.1-рендеры:** `ambient::render_ambient_spatial_51`
+  (mid-bleed −24 дБ, LFE −12 дБ), `waiting::render_waiting_51` (mid-bleed
+  −24 дБ, LFE −10 дБ, fade/loop сохранены); `SpatialTarget::Surround51`
+  теперь полноценно поддержан в `ambient.rs`/`waiting.rs`.
+- **WASAPI 5.1 shared:** `playback::SurroundCore` + `SurroundPlayer` (48 кГц,
+  6 каналов, 5 мс declick, 20 мс volume ramp, lazy-стрим) и
+  `wasapi::WasapiOutput::start_51` с `WAVEFORMATEXTENSIBLE` (mask `0x003F`,
+  F32); ошибка инициализации на стерео-эндпоинте отражается в статусе.
+- **Хост/API/UI:** `AudioService::{render_surround_51, export_surround_51,
+  export_surround_downmix, surround_status_json, surround_play_51,
+  surround_pause_51, surround_resume_51, surround_stop_51}`; источники
+  `song/ambient/waiting/loaded`; `/api/audio/surround/render|export|downmix|play|pause|resume|stop`
+  и `/api/audio/surround/status`; карточка «Surround 5.1 · ITU-R BS.775» в
+  «Аудио» (EN/RU). Тесты: 9 surround + 1 ambient 5.1 + 1 waiting 5.1 +
+  1 `SurroundCore` + 1 host roundtrip.

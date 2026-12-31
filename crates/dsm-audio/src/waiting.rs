@@ -109,9 +109,7 @@ impl WaitingConfig {
                 return Err(AudioError::InvalidArgument("waiting lufs_target must be in -40..=-10".into()));
             }
         }
-        if self.target == crate::ambient::SpatialTarget::Surround51 {
-            return Err(AudioError::InvalidArgument("waiting 5.1 rendering is planned for 0.2.14-beta.3 (surround.rs); use Stereo".into()));
-        }
+        // SpatialTarget::Surround51 is rendered by `render_waiting_51`.
         Ok(())
     }
 }
@@ -483,6 +481,39 @@ pub fn render_waiting_plan(cfg: WaitingConfig, plan: &WaitingPlan) -> Result<(Au
     ))
 }
 
+/// Renders waiting music as 5.1 (`dsm.waiting.v1`, Step 4): builds the plan,
+/// renders the stereo bed, upmixes it with wide rear bleed and `-10 dB` LFE,
+/// applies the linked 6-channel `safe_master` limiter and validates the
+/// result. Finite waits keep their fade-in/out; open-ended waits stay loopable.
+pub fn render_waiting_51(
+    cfg: WaitingConfig,
+) -> Result<(crate::surround::SurroundBuffer, WaitingReport)> {
+    cfg.validate()?;
+    let plan = plan_waiting(cfg.expected_seconds, cfg.urgency, cfg.max_seconds)?;
+    let mut stereo_cfg = cfg;
+    stereo_cfg.target = crate::ambient::SpatialTarget::Stereo;
+    let (stereo, base) = render_waiting_plan(stereo_cfg, &plan)?;
+    let upmix_settings = crate::surround::SurroundUpmixSettings {
+        ambient_bleed_db: -24.0,
+        lfe_gain_db: -10.0,
+        ..crate::surround::SurroundUpmixSettings::default()
+    };
+    let upmixed = crate::surround::upmix_stereo_to_51(&stereo, &upmix_settings)?;
+    let limited = Limiter::safe_master().process_surround(&upmixed, 1.0)?;
+    let metrics = crate::surround::validate_surround_51(&limited)?;
+    Ok((
+        limited,
+        WaitingReport {
+            frames: base.frames,
+            phases: base.phases,
+            loopable: base.loopable,
+            events: base.events,
+            true_peak_4x: metrics.true_peak_4x,
+            integrated_lufs: metrics.integrated_lufs.or(base.integrated_lufs),
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,9 +606,49 @@ mod tests {
         assert!(buf.samples().iter().all(|v| v.is_finite()));
         assert!(rep.true_peak_4x <= 0.96);
         assert!(buf.peak() <= 0.950001);
+        let mut surround_cfg = cfg;
+        surround_cfg.target = crate::ambient::SpatialTarget::Surround51;
+        surround_cfg.validate().unwrap();
         let mut bad = cfg;
-        bad.target = crate::ambient::SpatialTarget::Surround51;
+        bad.lufs_target = Some(5.0);
         assert!(bad.validate().is_err());
         assert!(render_waiting(bad).is_err());
+    }
+
+    #[test]
+    fn waiting_51_finite_and_loopable_are_valid() {
+        let mut cfg = WaitingConfig {
+            seed: 13,
+            expected_seconds: Some(6.0),
+            urgency: 0.35,
+            lufs_target: Some(-21.0),
+            target: crate::ambient::SpatialTarget::Surround51,
+            ..WaitingConfig::default()
+        };
+        let (surround, rep) = render_waiting_51(cfg).unwrap();
+        assert_eq!(surround.channels(), 6);
+        assert_eq!(surround.frames(), 6 * 48_000);
+        assert!(!rep.loopable);
+        assert_eq!(rep.phases, 2);
+        assert!(surround.peak() <= 0.9501, "peak {}", surround.peak());
+        assert!(rep.true_peak_4x <= 0.96);
+        let metrics = crate::surround::validate_surround_51(&surround).unwrap();
+        assert!(metrics.lfe_hf_ratio_db < -20.0);
+        assert!(metrics.integrated_lufs.is_some());
+        let first = surround.frame(0).unwrap();
+        let last = surround.frame(surround.frames() - 1).unwrap();
+        assert!(first.iter().all(|v| v.abs() < 0.03), "fade-in {first:?}");
+        assert!(last.iter().all(|v| v.abs() < 0.03), "fade-out {last:?}");
+
+        cfg.expected_seconds = None;
+        cfg.max_seconds = 30.0;
+        cfg.target = crate::ambient::SpatialTarget::Surround51;
+        let (open, open_rep) = render_waiting_51(cfg).unwrap();
+        assert_eq!(open.frames(), 30 * 48_000);
+        assert!(open_rep.loopable);
+        assert_eq!(open_rep.phases, 4);
+        assert!(open.peak() <= 0.9501);
+        let om = crate::surround::validate_surround_51(&open).unwrap();
+        assert!(om.lfe_hf_ratio_db < -20.0);
     }
 }
