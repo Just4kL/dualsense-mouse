@@ -13,6 +13,13 @@ use dsm_audio::{
     WavWriteOptions, DEFAULT_MUSIC_GAIN, LIVE_MAX_EVENTS_PER_SECOND, LIVE_MAX_VOICES,
     LIVE_QUEUE_CAPACITY,
 };
+use dsm_audio::learn::StyleCard;
+use dsm_audio::music::{
+    compose_tempo_layers, render_synced_layers, LayerMask, LayerRole, OctaveLock, PhaseAlign,
+    Quantize, SyncSpec, SyncedLayerPlan, TempoGrid, TempoLockMode,
+};
+use dsm_audio::song::{suggest_style_for_card, SongStyleId};
+use dsm_audio::tempo::{analyze_music as analyze_tempo, TempoReaderConfig, TempoReading};
 use serde_json::{json, Value};
 
 /// Largest uploaded WAV/FLAC/MP3/MIDI payload accepted by the HTTP layer (32 MiB).
@@ -123,6 +130,30 @@ struct ElectronikaSession {
     last_batch: Option<(u32, u32, u32)>,
 }
 
+/// Offline Tempo Reader result for the currently loaded Audio source
+/// (0.2.13-beta.3, `docs/TEMPO-READER.md`).
+struct MusicAnalysisState {
+    source_name: String,
+    reading: TempoReading,
+    card: StyleCard,
+    duration_seconds: f32,
+    analyze_ms: u64,
+}
+
+/// Prepared tempo-locked layer (4-bar loop rendered on an exact fractional
+/// BPM grid; no integer tempo drift). Playback/export stay lazy.
+struct MusicLayerSession {
+    style: SongStyleId,
+    seed: u64,
+    mask: LayerMask,
+    sync: SyncSpec,
+    grid: TempoGrid,
+    plan: SyncedLayerPlan,
+    buffer: AudioBuffer,
+    loop_frames: usize,
+    render_ms: u64,
+}
+
 pub struct AudioService {
     player: Option<Player>,
     volume: f32,
@@ -137,6 +168,9 @@ pub struct AudioService {
     skin_ambient: Option<LivePlayer>,
     skin_last_sound: Option<String>,
     skin_last_error: Option<String>,
+    music_analysis: Option<MusicAnalysisState>,
+    music_layer: Option<MusicLayerSession>,
+    music_last_error: Option<String>,
 }
 
 impl Default for AudioService {
@@ -162,6 +196,9 @@ impl AudioService {
             skin_ambient: None,
             skin_last_sound: None,
             skin_last_error: None,
+            music_analysis: None,
+            music_layer: None,
+            music_last_error: None,
         }
     }
 
@@ -768,6 +805,298 @@ impl AudioService {
         }
     }
 
+    /// Tempo Reader status for `/api/music/status` (reading, style card,
+    /// prepared tempo-locked layer; no PCM is stored in the JSON).
+    pub fn music_status_json(&self) -> Value {
+        let reading_v = self
+            .music_analysis
+            .as_ref()
+            .and_then(|a| serde_json::from_str::<Value>(&a.reading.to_json()).ok());
+        let card_v = self
+            .music_analysis
+            .as_ref()
+            .and_then(|a| serde_json::from_str::<Value>(&a.card.to_json()).ok());
+        let layer_v = self.music_layer.as_ref().map(|s| {
+            let base = serde_json::from_str::<Value>(&s.plan.summary_json(&s.grid, s.loop_frames))
+                .unwrap_or(Value::Null);
+            let mut obj = match base {
+                Value::Object(m) => m,
+                _ => serde_json::Map::new(),
+            };
+            obj.insert(
+                "style".into(),
+                json!(s.style.key()),
+            );
+            obj.insert(
+                "seed".into(),
+                json!(s.seed),
+            );
+            obj.insert("mask".into(), json!(s.mask.0));
+            obj.insert(
+                "grid".into(),
+                json!({
+                    "tempo_bpm": s.grid.tempo_bpm,
+                    "sample_rate": s.grid.sample_rate,
+                    "anchor_frame": s.grid.anchor_frame,
+                    "frames_per_beat": s.grid.frames_per_beat(),
+                    "beats": s.plan.beats,
+                    "beats_per_bar": s.plan.beats_per_bar,
+                }),
+            );
+            obj.insert(
+                "sync".into(),
+                json!({
+                    "lock": s.sync.lock.id(),
+                    "tempo": s.sync.tempo,
+                    "tonic": s.sync.tonic,
+                    "mode": s.sync.mode.id(),
+                    "beats_per_bar": s.sync.beats_per_bar,
+                    "anchor_source_time_s": s.sync.anchor_source_time_s,
+                    "align": s.sync.align.id(),
+                    "quantize": s.sync.quantize.id(),
+                    "octave": s.sync.octave.id(),
+                    "max_bpm_error_pct": s.sync.max_bpm_error_pct,
+                    "crossfade_ms": s.sync.crossfade_ms,
+                }),
+            );
+            obj.insert(
+                "audio".into(),
+                json!({
+                    "loop_frames": s.loop_frames,
+                    "loop_seconds": s.grid.loop_seconds(s.plan.beats as f64),
+                    "rms": s.buffer.rms(),
+                    "peak": s.buffer.peak(),
+                    "lufs": integrated_lufs(&s.buffer),
+                    "true_peak": true_peak_4x(&s.buffer),
+                }),
+            );
+            obj.insert("render_ms".into(), json!(s.render_ms));
+            Value::Object(obj)
+        });
+        let mode = if layer_v.is_some() {
+            "tempo_lock"
+        } else if reading_v.is_some() {
+            "tempo_analyzed"
+        } else {
+            "off"
+        };
+        json!({
+            "schema": "dsm.music.status.v1",
+            "mode": mode,
+            "source": self.music_analysis.as_ref().map(|a| a.source_name.clone()),
+            "duration_seconds": self.music_analysis.as_ref().map(|a| a.duration_seconds),
+            "analyze_ms": self.music_analysis.as_ref().map(|a| a.analyze_ms),
+            "reading": reading_v.unwrap_or(Value::Null),
+            "card": card_v.unwrap_or(Value::Null),
+            "layer": layer_v.unwrap_or(Value::Null),
+            "last_error": self.music_last_error,
+        })
+    }
+
+    /// Runs the Tempo Reader on the currently loaded source (WAV/FLAC/MP3 or
+    /// rendered MIDI) and caches the reading + style card. Does not open WASAPI.
+    pub fn analyze_loaded_tempo(&mut self) -> Result<(), String> {
+        let result = (|| -> Result<(), String> {
+            let buffer = self.playback_buffer()?;
+            let source_name = self
+                .source
+                .as_ref()
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "audio".to_string());
+            let started = std::time::Instant::now();
+            let cfg = TempoReaderConfig::for_rate(buffer.sample_rate());
+            let analysis = analyze_tempo(&buffer, cfg).map_err(|e| format!("Tempo Reader: {e}"))?;
+            self.music_analysis = Some(MusicAnalysisState {
+                source_name,
+                reading: analysis.reading,
+                card: analysis.card,
+                duration_seconds: analysis.duration_seconds,
+                analyze_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            });
+            self.music_layer = None;
+            Ok(())
+        })();
+        if let Err(e) = &result {
+            self.music_last_error = Some(e.clone());
+        } else {
+            self.music_last_error = None;
+        }
+        result
+    }
+
+    /// Prepares a 4-bar tempo-locked layer from the last analysis:
+    /// exact fractional-BPM grid, detected key/mode, 4/4 downbeat alignment.
+    pub fn prepare_music_layer(
+        &mut self,
+        style: Option<&str>,
+        seed: Option<u64>,
+        layers: Option<&[String]>,
+        beats: Option<u32>,
+    ) -> Result<(), String> {
+        let result = (|| -> Result<(), String> {
+            let analysis = self
+                .music_analysis
+                .as_ref()
+                .ok_or_else(|| "Сначала проанализируйте загруженный трек (POST /api/music/analyze)".to_string())?;
+            let reading = analysis.reading.clone();
+            let card = analysis.card.clone();
+            let style = match style.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => SongStyleId::parse(raw)
+                    .ok_or_else(|| format!("Неизвестный стиль слоя: {raw} (racer/toon/kitchen/ocean)"))?,
+                None => suggest_style_for_card(&card),
+            };
+            let mut mask = LayerMask::accompaniment();
+            let mut mask_custom = false;
+            if let Some(requested) = layers {
+                let mut parsed = 0u8;
+                for raw in requested {
+                    for token in raw.split(',') {
+                        let t = token.trim().to_ascii_lowercase();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if t == "all" {
+                            parsed |= LayerMask::all().0;
+                        } else if t == "accompaniment" || t == "default" || t == "p0" {
+                            parsed |= LayerMask::accompaniment().0;
+                        } else if let Some(role) = LayerRole::parse(&t) {
+                            parsed |= 1u8 << match role {
+                                LayerRole::Drums => 0,
+                                LayerRole::Bass => 1,
+                                LayerRole::Harmony => 2,
+                                LayerRole::Arp => 3,
+                                LayerRole::Lead => 4,
+                                LayerRole::Fx => 5,
+                            };
+                        } else {
+                            return Err(format!("Неизвестный слой: {t} (drums/bass/harmony/arp/lead/fx)"));
+                        }
+                    }
+                }
+                if parsed != 0 {
+                    mask = LayerMask(parsed);
+                    mask_custom = true;
+                }
+            }
+            let _ = mask_custom;
+            let beats = beats.unwrap_or(16).clamp(4, 64);
+            let seed = seed.unwrap_or(0x5445_4D50_4F);
+            let sync = SyncSpec::from_reading(
+                &reading,
+                TempoLockMode::Follow,
+                OctaveLock::Auto,
+                PhaseAlign::Downbeat,
+                Quantize::Bar,
+            );
+            let grid = TempoGrid::new(sync.tempo as f64, reading.sample_rate, 0)
+                .map_err(|e| format!("TempoGrid: {e}"))?;
+            let plan = compose_tempo_layers(&reading, style, seed, beats, mask, Some(&card));
+            let started = std::time::Instant::now();
+            let buffer = render_synced_layers(&plan, &grid).map_err(|e| format!("Рендер слоя: {e}"))?;
+            let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let loop_frames = buffer.frames();
+            self.music_layer = Some(MusicLayerSession {
+                style,
+                seed,
+                mask,
+                sync,
+                grid,
+                plan,
+                buffer,
+                loop_frames,
+                render_ms,
+            });
+            Ok(())
+        })();
+        if let Err(e) = &result {
+            self.music_last_error = Some(e.clone());
+        } else {
+            self.music_last_error = None;
+        }
+        result
+    }
+
+    /// Exports the prepared tempo-locked loop as WAV/FLAC (offline).
+    pub fn export_music_loop(
+        &self,
+        container: AudioExportContainer,
+        format: AudioExportFormat,
+        bits: Option<u8>,
+    ) -> Result<(Vec<u8>, Value), String> {
+        let session = self
+            .music_layer
+            .as_ref()
+            .ok_or_else(|| "Слой ещё не подготовлен (POST /api/music/prepare)".to_string())?;
+        let buffer = &session.buffer;
+        let bpm_tag = format!("{:.1}", session.grid.tempo_bpm);
+        match container {
+            AudioExportContainer::Wav => {
+                let dither = if format == AudioExportFormat::F32 {
+                    Dither::None
+                } else {
+                    Dither::Tpdf { seed: DITHER_SEED }
+                };
+                let bytes = encode_wav(
+                    buffer,
+                    format.sample_format(),
+                    WavWriteOptions::with_dither(dither),
+                )
+                .map_err(|e| format!("WAV encode: {e}"))?;
+                let filename = format!("tempo-layer-{bpm_tag}bpm.wav");
+                let meta = json!({
+                    "container": "wav",
+                    "format": format.id(),
+                    "rate": buffer.sample_rate(),
+                    "channels": buffer.channels(),
+                    "frames": buffer.frames(),
+                    "loop_frames": session.loop_frames,
+                    "duration_seconds": buffer.duration_seconds(),
+                    "bpm": session.grid.tempo_bpm,
+                    "bytes": bytes.len(),
+                    "peak": buffer.peak(),
+                    "true_peak": true_peak_4x(buffer),
+                    "lufs": integrated_lufs(buffer),
+                    "filename": filename,
+                });
+                Ok((bytes, meta))
+            }
+            AudioExportContainer::Flac => {
+                let resolved = bits.unwrap_or(match format {
+                    AudioExportFormat::U8 => 8,
+                    AudioExportFormat::I16 => 16,
+                    AudioExportFormat::I32 | AudioExportFormat::F32 => 24,
+                });
+                if !matches!(resolved, 8 | 16 | 24) {
+                    return Err("Разрядность FLAC должна быть 8, 16 или 24 бит".into());
+                }
+                let options = FlacEncodeOptions {
+                    bits_per_sample: resolved,
+                    ..FlacEncodeOptions::default()
+                };
+                let bytes = encode_flac_with_options(buffer, options)
+                    .map_err(|e| format!("FLAC encode: {e}"))?;
+                let filename = format!("tempo-layer-{bpm_tag}bpm.flac");
+                let meta = json!({
+                    "container": "flac",
+                    "format": format!("flac{resolved}"),
+                    "bits": resolved,
+                    "rate": buffer.sample_rate(),
+                    "channels": buffer.channels(),
+                    "frames": buffer.frames(),
+                    "loop_frames": session.loop_frames,
+                    "duration_seconds": buffer.duration_seconds(),
+                    "bpm": session.grid.tempo_bpm,
+                    "bytes": bytes.len(),
+                    "peak": buffer.peak(),
+                    "true_peak": true_peak_4x(buffer),
+                    "lufs": integrated_lufs(buffer),
+                    "filename": filename,
+                });
+                Ok((bytes, meta))
+            }
+        }
+    }
+
     /// Loads WAV or MIDI bytes; never opens the output device.
     pub fn load(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
@@ -930,6 +1259,10 @@ impl AudioService {
         // Replacing the source stops any previous playback (and releases WASAPI).
         self.stop();
         self.source = Some(source);
+        // Any previous Tempo Reader/layer belongs to the old source.
+        self.music_analysis = None;
+        self.music_layer = None;
+        self.music_last_error = None;
         Ok(())
     }
 
@@ -1756,5 +2089,106 @@ mod tests {
         assert!(service.seek(1.0).is_err());
         service.stop();
         assert_eq!(service.status_json()["playback"]["volume"], 1.25);
+    }
+
+    #[test]
+    fn tempo_reader_analyze_prepare_export_roundtrip() {
+        // Synthetic 6 s click track at 128.4 BPM, encoded as a real WAV upload.
+        let sr = 48_000u32;
+        let frames = sr as usize * 6;
+        let bpm = 128.4_f32;
+        let period = 60.0 / bpm;
+        let mut samples = vec![0.0_f32; frames * 2];
+        let mut t = 0.0_f32;
+        while t < 6.0 {
+            let start = (t * sr as f32) as usize;
+            for i in 0..(sr as f32 * 0.03) as usize {
+                if start + i >= frames { break; }
+                let x = i as f32 / sr as f32;
+                let v = (2.0 * std::f32::consts::PI * 135.0 * x).sin() * (-x * 100.0).exp() * 0.7;
+                samples[(start + i) * 2] += v;
+                samples[(start + i) * 2 + 1] += v;
+            }
+            t += period;
+        }
+        let buf = AudioBuffer::stereo(sr, samples).unwrap();
+        let wav = encode_wav(&buf, SampleFormat::I16, WavWriteOptions::default()).unwrap();
+
+        let mut service = AudioService::new();
+        // No source yet -> explicit errors, status stays off.
+        assert!(service.analyze_loaded_tempo().is_err());
+        let st = service.music_status_json();
+        assert_eq!(st["mode"], "off");
+        assert!(st["last_error"].as_str().unwrap().contains("не загружено"));
+        assert!(service.prepare_music_layer(None, None, None, None).is_err());
+
+        service.load("click.wav", &wav).unwrap();
+        assert_eq!(service.music_status_json()["mode"], "off");
+        service.analyze_loaded_tempo().unwrap();
+        let st = service.music_status_json();
+        assert_eq!(st["mode"], "tempo_analyzed");
+        assert_eq!(st["layer"], Value::Null);
+        let got_bpm = st["reading"]["bpm"].as_f64().unwrap();
+        assert!((got_bpm - bpm as f64).abs() < 0.6, "bpm={got_bpm}");
+        assert_eq!(st["reading"]["lock"], "locked");
+        assert!(st["reading"]["key"]["tonic"].as_u64().is_some());
+        assert!(st["card"]["bpm"].as_u64().is_some());
+
+        service.prepare_music_layer(None, Some(7), None, Some(16)).unwrap();
+        let st = service.music_status_json();
+        assert_eq!(st["mode"], "tempo_lock");
+        assert_eq!(st["layer"]["beats"], 16);
+        assert_eq!(st["layer"]["beats_per_bar"], 4);
+        assert_eq!(st["layer"]["seed"], 7);
+        let loop_frames = st["layer"]["loop_frames"].as_u64().unwrap();
+        let grid_bpm = st["layer"]["grid"]["tempo_bpm"].as_f64().unwrap();
+        let fps = sr as f64 / grid_bpm * 60.0;
+        assert!((loop_frames as f64 - (16.0 * fps).round()).abs() <= 2.0, "loop_frames={loop_frames} bpm={grid_bpm}");
+        assert!((grid_bpm - got_bpm).abs() < 1e-3, "grid must use the exact reading bpm");
+        assert_eq!(st["layer"]["layers"].as_array().unwrap().len(), 4);
+        assert!(st["layer"]["notes"].as_u64().unwrap() > 20);
+        assert!(st["layer"]["audio"]["peak"].as_f64().unwrap() <= 1.001);
+        assert!(st["layer"]["audio"]["rms"].as_f64().unwrap() > 0.005);
+
+        // Custom style/layers and deterministic re-prepare.
+        service
+            .prepare_music_layer(Some("ocean"), Some(11), Some(&["all".to_string()]), Some(16))
+            .unwrap();
+        let st2 = service.music_status_json();
+        assert_eq!(st2["layer"]["style"], "ocean");
+        assert_eq!(st2["layer"]["layers"].as_array().unwrap().len(), 6);
+        let loop2 = st2["layer"]["loop_frames"].as_u64().unwrap() as usize;
+        assert!(service.prepare_music_layer(Some("nope"), None, None, None).is_err());
+        assert!(service
+            .prepare_music_layer(None, None, Some(&["bogus".to_string()]), None)
+            .is_err());
+        // The invalid prepare attempts keep the previous valid layer.
+        assert_eq!(service.music_status_json()["layer"]["style"], "ocean");
+
+        // WAV + FLAC export.
+        let (wav_out, meta) = service
+            .export_music_loop(AudioExportContainer::Wav, AudioExportFormat::I16, None)
+            .unwrap();
+        assert_eq!(&wav_out[0..4], b"RIFF");
+        assert_eq!(meta["container"], "wav");
+        assert_eq!(meta["loop_frames"].as_u64().unwrap() as usize, loop2);
+        assert!(meta["filename"].as_str().unwrap().ends_with(".wav"));
+        let (flac_out, fmeta) = service
+            .export_music_loop(AudioExportContainer::Flac, AudioExportFormat::I16, Some(16))
+            .unwrap();
+        assert_eq!(&flac_out[0..4], b"fLaC");
+        assert_eq!(fmeta["container"], "flac");
+        assert!(fmeta["filename"].as_str().unwrap().ends_with(".flac"));
+        assert!(service
+            .export_music_loop(AudioExportContainer::Flac, AudioExportFormat::I16, Some(12))
+            .is_err());
+
+        // Loading a new source resets the Tempo Reader/layer state.
+        service.load("second.wav", &wav).unwrap();
+        let st3 = service.music_status_json();
+        assert_eq!(st3["mode"], "off");
+        assert_eq!(st3["reading"], Value::Null);
+        assert_eq!(st3["layer"], Value::Null);
+        assert!(service.export_music_loop(AudioExportContainer::Wav, AudioExportFormat::I16, None).is_err());
     }
 }

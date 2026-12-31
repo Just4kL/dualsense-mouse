@@ -7,7 +7,7 @@
 окна, передачей управления играм, анимированными шкурками, собственным
 **Audio Engine** и генеративной музыкой.
 
-**Текущая версия:** `0.2.13-beta.2` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
+**Текущая версия:** `0.2.13-beta.3` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
 
 > **Состав релиза:** без DOOM (с RC9.8 `doom.exe`/`doom1.wad` не входят в MSI и portable-сборку)
 > и **без драйвера** — виртуальный HID-драйвер развивается и выпускается отдельной
@@ -76,6 +76,30 @@
 
 ---
 
+## 🆕 Что нового в 0.2.13-beta.3
+
+- **Tempo Reader (`crates/dsm-audio/src/tempo.rs`):** считывает из загруженного
+  аудио (WAV/FLAC/MP3/MIDI) дробный BPM (тесты 60–200 BPM, ±0.5), фазу бита и
+  такта, тональность/лад (Krumhansl), энергию, яркость, динамику, плотность
+  онсетов и грув (свинг, синкопа, бэкбит). Состояния `Unstable → Tracking →
+  Locked`; тишина, шум и 1-секундный клип не дают ложного захвата.
+- **Генерация в темпе трека (`crates/dsm-audio/src/music.rs`):** `TempoGrid` с
+  точной дробной сеткой beat↔frame (без целочисленного дрейфа), `SyncSpec`/
+  `OctaveLock`/`Quantize`/переходы, `SongBrief::from_audio_analysis`,
+  4-тактовый план слоёв (drums, bass, harmony, arp, опционально lead, fx) в
+  тональности трека и бесшовный рендер с safe-master.
+- **API и UI:** `POST /api/music/analyze`, `/api/music/prepare`,
+  `GET /api/music/status`, `/api/music/export` (WAV/FLAC); в экране «Аудио» —
+  карточка «Tempo Reader · Tempo-locked» с кнопками «Определить темп и ключ»,
+  «Создать слой в темпе», «Скачать WAV слоя» и показателями BPM/ключа/фазы/
+  грува/лупа.
+- План следующих 10 итераций до 0.2.15 release beta —
+  [`docs/PLAN-0.2.15-BETA.md`](docs/PLAN-0.2.15-BETA.md).
+- Предыдущий выпуск 0.2.13-beta.2: лицензионные токены платных расширений
+  (`DSM-ROT1` обязателен, явные гранты `extensions`, проверка только основной
+  программой, гейт Swipe-KeyPad) — см.
+  [`docs/release-notes-0.2.13-beta.2.md`](docs/release-notes-0.2.13-beta.2.md).
+
 ## 🆕 Что нового в 0.2.13-beta.2
 
 - **Лицензионные токены платных расширений — проверяет только основная программа.**
@@ -140,17 +164,17 @@
 ## 📦 Установка и обновление
 
 Готовые файлы — в [GitHub Releases](https://github.com/Just4kL/dualsense-mouse/releases)
-(тег `v0.2.13-beta.2`, Pre-release):
+(тег `v0.2.13-beta.3`, Pre-release):
 
-- `DualSenseMouse-0.2.13-beta.2-x64.msi` — per-user установщик (WiX, без прав администратора);
-- `DualSenseMouse-0.2.13-beta.2-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
+- `DualSenseMouse-0.2.13-beta.3-x64.msi` — per-user установщик (WiX, без прав администратора);
+- `DualSenseMouse-0.2.13-beta.3-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
   `DualSenseMouse.exe` + `.sig`, `dsm-security.exe` + `.sig`;
 - `swipe-keypad-0.3.2.zip`, `stt-0.2.7.zip` — модули расширений (обновления из
   «Настройки → Обновления»); для Swipe-KeyPad нужен лицензионный токен;
 - `update-manifest.json` + `update-manifest.json.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.13-beta.2-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.13-beta.3-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -213,10 +237,10 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```
 
-Текущая база QA `0.2.13-beta.2`: `cargo test --workspace --locked` — 715 passed,
-0 failed, 5 ignored; `suite-web-ui.ps1` — 250/250 (246 базовых + 4 проверки токенов
-расширений); `quietloop quick` — PASS; живые прогоны WASAPI (Song Engine, шкурки) —
-OK. Ключи подписи обновлений и лицензий хранятся вне репозитория (`docs/UPDATES.md`).
+Текущая база QA `0.2.13-beta.3`: `cargo test --workspace --locked` — 730 passed,
+0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 254/254
+(250 базовых + 4 проверки Tempo Reader / tempo-locked); `quietloop quick` — PASS.
+Ключи подписи обновлений и лицензий хранятся вне репозитория (`docs/UPDATES.md`).
 
 ---
 
@@ -267,7 +291,7 @@ OK. Ключи подписи обновлений и лицензий хран�
 - [`docs/UPDATES.md`](docs/UPDATES.md), [`docs/TRUST.md`](docs/TRUST.md),
   [`docs/ROLLBACK.md`](docs/ROLLBACK.md) — обновления, безопасность, откат;
   [`docs/UPDATES.md`](docs/UPDATES.md) также содержит историю релизов.
-- [`docs/release-notes-0.2.13-beta.2.md`](docs/release-notes-0.2.13-beta.2.md) —
+- [`docs/release-notes-0.2.13-beta.3.md`](docs/release-notes-0.2.13-beta.3.md) —
   release notes текущей версии; полный список — в [`docs/UPDATES.md`](docs/UPDATES.md)
   и [`docs/CHANGELOG.md`](docs/CHANGELOG.md) (архив подробной истории).
 

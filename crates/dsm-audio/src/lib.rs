@@ -238,6 +238,8 @@ pub mod render;
 pub mod resample;
 pub mod sample;
 pub mod song;
+pub mod tempo;
+pub mod music;
 pub mod sound_pack;
 pub mod spu;
 pub mod synth;

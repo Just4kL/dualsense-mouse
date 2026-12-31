@@ -50,6 +50,41 @@ function New-QaAudioWavBytes {
     } finally { $bw.Dispose(); $ms.Dispose() }
 }
 
+function New-QaTempoClickWavBytes {
+    # Synthetic click track with a known BPM for Tempo Reader API tests.
+    param([int]$Rate = 48000, [int]$DurationMs = 6000, [double]$Bpm = 120.0)
+    $frames = [int][math]::Round($Rate * $DurationMs / 1000.0)
+    $vals = New-Object 'double[]' $frames
+    $period = 60.0 / $Bpm
+    $t = 0.0
+    $clickLen = [int]($Rate * 0.03)
+    while ($t -lt ($DurationMs / 1000.0)) {
+        $start = [int]($t * $Rate)
+        for ($i = 0; $i -lt $clickLen -and ($start + $i) -lt $frames; $i++) {
+            $x = $i / [double]$Rate
+            $env = [math]::Exp(-$x * 100.0)
+            $vals[$start + $i] += [math]::Sin(2.0 * [math]::PI * 140.0 * $x) * $env * 0.8
+        }
+        $t += $period
+    }
+    $dataBytes = $frames * 2
+    $ms = New-Object System.IO.MemoryStream
+    $bw = New-Object System.IO.BinaryWriter($ms)
+    try {
+        $ascii = [Text.Encoding]::ASCII
+        $bw.Write($ascii.GetBytes('RIFF')); $bw.Write([int](36 + $dataBytes)); $bw.Write($ascii.GetBytes('WAVE'))
+        $bw.Write($ascii.GetBytes('fmt ')); $bw.Write([int]16); $bw.Write([int16]1); $bw.Write([int16]1)
+        $bw.Write([int]$Rate); $bw.Write([int]($Rate * 2)); $bw.Write([int16]2); $bw.Write([int16]16)
+        $bw.Write($ascii.GetBytes('data')); $bw.Write([int]$dataBytes)
+        for ($i = 0; $i -lt $frames; $i++) {
+            $v = [math]::Max(-1.0, [math]::Min(1.0, $vals[$i]))
+            $bw.Write([int16][math]::Round($v * 32767.0))
+        }
+        $bw.Flush()
+        return ,$ms.ToArray()
+    } finally { $bw.Dispose(); $ms.Dispose() }
+}
+
 function New-QaAudioMidiBytes {
     # Original 1-note SMF format 0 (tempo 120 BPM, program 8, C4 for 0.5 s).
     return ,[byte[]]@(
@@ -970,6 +1005,38 @@ try {
             Assert-Qa -Name 'audio_live_transport_pause_seek_resume_stop' -Condition $trOk -Detail ("mode=" + $trMode + " " + $trDetail) -Severity 'severe' -Category 'audio'
         } catch {
             Assert-Qa -Name 'audio_api_and_export_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
+        }
+        # 0.2.13-beta.3: Tempo Reader + tempo-locked layer API (fractional BPM,
+        # key/phase reading; 4-bar layer on exact beat grid; WAV/FLAC export).
+        try {
+            $tempoWav = New-QaTempoClickWavBytes -Rate 48000 -DurationMs 6000 -Bpm 120.0
+            $mAnalyzeResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/music/analyze') -Headers $app.Headers -ContentType 'audio/wav' -Body $tempoWav -TimeoutSec 30
+            $mAnalyze = ([Text.Encoding]::UTF8.GetString($mAnalyzeResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            $mRead = $mAnalyze.music.reading
+            $mAnalyzeOk = ($mAnalyze.ok -eq $true) -and ($mAnalyze.music.mode -eq 'tempo_analyzed') -and ($null -ne $mRead) -and ([math]::Abs([double]$mRead.bpm - 120.0) -le 0.8) -and ([string]$mRead.lock -eq 'locked') -and ([double]$mRead.confidence -ge 0.5) -and ($null -ne $mRead.key) -and ($mAnalyze.music.layer -eq $null)
+            Assert-Qa -Name 'music_tempo_reader_analyze_api' -Condition $mAnalyzeOk -Detail ("ok=" + $mAnalyze.ok + " bpm=" + $mRead.bpm + " raw=" + $mRead.bpm_raw + " lock=" + $mRead.lock + " conf=" + $mRead.confidence + " key=" + $mRead.key.tonic + "/" + $mRead.key.mode + " next=" + $mRead.next_beat_ms) -Severity 'severe' -Category 'audio'
+
+            $mPrep = Invoke-QaApi -App $app -Method POST -Path '/api/music/prepare' -Body @{ style = 'racer'; layers = @('accompaniment'); beats = 16; seed = 7 } -TimeoutSec 30
+            $mLayer = $mPrep.music.layer
+            $mPrepOk = ($mPrep.ok -eq $true) -and ($mPrep.music.mode -eq 'tempo_lock') -and ($null -ne $mLayer) -and ([string]$mLayer.style -eq 'racer') -and ([int]$mLayer.beats -eq 16) -and ([int]$mLayer.beats_per_bar -eq 4) -and ([int]$mLayer.seed -eq 7) -and ([math]::Abs([double]$mLayer.grid.tempo_bpm - [double]$mRead.bpm) -lt 0.01) -and ([int]$mLayer.grid.beats -eq 16) -and (@($mLayer.layers).Count -eq 4) -and ([int]$mLayer.notes -gt 20) -and ([int]$mLayer.loop_frames -gt 1000) -and ([double]$mLayer.audio.peak -le 1.001) -and ([string]$mLayer.sync.align -eq 'downbeat') -and ([string]$mLayer.sync.quantize -eq 'bar')
+            Assert-Qa -Name 'music_tempo_locked_prepare_api_and_grid' -Condition $mPrepOk -Detail ("ok=" + $mPrep.ok + " style=" + $mLayer.style + " bpm=" + $mLayer.grid.tempo_bpm + " frames=" + $mLayer.loop_frames + " notes=" + $mLayer.notes + " peak=" + $mLayer.audio.peak + " err=" + $mPrep.error) -Severity 'severe' -Category 'audio'
+
+            $mExpWav = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/music/export') -Headers $app.Headers -ContentType 'application/json' -Body '{"container":"wav","format":"i16"}' -TimeoutSec 30
+            $mWavBytes = [byte[]]$mExpWav.Content
+            $mExpFlac = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/music/export') -Headers $app.Headers -ContentType 'application/json' -Body '{"container":"flac","bits":16}' -TimeoutSec 30
+            $mFlacBytes = [byte[]]$mExpFlac.Content
+            $mExpOk = ([Text.Encoding]::ASCII.GetString($mWavBytes[0..3]) -eq 'RIFF') -and ([string]$mExpWav.Headers['Content-Type'] -match 'audio/wav') -and ([string]$mExpWav.Headers['Content-Disposition'] -match 'tempo-layer-.*\.wav') -and ($mWavBytes.Length -gt 20000) -and ([Text.Encoding]::ASCII.GetString($mFlacBytes[0..3]) -eq 'fLaC') -and ([string]$mExpFlac.Headers['Content-Type'] -match 'audio/flac') -and ([string]$mExpFlac.Headers['Content-Disposition'] -match 'tempo-layer-.*\.flac') -and ($mFlacBytes.Length -gt 10000)
+            Assert-Qa -Name 'music_tempo_layer_export_wav_flac' -Condition $mExpOk -Detail ("wav=" + $mWavBytes.Length + " flac=" + $mFlacBytes.Length + " ctype=" + $mExpWav.Headers['Content-Type'] + " disp=" + $mExpWav.Headers['Content-Disposition']) -Severity 'severe' -Category 'audio'
+
+            $mStatus = Invoke-QaApi -App $app -Path '/api/music/status'
+            $mBadStyle = Invoke-QaApi -App $app -Method POST -Path '/api/music/prepare' -Body @{ style = 'nope' }
+            $mBadLayer = Invoke-QaApi -App $app -Method POST -Path '/api/music/prepare' -Body @{ layers = @('bogus') }
+            $jsMusicTxt = [string]$js.Content
+            $webMusicTxt = Get-Content (Join-Path $repo 'src\web.rs') -Raw -Encoding UTF8
+            $mStatusOk = ($mStatus.ok -eq $true) -and ($mStatus.music.mode -eq 'tempo_lock') -and ($null -ne $mStatus.music.layer) -and ($mBadStyle.ok -eq $false) -and ($mBadLayer.ok -eq $false) -and ($mStatus.music.layer.style -eq 'racer') -and ($jsMusicTxt -match 'music-tempo-card') -and ($jsMusicTxt -match 'data-music-analyze') -and ($jsMusicTxt -match 'data-music-prepare') -and ($jsMusicTxt -match '/api/music/analyze') -and ($jsMusicTxt -match '/api/music/prepare') -and ($jsMusicTxt -match '/api/music/export') -and ($webMusicTxt -match '"/api/music/status"') -and ($webMusicTxt -match '"/api/music/analyze"') -and ($webMusicTxt -match '"/api/music/prepare"') -and ($webMusicTxt -match '"/api/music/export"')
+            Assert-Qa -Name 'music_tempo_status_guard_and_ui_static' -Condition $mStatusOk -Detail ("status=" + $mStatus.ok + " mode=" + $mStatus.music.mode + " badStyle=" + $mBadStyle.ok + " badLayer=" + $mBadLayer.ok + " ui=" + ($jsMusicTxt -match 'music-tempo-card')) -Severity 'severe' -Category 'audio'
+        } catch {
+            Assert-Qa -Name 'music_tempo_reader_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
         }
         $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
         $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
