@@ -361,6 +361,12 @@
     _studioRefreshing: false,
     studioMessage: '',
     studioMessageAt: 0,
+    ambient: null,
+    waiting: null,
+    genBusy: false,
+    _genRefreshing: false,
+    genMessage: '',
+    genMessageAt: 0,
     about: null,
     aboutLoading: false,
     aboutError: '',
@@ -7084,12 +7090,56 @@
             '<div><dt>Рендер</dt><dd data-studio-out="render">—</dd></div>' +
           '</dl>' +
           '<p class="hint audio-message" data-studio-out="message" role="status"></p>' +
+        '</div>' +
+        '<div class="card audio-card" id="generative-card">' +
+          '<div class="card-head"><div>' +
+            '<div class="eyebrow">Generative · Step 3</div>' +
+            '<h2 class="card-title">Эмбиент и музыка ожидания</h2>' +
+            '<p class="card-desc">Пространственный эмбиент (пэды, колокольчики, шумовые свеллы, саб-дрон) и адаптивная музыка ожидания (Arrival → Pulse → Drift → Patience, энтропия не растёт). Офлайн, 48 кГц, safe-master.</p>' +
+          '</div></div>' +
+          '<div class="audio-tempo-bar">' +
+            '<label>Лад эмбиента<select class="select" data-ambient-mode>' +
+              '<option value="lydian">Lydian</option><option value="dorian">Dorian</option>' +
+              '<option value="aeolian">Aeolian</option><option value="pentatonic">Pentatonic</option>' +
+            '</select></label>' +
+            '<label>Длина лупа<select class="select" data-ambient-duration>' +
+              '<option value="8">8 с</option><option value="16" selected>16 с</option><option value="30">30 с</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-ambient-render>Рендер эмбиента</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-ambient-export>Скачать WAV эмбиента</button>' +
+          '</div>' +
+          '<dl class="audio-meta audio-tempo-meta">' +
+            '<div><dt>Эмбиент</dt><dd data-gen-out="ambient">—</dd></div>' +
+            '<div><dt>LUFS эмбиента</dt><dd data-gen-out="ambient_lufs">—</dd></div>' +
+            '<div><dt>True-peak эмбиента</dt><dd data-gen-out="ambient_tp">—</dd></div>' +
+          '</dl>' +
+          '<div class="audio-tempo-bar">' +
+            '<label>Ожидание<select class="select" data-waiting-expected>' +
+              '<option value="6">6 с (Arrival → Patience)</option>' +
+              '<option value="12" selected>12 с (4 фазы)</option>' +
+              '<option value="30">30 с (4 фазы)</option>' +
+              '<option value="open">Открытое (30 с луп)</option>' +
+            '</select></label>' +
+            '<label>Срочность<select class="select" data-waiting-urgency>' +
+              '<option value="0.3" selected>0.30</option><option value="0">0.00</option>' +
+              '<option value="0.7">0.70</option><option value="1">1.00</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-waiting-render>Рендер ожидания</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-waiting-export>Скачать WAV ожидания</button>' +
+          '</div>' +
+          '<dl class="audio-meta audio-tempo-meta">' +
+            '<div><dt>План ожидания</dt><dd data-gen-out="waiting">—</dd></div>' +
+            '<div><dt>LUFS ожидания</dt><dd data-gen-out="waiting_lufs">—</dd></div>' +
+            '<div><dt>True-peak ожидания</dt><dd data-gen-out="waiting_tp">—</dd></div>' +
+          '</dl>' +
+          '<p class="hint audio-message" data-gen-out="message" role="status"></p>' +
         '</div>';
       host.dataset.ready = '1';
     }
     refreshAudioStatus(false);
     refreshMusicStatus(true);
     refreshStudioStatus(true);
+    refreshGenerativeStatus(true);
     startAudioPolling();
   }
 
@@ -7220,7 +7270,136 @@
     } finally {
       state._audioRefreshing = false;
     }
-    if (state.screen === 'audio') { refreshMusicStatus(true); refreshStudioStatus(true); }
+    if (state.screen === 'audio') { refreshMusicStatus(true); refreshStudioStatus(true); refreshGenerativeStatus(true); }
+  }
+
+  async function refreshGenerativeStatus(silent) {
+    if (state._genRefreshing) return;
+    state._genRefreshing = true;
+    try {
+      const pair = await Promise.all([api('/api/audio/ambient/status'), api('/api/audio/waiting/status')]);
+      const prev = JSON.stringify([state.ambient, state.waiting]);
+      if (pair[0] && pair[0].ambient) state.ambient = pair[0].ambient;
+      if (pair[1] && pair[1].waiting) state.waiting = pair[1].waiting;
+      if (prev !== JSON.stringify([state.ambient, state.waiting]) || !silent) updateGenerativeDom();
+      else updateGenerativeControls();
+    } catch (err) {
+      if (!silent && !err.unauthorized) setGenMessage(err.message || pmL('Generative-модуль недоступен', 'Generative module is unavailable'));
+    } finally {
+      state._genRefreshing = false;
+    }
+  }
+
+  function setGenMessage(text) {
+    state.genMessage = text || '';
+    state.genMessageAt = Date.now();
+    const el = document.querySelector('#generative-card [data-gen-out="message"]');
+    if (el) el.textContent = state.genMessage;
+  }
+
+  function updateGenerativeControls() {
+    const host = $('#generative-card');
+    if (!host) return;
+    const busy = !!state.genBusy || !!state.audioBusy || !!state.studioBusy;
+    host.querySelectorAll('[data-ambient-render]').forEach(function (b) { b.disabled = busy; });
+    host.querySelectorAll('[data-waiting-render]').forEach(function (b) { b.disabled = busy; });
+    const aReady = !!(state.ambient && state.ambient.prepared);
+    const wReady = !!(state.waiting && state.waiting.prepared);
+    host.querySelectorAll('[data-ambient-export]').forEach(function (b) { b.disabled = busy || !aReady; });
+    host.querySelectorAll('[data-waiting-export]').forEach(function (b) { b.disabled = busy || !wReady; });
+    host.querySelectorAll('select').forEach(function (s) { s.disabled = busy; });
+    const el = host.querySelector('[data-gen-out="message"]');
+    if (el) el.textContent = state.genMessage || '';
+  }
+
+  function updateGenerativeDom() {
+    const host = $('#generative-card');
+    if (!host) return;
+    const set = function (slot, text) {
+      const el = host.querySelector('[data-gen-out="' + slot + '"]');
+      if (el) el.textContent = text;
+    };
+    const ar = state.ambient && state.ambient.report;
+    if (ar && ar.frames) {
+      set('ambient', String(ar.mode || '') + ' · ' + (Number(ar.frames) / 48000).toFixed(1) + ' ' + pmL('с', 's') + ' · ' + (ar.layers || 0) + pmL(' слоёв · ', ' layers · ') + (ar.events || 0) + pmL(' событий', ' events'));
+      set('ambient_lufs', ar.integrated_lufs !== null && ar.integrated_lufs !== undefined ? Number(ar.integrated_lufs).toFixed(2) + ' LUFS' : '—');
+      set('ambient_tp', Number(ar.true_peak_4x || 0).toFixed(3));
+    } else { set('ambient', '—'); set('ambient_lufs', '—'); set('ambient_tp', '—'); }
+    const wr = state.waiting && state.waiting.report;
+    if (wr && wr.frames) {
+      set('waiting', Number(wr.bpm || 0).toFixed(1) + ' BPM · ' + (wr.loopable ? pmL('луп', 'loop') : pmL('финал', 'finite')) + ' · ' + (wr.phase_count || 0) + pmL(' фаз · ', ' phases · ') + (wr.events || 0) + pmL(' событий', ' events'));
+      set('waiting_lufs', wr.integrated_lufs !== null && wr.integrated_lufs !== undefined ? Number(wr.integrated_lufs).toFixed(2) + ' LUFS' : '—');
+      set('waiting_tp', Number(wr.true_peak_4x || 0).toFixed(3));
+    } else { set('waiting', '—'); set('waiting_lufs', '—'); set('waiting_tp', '—'); }
+    updateGenerativeControls();
+  }
+
+  async function renderGenerative(kind) {
+    const host = $('#generative-card');
+    if (!host || state.genBusy || state.audioBusy) return;
+    state.genBusy = true;
+    setGenMessage('');
+    updateGenerativeControls();
+    try {
+      let data;
+      if (kind === 'ambient') {
+        const mode = (host.querySelector('[data-ambient-mode]') || {}).value || 'lydian';
+        const dur = parseFloat((host.querySelector('[data-ambient-duration]') || {}).value || '16');
+        data = await api('/api/audio/ambient/render', { method: 'POST', body: { seed: 42, mode: mode, duration_seconds: dur, density: 0.35, motion: 0.4, brightness: 0.45, lufs_target: -20 } });
+      } else {
+        const exp = (host.querySelector('[data-waiting-expected]') || {}).value || '12';
+        const urgency = parseFloat((host.querySelector('[data-waiting-urgency]') || {}).value || '0.3');
+        const body = { seed: 7, urgency: urgency, max_seconds: 30, lufs_target: -21 };
+        if (exp === 'open') { body.open_ended = true; } else { body.expected_seconds = parseFloat(exp); }
+        data = await api('/api/audio/waiting/render', { method: 'POST', body: body });
+      }
+      await refreshGenerativeStatus(true);
+      setGenMessage(kind === 'ambient' ? pmL('Эмбиент готов', 'Ambient ready') : pmL('Музыка ожидания готова', 'Waiting music ready'));
+      updateGenerativeDom();
+    } catch (err) {
+      if (!err.unauthorized) setGenMessage(err.message || pmL('Generative-рендер не выполнен', 'Generative render failed'));
+    } finally {
+      state.genBusy = false;
+      updateGenerativeDom();
+    }
+  }
+
+  async function downloadGenerative(kind) {
+    const host = $('#generative-card');
+    if (!host || state.genBusy || state.audioBusy) return;
+    state.genBusy = true;
+    setGenMessage('');
+    updateGenerativeControls();
+    try {
+      const res = await fetch('/api/audio/' + kind + '/export', {
+        method: 'POST',
+        headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ container: 'wav', format: 'i16' }), cache: 'no-store', credentials: 'omit'
+      });
+      if (res.status === 401) { sessionExpired(); return; }
+      const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+      if (!res.ok || ctype.indexOf('audio/') !== 0) {
+        let msg = pmL('Ошибка экспорта (HTTP ', 'Export failed (HTTP ') + res.status + ')';
+        try { const data = await res.json(); if (data && data.error) msg = data.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      const cd = res.headers.get('Content-Disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const fallback = kind === 'ambient' ? 'ambient-spatial.wav' : 'waiting.wav';
+      const filename = match ? match[1] : fallback;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = filename;
+      document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+      setGenMessage(pmL('Сохранено: ', 'Saved: ') + filename + ' (' + blob.size + ' ' + pmL('байт', 'bytes') + ')');
+    } catch (err) {
+      setGenMessage(err.message || pmL('Экспорт не выполнен', 'Export failed'));
+    } finally {
+      state.genBusy = false;
+      updateGenerativeControls();
+    }
   }
 
   async function refreshStudioStatus(silent) {
@@ -7594,8 +7773,12 @@
   function onAudioClick(e) {
     const host = $('#screen-audio');
     if (!host || !host.contains(e.target)) return;
-    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export],[data-studio-render],[data-studio-export]');
+    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export],[data-studio-render],[data-studio-export],[data-ambient-render],[data-ambient-export],[data-waiting-render],[data-waiting-export]');
     if (!act) return;
+    if (act.hasAttribute('data-ambient-render')) { renderGenerative('ambient'); return; }
+    if (act.hasAttribute('data-ambient-export')) { downloadGenerative('ambient'); return; }
+    if (act.hasAttribute('data-waiting-render')) { renderGenerative('waiting'); return; }
+    if (act.hasAttribute('data-waiting-export')) { downloadGenerative('waiting'); return; }
     if (act.hasAttribute('data-studio-render')) { renderStudioSong(); return; }
     if (act.hasAttribute('data-studio-export')) { downloadStudioLayer(); return; }
     if (act.hasAttribute('data-music-analyze')) { state.musicMessage = ''; musicAction('/api/music/analyze', {}); return; }

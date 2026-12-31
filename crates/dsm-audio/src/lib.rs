@@ -242,6 +242,8 @@ pub mod tempo;
 pub mod music;
 pub mod fx;
 pub mod mastering;
+pub mod ambient;
+pub mod waiting;
 pub mod sound_pack;
 pub mod spu;
 pub mod synth;

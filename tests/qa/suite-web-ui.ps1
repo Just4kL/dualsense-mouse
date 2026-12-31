@@ -1066,6 +1066,42 @@ try {
         } catch {
             Assert-Qa -Name 'studio_fx_master_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
         }
+        # 0.2.14-beta.2 (Step 3): spatial ambient + adaptive waiting music.
+        try {
+            $genAmb = Invoke-QaApi -App $app -Method POST -Path '/api/audio/ambient/render' -Body @{ seed = 42; mode = 'lydian'; duration_seconds = 8; density = 0.45; motion = 0.4; brightness = 0.5; lufs_target = -20 } -TimeoutSec 60
+            $ambRep = $genAmb.report
+            $genAmbWav = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/ambient/export') -Headers $app.Headers -ContentType 'application/json' -Body '{"container":"wav","format":"i16"}' -TimeoutSec 60
+            $ambWavBytes = [byte[]]$genAmbWav.Content
+            $genAmbFlac = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/ambient/export') -Headers $app.Headers -ContentType 'application/json' -Body '{"container":"flac","bits":16}' -TimeoutSec 60
+            $ambFlacBytes = [byte[]]$genAmbFlac.Content
+            $genAmbStatus = Invoke-QaApi -App $app -Path '/api/audio/ambient/status'
+            $ambOk = ($genAmb.ok -eq $true) -and ([string]$ambRep.schema -eq 'dsm.audio.ambient.v1') -and ([string]$ambRep.mode -eq 'lydian') -and ([int]$ambRep.frames -eq 384000) -and ([int]$ambRep.layers -eq 5) -and ([int]$ambRep.events -ge 1) -and ([double]$ambRep.true_peak_4x -le 0.96) -and ([double]$ambRep.audio.peak -le 0.950001) -and ([math]::Abs([double]$ambRep.integrated_lufs - (-20.0)) -le 3.0) -and ([Text.Encoding]::ASCII.GetString($ambWavBytes[0..3]) -eq 'RIFF') -and ([string]$genAmbWav.Headers['Content-Type'] -match 'audio/wav') -and ([string]$genAmbWav.Headers['Content-Disposition'] -match 'ambient-spatial\.wav') -and ($ambWavBytes.Length -gt 10000) -and ([Text.Encoding]::ASCII.GetString($ambFlacBytes[0..3]) -eq 'fLaC') -and ([string]$genAmbFlac.Headers['Content-Type'] -match 'audio/flac') -and ($genAmbStatus.ok -eq $true) -and ($genAmbStatus.ambient.prepared -eq $true) -and ([string]$genAmbStatus.ambient.report.mode -eq 'lydian')
+            Assert-Qa -Name 'generative_ambient_render_export_api' -Condition $ambOk -Detail ("ok=" + $genAmb.ok + " mode=" + $ambRep.mode + " frames=" + $ambRep.frames + " events=" + $ambRep.events + " lufs=" + $ambRep.integrated_lufs + " tp=" + $ambRep.true_peak_4x + " wav=" + $ambWavBytes.Length + " flac=" + $ambFlacBytes.Length) -Severity 'severe' -Category 'audio'
+
+            $genWait = Invoke-QaApi -App $app -Method POST -Path '/api/audio/waiting/render' -Body @{ seed = 7; expected_seconds = 6; open_ended = $false; max_seconds = 30; urgency = 0.35; lufs_target = -21 } -TimeoutSec 60
+            $waitRep = $genWait.report
+            $waitPhases = @($waitRep.phases)
+            $waitFiniteOk = ($genWait.ok -eq $true) -and ([string]$waitRep.schema -eq 'dsm.audio.waiting.v1') -and ($waitRep.loopable -eq $false) -and ([int]$waitRep.frames -eq 288000) -and ([int]$waitRep.phase_count -eq 2) -and ($waitPhases.Count -eq 2) -and ([double]$waitPhases[1].entropy -le [double]$waitPhases[0].entropy + 0.000001) -and ([double]$waitRep.bpm -ge 60.0) -and ([double]$waitRep.bpm -le 72.0) -and ([double]$waitRep.true_peak_4x -le 0.96) -and ([double]$waitRep.audio.peak -le 0.950001) -and ([math]::Abs([double]$waitRep.integrated_lufs - (-21.0)) -le 3.0)
+            $genWaitWav = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/waiting/export') -Headers $app.Headers -ContentType 'application/json' -Body '{"container":"wav","format":"i16"}' -TimeoutSec 60
+            $waitWavBytes = [byte[]]$genWaitWav.Content
+            $genOpen = Invoke-QaApi -App $app -Method POST -Path '/api/audio/waiting/render' -Body @{ seed = 8; open_ended = $true; max_seconds = 30; urgency = 0.3; lufs_target = -21 } -TimeoutSec 60
+            $openRep = $genOpen.report
+            $openPhases = @($openRep.phases)
+            $openOk = ($genOpen.ok -eq $true) -and ($openRep.loopable -eq $true) -and ([int]$openRep.frames -eq 1440000) -and ([int]$openRep.phase_count -eq 4) -and ($openPhases.Count -eq 4) -and ([double]$openPhases[1].entropy -le [double]$openPhases[0].entropy + 0.000001) -and ([double]$openPhases[2].entropy -le [double]$openPhases[1].entropy + 0.000001) -and ([double]$openPhases[3].entropy -le [double]$openPhases[2].entropy + 0.000001) -and ([double]$openRep.true_peak_4x -le 0.96) -and ([double]$openRep.audio.peak -le 0.950001)
+            $genWaitStatus = Invoke-QaApi -App $app -Path '/api/audio/waiting/status'
+            $waitOk = $waitFiniteOk -and $openOk -and ([Text.Encoding]::ASCII.GetString($waitWavBytes[0..3]) -eq 'RIFF') -and ([string]$genWaitWav.Headers['Content-Disposition'] -match 'waiting\.wav') -and ($waitWavBytes.Length -gt 10000) -and ($genWaitStatus.ok -eq $true) -and ($genWaitStatus.waiting.prepared -eq $true) -and ($genWaitStatus.waiting.report.loopable -eq $true)
+            Assert-Qa -Name 'generative_waiting_render_export_api' -Condition $waitOk -Detail ("finite=" + $waitFiniteOk + " finitePhases=" + $waitPhases.Count + " bpm=" + $waitRep.bpm + " open=" + $openOk + " openFrames=" + $openRep.frames + " loopable=" + $openRep.loopable + " wav=" + $waitWavBytes.Length) -Severity 'severe' -Category 'audio'
+
+            $genAmbBad = Invoke-QaApi -App $app -Method POST -Path '/api/audio/ambient/render' -Body @{ mode = 'bogus' }
+            $genWaitBad = Invoke-QaApi -App $app -Method POST -Path '/api/audio/waiting/render' -Body @{ expected_seconds = 60; max_seconds = 30 }
+            $genAmbStatus2 = Invoke-QaApi -App $app -Path '/api/audio/ambient/status'
+            $jsGenTxt = [string]$js.Content
+            $webGenTxt = Get-Content (Join-Path $repo 'src\web.rs') -Raw -Encoding UTF8
+            $genGuardOk = ($genAmbBad.ok -eq $false) -and ($genWaitBad.ok -eq $false) -and ([string]$genAmbStatus2.ambient.last_error -match 'лад') -and ([string]$genAmbStatus2.ambient.report.mode -eq 'lydian') -and ($jsGenTxt -match 'generative-card') -and ($jsGenTxt -match 'data-ambient-render') -and ($jsGenTxt -match 'data-waiting-render') -and ($jsGenTxt -match 'data-ambient-export') -and ($jsGenTxt -match 'data-waiting-export') -and ($jsGenTxt -match '/api/audio/ambient/render') -and ($jsGenTxt -match '/api/audio/waiting/render') -and ($webGenTxt -match '"/api/audio/ambient/status"') -and ($webGenTxt -match '"/api/audio/ambient/render"') -and ($webGenTxt -match '"/api/audio/ambient/export"') -and ($webGenTxt -match '"/api/audio/waiting/status"') -and ($webGenTxt -match '"/api/audio/waiting/render"') -and ($webGenTxt -match '"/api/audio/waiting/export"')
+            Assert-Qa -Name 'generative_guards_and_ui_static' -Condition $genGuardOk -Detail ("ambBad=" + $genAmbBad.ok + " waitBad=" + $genWaitBad.ok + " kept=" + $genAmbStatus2.ambient.report.mode + " ui=" + ($jsGenTxt -match 'generative-card')) -Severity 'severe' -Category 'audio'
+        } catch {
+            Assert-Qa -Name 'generative_ambient_waiting_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
+        }
         $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
         $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
         $rc96Defaults = ([string]$rc96Boot.config.app.legacy_gamepad_emulation -eq 'rumblepad2') -and ([string]$rc96Boot.display.legacy_gamepad_emulation -eq 'rumblepad2') -and ($rc96Live.display.PSObject.Properties.Name -contains 'ffb_rumble') -and (@($rc96Live.display.ffb_rumble).Count -eq 2) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_strength - 0.5) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_max - 2.0) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_exp - 1.6) -lt 0.001)

@@ -2872,6 +2872,95 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
             }
         }
+        ("GET", "/api/audio/ambient/status") => {
+            let result = shared.audio.lock().map(|a| a.ambient_status_json()).map_err(|_| "Audio Engine недоступен".to_string());
+            match result {
+                Ok(v) => send_json(stream, 200, &json!({"ok": true, "ambient": v})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/ambient/render") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)] seed: Option<u64>,
+                #[serde(default)] mode: Option<String>,
+                #[serde(default)] duration_seconds: Option<f32>,
+                #[serde(default)] density: Option<f32>,
+                #[serde(default)] motion: Option<f32>,
+                #[serde(default)] brightness: Option<f32>,
+                #[serde(default)] lufs_target: Option<f32>,
+            }
+            let b: B = if req.body.iter().all(|x| x.is_ascii_whitespace()) { B::default() } else { parse_json(&req)? };
+            let result = shared.audio.lock().map_err(|_| "Audio Engine недоступен".to_string()).and_then(|mut audio| {
+                let report = audio.render_ambient_bed(b.seed, b.mode.as_deref(), b.duration_seconds, b.density, b.motion, b.brightness, b.lufs_target)?;
+                Ok((report, audio.ambient_status_json()))
+            });
+            match result {
+                Ok((report, status)) => send_json(stream, 200, &json!({"ok": true, "report": report, "ambient": status})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/ambient/export") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B { #[serde(default)] container: Option<String>, #[serde(default)] format: Option<String>, #[serde(default)] bits: Option<u8> }
+            let b: B = if req.body.iter().all(|x| x.is_ascii_whitespace()) { B::default() } else { parse_json(&req)? };
+            let container = crate::audio_service::AudioExportContainer::parse(b.container.as_deref().unwrap_or("wav")).map_err(|e| (400, e))?;
+            let format = crate::audio_service::AudioExportFormat::parse(b.format.as_deref().unwrap_or("i16")).map_err(|e| (400, e))?;
+            let result = shared.audio.lock().map_err(|_| "Audio Engine недоступен".to_string()).and_then(|audio| audio.export_ambient_bed(container, format, b.bits));
+            match result {
+                Ok((bytes, meta)) => {
+                    let flac = container == crate::audio_service::AudioExportContainer::Flac;
+                    let filename = meta["filename"].as_str().unwrap_or(if flac { "ambient-spatial.flac" } else { "ambient-spatial.wav" }).to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(stream, 200, if flac { "audio/flac" } else { "audio/wav" }, &bytes, &[("Content-Disposition", &disposition)]);
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", "/api/audio/waiting/status") => {
+            let result = shared.audio.lock().map(|a| a.waiting_status_json()).map_err(|_| "Audio Engine недоступен".to_string());
+            match result {
+                Ok(v) => send_json(stream, 200, &json!({"ok": true, "waiting": v})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/waiting/render") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)] seed: Option<u64>,
+                #[serde(default)] expected_seconds: Option<f32>,
+                #[serde(default)] open_ended: Option<bool>,
+                #[serde(default)] max_seconds: Option<f32>,
+                #[serde(default)] urgency: Option<f32>,
+                #[serde(default)] lufs_target: Option<f32>,
+            }
+            let b: B = if req.body.iter().all(|x| x.is_ascii_whitespace()) { B::default() } else { parse_json(&req)? };
+            let result = shared.audio.lock().map_err(|_| "Audio Engine недоступен".to_string()).and_then(|mut audio| {
+                let report = audio.render_waiting_bed(b.seed, b.expected_seconds, b.open_ended.unwrap_or(false), b.max_seconds, b.urgency, b.lufs_target)?;
+                Ok((report, audio.waiting_status_json()))
+            });
+            match result {
+                Ok((report, status)) => send_json(stream, 200, &json!({"ok": true, "report": report, "waiting": status})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/waiting/export") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B { #[serde(default)] container: Option<String>, #[serde(default)] format: Option<String>, #[serde(default)] bits: Option<u8> }
+            let b: B = if req.body.iter().all(|x| x.is_ascii_whitespace()) { B::default() } else { parse_json(&req)? };
+            let container = crate::audio_service::AudioExportContainer::parse(b.container.as_deref().unwrap_or("wav")).map_err(|e| (400, e))?;
+            let format = crate::audio_service::AudioExportFormat::parse(b.format.as_deref().unwrap_or("i16")).map_err(|e| (400, e))?;
+            let result = shared.audio.lock().map_err(|_| "Audio Engine недоступен".to_string()).and_then(|audio| audio.export_waiting_bed(container, format, b.bits));
+            match result {
+                Ok((bytes, meta)) => {
+                    let flac = container == crate::audio_service::AudioExportContainer::Flac;
+                    let filename = meta["filename"].as_str().unwrap_or(if flac { "waiting.flac" } else { "waiting.wav" }).to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(stream, 200, if flac { "audio/flac" } else { "audio/wav" }, &bytes, &[("Content-Disposition", &disposition)]);
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
         ("POST", "/api/audio/export-midi") => {
             let result = shared
                 .audio
