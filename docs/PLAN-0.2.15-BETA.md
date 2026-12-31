@@ -124,7 +124,16 @@ release notes, сборка и подпись EXE/MSI/portable (2 exe + 2 под
   F32/I24, `render_song_51`/`render_ambient_spatial_51`/`render_waiting_51`,
   `SurroundPlayer` WASAPI shared 5.1, API `/api/audio/surround/*`, карточка
   «Surround 5.1 · ITU-R BS.775»; QA; релиз `v0.2.14-beta.3` опубликован.
-- **Шаг 5 (0.2.14-beta.4) — СЛЕДУЮЩИЙ:** adaptive-музыка и `MusicDirector` /
-  `SongSource` (`AdaptiveScore`, приоритеты Electronika > внешний трек >
-  радиоприёмник/ожидание, `schedule_transition`, `/api/music/play|pause|resume|stop|sync|transition`).
-- **Шаги 6–10:** запланированы, выполняются строго по цепочке после Шага 5.
+- **Шаг 5 (0.2.14-beta.4) — ЗАВЕРШЁН:** `director.rs` (`AdaptiveScore`/
+  `AdaptiveMask`/`AdaptiveState`, 4 слоя base/percussion/lead/fx,
+  `AdaptiveBank::mix`, `MusicDirector` с приоритетами Electronika > внешний
+  трек > эмбиент оболочки > тишина, `SongSource` Descriptor/Buffer/File/Stream
+  + `PcmFormat`/`PcmSource`, `render_transition_stem` и `schedule_transition`);
+  хост/API `/api/music/play|pause|resume|stop|sync|transition|state`,
+  Follow-пересчёт слоя, loop-воспроизведение через `LivePlayer`, конфиг
+  `app.music_*`, карточки «MusicDirector · Adaptive» и «Музыка и MusicDirector»;
+  QA + live-прогон; релиз `v0.2.14-beta.4` опубликован.
+- **Шаг 6 (0.2.15-beta.1) — СЛЕДУЮЩИЙ:** Skin API v2 (`schema_version: 2`,
+  motion-паки, UI-токены, звуковые хуки, allowlist без кода/сети/GLSL,
+  миграция v1→v2, `POST /api/skins/validate`, `docs/SKINS-V2.md`).
+- **Шаги 7–10:** запланированы, выполняются строго по цепочке после Шага 6.

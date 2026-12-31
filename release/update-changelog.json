@@ -3,6 +3,15 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.14-beta.4",
+        "date": "2026-12-31",
+        "notes": [
+          "Adaptive-музыка (crates/dsm-audio/src/director.rs): AdaptiveScore (base/percussion/lead/fx) по состояниям menu/game/idle/loading/notification, 4 выровненных лупа на точной дробной сетке, AdaptiveBank::mix с safe-master; MusicDirector (приоритеты Electronika > внешний трек > эмбиент оболочки > тишина, claims/pending/commit_pending); SongSource (Descriptor/Buffer/File/Stream) + PcmFormat/PcmSource; render_transition_stem (BuildUp/Riser/Fill/Drop/Crossfade).",
+          "Хост/API: AudioService::{prepare_music_adaptive, set_music_adaptive_state, music_play, music_pause, music_resume, music_stop, music_sync, music_transition}; Follow-пересчёт слоя при смене темпа/октавы; loop-воспроизведение через LivePlayer (lazy WASAPI); /api/music/play|pause|resume|stop|sync|transition|state, /api/music/prepare с adaptive=true, статус с director/playback/sync/adaptive/transition/sources/config.",
+          "Конфиг app.music_* (music_mode, music_volume, music_layer_gain, music_follow_tempo, music_auto_transitions, music_source) аддитивно и с clamp; UI: карточки «MusicDirector · Adaptive» в «Аудио» и «Музыка и MusicDirector» в «Системе» (EN/RU); 773 unit-теста passed; QA 267/267 web-ui, 27/27 artifacts; live-прогон play/pause/resume/stop; релиз без DOOM/драйвера."
+        ]
+      },
+      {
         "version": "0.2.14-beta.3",
         "date": "2026-12-31",
         "notes": [

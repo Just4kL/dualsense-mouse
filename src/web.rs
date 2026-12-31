@@ -2668,12 +2668,21 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             }
         }
         ("GET", "/api/music/status") => {
+            let app_cfg = shared.cfg_arc().app.clone();
             let music = match shared.audio.lock() {
-                Ok(audio) => Ok(audio.music_status_json()),
+                Ok(mut audio) => Ok(audio.music_status_json()),
                 Err(_) => Err("Audio Engine недоступен".to_string()),
             };
+            let cfg_json = json!({
+                "music_mode": app_cfg.music_mode.as_str(),
+                "music_volume": app_cfg.music_volume,
+                "music_layer_gain": app_cfg.music_layer_gain,
+                "music_follow_tempo": app_cfg.music_follow_tempo,
+                "music_auto_transitions": app_cfg.music_auto_transitions,
+                "music_source": app_cfg.music_source.as_str(),
+            });
             match music {
-                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music, "config": cfg_json})),
                 Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
             }
         }
@@ -2714,6 +2723,10 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 layers: Option<Vec<String>>,
                 #[serde(default)]
                 beats: Option<u32>,
+                #[serde(default)]
+                adaptive: Option<bool>,
+                #[serde(default)]
+                state: Option<String>,
             }
             let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
                 B::default()
@@ -2725,14 +2738,217 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 .lock()
                 .map_err(|_| "Audio Engine недоступен".to_string())
                 .and_then(|mut audio| {
-                    audio.prepare_music_layer(
-                        body.style.as_deref(),
-                        body.seed,
-                        body.layers.as_deref(),
-                        body.beats,
-                    )?;
-                    Ok(audio.music_status_json())
+                    if body.adaptive.unwrap_or(false) {
+                        audio.prepare_music_adaptive(
+                            body.style.as_deref(),
+                            body.seed,
+                            body.state.as_deref(),
+                        )
+                    } else {
+                        audio.prepare_music_layer(
+                            body.style.as_deref(),
+                            body.seed,
+                            body.layers.as_deref(),
+                            body.beats,
+                        )?;
+                        Ok(audio.music_status_json())
+                    }
                 });
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/play") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                target: Option<String>,
+                #[serde(default)]
+                state: Option<String>,
+                #[serde(default)]
+                volume: Option<f32>,
+                #[serde(default)]
+                layer_gain: Option<f32>,
+                #[serde(default)]
+                auto_transitions: Option<bool>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let app_cfg = shared.cfg_arc().app.clone();
+            let target = body
+                .target
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| app_cfg.music_source.as_str().to_string());
+            let volume = body
+                .volume
+                .unwrap_or(app_cfg.music_volume as f32 / 100.0);
+            let gain = body.layer_gain.unwrap_or(app_cfg.music_layer_gain);
+            let auto_transitions = body
+                .auto_transitions
+                .unwrap_or(app_cfg.music_auto_transitions);
+            let state = body.state;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.music_sync(
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(auto_transitions),
+                        None,
+                    )?;
+                    audio.music_play(Some(&target), state.as_deref(), Some(volume), Some(gain))
+                });
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/pause") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.music_pause());
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/resume") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.music_resume());
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/stop") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .map(|mut audio| audio.music_stop());
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/sync") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                lock: Option<String>,
+                #[serde(default)]
+                octave: Option<String>,
+                #[serde(default)]
+                align: Option<String>,
+                #[serde(default)]
+                quantize: Option<String>,
+                #[serde(default)]
+                max_bpm_error_pct: Option<f32>,
+                #[serde(default)]
+                crossfade_ms: Option<u16>,
+                #[serde(default)]
+                auto_transitions: Option<bool>,
+                #[serde(default)]
+                tempo: Option<f32>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.music_sync(
+                        body.lock.as_deref(),
+                        body.octave.as_deref(),
+                        body.align.as_deref(),
+                        body.quantize.as_deref(),
+                        body.max_bpm_error_pct,
+                        body.crossfade_ms,
+                        body.auto_transitions,
+                        body.tempo,
+                    )
+                });
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/transition") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                kind: Option<String>,
+                #[serde(default)]
+                beats: Option<u8>,
+                #[serde(default)]
+                quantize: Option<String>,
+                #[serde(default)]
+                target: Option<String>,
+                #[serde(default)]
+                gain: Option<f32>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.music_transition(
+                        body.kind.as_deref(),
+                        body.beats,
+                        body.quantize.as_deref(),
+                        body.target.as_deref(),
+                        body.gain,
+                    )
+                });
+            match result {
+                Ok(music) => {
+                    let transition = music["transition"].clone();
+                    send_json(stream, 200, &json!({"ok": true, "music": music, "transition": transition}))
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/state") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                state: Option<String>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let state = body.state.unwrap_or_else(|| "game".to_string());
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.set_music_adaptive_state(&state));
             match result {
                 Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
                 Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),

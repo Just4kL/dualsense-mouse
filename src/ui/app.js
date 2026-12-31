@@ -356,6 +356,8 @@
     _musicRefreshing: false,
     musicMessage: '',
     musicMessageAt: 0,
+    mdMessage: '',
+    mdMessageAt: 0,
     studio: null,
     studioBusy: false,
     _studioRefreshing: false,
@@ -7066,6 +7068,77 @@
           '</dl>' +
           '<p class="hint audio-message" data-music-out="message" role="status"></p>' +
         '</div>' +
+        '<div class="card audio-card" id="music-director-card">' +
+          '<div class="card-head"><div>' +
+            '<div class="eyebrow">MusicDirector · Adaptive</div>' +
+            '<h2 class="card-title">Адаптивная музыка и переходы</h2>' +
+            '<p class="card-desc">Приоритеты: Electronika > внешний трек > эмбиент оболочки > тишина. AdaptiveScore (base, percussion, lead, fx) по состояниям menu/game/idle/loading/notification, Follow по TempoReader и beat-synced переходы. WASAPI открывается только по кнопке «Играть музыку».</p>' +
+          '</div></div>' +
+          '<div class="audio-tempo-bar">' +
+            '<label>Цель<select class="select" data-md-target>' +
+              '<option value="auto" selected>Авто (по готовности)</option>' +
+              '<option value="layer">Слой в темпе</option>' +
+              '<option value="adaptive">AdaptiveScore</option>' +
+              '<option value="external">Внешний трек</option>' +
+            '</select></label>' +
+            '<label>Состояние<select class="select" data-md-state>' +
+              '<option value="menu">Меню</option>' +
+              '<option value="game" selected>Игра</option>' +
+              '<option value="idle">Простой</option>' +
+              '<option value="loading">Загрузка</option>' +
+              '<option value="notification">Уведомление</option>' +
+            '</select></label>' +
+            '<label>Стиль Adaptive<select class="select" data-md-style>' +
+              '<option value="racer" selected>Racer · Synthwave</option>' +
+              '<option value="toon">Toon · Polka</option>' +
+              '<option value="kitchen">Kitchen · Disco-Funk</option>' +
+              '<option value="ocean">Ocean · Cinematic</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-md-state-apply>Сменить состояние</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-md-prepare-adaptive>Подготовить Adaptive</button>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-md-play>Играть музыку</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-md-pause>Пауза</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-md-resume>Продолжить</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-md-stop>Стоп</button>' +
+          '</div>' +
+          '<div class="audio-tempo-bar">' +
+            '<label>Синхронизация<select class="select" data-md-lock>' +
+              '<option value="follow" selected>Следовать темпу</option>' +
+              '<option value="lock-once">Зафиксировать темп</option>' +
+              '<option value="no-lock">Без привязки</option>' +
+            '</select></label>' +
+            '<label>Октава<select class="select" data-md-octave>' +
+              '<option value="auto" selected>Авто</option>' +
+              '<option value="half">Половина</option>' +
+              '<option value="double">Двойной</option>' +
+              '<option value="exact">Точно</option>' +
+            '</select></label>' +
+            '<label>Квантование<select class="select" data-md-quantize>' +
+              '<option value="bar" selected>Такт</option>' +
+              '<option value="two-bars">2 такта</option>' +
+              '<option value="beat">Доля</option>' +
+              '<option value="off">Выкл</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-md-sync>Применить sync</button>' +
+            '<label>Переход<select class="select" data-md-transition>' +
+              '<option value="riser" selected>Riser (нарастание)</option>' +
+              '<option value="build-up">Build-up (подъём)</option>' +
+              '<option value="fill">Fill (дробь)</option>' +
+              '<option value="drop">Drop (удар)</option>' +
+              '<option value="crossfade">Crossfade (кроссфейд)</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-md-transition-go>Переход по доле</button>' +
+          '</div>' +
+          '<dl class="audio-meta audio-tempo-meta">' +
+            '<div><dt>MusicDirector</dt><dd data-md-out="director">—</dd></div>' +
+            '<div><dt>Приоритеты</dt><dd data-md-out="claims">—</dd></div>' +
+            '<div><dt>Воспроизведение</dt><dd data-md-out="playback">—</dd></div>' +
+            '<div><dt>Sync</dt><dd data-md-out="sync">—</dd></div>' +
+            '<div><dt>AdaptiveScore</dt><dd data-md-out="adaptive">—</dd></div>' +
+            '<div><dt>Переход</dt><dd data-md-out="transition">—</dd></div>' +
+          '</dl>' +
+          '<p class="hint audio-message" data-md-out="message" role="status"></p>' +
+        '</div>' +
         '<div class="card audio-card" id="studio-fx-card">' +
           '<div class="card-head">' +
             '<div>' +
@@ -7791,6 +7864,7 @@
     const msg = state.musicMessage || (m.last_error ? String(m.last_error) : '');
     const mel = host.querySelector('[data-music-out="message"]');
     if (mel) mel.textContent = msg;
+    updateDirectorControls();
   }
 
   function updateMusicDom() {
@@ -7828,6 +7902,98 @@
       set('loop', '—');
     }
     updateMusicControls();
+    updateDirectorDom();
+  }
+
+  function setDirectorMessage(text) {
+    state.mdMessage = text || '';
+    state.mdMessageAt = Date.now();
+    const el = document.querySelector('#music-director-card [data-md-out="message"]');
+    if (el) el.textContent = state.mdMessage;
+  }
+
+  function updateDirectorControls() {
+    const host = $('#music-director-card');
+    if (!host) return;
+    const m = state.music || {};
+    const a = state.audio || {};
+    const loaded = !!a.loaded && !!(a.source && a.source.loaded);
+    const hasLayer = !!(m.layer && m.layer.loop_frames);
+    const hasAdaptive = !!(m.adaptive && m.adaptive.loop_frames);
+    const target = (host.querySelector('[data-md-target]') || {}).value || 'auto';
+    const pb = m.playback || {};
+    const active = !!pb.active || pb.state === 'playing' || pb.state === 'paused';
+    const busy = !!state.musicBusy || !!state.audioBusy;
+    const canPlay = target === 'layer' ? hasLayer : target === 'adaptive' ? true : target === 'external' ? loaded : (hasLayer || loaded || true);
+    const set = function (sel, disabled) {
+      host.querySelectorAll(sel).forEach(function (b) { b.disabled = !!disabled; });
+    };
+    set('[data-md-state-apply]', busy);
+    set('[data-md-prepare-adaptive]', busy);
+    set('[data-md-sync]', busy);
+    set('[data-md-transition-go]', busy);
+    set('[data-md-play]', busy || !canPlay);
+    set('[data-md-pause]', busy || !(pb.state === 'playing' || pb.state === 'paused'));
+    set('[data-md-resume]', busy || pb.state !== 'paused');
+    set('[data-md-stop]', busy || !active);
+    host.querySelectorAll('select').forEach(function (s) { s.disabled = busy; });
+    const el = host.querySelector('[data-md-out="message"]');
+    if (el) el.textContent = state.mdMessage || '';
+  }
+
+  function updateDirectorDom() {
+    const host = $('#music-director-card');
+    if (!host) return;
+    const m = state.music || {};
+    const set = function (slot, text) {
+      const el = host.querySelector('[data-md-out="' + slot + '"]');
+      if (el) el.textContent = text;
+    };
+    const d = m.director || null;
+    if (d) {
+      set('director', String(d.current || 'silence') + ' → ' + String(d.resolved || 'silence') + ' · ' + (d.auto_transitions ? pmL('авто', 'auto') : pmL('вручную', 'manual')) + ' · ' + (d.switches || 0) + pmL(' перекл.', ' switches'));
+      const c = d.claims || {};
+      set('claims', pmL('Э: ', 'E: ') + (c.electronika ? '✓' : '—') + ' · ' + pmL('Внешний: ', 'External: ') + (c.external_track ? '✓' : '—') + ' · ' + pmL('Оболочка: ', 'Shell: ') + (c.shell_ambient ? '✓' : '—'));
+    } else { set('director', '—'); set('claims', '—'); }
+    const pb = m.playback || null;
+    if (pb && pb.active) {
+      set('playback', audioStateLabel(pb.state) + ' · ' + String(pb.target || '') + ' · ' + Number(pb.position_seconds || 0).toFixed(1) + '/' + Number(pb.loop_seconds || 0).toFixed(1) + pmL(' с', ' s'));
+    } else {
+      set('playback', audioStateLabel((pb && pb.state) || 'idle'));
+    }
+    const sy = m.sync || null;
+    if (sy) {
+      set('sync', String(sy.lock || '—') + ' · ' + String(sy.octave || '—') + ' · ' + String(sy.quantize || '—') + ' · ' + Number(sy.tempo || 0).toFixed(2) + ' BPM' + (sy.last_retuned ? ' · ' + pmL('пересчитано', 'retuned') : ''));
+    } else set('sync', '—');
+    const ad = m.adaptive || null;
+    if (ad) {
+      const layers = Array.isArray(ad.layers) ? ad.layers.join('+') : '';
+      set('adaptive', String(ad.state || '') + ' · ' + String(ad.style || '') + ' · ' + Number(ad.tempo_bpm || 0).toFixed(2) + ' BPM · ' + layers);
+    } else set('adaptive', '—');
+    const tr = m.transition || null;
+    if (tr) {
+      set('transition', String(tr.kind || '') + ' · ' + (tr.beats || 0) + pmL(' долей · ', ' beats · ') + pmL('ожидание ', 'wait ') + Math.round(Number(tr.scheduled_ms || 0)) + pmL(' мс · стем ', ' ms · stem ') + Number(tr.stem_seconds || 0).toFixed(2) + pmL(' с', ' s'));
+    } else set('transition', '—');
+    updateDirectorControls();
+  }
+
+  async function directorAction(path, body) {
+    if (state.musicBusy || state.audioBusy) return;
+    state.musicBusy = true;
+    setDirectorMessage('');
+    updateDirectorControls();
+    try {
+      const data = await api(path, { method: 'POST', body: body || {} });
+      if (data && data.music) state.music = data.music;
+      updateMusicDom();
+      updateDirectorDom();
+    } catch (err) {
+      if (!err.unauthorized) setDirectorMessage(pmL('Операция MusicDirector не выполнена', 'MusicDirector operation failed'));
+    } finally {
+      state.musicBusy = false;
+      updateMusicDom();
+      updateDirectorDom();
+    }
   }
 
   async function musicAction(path, body) {
@@ -7980,8 +8146,47 @@
   function onAudioClick(e) {
     const host = $('#screen-audio');
     if (!host || !host.contains(e.target)) return;
-    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export],[data-studio-render],[data-studio-export],[data-ambient-render],[data-ambient-export],[data-waiting-render],[data-waiting-export],[data-surround-render],[data-surround-export],[data-surround-export24],[data-surround-downmix],[data-surround-play],[data-surround-pause],[data-surround-stop]');
+    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export],[data-md-state-apply],[data-md-prepare-adaptive],[data-md-play],[data-md-pause],[data-md-resume],[data-md-stop],[data-md-sync],[data-md-transition-go],[data-studio-render],[data-studio-export],[data-ambient-render],[data-ambient-export],[data-waiting-render],[data-waiting-export],[data-surround-render],[data-surround-export],[data-surround-export24],[data-surround-downmix],[data-surround-play],[data-surround-pause],[data-surround-stop]');
     if (!act) return;
+    if (act.hasAttribute('data-md-state-apply')) {
+      const st = (host.querySelector('[data-md-state]') || {}).value || 'game';
+      directorAction('/api/music/state', { state: st });
+      return;
+    }
+    if (act.hasAttribute('data-md-prepare-adaptive')) {
+      const style = (host.querySelector('[data-md-style]') || {}).value || 'racer';
+      const st = (host.querySelector('[data-md-state]') || {}).value || 'game';
+      directorAction('/api/music/prepare', { adaptive: true, style: style, state: st, seed: 42 });
+      return;
+    }
+    if (act.hasAttribute('data-md-play')) {
+      const app = (state.config && state.config.app) || {};
+      const target = (host.querySelector('[data-md-target]') || {}).value || 'auto';
+      const st = (host.querySelector('[data-md-state]') || {}).value || 'game';
+      const rawVol = Number(app.music_volume);
+      const vol = Math.max(0, Math.min(2, (Number.isFinite(rawVol) ? rawVol : 80) / 100));
+      const gain = Number.isFinite(Number(app.music_layer_gain)) ? Math.max(0, Math.min(1, Number(app.music_layer_gain))) : 0.75;
+      directorAction('/api/music/play', { target: target, state: st, volume: vol, layer_gain: gain, auto_transitions: app.music_auto_transitions !== false });
+      return;
+    }
+    if (act.hasAttribute('data-md-pause')) { directorAction('/api/music/pause', {}); return; }
+    if (act.hasAttribute('data-md-resume')) { directorAction('/api/music/resume', {}); return; }
+    if (act.hasAttribute('data-md-stop')) { directorAction('/api/music/stop', {}); return; }
+    if (act.hasAttribute('data-md-sync')) {
+      const app = (state.config && state.config.app) || {};
+      const lock = (host.querySelector('[data-md-lock]') || {}).value || 'follow';
+      const octave = (host.querySelector('[data-md-octave]') || {}).value || 'auto';
+      const quantize = (host.querySelector('[data-md-quantize]') || {}).value || 'bar';
+      const body = { lock: lock, octave: octave, quantize: quantize, align: 'downbeat', auto_transitions: app.music_auto_transitions !== false };
+      directorAction('/api/music/sync', body);
+      return;
+    }
+    if (act.hasAttribute('data-md-transition-go')) {
+      const kind = (host.querySelector('[data-md-transition]') || {}).value || 'riser';
+      const quantize = (host.querySelector('[data-md-quantize]') || {}).value || 'bar';
+      directorAction('/api/music/transition', { kind: kind, beats: 4, quantize: quantize });
+      return;
+    }
     if (act.hasAttribute('data-surround-render')) { renderSurround51(); return; }
     if (act.hasAttribute('data-surround-export')) { downloadSurround('f32'); return; }
     if (act.hasAttribute('data-surround-export24')) { downloadSurround('i24'); return; }
@@ -10215,6 +10420,17 @@
     const memHint = state.memoryAt
       ? ('Замер после выгрузки в ' + state.memoryAt + '. Working Set и Private — память процесса сервиса после трима.')
       : 'Значения появятся после нажатия «Выгрузить UI из памяти». Закрытие вкладки тоже запускает выгрузку UI из памяти.';
+    const musicMode = app.music_mode || 'off';
+    const musicSource = app.music_source || 'auto';
+    const musicVol = Math.max(0, Math.min(100, parseInt(app.music_volume, 10) || 0));
+    const musicGain = Number.isFinite(Number(app.music_layer_gain)) ? Number(app.music_layer_gain) : 0.75;
+    const musicVolOpts = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(function (v) {
+      return '<option value="' + v + '"' + (musicVol === v ? ' selected' : '') + '>' + v + '%</option>';
+    }).join('');
+    const musicGainOpts = [0.25, 0.5, 0.75, 0.9, 1].map(function (v) {
+      const on = Math.abs(musicGain - v) < 0.02;
+      return '<option value="' + v + '"' + (on ? ' selected' : '') + '>' + Math.round(v * 100) + '%</option>';
+    }).join('');
 
     host.innerHTML =
       '<div class="sys-grid">' +
@@ -10292,6 +10508,33 @@
             '<span class="switch-copy"><b>Обои Steam (локально)</b><small>Фон из обложки игры за последние 2 недели; локальные файлы Steam, без сети.</small></span></label>' +
             '<span class="hint" id="sys-steam-wallpaper-note"></span><div class="steam-preview" id="sys-steam-preview" hidden><span class="steam-preview-name"></span></div></div>' +
           '<div class="mini-field sys-cwp-field">' + customWallpaperFieldsHtml('sys') + '</div>' +
+        '</div>' +
+
+        '<div class="card sys-card" id="sys-music-card">' +
+          '<div class="card-head"><div><div class="eyebrow">Аудио</div><h2 class="card-title">Музыка и MusicDirector</h2>' +
+            '<p class="card-desc">Режим фоновой музыки, громкость, следование темпу и автоматические переходы. Настройки хранятся в app.music_* и применяются к /api/music/play и MusicDirector.</p></div></div>' +
+          '<div class="form-grid">' +
+            '<label class="mini-field"><span>Режим музыки</span><select class="select" data-app-select="music_mode">' +
+              '<option value="off"' + (musicMode === 'off' ? ' selected' : '') + '>Выкл</option>' +
+              '<option value="electronika"' + (musicMode === 'electronika' ? ' selected' : '') + '>Electronika</option>' +
+              '<option value="adaptive"' + (musicMode === 'adaptive' ? ' selected' : '') + '>Adaptive</option>' +
+              '<option value="tempo_lock"' + (musicMode === 'tempo_lock' ? ' selected' : '') + '>Tempo-lock</option>' +
+            '</select></label>' +
+            '<label class="mini-field"><span>Источник музыки</span><select class="select" data-app-select="music_source">' +
+              '<option value="auto"' + (musicSource === 'auto' ? ' selected' : '') + '>Авто</option>' +
+              '<option value="layer"' + (musicSource === 'layer' ? ' selected' : '') + '>Слой в темпе</option>' +
+              '<option value="adaptive"' + (musicSource === 'adaptive' ? ' selected' : '') + '>AdaptiveScore</option>' +
+              '<option value="external"' + (musicSource === 'external' ? ' selected' : '') + '>Внешний трек</option>' +
+            '</select></label>' +
+            '<label class="mini-field"><span>Громкость музыки</span><select class="select" data-app-select="music_volume">' + musicVolOpts + '</select></label>' +
+            '<label class="mini-field"><span>Громкость слоя</span><select class="select" data-app-select="music_layer_gain">' + musicGainOpts + '</select></label>' +
+          '</div>' +
+          '<div class="toggle-list">' +
+            '<label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="music_follow_tempo"' + (app.music_follow_tempo !== false ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Следовать темпу (Follow)</b><small>При смене темпа внешнего трека слой пересчитывается на новой точной сетке (порог max_bpm_error_pct).</small></span></label>' +
+            '<label class="switch-row"><span class="switch"><input type="checkbox" data-app-toggle="music_auto_transitions"' + (app.music_auto_transitions !== false ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+              '<span class="switch-copy"><b>Автоматические переходы</b><small>MusicDirector применяет смену приоритетов и переходы по границе доли или такта.</small></span></label>' +
+          '</div>' +
         '</div>' +
 
         '<div class="card sys-card" id="sys-autostart-card">' +
@@ -10938,6 +11181,19 @@
       return;
     }
     if (handleGyroChange(el)) return;
+    if (el.matches('[data-app-select="music_volume"]')) {
+      const a = appCfgMut();
+      a.music_volume = clampInt(parseInt(el.value, 10) || 0, 0, 100);
+      scheduleSave();
+      return;
+    }
+    if (el.matches('[data-app-select="music_layer_gain"]')) {
+      const a = appCfgMut();
+      const v = parseFloat(el.value);
+      a.music_layer_gain = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.75;
+      scheduleSave();
+      return;
+    }
     if (el.matches('[data-app-select]')) {
       if (!state.config.app) state.config.app = {};
       state.config.app[el.dataset.appSelect] = el.value;

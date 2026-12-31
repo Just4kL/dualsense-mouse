@@ -15,8 +15,13 @@ use dsm_audio::{
 };
 use dsm_audio::learn::StyleCard;
 use dsm_audio::music::{
-    compose_tempo_layers, render_synced_layers, LayerMask, LayerRole, OctaveLock, PhaseAlign,
-    Quantize, SyncSpec, SyncedLayerPlan, TempoGrid, TempoLockMode,
+    compose_tempo_layers, render_synced_layers, resolve_octave_bpm, schedule_transition, LayerMask,
+    LayerRole, OctaveLock, PhaseAlign, Quantize, SyncSpec, SyncedLayerPlan, TempoGrid,
+    TempoLockMode, TransitionKind, TransitionSpec,
+};
+use dsm_audio::director::{
+    render_transition_stem, synthetic_reading, AdaptiveBank, AdaptiveMask, AdaptiveScore,
+    AdaptiveState, MusicDirector, MusicPriority, ADAPTIVE_SCORE_SCHEMA, MUSIC_DIRECTOR_SCHEMA,
 };
 use dsm_audio::ambient::{
     render_ambient_spatial as render_ambient_core, AmbientMode, AmbientSpatialConfig, SpatialTarget,
@@ -25,7 +30,7 @@ use dsm_audio::mastering::song_studio_preset;
 use dsm_audio::quality::QualityMetrics;
 use dsm_audio::song::{
     compose_song, render_song_loop, render_song_loop_studio, suggest_style_for_card, SongBrief,
-    SongStyleId,
+    SongMode, SongStyleId,
 };
 use dsm_audio::surround::{
     apply_bass_management, downmix_51_to_stereo, encode_wav_51, upmix_stereo_to_51,
@@ -169,6 +174,78 @@ struct MusicLayerSession {
     render_ms: u64,
 }
 
+/// Adaptive score session (Step 5): four aligned loops + current state mix.
+struct AdaptiveSession {
+    score: AdaptiveScore,
+    bank: AdaptiveBank,
+    state: AdaptiveState,
+    mask: AdaptiveMask,
+    buffer: AudioBuffer,
+    loop_frames: usize,
+    render_ms: u64,
+}
+
+/// Active looped music playback (`LivePlayer`, one continuous WASAPI stream).
+struct MusicPlayback {
+    live: LivePlayer,
+    target: String,
+    label: String,
+    loop_frames: usize,
+    volume: f32,
+    gain: f32,
+}
+
+/// Music sync preferences shared by tempo-lock / adaptive / transitions.
+#[derive(Clone, Debug)]
+struct MusicSyncState {
+    lock: TempoLockMode,
+    octave: OctaveLock,
+    align: PhaseAlign,
+    quantize: Quantize,
+    max_bpm_error_pct: f32,
+    crossfade_ms: u16,
+    tempo: f32,
+    auto_transitions: bool,
+    last_retuned: bool,
+    last_retune_reason: Option<String>,
+}
+
+impl Default for MusicSyncState {
+    fn default() -> Self {
+        Self {
+            lock: TempoLockMode::Follow,
+            octave: OctaveLock::Auto,
+            align: PhaseAlign::Downbeat,
+            quantize: Quantize::Bar,
+            max_bpm_error_pct: 2.0,
+            crossfade_ms: 120,
+            tempo: 120.0,
+            auto_transitions: true,
+            last_retuned: false,
+            last_retune_reason: None,
+        }
+    }
+}
+
+/// Cached beat-synced transition stem and its JSON report.
+struct MusicTransitionSession {
+    report: Value,
+    _stem: AudioBuffer,
+}
+
+fn music_sync_spec(reading: &TempoReading, state: &MusicSyncState) -> SyncSpec {
+    let mut spec = SyncSpec::from_reading(
+        reading,
+        state.lock,
+        state.octave,
+        state.align,
+        state.quantize,
+    );
+    spec.max_bpm_error_pct = state.max_bpm_error_pct;
+    spec.crossfade_ms = state.crossfade_ms;
+    spec
+}
+
 /// Studio FX + master render session (0.2.14-beta.1 Step 2).
 struct StudioSession {
     style: SongStyleId,
@@ -251,6 +328,11 @@ pub struct AudioService {
     music_analysis: Option<MusicAnalysisState>,
     music_layer: Option<MusicLayerSession>,
     music_last_error: Option<String>,
+    music_director: MusicDirector,
+    music_playback: Option<MusicPlayback>,
+    music_adaptive: Option<AdaptiveSession>,
+    music_sync: MusicSyncState,
+    music_transition: Option<MusicTransitionSession>,
     studio_session: Option<StudioSession>,
     studio_last_error: Option<String>,
     ambient_session: Option<GenerativeSession>,
@@ -288,6 +370,11 @@ impl AudioService {
             music_analysis: None,
             music_layer: None,
             music_last_error: None,
+            music_director: MusicDirector::new(),
+            music_playback: None,
+            music_adaptive: None,
+            music_sync: MusicSyncState::default(),
+            music_transition: None,
             studio_session: None,
             studio_last_error: None,
             ambient_session: None,
@@ -903,9 +990,75 @@ impl AudioService {
         }
     }
 
-    /// Tempo Reader status for `/api/music/status` (reading, style card,
-    /// prepared tempo-locked layer; no PCM is stored in the JSON).
-    pub fn music_status_json(&self) -> Value {
+    fn sync_music_director_claims(&mut self) {
+        let electronika_active = self.electronika_player.is_some()
+            || self
+                .electronika
+                .as_ref()
+                .map_or(false, |session| session.live.is_some());
+        if electronika_active && self.music_playback.is_some() {
+            self.halt_music_live();
+        }
+        let external_active = self.music_playback.is_some();
+        let shell_active = self.skin_ambient.is_some();
+        self.music_director
+            .set_auto_transitions(self.music_sync.auto_transitions);
+        self.music_director
+            .set_claim(MusicPriority::ShellAmbient, shell_active);
+        self.music_director
+            .set_claim(MusicPriority::ExternalTrack, external_active);
+        self.music_director
+            .set_claim(MusicPriority::Electronika, electronika_active);
+        while self.music_director.commit_pending().is_some() {}
+    }
+
+    fn halt_music_live(&mut self) {
+        if let Some(mut playback) = self.music_playback.take() {
+            playback.live.stop();
+        }
+    }
+
+    fn director_json(&self) -> Value {
+        let last = self.music_director.last_switch().map(|sw| {
+            json!({"from": sw.from.id(), "to": sw.to.id()})
+        });
+        json!({
+            "schema": MUSIC_DIRECTOR_SCHEMA,
+            "current": self.music_director.current().id(),
+            "resolved": self.music_director.resolve().id(),
+            "pending": self.music_director.pending().map(|p| p.id()),
+            "auto_transitions": self.music_director.auto_transitions(),
+            "switches": self.music_director.switches(),
+            "last_switch": last,
+            "claims": {
+                "electronika": self.music_director.has_claim(MusicPriority::Electronika),
+                "external_track": self.music_director.has_claim(MusicPriority::ExternalTrack),
+                "shell_ambient": self.music_director.has_claim(MusicPriority::ShellAmbient),
+            },
+            "priorities": ["electronika", "external-track", "shell-ambient", "silence"],
+        })
+    }
+
+    fn music_sync_json(&self) -> Value {
+        json!({
+            "lock": self.music_sync.lock.id(),
+            "octave": self.music_sync.octave.id(),
+            "align": self.music_sync.align.id(),
+            "quantize": self.music_sync.quantize.id(),
+            "max_bpm_error_pct": self.music_sync.max_bpm_error_pct,
+            "crossfade_ms": self.music_sync.crossfade_ms,
+            "tempo": self.music_sync.tempo,
+            "auto_transitions": self.music_sync.auto_transitions,
+            "last_retuned": self.music_sync.last_retuned,
+            "last_retune_reason": self.music_sync.last_retune_reason,
+        })
+    }
+
+    /// Music status for `/api/music/status`: Tempo Reader reading/card,
+    /// prepared tempo-locked layer, adaptive score, MusicDirector, playback,
+    /// sync preferences and last beat-synced transition (no PCM in JSON).
+    pub fn music_status_json(&mut self) -> Value {
+        self.sync_music_director_claims();
         let reading_v = self
             .music_analysis
             .as_ref()
@@ -921,14 +1074,8 @@ impl AudioService {
                 Value::Object(m) => m,
                 _ => serde_json::Map::new(),
             };
-            obj.insert(
-                "style".into(),
-                json!(s.style.key()),
-            );
-            obj.insert(
-                "seed".into(),
-                json!(s.seed),
-            );
+            obj.insert("style".into(), json!(s.style.key()));
+            obj.insert("seed".into(), json!(s.seed));
             obj.insert("mask".into(), json!(s.mask.0));
             obj.insert(
                 "grid".into(),
@@ -978,6 +1125,93 @@ impl AudioService {
         } else {
             "off"
         };
+        let playback_v = if let Some(playback) = self.music_playback.as_mut() {
+            let st = playback.live.status();
+            json!({
+                "schema": "dsm.music.playback.v1",
+                "active": matches!(st.state, PlaybackState::Playing | PlaybackState::Paused),
+                "target": playback.target,
+                "label": playback.label,
+                "state": playback_state_id(st.state),
+                "position_seconds": st.position_seconds,
+                "loop_seconds": st.loop_seconds,
+                "loop_frames": playback.loop_frames,
+                "volume": st.volume,
+                "music_gain": st.music_gain,
+                "recent_peak": st.recent_peak,
+                "underruns": st.underruns,
+                "last_error": st.last_error,
+            })
+        } else {
+            json!({
+                "schema": "dsm.music.playback.v1",
+                "active": false,
+                "target": null,
+                "label": null,
+                "state": "idle",
+                "position_seconds": 0.0,
+                "loop_seconds": 0.0,
+                "loop_frames": 0,
+                "volume": 0.0,
+                "music_gain": 0.0,
+                "recent_peak": 0.0,
+                "underruns": 0,
+                "last_error": null,
+            })
+        };
+        let adaptive_v = self.music_adaptive.as_ref().map(|a| {
+            let mut masks = serde_json::Map::new();
+            for state in AdaptiveState::ALL {
+                masks.insert(state.id().into(), json!(a.score.mask_for(state).0));
+            }
+            let layers: Vec<Value> = a
+                .mask
+                .layers()
+                .iter()
+                .map(|layer| json!(layer.id()))
+                .collect();
+            let mut layer_rms = serde_json::Map::new();
+            for layer in dsm_audio::director::AdaptiveLayer::ALL {
+                layer_rms.insert(layer.id().into(), json!(a.bank.layer_rms(layer)));
+            }
+            json!({
+                "schema": ADAPTIVE_SCORE_SCHEMA,
+                "style": a.score.style.key(),
+                "seed": a.score.seed,
+                "state": a.state.id(),
+                "tempo_bpm": a.score.tempo_bpm,
+                "tonic": a.score.tonic,
+                "mode": a.score.mode.id(),
+                "beats": a.score.beats,
+                "loop_frames": a.loop_frames,
+                "loop_seconds": a.loop_frames as f64 / 48000.0,
+                "mask": a.mask.0,
+                "layers": layers,
+                "masks": Value::Object(masks),
+                "layer_rms": Value::Object(layer_rms),
+                "render_ms": a.render_ms,
+                "audio": {
+                    "rms": a.buffer.rms(),
+                    "peak": a.buffer.peak(),
+                    "lufs": integrated_lufs(&a.buffer),
+                    "true_peak": true_peak_4x(&a.buffer),
+                },
+            })
+        });
+        let transition_v = self
+            .music_transition
+            .as_ref()
+            .map(|session| session.report.clone())
+            .unwrap_or(Value::Null);
+        let sources_v = json!({
+            "layer": self.music_layer.is_some(),
+            "adaptive": self.music_adaptive.is_some(),
+            "external": self.source.is_some(),
+            "external_name": self.source.as_ref().map(|s| s.name.clone()),
+            "external_kind": self.source.as_ref().map(|s| s.kind),
+        });
+        let director_v = self.director_json();
+        let sync_v = self.music_sync_json();
         json!({
             "schema": "dsm.music.status.v1",
             "mode": mode,
@@ -987,6 +1221,12 @@ impl AudioService {
             "reading": reading_v.unwrap_or(Value::Null),
             "card": card_v.unwrap_or(Value::Null),
             "layer": layer_v.unwrap_or(Value::Null),
+            "director": director_v,
+            "playback": playback_v,
+            "sync": sync_v,
+            "adaptive": adaptive_v.unwrap_or(Value::Null),
+            "transition": transition_v,
+            "sources": sources_v,
             "last_error": self.music_last_error,
         })
     }
@@ -1004,6 +1244,11 @@ impl AudioService {
             let started = std::time::Instant::now();
             let cfg = TempoReaderConfig::for_rate(buffer.sample_rate());
             let analysis = analyze_tempo(&buffer, cfg).map_err(|e| format!("Tempo Reader: {e}"))?;
+            let resolved_tempo = resolve_octave_bpm(
+                analysis.reading.bpm,
+                &analysis.reading.candidates,
+                self.music_sync.octave,
+            );
             self.music_analysis = Some(MusicAnalysisState {
                 source_name,
                 reading: analysis.reading,
@@ -1012,6 +1257,15 @@ impl AudioService {
                 analyze_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
             });
             self.music_layer = None;
+            self.music_adaptive = None;
+            self.music_transition = None;
+            self.music_sync.tempo = resolved_tempo;
+            self.music_sync.last_retuned = false;
+            self.music_sync.last_retune_reason = None;
+            if self.music_playback.is_some() {
+                self.halt_music_live();
+                self.sync_music_director_claims();
+            }
             Ok(())
         })();
         if let Err(e) = &result {
@@ -1079,13 +1333,7 @@ impl AudioService {
             let _ = mask_custom;
             let beats = beats.unwrap_or(16).clamp(4, 64);
             let seed = seed.unwrap_or(0x5445_4D50_4F);
-            let sync = SyncSpec::from_reading(
-                &reading,
-                TempoLockMode::Follow,
-                OctaveLock::Auto,
-                PhaseAlign::Downbeat,
-                Quantize::Bar,
-            );
+            let sync = music_sync_spec(&reading, &self.music_sync);
             let grid = TempoGrid::new(sync.tempo as f64, reading.sample_rate, 0)
                 .map_err(|e| format!("TempoGrid: {e}"))?;
             let plan = compose_tempo_layers(&reading, style, seed, beats, mask, Some(&card));
@@ -1093,6 +1341,9 @@ impl AudioService {
             let buffer = render_synced_layers(&plan, &grid).map_err(|e| format!("Рендер слоя: {e}"))?;
             let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             let loop_frames = buffer.frames();
+            self.music_sync.tempo = sync.tempo;
+            self.music_sync.last_retuned = false;
+            self.music_sync.last_retune_reason = None;
             self.music_layer = Some(MusicLayerSession {
                 style,
                 seed,
@@ -1112,6 +1363,569 @@ impl AudioService {
             self.music_last_error = None;
         }
         result
+    }
+
+    fn prepare_music_adaptive_internal(
+        &mut self,
+        style: Option<&str>,
+        seed: Option<u64>,
+        state: AdaptiveState,
+    ) -> Result<(), String> {
+        let style_id = match style.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => SongStyleId::parse(raw)
+                .ok_or_else(|| format!("Неизвестный стиль AdaptiveScore: {raw} (racer/toon/kitchen/ocean)"))?,
+            None => self
+                .music_analysis
+                .as_ref()
+                .map(|a| suggest_style_for_card(&a.card))
+                .unwrap_or(SongStyleId::Racer),
+        };
+        let seed = seed.unwrap_or(0x4144_4150_5456);
+        let score = match &self.music_analysis {
+            Some(analysis) => AdaptiveScore::from_reading(
+                &analysis.reading,
+                style_id,
+                seed,
+                self.music_sync.octave,
+            ),
+            None => AdaptiveScore::new(
+                style_id,
+                seed,
+                self.music_sync.tempo,
+                0,
+                SongMode::Ionian,
+            ),
+        }
+        .map_err(|e| format!("AdaptiveScore: {e}"))?;
+        let started = std::time::Instant::now();
+        let bank = score.render_bank(RENDER_RATE).map_err(|e| format!("AdaptiveScore: {e}"))?;
+        let mask = score.mask_for(state);
+        let buffer = bank.mix(mask).map_err(|e| format!("Adaptive mix: {e}"))?;
+        let loop_frames = buffer.frames();
+        let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        self.music_adaptive = Some(AdaptiveSession {
+            score,
+            bank,
+            state,
+            mask,
+            buffer,
+            loop_frames,
+            render_ms,
+        });
+        Ok(())
+    }
+
+    /// Prepares an `AdaptiveScore` bank (base/percussion/lead/fx) from the
+    /// current analysis (or a neutral 120 BPM score when no track is loaded)
+    /// and mixes the requested state. Offline; does not open WASAPI.
+    pub fn prepare_music_adaptive(
+        &mut self,
+        style: Option<&str>,
+        seed: Option<u64>,
+        state: Option<&str>,
+    ) -> Result<Value, String> {
+        let result = (|| -> Result<(), String> {
+            let st = match state.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => AdaptiveState::parse(raw)
+                    .ok_or_else(|| format!("Неизвестное состояние AdaptiveScore: {raw} (menu/game/idle/loading/notification)"))?,
+                None => AdaptiveState::Game,
+            };
+            self.prepare_music_adaptive_internal(style, seed, st)
+        })();
+        match &result {
+            Ok(_) => self.music_last_error = None,
+            Err(e) => self.music_last_error = Some(e.clone()),
+        }
+        result?;
+        if self
+            .music_playback
+            .as_ref()
+            .map_or(false, |p| p.target == "adaptive")
+        {
+            self.halt_music_live();
+            self.sync_music_director_claims();
+        }
+        Ok(self.music_status_json())
+    }
+
+    /// Switches the adaptive score state (menu/game/idle/loading/notification)
+    /// and restarts active adaptive playback with the new layer mix.
+    pub fn set_music_adaptive_state(&mut self, state: &str) -> Result<Value, String> {
+        let result = (|| -> Result<(), String> {
+            let st = AdaptiveState::parse(state)
+                .ok_or_else(|| format!("Неизвестное состояние AdaptiveScore: {state} (menu/game/idle/loading/notification)"))?;
+            let session = self
+                .music_adaptive
+                .as_mut()
+                .ok_or_else(|| "AdaptiveScore ещё не подготовлен (POST /api/music/prepare с adaptive=true)".to_string())?;
+            if session.state == st {
+                return Ok(());
+            }
+            let mask = session.score.mask_for(st);
+            let buffer = session.bank.mix(mask).map_err(|e| format!("Adaptive mix: {e}"))?;
+            session.state = st;
+            session.mask = mask;
+            session.loop_frames = buffer.frames();
+            session.buffer = buffer;
+            Ok(())
+        })();
+        match &result {
+            Ok(_) => self.music_last_error = None,
+            Err(e) => self.music_last_error = Some(e.clone()),
+        }
+        result?;
+        let restart = self.music_playback.as_ref().and_then(|p| {
+            if p.target == "adaptive" {
+                Some((p.volume, p.gain))
+            } else {
+                None
+            }
+        });
+        if let Some((volume, gain)) = restart {
+            let buffer = self
+                .music_adaptive
+                .as_ref()
+                .ok_or_else(|| "AdaptiveScore не подготовлен".to_string())?
+                .buffer
+                .clone();
+            self.start_music_playback_internal(buffer, "adaptive", "adaptive-score", volume, gain)?;
+        }
+        Ok(self.music_status_json())
+    }
+
+    fn start_music_playback_internal(
+        &mut self,
+        buffer: AudioBuffer,
+        target: &str,
+        label: &str,
+        volume: f32,
+        gain: f32,
+    ) -> Result<(), String> {
+        self.halt_music_live();
+        let loop_frames = buffer.frames();
+        let mut live = LivePlayer::new(buffer, Vec::new(), volume, gain)
+            .map_err(|e| format!("LivePlayer: {e}"))?;
+        if let Err(error) = live.start() {
+            let message = format!("WASAPI: {error}");
+            self.music_last_error = Some(message.clone());
+            self.sync_music_director_claims();
+            return Err(message);
+        }
+        self.music_playback = Some(MusicPlayback {
+            live,
+            target: target.to_string(),
+            label: label.to_string(),
+            loop_frames,
+            volume,
+            gain,
+        });
+        self.music_director
+            .set_claim(MusicPriority::ShellAmbient, self.skin_ambient.is_some());
+        self.music_director
+            .set_claim(MusicPriority::ExternalTrack, true);
+        while self.music_director.commit_pending().is_some() {}
+        self.music_last_error = None;
+        Ok(())
+    }
+
+    /// Starts looped playback of a prepared tempo-locked layer, adaptive score
+    /// or the loaded external source. The MusicDirector priority gate blocks
+    /// external playback while Electronika owns the music.
+    pub fn music_play(
+        &mut self,
+        target: Option<&str>,
+        state: Option<&str>,
+        volume: Option<f32>,
+        layer_gain: Option<f32>,
+    ) -> Result<Value, String> {
+        let result = (|| -> Result<(), String> {
+            self.sync_music_director_claims();
+            if self.music_director.resolve() == MusicPriority::Electronika {
+                return Err("Приоритет Electronika: внешняя музыка не запускается, пока активна игра/тема Electronika".into());
+            }
+            let volume = volume.unwrap_or(0.8);
+            if !volume.is_finite() || !(0.0..=2.0).contains(&volume) {
+                return Err(format!("Громкость музыки {volume} должна быть в 0.0..=2.0"));
+            }
+            let gain = layer_gain.unwrap_or(0.8);
+            if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+                return Err(format!("Громкость слоя {gain} должна быть в 0.0..=1.0"));
+            }
+            let requested = target.unwrap_or("auto").trim().to_ascii_lowercase();
+            let target = match requested.as_str() {
+                "auto" => {
+                    if self.music_layer.is_some() {
+                        "layer"
+                    } else if self.music_adaptive.is_some() {
+                        "adaptive"
+                    } else if self.source.is_some() {
+                        "external"
+                    } else {
+                        return Err("Нет подготовленной музыки: проанализируйте трек и вызовите /api/music/prepare (или /api/music/play target=adaptive)".into());
+                    }
+                }
+                "layer" => "layer",
+                "adaptive" => "adaptive",
+                "external" => "external",
+                other => {
+                    return Err(format!(
+                        "Неизвестный источник музыки: {other} (auto/layer/adaptive/external)"
+                    ))
+                }
+            };
+            let parsed_state = match state.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Some(AdaptiveState::parse(raw).ok_or_else(|| {
+                    format!("Неизвестное состояние AdaptiveScore: {raw} (menu/game/idle/loading/notification)")
+                })?),
+                None => None,
+            };
+            let (buffer, label) = match target {
+                "layer" => {
+                    let layer = self
+                        .music_layer
+                        .as_ref()
+                        .ok_or_else(|| "Слой в темпе ещё не подготовлен (POST /api/music/prepare)".to_string())?;
+                    (layer.buffer.clone(), "tempo-layer".to_string())
+                }
+                "adaptive" => {
+                    if self.music_adaptive.is_none() {
+                        self.prepare_music_adaptive_internal(
+                            None,
+                            None,
+                            parsed_state.unwrap_or(AdaptiveState::Game),
+                        )?;
+                    }
+                    let session = self
+                        .music_adaptive
+                        .as_mut()
+                        .ok_or_else(|| "AdaptiveScore не подготовлен".to_string())?;
+                    if let Some(st) = parsed_state {
+                        if session.state != st {
+                            let mask = session.score.mask_for(st);
+                            let buffer = session.bank.mix(mask).map_err(|e| format!("Adaptive mix: {e}"))?;
+                            session.state = st;
+                            session.mask = mask;
+                            session.loop_frames = buffer.frames();
+                            session.buffer = buffer;
+                        }
+                    }
+                    (session.buffer.clone(), "adaptive-score".to_string())
+                }
+                "external" => {
+                    let buffer = self.playback_buffer()?;
+                    let label = self
+                        .source
+                        .as_ref()
+                        .map(|s| format!("{} ({})", s.name, s.kind))
+                        .unwrap_or_else(|| "external".to_string());
+                    (buffer, label)
+                }
+                _ => unreachable!("target was validated"),
+            };
+            self.start_music_playback_internal(buffer, target, &label, volume, gain)
+        })();
+        match &result {
+            Ok(_) => self.music_last_error = None,
+            Err(e) => {
+                self.music_last_error = Some(e.clone());
+                self.halt_music_live();
+                self.sync_music_director_claims();
+            }
+        }
+        result?;
+        Ok(self.music_status_json())
+    }
+
+    pub fn music_pause(&mut self) -> Result<Value, String> {
+        let playback = self
+            .music_playback
+            .as_mut()
+            .ok_or_else(|| "Музыка не играет".to_string())?;
+        playback.live.set_paused(true);
+        Ok(self.music_status_json())
+    }
+
+    pub fn music_resume(&mut self) -> Result<Value, String> {
+        let playback = self
+            .music_playback
+            .as_mut()
+            .ok_or_else(|| "Музыка не играет".to_string())?;
+        playback.live.set_paused(false);
+        Ok(self.music_status_json())
+    }
+
+    pub fn music_stop(&mut self) -> Value {
+        self.halt_music_live();
+        self.music_last_error = None;
+        self.music_status_json()
+    }
+
+    /// Updates sync preferences (`lock`, `octave`, `align`, `quantize`,
+    /// `max_bpm_error_pct`, `crossfade_ms`, `auto_transitions`, `tempo`).
+    /// In `Follow` mode a tempo change above `max_bpm_error_pct` (or an octave
+    /// change) re-renders the tempo-locked layer on the exact new grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn music_sync(
+        &mut self,
+        lock: Option<&str>,
+        octave: Option<&str>,
+        align: Option<&str>,
+        quantize: Option<&str>,
+        max_bpm_error_pct: Option<f32>,
+        crossfade_ms: Option<u16>,
+        auto_transitions: Option<bool>,
+        tempo: Option<f32>,
+    ) -> Result<Value, String> {
+        let result = (|| -> Result<(), String> {
+            if let Some(v) = lock {
+                self.music_sync.lock = TempoLockMode::parse(v)
+                    .ok_or_else(|| format!("Неизвестный lock: {v} (follow/lock-once/no-lock)"))?;
+            }
+            if let Some(v) = octave {
+                self.music_sync.octave = OctaveLock::parse(v)
+                    .ok_or_else(|| format!("Неизвестный octave: {v} (auto/half/double/exact)"))?;
+            }
+            if let Some(v) = align {
+                self.music_sync.align = PhaseAlign::parse(v)
+                    .ok_or_else(|| format!("Неизвестный align: {v} (downbeat/beat/none)"))?;
+            }
+            if let Some(v) = quantize {
+                self.music_sync.quantize = Quantize::parse(v)
+                    .ok_or_else(|| format!("Неизвестный quantize: {v} (off/beat/bar/two-bars)"))?;
+            }
+            if let Some(v) = max_bpm_error_pct {
+                if !v.is_finite() || !(0.1..=20.0).contains(&v) {
+                    return Err("max_bpm_error_pct должен быть в 0.1..=20".into());
+                }
+                self.music_sync.max_bpm_error_pct = v;
+            }
+            if let Some(v) = crossfade_ms {
+                if !(20..=500).contains(&v) {
+                    return Err("crossfade_ms должен быть в 20..=500".into());
+                }
+                self.music_sync.crossfade_ms = v;
+            }
+            if let Some(v) = auto_transitions {
+                self.music_sync.auto_transitions = v;
+                self.music_director.set_auto_transitions(v);
+            }
+            if let Some(v) = tempo {
+                if !v.is_finite() || !(40.0..=240.0).contains(&v) {
+                    return Err("tempo должен быть в 40..=240 BPM".into());
+                }
+                self.music_sync.tempo = v;
+            }
+            self.music_sync.last_retuned = false;
+            self.music_sync.last_retune_reason = None;
+
+            let reading = self.music_analysis.as_ref().map(|a| a.reading.clone());
+            let card = self.music_analysis.as_ref().map(|a| a.card.clone());
+            if let Some(r) = &reading {
+                self.music_sync.tempo = resolve_octave_bpm(r.bpm, &r.candidates, self.music_sync.octave);
+            }
+            let state = self.music_sync.clone();
+            let mut retune: Option<(String, AudioBuffer, usize, u64)> = None;
+            let layer_snapshot = self.music_layer.as_ref().map(|layer| {
+                (
+                    layer.style,
+                    layer.seed,
+                    layer.mask,
+                    layer.plan.beats,
+                    layer.sync.octave,
+                    layer.grid.tempo_bpm as f32,
+                )
+            });
+            if let Some((layer_style, layer_seed, layer_mask, layer_beats, layer_octave, old_tempo)) =
+                layer_snapshot
+            {
+                let should_retune = if state.lock == TempoLockMode::Follow {
+                    if let Some(r) = &reading {
+                        let new_tempo = resolve_octave_bpm(r.bpm, &r.candidates, state.octave);
+                        let diff_pct = ((new_tempo - old_tempo).abs() / old_tempo.max(1e-6)) * 100.0;
+                        diff_pct > state.max_bpm_error_pct && diff_pct > 1e-6
+                            || (state.octave != layer_octave && diff_pct > 1e-3)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_retune {
+                    let r = reading.as_ref().expect("reading exists when retuning");
+                    let new_sync = music_sync_spec(r, &state);
+                    let new_tempo = new_sync.tempo;
+                    let grid = TempoGrid::new(new_tempo as f64, r.sample_rate, 0)
+                        .map_err(|e| format!("TempoGrid: {e}"))?;
+                    let plan = compose_tempo_layers(
+                        r,
+                        layer_style,
+                        layer_seed,
+                        layer_beats,
+                        layer_mask,
+                        card.as_ref(),
+                    );
+                    let started = std::time::Instant::now();
+                    let buffer = render_synced_layers(&plan, &grid)
+                        .map_err(|e| format!("Рендер слоя: {e}"))?;
+                    let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    let loop_frames = buffer.frames();
+                    let reason = format!("tempo {:.2} -> {:.2} BPM", old_tempo, new_tempo);
+                    self.music_layer = Some(MusicLayerSession {
+                        style: layer_style,
+                        seed: layer_seed,
+                        mask: layer_mask,
+                        sync: new_sync,
+                        grid,
+                        plan,
+                        buffer: buffer.clone(),
+                        loop_frames,
+                        render_ms,
+                    });
+                    self.music_sync.last_retuned = true;
+                    self.music_sync.last_retune_reason = Some(reason.clone());
+                    retune = Some((reason, buffer, loop_frames, render_ms));
+                } else {
+                    let sync = &mut self.music_layer.as_mut().expect("layer exists").sync;
+                    sync.lock = state.lock;
+                    sync.octave = state.octave;
+                    sync.align = state.align;
+                    sync.quantize = state.quantize;
+                    sync.max_bpm_error_pct = state.max_bpm_error_pct;
+                    sync.crossfade_ms = state.crossfade_ms;
+                }
+            }
+            if let Some((_, buffer, _, _)) = retune {
+                let restart = self.music_playback.as_ref().and_then(|p| {
+                    if p.target == "layer" {
+                        Some((p.volume, p.gain))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((volume, gain)) = restart {
+                    self.start_music_playback_internal(buffer, "layer", "tempo-layer", volume, gain)?;
+                }
+            }
+            Ok(())
+        })();
+        match &result {
+            Ok(_) => self.music_last_error = None,
+            Err(e) => self.music_last_error = Some(e.clone()),
+        }
+        result?;
+        Ok(self.music_status_json())
+    }
+
+    /// Schedules a beat-synced transition against the current reading/score
+    /// and renders its deterministic stem (build-up/riser/fill/drop/crossfade).
+    pub fn music_transition(
+        &mut self,
+        kind: Option<&str>,
+        beats: Option<u8>,
+        quantize: Option<&str>,
+        target: Option<&str>,
+        gain: Option<f32>,
+    ) -> Result<Value, String> {
+        let result = (|| -> Result<(), String> {
+            let kind = match kind.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => TransitionKind::parse(raw)
+                    .ok_or_else(|| format!("Неизвестный переход: {raw} (build-up/riser/fill/drop/crossfade)"))?,
+                None => TransitionKind::Riser,
+            };
+            let beats = beats.unwrap_or(4);
+            if !(1..=32).contains(&beats) {
+                return Err("beats перехода должен быть в 1..=32".into());
+            }
+            let quantize = match quantize.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Quantize::parse(raw)
+                    .ok_or_else(|| format!("Неизвестный quantize: {raw} (off/beat/bar/two-bars)"))?,
+                None => self.music_sync.quantize,
+            };
+            let target = match target.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Some(
+                    LayerRole::parse(raw)
+                        .ok_or_else(|| format!("Неизвестный target: {raw} (drums/bass/harmony/arp/lead/fx)"))?,
+                ),
+                None => None,
+            };
+            let gain = gain.unwrap_or(0.5);
+            if !gain.is_finite() || !(0.0..=2.0).contains(&gain) {
+                return Err("gain перехода должен быть в 0..=2".into());
+            }
+            let spec = TransitionSpec {
+                kind,
+                beats,
+                quantize,
+                target,
+                gain,
+            };
+            // Prefer the tempo grid that is actually sounding: the generated
+            // layer/adaptive score is anchored at frame 0 on its own exact BPM,
+            // so transitions quantize to its bars (the analysed reading is only
+            // the fallback when no generated music exists yet).
+            let reading = if let Some(layer) = &self.music_layer {
+                synthetic_reading(
+                    layer.grid.tempo_bpm as f32,
+                    layer.sync.tonic,
+                    layer.sync.mode,
+                    RENDER_RATE,
+                )
+                .map_err(|e| format!("Transition reading: {e}"))?
+            } else if let Some(adaptive) = &self.music_adaptive {
+                synthetic_reading(
+                    adaptive.score.tempo_bpm,
+                    adaptive.score.tonic,
+                    adaptive.score.mode,
+                    RENDER_RATE,
+                )
+                .map_err(|e| format!("Transition reading: {e}"))?
+            } else if let Some(analysis) = &self.music_analysis {
+                analysis.reading.clone()
+            } else {
+                synthetic_reading(self.music_sync.tempo, 0, SongMode::Ionian, RENDER_RATE)
+                    .map_err(|e| format!("Transition reading: {e}"))?
+            };
+            let scheduled = schedule_transition(&reading, &spec);
+            let stem_tempo = self
+                .music_layer
+                .as_ref()
+                .map(|l| l.grid.tempo_bpm as f32)
+                .unwrap_or(reading.bpm);
+            let started = std::time::Instant::now();
+            let stem = render_transition_stem(&spec, stem_tempo, RENDER_RATE)
+                .map_err(|e| format!("Transition stem: {e}"))?;
+            let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let report = json!({
+                "schema": "dsm.music.transition.v1",
+                "kind": spec.kind.id(),
+                "beats": spec.beats,
+                "quantize": spec.quantize.id(),
+                "target": spec.target.map(|t| t.id()),
+                "gain": spec.gain,
+                "scheduled_beats": scheduled.wait_beats,
+                "scheduled_ms": scheduled.wait_ms,
+                "scheduled_seconds": scheduled.wait_ms / 1000.0,
+                "tempo_bpm": stem_tempo,
+                "stem_frames": stem.frames(),
+                "stem_seconds": stem.duration_seconds(),
+                "stem_peak": stem.peak(),
+                "stem_true_peak": true_peak_4x(&stem),
+                "stem_rms": stem.rms(),
+                "stem_lufs": integrated_lufs(&stem),
+                "render_ms": render_ms,
+            });
+            self.music_transition = Some(MusicTransitionSession {
+                report: report.clone(),
+                _stem: stem,
+            });
+            Ok(())
+        })();
+        match &result {
+            Ok(_) => self.music_last_error = None,
+            Err(e) => self.music_last_error = Some(e.clone()),
+        }
+        result?;
+        Ok(self.music_status_json())
     }
 
     /// Exports the prepared tempo-locked loop as WAV/FLAC (offline).
@@ -2041,9 +2855,15 @@ impl AudioService {
         // Replacing the source stops any previous playback (and releases WASAPI).
         self.stop();
         self.source = Some(source);
-        // Any previous Tempo Reader/layer belongs to the old source.
+        // Any previous Tempo Reader/layer/adaptive score belongs to the old source.
         self.music_analysis = None;
         self.music_layer = None;
+        self.music_adaptive = None;
+        self.music_transition = None;
+        if self.music_playback.is_some() {
+            self.halt_music_live();
+        }
+        self.sync_music_director_claims();
         self.music_last_error = None;
         Ok(())
     }
@@ -3198,5 +4018,188 @@ mod tests {
         assert_eq!(stopped["state"], "idle");
         assert_eq!(stopped["output_channels"], 6);
         assert!(service.surround_pause_51().is_err());
+    }
+
+    #[test]
+    fn music_director_adaptive_sync_transition_roundtrip() {
+        let mut service = AudioService::new();
+        let st = service.music_status_json();
+        assert_eq!(st["director"]["schema"], "dsm.audio.music_director.v1");
+        assert_eq!(st["director"]["current"], "silence");
+        assert_eq!(st["director"]["resolved"], "silence");
+        assert_eq!(st["director"]["auto_transitions"], true);
+        assert_eq!(st["sync"]["lock"], "follow");
+        assert_eq!(st["sync"]["auto_transitions"], true);
+        assert_eq!(st["playback"]["state"], "idle");
+        assert_eq!(st["playback"]["active"], false);
+        assert_eq!(st["adaptive"], Value::Null);
+        assert_eq!(st["transition"], Value::Null);
+        assert_eq!(st["sources"]["layer"], false);
+        assert_eq!(st["sources"]["adaptive"], false);
+        assert_eq!(st["sources"]["external"], false);
+        assert!(service.music_pause().is_err());
+        assert!(service.music_resume().is_err());
+        assert!(service.music_play(Some("layer"), None, None, None).is_err());
+        assert!(service.music_play(Some("external"), None, None, None).is_err());
+        assert!(service.music_play(Some("bogus"), None, None, None).is_err());
+
+        // AdaptiveScore without a loaded track: neutral 120 BPM, C major, 16 beats.
+        let st = service
+            .prepare_music_adaptive(Some("racer"), Some(5), Some("game"))
+            .unwrap();
+        let ad = &st["adaptive"];
+        assert_eq!(ad["schema"], "dsm.audio.adaptive_score.v1");
+        assert_eq!(ad["style"], "racer");
+        assert_eq!(ad["state"], "game");
+        assert_eq!(ad["tempo_bpm"], 120.0);
+        assert_eq!(ad["beats"], 16);
+        assert_eq!(ad["layers"], json!(["base", "percussion", "lead"]));
+        assert_eq!(ad["mask"], 1 | 2 | 4);
+        assert_eq!(ad["masks"]["menu"], 1);
+        assert_eq!(ad["masks"]["idle"], 1 | 8);
+        assert_eq!(ad["masks"]["loading"], 1 | 2);
+        assert_eq!(ad["masks"]["notification"], 15);
+        let game_rms = ad["audio"]["rms"].as_f64().unwrap();
+        assert!(game_rms > 0.005, "game rms {game_rms}");
+        assert!(ad["audio"]["peak"].as_f64().unwrap() <= 0.9501);
+        assert!(ad["audio"]["true_peak"].as_f64().unwrap() <= 0.9501);
+        assert!(ad["loop_frames"].as_u64().unwrap() > 48_000);
+        assert!(ad["render_ms"].as_u64().is_some());
+        assert_eq!(st["sources"]["adaptive"], true);
+
+        // Switching state changes the active layer mix.
+        let menu = service.set_music_adaptive_state("menu").unwrap();
+        assert_eq!(menu["adaptive"]["state"], "menu");
+        assert_eq!(menu["adaptive"]["mask"], 1);
+        assert_eq!(menu["adaptive"]["layers"], json!(["base"]));
+        let menu_rms = menu["adaptive"]["audio"]["rms"].as_f64().unwrap();
+        assert!(menu_rms > 0.001 && menu_rms < game_rms, "menu {menu_rms} vs game {game_rms}");
+        assert!(service.set_music_adaptive_state("bogus").is_err());
+        assert!(service.set_music_adaptive_state("idle").is_ok());
+        let after = service.music_status_json();
+        assert_eq!(after["adaptive"]["state"], "idle");
+        assert_eq!(after["adaptive"]["mask"], 1 | 8);
+
+        // Beat-synced transition stem (neutral score).
+        let tr = service
+            .music_transition(Some("riser"), Some(2), Some("bar"), Some("lead"), Some(0.5))
+            .unwrap();
+        let t = &tr["transition"];
+        assert_eq!(t["schema"], "dsm.music.transition.v1");
+        assert_eq!(t["kind"], "riser");
+        assert_eq!(t["beats"], 2);
+        assert_eq!(t["quantize"], "bar");
+        assert_eq!(t["target"], "lead");
+        assert_eq!(t["scheduled_beats"], 0.0);
+        assert_eq!(t["tempo_bpm"], 120.0);
+        let expected = (2.0_f64 * 60.0 / 120.0 * 48_000.0).round() as u64;
+        assert_eq!(t["stem_frames"], expected);
+        assert!(t["stem_peak"].as_f64().unwrap() <= 0.9501);
+        assert!(t["stem_true_peak"].as_f64().unwrap() <= 0.9501);
+        assert!(t["stem_rms"].as_f64().unwrap() > 0.001);
+        assert!(t["stem_lufs"].as_f64().is_some());
+        assert!(service.music_transition(Some("bogus"), None, None, None, None).is_err());
+        assert!(service.music_transition(None, Some(0), None, None, None).is_err());
+        assert!(service.music_transition(None, Some(4), Some("bogus"), None, None).is_err());
+        assert_eq!(service.music_status_json()["transition"]["kind"], "riser");
+
+        // Real 128.4 BPM click track: Follow + octave change retunes the layer.
+        let sr = 48_000u32;
+        let frames = sr as usize * 6;
+        let bpm = 128.4_f32;
+        let period = 60.0 / bpm;
+        let mut samples = vec![0.0_f32; frames * 2];
+        let mut time = 0.0_f32;
+        while time < 6.0 {
+            let start = (time * sr as f32) as usize;
+            for i in 0..(sr as f32 * 0.03) as usize {
+                if start + i >= frames { break; }
+                let x = i as f32 / sr as f32;
+                let v = (2.0 * std::f32::consts::PI * 135.0 * x).sin() * (-x * 100.0).exp() * 0.7;
+                samples[(start + i) * 2] += v;
+                samples[(start + i) * 2 + 1] += v;
+            }
+            time += period;
+        }
+        let buf = AudioBuffer::stereo(sr, samples).unwrap();
+        let wav = encode_wav(&buf, SampleFormat::I16, WavWriteOptions::default()).unwrap();
+        service.load("click.wav", &wav).unwrap();
+        service.analyze_loaded_tempo().unwrap();
+        let st = service.music_status_json();
+        let got_bpm = st["reading"]["bpm"].as_f64().unwrap();
+        assert!((got_bpm - bpm as f64).abs() < 0.6, "bpm={got_bpm}");
+        assert_eq!(st["sources"]["external"], true);
+        service.prepare_music_layer(None, Some(7), None, Some(16)).unwrap();
+        let st2 = service.music_status_json();
+        let loop_before = st2["layer"]["loop_frames"].as_u64().unwrap();
+        let grid_before = st2["layer"]["grid"]["tempo_bpm"].as_f64().unwrap();
+        assert!((grid_before - got_bpm).abs() < 1e-3);
+        assert_eq!(st2["sync"]["last_retuned"], false);
+
+        // Adaptive prepared from the reading picks up the detected tempo/key.
+        let ad2 = service.prepare_music_adaptive(None, Some(9), Some("game")).unwrap();
+        let ad_bpm = ad2["adaptive"]["tempo_bpm"].as_f64().unwrap();
+        assert!((ad_bpm - got_bpm).abs() < 0.6, "adaptive bpm {ad_bpm} vs {got_bpm}");
+        assert!(ad2["adaptive"]["layer_rms"]["base"].as_f64().unwrap() > 0.001);
+
+        // Sync validation errors leave the layer intact.
+        assert!(service.music_sync(Some("bogus"), None, None, None, None, None, None, None).is_err());
+        assert!(service.music_sync(None, Some("bogus"), None, None, None, None, None, None).is_err());
+        assert!(service.music_sync(None, None, None, None, Some(50.0), None, None, None).is_err());
+        assert!(service.music_sync(None, None, None, None, None, Some(5), None, None).is_err());
+        assert_eq!(service.music_status_json()["layer"]["grid"]["tempo_bpm"].as_f64().unwrap(), grid_before);
+
+        // Follow + half octave: tempo halves and the layer is re-rendered.
+        let retuned = service
+            .music_sync(Some("follow"), Some("half"), None, Some("bar"), None, None, Some(false), None)
+            .unwrap();
+        assert_eq!(retuned["sync"]["octave"], "half");
+        assert_eq!(retuned["sync"]["auto_transitions"], false);
+        assert_eq!(retuned["director"]["auto_transitions"], false);
+        assert_eq!(retuned["sync"]["last_retuned"], true);
+        assert!(retuned["sync"]["last_retune_reason"].as_str().unwrap().contains("BPM"));
+        let grid_after = retuned["layer"]["grid"]["tempo_bpm"].as_f64().unwrap();
+        assert!((grid_after * 2.0 - grid_before).abs() < 0.02, "grid {grid_after} vs {grid_before}");
+        assert_eq!(retuned["layer"]["sync"]["octave"], "half");
+        let loop_after = retuned["layer"]["loop_frames"].as_u64().unwrap();
+        assert!(loop_after > loop_before + 100_000, "loop {loop_after} vs {loop_before}");
+
+        // Follow with same octave and default error threshold does not retune.
+        let stable = service
+            .music_sync(Some("follow"), Some("half"), None, None, None, None, Some(true), None)
+            .unwrap();
+        assert_eq!(stable["sync"]["last_retuned"], false);
+        assert_eq!(stable["sync"]["auto_transitions"], true);
+        // Back to auto octave retunes again (tempo doubles).
+        let again = service
+            .music_sync(Some("follow"), Some("auto"), None, None, None, None, None, None)
+            .unwrap();
+        assert_eq!(again["sync"]["last_retuned"], true);
+        let grid_auto = again["layer"]["grid"]["tempo_bpm"].as_f64().unwrap();
+        assert!((grid_auto - grid_before).abs() < 0.02, "grid auto {grid_auto} vs {grid_before}");
+        // No-lock keeps the current grid even when octave changes.
+        let nolock = service
+            .music_sync(Some("no-lock"), Some("double"), None, None, None, None, None, None)
+            .unwrap();
+        assert_eq!(nolock["sync"]["lock"], "no-lock");
+        assert_eq!(nolock["sync"]["last_retuned"], false);
+        assert!((nolock["layer"]["grid"]["tempo_bpm"].as_f64().unwrap() - grid_auto).abs() < 1e-6);
+
+        // Transition against the analysed reading uses the layer tempo.
+        let tr2 = service
+            .music_transition(Some("fill"), Some(4), Some("bar"), None, None)
+            .unwrap();
+        let t2 = &tr2["transition"];
+        assert_eq!(t2["kind"], "fill");
+        let exp2 = (4.0_f64 * 60.0 / grid_auto * 48_000.0).round() as u64;
+        assert_eq!(t2["stem_frames"], exp2);
+        assert!(t2["stem_true_peak"].as_f64().unwrap() <= 0.9501);
+        // Loading a new source resets the adaptive/transition sessions.
+        service.load("click2.wav", &wav).unwrap();
+        let st3 = service.music_status_json();
+        assert_eq!(st3["mode"], "off");
+        assert_eq!(st3["adaptive"], Value::Null);
+        assert_eq!(st3["transition"], Value::Null);
+        assert_eq!(st3["sources"]["external"], true);
     }
 }
