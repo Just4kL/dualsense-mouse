@@ -5,7 +5,7 @@ Xbox Wireless Controller (Xbox One / Series X|S / Elite) работают как
 клавиатура с профилями под активные окна, передачей управления играм, оверлеем заряда,
 веб-UI и необязательными модулями.
 
-**Текущая версия:** `0.2.12-beta.3` (Бета)
+**Текущая версия:** `0.2.13-beta.1` (Бета)
 
 **DOOM не входит в сборку:** с RC9.8 `doom.exe` и `doom1.wad` не пакуются в MSI/portable и не обновляются вместе с программой; локальный запуск возможен только если эти файлы уже лежат рядом с EXE (старые подписанные релизы rc9.7 и раньше не пересобираются). · Audio Engine `dsm-audio 0.2.0-alpha.11` + хост-MP3 `sori-mp3-dec 0.1.2` · Swipe-KeyPad `0.3.2` · голосовой оператор STT `0.2.7` · драйвер HID `1.2.0` (ABI 3: виртуальная мышь + геймпад, эмуляция Logitech RumblePad 2 и Force Feedback → физический контроллер).
 Написан на Rust + Win32 API; Python используется только во вспомогательных VM-скриптах
@@ -530,6 +530,7 @@ powershell -File scripts\build-update-manifest.ps1
 
 - `docs/AUDIO.md` — Audio Engine 0.2.11-beta: `crates/dsm-audio` (alpha.11), ленивый `AudioService`, `/api/audio/*`, карточка «Аудио» в Advanced, WASAPI, FLAC-декодер/энкодер и конвертация, MP3 (`sori-mp3-dec`), лимиты 32 МиБ / 300 с и безопасность, SMF big-endian фикс, звук «Электроники» (`/api/electronika/audio/*`), проверки и замеры.
 - `docs/CLOCK.md` — цифровые часы 0.2.11 «Фосфор»: единый стиль всех гамм (включая `violet`/«Ультрафиолет»), без второго цвета секунд, увеличенные интервалы, переключатель «Прямой | Наклонный» (`app.clock_lean`), цвета по маркерам (`app.clock_colors`), «Применить ко всему»/«Сбросить цвета»; блок дня/ночи без текста 60×30 в размер часов, единые скругления 10px.
+- `docs/release-notes-0.2.13-beta.1.md` — текущие изменения 0.2.13-beta.1 (генеративный Song Engine `crates/dsm-audio/src/song.rs`: стилевой вектор/обучение `StyleModel`, форма Intro/Verse/Chorus/Bridge/Outro, гармония, сэмплируемые мотивы с трансформациями, 4 стиля `song-racer` synthwave / `song-toon` cartoon polka / `song-kitchen` disco-funk / `song-ocean` cinematic ambient по умолчанию для 4 картриджей «Электроники»; блок «Песня» в UI; старые темы доступны явно; `docs/SONG-ENGINE.md`, `docs/ROADMAP-PLAYSTATION-OS.md`, `docs/TEMPO-READER.md`, `docs/SKINS-V2.md`).
 - `docs/release-notes-0.2.12-beta.3.md` — текущие изменения 0.2.12-beta.3 (вторая встроенная шкурка `aurora-glass` — 8 слоёв/12 реакций, стеклянные кольца `aurora-orb.svg`; звуковые стили на шкурку `aurora-flow/splash/power-on/off` и `vice-sunset/splash/power-on/off`, `audio.style` в dry-run; QA/CDP-проверки второй шкурки).
 - `docs/release-notes-0.2.12-beta.2.md` — база 0.2.12-beta.2 (громкость звука оболочки `app.ui_skin_volume` 0–100 и ползунок в карточке шкурки, выбор звука для «Послушать»: заставка/включение/выключение/клик/переход/ошибка/эмбиент; полировка импорта/эмбиента/слоя `cruiser.svg`; DOOM не входит в сборку).
 - `docs/release-notes-0.2.12-beta.1.md` — база 0.2.12-beta.1 (анимированные шкурки: модуль `src/skins.rs` + `src/ui/skins.js`, встроенная шкурка `vice-pastel` в настроении GTA 6 — 10 слоёв/12 реакций, импорт ZIP с SVG/растровым санитайзером, звук оболочки Audio Engine: эмбиент, UI-звуки, пространственные эффекты, splash, power-on/off; `docs/SKINS.md`, `docs/STEAM-WORKSHOP.md`).

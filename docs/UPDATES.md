@@ -1463,3 +1463,33 @@ Authentication для внутренней ротации токена подп�
 - QA: API-проверки второй встроенной шкурки (каталог, манифест, SVG-ассет,
   стили звука, запрет удаления) и CDP-переключение
   `vice-pastel` → `aurora-glass` → `default` (3 пункта в селекторе).
+
+## Генеративный Song Engine и 4 стилевых песни (0.2.13-beta.1)
+
+- **Новый движок песен** `crates/dsm-audio/src/song.rs` (0-dependency, детерминированный,
+  SUNO-inspired): `SongStyleId` (`song-racer` / `song-toon` / `song-kitchen` / `song-ocean`),
+  `SongMode` (Ionian/Dorian/Phrygian/Lydian/Aeolian), `StyleModel::train` (стилевой вектор
+  из профиля и/или `StyleCard`), `SongBrief` (overrides `bpm/root_midi/mode/energy/brightness/
+  density/bars`), `compose_song(_conditioned)`, `render_song_loop` (бесшовный луп + limiter),
+  `suggest_style_for_card`.
+- **Пайплайн:** стилевой промпт → стилевой вектор → форма (Intro/Verse/Chorus/Bridge/Break/
+  Outro, 22 такта) → гармония (диатонические трезвучия/септаккорды/ноны/add9/sus4) →
+  сэмплируемые мотивы (ритм-ячейки + взвешенный Марков по ступеням + аккордовые тона) →
+  трансформации (transpose/invert/retrograde/ornament/thin/octave) → аранжировка (лид,
+  удвоение/контрапункт, пэд/хор/струнные, бас, арпеджио/харп, барабаны ×2, FX-слои
+  `celesta`/`cymbal`/`taiko`/`timpani`/`bells`).
+- **4 стиля по умолчанию для картриджей:** `avtoslalom → song-racer` (Synthwave, 122 BPM,
+  A Aeolian), `nu-pogodi → song-toon` (Toon-Polka, 150 BPM, G Ionian), `vesely-povar →
+  song-kitchen` (Disco-Funk, 112 BPM, E Dorian), `tainy-okeana → song-ocean` (Cinematic
+  Ambient, 88 BPM, D Lydian); `THEME_IDS` = 25, явные `tokyo-drift`/`variant-1..5`/
+  `master-*`/`learned-*` работают как раньше.
+- **План и UI:** `theme.kind = "song"`, `theme.song.{schema, style, genre, tags, mode, form,
+  motifs, conditioning}`, `orchestra.style = "song"`, `instruments`/`families` из секций;
+  селектор тем — 4 новые опции (26 + «Авто»), карточка «Песня» (стиль/жанр/теги/секции/мотивы/
+  условие), поля снимка `songStyle/songGenre/songForm/songSections/songMotifs/songConditioning`.
+- **Документы и планы:** `docs/SONG-ENGINE.md` (архитектура/API), `docs/ROADMAP-PLAYSTATION-OS.md`
+  (Tempo Reader, студийные FX/мастеринг, 5.1, пространственный эмбиент, музыка ожидания,
+  Skin API v2, PlayStation-OS-оболочка, рой агентов), `docs/TEMPO-READER.md`,
+  `docs/SKINS-V2.md`.
+- **Профиль dev/test:** `[profile.dev.package.dsm-audio] opt-level = 3` (рендер песни в
+  тестах ~2–4 с вместо ~50 с).

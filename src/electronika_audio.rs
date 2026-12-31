@@ -22,13 +22,14 @@
 
 use crate::learned_cards;
 use dsm_audio::{
-    compose_from_style_card, compose_orchestra_conducted, compose_pattern,
+    compose_from_style_card, compose_orchestra_conducted, compose_pattern, compose_song,
     default_conductor_preset, factory_preset_info, learned_bpm, learned_loop_frames,
     orchestra_plan_frames, render_beeps, render_bit_score, render_composer_plan, render_orchestra,
-    section_spec, AudioBuffer, BeeperPattern, BeeperSpeaker, BeeperStep, BitCharacter,
-    ComposerNote, ComposerPlan, ComposerTrack, ConductorPlan, ConductorPreset, EdgeMode,
-    ElectronikaOptions, Limiter, OrchestraSectionSpec, OrchestraStyle, PatternRequest,
-    PatternScale, StyleMode, COMPOSER_STEPS_PER_BAR, CONDUCTOR_SCHEMA,
+    render_song_loop, section_spec, AudioBuffer, BeeperPattern, BeeperSpeaker, BeeperStep,
+    BitCharacter, ComposerNote, ComposerPlan, ComposerTrack, ConductorPlan, ConductorPreset,
+    EdgeMode, ElectronikaOptions, Limiter, OrchestraSectionSpec, OrchestraStyle, PatternRequest,
+    PatternScale, SongBrief, SongMode, SongStyleId, StyleMode, COMPOSER_STEPS_PER_BAR,
+    CONDUCTOR_SCHEMA, SONG_SCHEMA,
 };
 use serde_json::{json, Value};
 
@@ -54,9 +55,17 @@ pub const MASTER_THEME_IDS: [&str; 4] = [
     "master-arcade",
 ];
 
-/// All theme ids known to the audio planner (6 chiptune + 4 Master Orchestra +
-/// 11 learned 8/16/32-bit compositions from style cards).
-pub const THEME_IDS: [&str; 21] = [
+/// Generative song theme ids (SUNO-inspired song engine, one per default
+/// cartridge): distinct genre, tempo, mode, form, harmony, motifs and mix.
+pub const SONG_THEME_IDS: [&str; 4] = ["song-racer", "song-toon", "song-kitchen", "song-ocean"];
+
+/// All theme ids known to the audio planner (4 generative songs + 6 chiptune +
+/// 4 Master Orchestra + 11 learned 8/16/32-bit compositions from style cards).
+pub const THEME_IDS: [&str; 25] = [
+    "song-racer",
+    "song-toon",
+    "song-kitchen",
+    "song-ocean",
     "tokyo-drift",
     "variant-1",
     "variant-2",
@@ -571,15 +580,16 @@ fn theme_spec(id: &str) -> Option<&'static ThemeSpec> {
     THEME_VARIANTS.iter().find(|spec| spec.id == id)
 }
 
-/// Maps a cartridge to its default theme (owner mapping: slalom → Tokyo Drift,
-/// the other cartridges → three of the five variants; the remaining variants
-/// stay selectable via `descriptor.theme` or the hash fallback for new games).
+/// Maps a cartridge to its default theme: each built-in cartridge gets its own
+/// generative song style (racer / toon / kitchen / ocean). Legacy chiptune
+/// themes (`tokyo-drift`, `variant-1`..`variant-5`) stay reachable via
+/// `descriptor.theme`; unknown games fall back to a chiptune variant by hash.
 pub fn default_theme_for_game(game_id: &str) -> &'static str {
     match game_id {
-        "avtoslalom" => "tokyo-drift",
-        "nu-pogodi" => "variant-1",
-        "vesely-povar" => "variant-2",
-        "tainy-okeana" => "variant-4",
+        "avtoslalom" => "song-racer",
+        "nu-pogodi" => "song-toon",
+        "vesely-povar" => "song-kitchen",
+        "tainy-okeana" => "song-ocean",
         other => {
             let hash = fnv1a64(other.as_bytes());
             if hash % 2 == 0 {
@@ -588,6 +598,35 @@ pub fn default_theme_for_game(game_id: &str) -> &'static str {
                 "variant-5"
             }
         }
+    }
+}
+
+/// Legacy chiptune spec of a cartridge (used by Master Orchestra themes so
+/// their historical keys/tempos stay unchanged after the default themes became
+/// generative songs; unknown games keep the hash fallback).
+fn legacy_theme_spec_for_game(game_id: &str) -> &'static ThemeSpec {
+    match game_id {
+        "avtoslalom" => &THEME_TOKYO,
+        "nu-pogodi" => &THEME_VARIANTS[0],
+        "vesely-povar" => &THEME_VARIANTS[1],
+        "tainy-okeana" => &THEME_VARIANTS[3],
+        other => {
+            let hash = fnv1a64(other.as_bytes());
+            if hash % 2 == 0 {
+                &THEME_VARIANTS[2]
+            } else {
+                &THEME_VARIANTS[4]
+            }
+        }
+    }
+}
+
+/// Maps a theme id to a generative song style, if it is one.
+pub fn song_style_for_theme(theme_id: &str) -> Option<SongStyleId> {
+    if SONG_THEME_IDS.contains(&theme_id) {
+        SongStyleId::parse(theme_id)
+    } else {
+        None
     }
 }
 
@@ -1049,6 +1088,9 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
         },
         None => default_theme_for_game(&descriptor.id),
     };
+    if let Some(style) = song_style_for_theme(theme_id) {
+        return build_song_audio(descriptor, theme_id, style, seed);
+    }
     if let Some(style) = master_style(theme_id) {
         return build_master_orchestra_audio(descriptor, theme_id, style, seed);
     }
@@ -1286,6 +1328,315 @@ pub fn build_game_audio(descriptor: &GameDescriptor) -> Result<GameAudioBundle, 
     })
 }
 
+/// Builds a generative song theme for a cartridge: the SUNO-inspired engine in
+/// `dsm_audio::song` samples an original song (form, harmony, motifs, bass,
+/// drums, orchestration, FX) conditioned on the style profile and the game seed.
+fn build_song_audio(
+    descriptor: &GameDescriptor,
+    theme_id: &'static str,
+    style: SongStyleId,
+    seed: u64,
+) -> Result<GameAudioBundle, String> {
+    let song_seed = fnv1a64(format!("{theme_id}|{seed}").as_bytes());
+    let brief = SongBrief::new(style, song_seed);
+    let song = compose_song(&brief).map_err(|e| format!("Песня {theme_id}: {e}"))?;
+    let info = &song.info;
+    let (theme, stats) =
+        render_song_loop(&song, PLANNER_RATE).map_err(|e| format!("Рендер песни {theme_id}: {e}"))?;
+    let theme_loop_seconds = theme.duration_seconds();
+    let root_midi = info.root_midi;
+    let mode = info.mode;
+    let scale = match mode {
+        SongMode::Ionian | SongMode::Lydian => PatternScale::Major,
+        _ => PatternScale::NaturalMinor,
+    };
+    let bpm = info.bpm;
+    let speaker = BeeperSpeaker::Piezo;
+
+    let request = PatternRequest {
+        seed: seed ^ 0x9E37_79B9_7F4A_7C15,
+        bpm,
+        bars: 2,
+        root_midi,
+        scale,
+        repeats: 1,
+    };
+    let beep_pattern = compose_pattern(&request).map_err(|e| format!("Партитура: {e}"))?;
+    let beep_options = ElectronikaOptions {
+        sample_rate: PLANNER_RATE,
+        speaker,
+        edge_mode: EdgeMode::Clean,
+        gain: 0.68,
+        tail_ms: 90.0,
+    };
+    let beep_theme = render_beeps(&beep_pattern, &beep_options)
+        .map_err(|e| format!("Рендер темы-пищалки: {e}"))?;
+
+    let sound_names: Vec<String> = if descriptor.sounds.is_empty() {
+        vec!["start".to_string(), "over".to_string()]
+    } else {
+        descriptor.sounds.clone()
+    };
+    let mut cues = Vec::with_capacity(sound_names.len());
+    for name in &sound_names {
+        cues.push(build_cue(descriptor, name, seed, root_midi, scale)?);
+    }
+    let mut preview_samples = Vec::new();
+    append_with_gap(&mut preview_samples, &theme, PREVIEW_GAP_MS);
+    for cue in &cues {
+        append_with_gap(&mut preview_samples, &cue.audio, PREVIEW_GAP_MS);
+    }
+    let raw_preview = AudioBuffer::stereo(PLANNER_RATE, preview_samples)
+        .map_err(|e| format!("Превью: {e}"))?;
+    let preview = Limiter::safe_master()
+        .process(&raw_preview, 1.0)
+        .map_err(|e| format!("Превью: {e}"))?;
+
+    let mut instruments = vec![Instrument {
+        id: "piezo",
+        name: "Пьезо-пищалка ИМ".to_string(),
+        name_en: None,
+        role: "effects",
+        source: "electronika_beeper",
+        program: None,
+    }];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut section_specs: Vec<&'static OrchestraSectionSpec> = Vec::new();
+    for part in &song.score.parts {
+        let spec = section_spec(&part.section)
+            .ok_or_else(|| format!("Секция песни {:?} не найдена", part.section))?;
+        if seen.insert(spec.id) {
+            section_specs.push(spec);
+            instruments.push(Instrument {
+                id: spec.id,
+                name: spec.name_ru.to_string(),
+                name_en: Some(spec.name_en.to_string()),
+                role: spec.family.id(),
+                source: if spec.drum { "drum_kit" } else { "synth" },
+                program: if spec.drum { None } else { Some(spec.program) },
+            });
+        }
+    }
+    let tracks_json: Vec<Value> = song
+        .score
+        .parts
+        .iter()
+        .map(|part| {
+            let spec = section_spec(&part.section).expect("song section spec");
+            json!({
+                "instrument": {
+                    "id": spec.id,
+                    "name": spec.name_ru,
+                    "name_en": spec.name_en,
+                    "family": spec.family.id(),
+                    "family_label": spec.family.label_ru(),
+                    "program": if spec.drum { Value::Null } else { json!(spec.program) },
+                    "drum": spec.drum,
+                    "pan": spec.pan,
+                    "gain": spec.gain,
+                },
+                "notes": part.notes.len(),
+                "drum": spec.drum,
+                "part_gain": part.gain,
+            })
+        })
+        .collect();
+    let families: Vec<Value> = dsm_audio::OrchestraFamily::ALL
+        .iter()
+        .filter_map(|family| {
+            let members: Vec<&'static OrchestraSectionSpec> = section_specs
+                .iter()
+                .copied()
+                .filter(|spec| spec.family == *family)
+                .collect();
+            if members.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "id": family.id(),
+                "label": family.label_ru(),
+                "label_en": family.label_en(),
+                "sections": members
+                    .iter()
+                    .map(|s| json!({"id": s.id, "name": s.name_ru, "name_en": s.name_en}))
+                    .collect::<Vec<_>>(),
+            }))
+        })
+        .collect();
+    let round3 = |v: f32| ((v * 1000.0).round()) / 1000.0;
+    let form_json: Vec<Value> = info
+        .form
+        .iter()
+        .map(|s| {
+            json!({
+                "role": s.role.id(),
+                "label": s.label_ru,
+                "label_en": s.label_en,
+                "start_bar": s.start_bar,
+                "bars": s.bars,
+                "energy": round3(s.energy),
+                "chords": s.chords,
+            })
+        })
+        .collect();
+    let motifs_json: Vec<Value> = info
+        .motifs
+        .iter()
+        .map(|m| {
+            json!({
+                "name": m.name,
+                "role": m.role,
+                "bars": m.bars,
+                "notes": m.notes,
+                "degrees": m.degrees,
+                "transforms": m.transforms,
+            })
+        })
+        .collect();
+    let conditioning = json!({
+        "model": "dsm.song.style-vector.v1",
+        "learned": info.learned,
+        "energy": round3(info.model.energy),
+        "brightness": round3(info.model.brightness),
+        "density": round3(info.model.density),
+        "drama": round3(info.model.drama),
+        "build": round3(info.model.build),
+        "summary": info.model.summary(),
+    });
+    let song_json = json!({
+        "schema": SONG_SCHEMA,
+        "style": style.key(),
+        "style_label": style.title_ru(),
+        "style_label_en": style.title_en(),
+        "genre": style.genre_ru(),
+        "tags": style.tags(),
+        "mode": mode.id(),
+        "mode_label": mode.label_ru(),
+        "form": form_json,
+        "motifs": motifs_json,
+        "conditioning": conditioning,
+    });
+    let root_label = note_name(root_midi as i32);
+    let score_json = json!({
+        "name": info.title,
+        "theme_id": theme_id,
+        "kind": "song",
+        "bpm": bpm,
+        "bars": info.bars,
+        "parts": song.score.parts.len(),
+        "steps_per_bar": COMPOSER_STEPS_PER_BAR,
+        "loop_seconds": theme_loop_seconds,
+        "tracks": tracks_json,
+        "beep_steps": beep_pattern.steps.len(),
+        "duration_ms": theme_loop_seconds * 1000.0,
+        "conductor": null,
+        "song": song_json,
+    });
+    let orchestra_json = json!({
+        "style": "song",
+        "style_label": info.title,
+        "families": families,
+        "parts": song.score.parts.len(),
+        "notes": info.notes,
+        "conductor": null,
+        "stats": {
+            "voices_started": stats.voices_started,
+            "voices_stolen": stats.voices_stolen,
+            "max_part_active_voices": stats.max_part_active_voices,
+            "output_peak": stats.output_peak,
+            "output_rms": stats.output_rms,
+        },
+    });
+    let plan = json!({
+        "schema": ELECTRONIKA_AUDIO_SCHEMA,
+        "game": descriptor.to_json(),
+        "theme": {
+            "id": theme_id,
+            "title": info.title,
+            "kind": "song",
+            "style": style.key(),
+            "genre": style.genre_ru(),
+            "tags": style.tags(),
+            "bpm": bpm,
+            "root": root_label,
+            "scale": mode.label_ru(),
+            "mode": mode.id(),
+            "bars": info.bars,
+            "loop_seconds": theme_loop_seconds,
+            "continuous": true,
+            "available": THEME_IDS,
+            "conductor": null,
+            "song": song_json,
+        },
+        "speaker": {
+            "id": speaker.label(),
+            "name": "Пьезо-пищалка ИМ",
+            "hardware": speaker.hardware_note(),
+        },
+        "key": {
+            "root": root_label,
+            "root_midi": root_midi,
+            "scale": mode.label_ru(),
+            "scale_id": mode.id(),
+            "bpm": bpm,
+        },
+        "instruments": instruments.iter().map(|inst| json!({
+            "id": inst.id,
+            "name": inst.name,
+            "name_en": inst.name_en,
+            "role": inst.role,
+            "source": inst.source,
+            "program": inst.program,
+        })).collect::<Vec<_>>(),
+        "score": score_json,
+        "orchestra": orchestra_json,
+        "effects": cues.iter().map(|cue| json!({
+            "name": cue.name,
+            "kind": cue.kind,
+            "label": effect_kind_label(cue.kind),
+            "pattern": cue.pattern_name,
+            "notes": cue.notes,
+            "duration_ms": cue.duration_ms,
+        })).collect::<Vec<_>>(),
+        "music": {
+            "loop_seconds": theme_loop_seconds,
+            "base_gain": dsm_audio::DEFAULT_MUSIC_GAIN,
+            "duck_gain": dsm_audio::LIVE_DUCK_GAIN,
+            "duck_hold_ms": 120,
+            "duck_release_ms": 300,
+            "continuous": true,
+            "conductor": null,
+        },
+        "events": {
+            "max_per_second": dsm_audio::LIVE_MAX_EVENTS_PER_SECOND,
+            "batch_max": 256,
+            "voices": dsm_audio::LIVE_MAX_VOICES,
+        },
+        "beep_theme_ms": beep_theme.duration_seconds() * 1000.0,
+        "theme_ms": theme_loop_seconds * 1000.0,
+        "preview_ms": preview.duration_seconds() * 1000.0,
+        "preview_bytes_f32": preview.samples().len() * 4,
+    });
+
+    Ok(GameAudioBundle {
+        descriptor: descriptor.clone(),
+        speaker,
+        root_midi,
+        scale,
+        bpm,
+        theme_id,
+        theme_title: info.title.clone(),
+        theme_loop_seconds,
+        instruments,
+        score: None,
+        theme,
+        beep_theme,
+        cues,
+        preview,
+        plan,
+    })
+}
+
 fn build_master_orchestra_audio(
     descriptor: &GameDescriptor,
     theme_id: &'static str,
@@ -1295,7 +1646,7 @@ fn build_master_orchestra_audio(
     if !MASTER_THEME_IDS.contains(&theme_id) {
         return Err(format!("Тема {theme_id:?} не относится к Master Orchestra"));
     }
-    let base_spec = theme_spec(default_theme_for_game(&descriptor.id)).unwrap_or(&THEME_TOKYO);
+    let base_spec = legacy_theme_spec_for_game(&descriptor.id);
     let root_midi = base_spec.root_midi;
     let scale = base_spec.scale;
     let bpm = base_spec.bpm;
@@ -1998,36 +2349,64 @@ mod tests {
     }
 
     #[test]
-    fn planner_creates_instruments_looping_theme_and_effects_for_every_cartridge() {
-        let cases: [(&str, &str, &[&str]); 4] = [
-            ("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]),
-            ("nu-pogodi", "Ну, погоди!", &["start", "catch", "bonus", "miss", "over"]),
-            ("vesely-povar", "Весёлый повар", &["start", "catch", "burn", "over"]),
-            ("tainy-okeana", "Тайны океана", &["start", "pearl", "chest", "hit", "over"]),
+    fn planner_creates_distinct_generative_songs_and_effects_for_every_cartridge() {
+        let cases: [(&str, &str, &str, &[&str]); 4] = [
+            ("avtoslalom", "Автослалом", "song-racer", &["start", "pass", "crash", "over"]),
+            ("nu-pogodi", "Ну, погоди!", "song-toon", &["start", "catch", "bonus", "miss", "over"]),
+            ("vesely-povar", "Весёлый повар", "song-kitchen", &["start", "catch", "burn", "over"]),
+            ("tainy-okeana", "Тайны океана", "song-ocean", &["start", "pearl", "chest", "hit", "over"]),
         ];
-        let mut theme_ids = std::collections::BTreeSet::new();
-        for (id, title, sounds) in cases {
+        let mut signatures = std::collections::BTreeSet::new();
+        for (id, title, expected_theme, sounds) in cases {
             let d = descriptor(id, title, sounds);
             let bundle = build_game_audio(&d).unwrap();
             assert_eq!(bundle.plan["schema"], ELECTRONIKA_AUDIO_SCHEMA);
             assert_eq!(bundle.plan["game"]["id"], id);
             assert_eq!(bundle.plan["speaker"]["id"], "piezo");
-            assert_eq!(bundle.instruments.len(), 5);
-            assert_eq!(bundle.plan["instruments"].as_array().unwrap().len(), 5);
-            // Theme is an 8-bar seamless loop (two 4-bar plans).
-            assert_eq!(bundle.score.as_ref().unwrap().tracks.len(), 4);
-            assert_eq!(bundle.plan["theme"]["kind"], "chiptune");
+            assert_eq!(bundle.theme_id, expected_theme);
+            assert_eq!(bundle.plan["theme"]["id"], expected_theme);
+            assert_eq!(bundle.plan["theme"]["kind"], "song");
+            assert_eq!(bundle.plan["theme"]["continuous"], true);
             assert!(bundle.plan["theme"]["conductor"].is_null());
-            assert!(bundle.plan["orchestra"].is_null());
-            assert_eq!(bundle.plan["score"]["bars"], THEME_LOOP_BARS);
-            assert_eq!(bundle.plan["score"]["tracks"].as_array().unwrap().len(), 4);
-            assert!(bundle.plan["theme"]["continuous"] == true);
-            assert!((bundle.theme_loop_seconds - 8.0 * 4.0 * 60.0 / bundle.bpm as f64).abs() < 0.01);
-            assert!((bundle.theme.duration_seconds() - bundle.theme_loop_seconds).abs() < 0.01);
+            assert!(bundle.score.is_none());
+            assert!(bundle.plan["orchestra"]["conductor"].is_null());
+            assert_eq!(bundle.plan["orchestra"]["style"], "song");
+            let song = &bundle.plan["theme"]["song"];
+            assert_eq!(song["schema"], SONG_SCHEMA);
+            assert_eq!(song["style"], expected_theme.trim_start_matches("song-"));
+            assert!(song["tags"].as_array().unwrap().len() >= 3);
+            let form = song["form"].as_array().unwrap();
+            assert!(form.len() >= 6, "{id}: {} sections", form.len());
+            assert!(form.iter().any(|s| s["role"] == "chorus"), "{id}: no chorus");
+            assert!(form.iter().any(|s| s["chords"].as_array().map(|c| !c.is_empty()).unwrap_or(false)), "{id}: no chords");
+            let motifs = song["motifs"].as_array().unwrap();
+            assert!(motifs.len() >= 6, "{id}: {} motifs", motifs.len());
+            assert!(motifs.iter().all(|m| !m["degrees"].as_array().unwrap().is_empty()));
+            assert!(motifs.iter().any(|m| m["transforms"].as_array().unwrap().iter().any(|x| x == "ornament" || x == "octave+1")));
+            assert_eq!(song["conditioning"]["model"], "dsm.song.style-vector.v1");
+            assert!(song["conditioning"]["learned"] == false);
+            assert!(song["conditioning"]["energy"].as_f64().unwrap() > 0.2);
+            assert!(!song["conditioning"]["summary"].as_str().unwrap().is_empty());
+            let parts = bundle.plan["score"]["tracks"].as_array().unwrap();
+            assert!(parts.len() >= 8, "{id}: {} parts", parts.len());
+            assert_eq!(parts.len(), bundle.plan["score"]["parts"].as_u64().unwrap() as usize);
+            assert!(bundle.instruments.len() >= 8, "{id}: {} instruments", bundle.instruments.len());
+            let families: Vec<&str> = bundle.plan["orchestra"]["families"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["id"].as_str().unwrap())
+                .collect();
+            assert!(families.contains(&"drums"), "{id}: {families:?}");
+            assert!(families.len() >= 3, "{id}: {families:?}");
+            assert!(bundle.plan["orchestra"]["notes"].as_u64().unwrap() >= 500);
+            let bars = bundle.plan["score"]["bars"].as_u64().unwrap() as f64;
+            assert!((20.0..=26.0).contains(&bars), "{id}: {bars} bars");
+            assert!((bundle.theme_loop_seconds - bars * 4.0 * 60.0 / bundle.bpm as f64).abs() < 0.01);
+            assert!((bundle.theme.duration_seconds() - bundle.theme_loop_seconds).abs() < 0.001);
             assert!(bundle.theme.peak() > 0.05 && bundle.theme.peak() <= 1.0);
             assert!(bundle.theme.samples().iter().all(|s| s.is_finite() && s.abs() <= 1.0));
             assert!(bundle.beep_theme.duration_seconds() > 0.5);
-            // One cue per declared sound.
             assert_eq!(bundle.cues.len(), sounds.len());
             assert_eq!(bundle.plan["effects"].as_array().unwrap().len(), sounds.len());
             for (cue, expected) in bundle.cues.iter().zip(sounds.iter()) {
@@ -2040,20 +2419,61 @@ mod tests {
             assert_eq!(bundle.plan["events"]["max_per_second"], 128);
             assert_eq!(bundle.plan["music"]["continuous"], true);
             assert!(bundle.preview.duration_seconds() > bundle.theme.duration_seconds());
-            theme_ids.insert(bundle.theme_id.to_string());
+            signatures.insert((
+                expected_theme,
+                bundle.bpm,
+                bundle.plan["theme"]["mode"].as_str().unwrap().to_string(),
+                parts.len(),
+                bundle.plan["orchestra"]["notes"].as_u64().unwrap(),
+            ));
         }
-        // All four cartridges use different themes; slalom uses Tokyo Drift.
-        assert_eq!(theme_ids.len(), 4);
-        assert!(theme_ids.contains("tokyo-drift"));
-        assert_eq!(default_theme_for_game("avtoslalom"), "tokyo-drift");
-        assert_eq!(default_theme_for_game("nu-pogodi"), "variant-1");
-        assert_eq!(default_theme_for_game("vesely-povar"), "variant-2");
-        assert_eq!(default_theme_for_game("tainy-okeana"), "variant-4");
+        assert_eq!(signatures.len(), 4, "all four cartridges get distinct songs: {signatures:?}");
+        assert_eq!(default_theme_for_game("avtoslalom"), "song-racer");
+        assert_eq!(default_theme_for_game("nu-pogodi"), "song-toon");
+        assert_eq!(default_theme_for_game("vesely-povar"), "song-kitchen");
+        assert_eq!(default_theme_for_game("tainy-okeana"), "song-ocean");
+        assert_eq!(song_style_for_theme("song-racer"), Some(SongStyleId::Racer));
+        assert_eq!(song_style_for_theme("tokyo-drift"), None);
+        // Deterministic in the descriptor: same input renders identical samples.
+        let d = descriptor("avtoslalom", "Автослалом", &["start", "over"]);
+        let a = build_game_audio(&d).unwrap();
+        let b = build_game_audio(&d).unwrap();
+        assert_eq!(a.plan, b.plan);
+        assert_eq!(a.theme.samples(), b.theme.samples());
+    }
+
+    #[test]
+    fn explicit_song_theme_override_and_legacy_chiptune_still_work() {
+        // Any cartridge can request a song style explicitly.
+        let mut d = descriptor("nu-pogodi", "Ну, погоди!", &["start", "over"]);
+        d.theme = Some("song-ocean".into());
+        let bundle = build_game_audio(&d).unwrap();
+        assert_eq!(bundle.theme_id, "song-ocean");
+        assert_eq!(bundle.plan["theme"]["kind"], "song");
+        assert_eq!(bundle.plan["theme"]["song"]["style"], "ocean");
+        assert_eq!(bundle.bpm, 88);
+        // Legacy chiptune themes stay reachable explicitly.
+        let mut legacy = descriptor("avtoslalom", "Автослалом", &["start", "over"]);
+        legacy.theme = Some("variant-3".into());
+        let old = build_game_audio(&legacy).unwrap();
+        assert_eq!(old.theme_id, "variant-3");
+        assert_eq!(old.plan["theme"]["kind"], "chiptune");
+        assert_eq!(old.plan["theme"]["bpm"], 120);
+        assert_eq!(old.score.as_ref().unwrap().tracks.len(), 4);
+        assert_eq!(old.instruments.len(), 5);
+        // Unknown game ids keep the chiptune hash fallback.
+        let unknown = descriptor("brand-new-game", "Новая игра", &["start"]);
+        let u = build_game_audio(&unknown).unwrap();
+        assert!(u.theme_id.starts_with("variant-"));
+        assert_eq!(u.plan["theme"]["kind"], "chiptune");
+        assert_eq!(THEME_IDS.len(), 25);
+        assert_eq!(SONG_THEME_IDS.len(), 4);
     }
 
     #[test]
     fn tokyo_drift_rework_has_the_recognisable_hook_and_available_variants() {
-        let d = descriptor("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]);
+        let mut d = descriptor("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]);
+        d.theme = Some("tokyo-drift".into());
         let bundle = build_game_audio(&d).unwrap();
         assert_eq!(bundle.theme_id, "tokyo-drift");
         assert_eq!(bundle.bpm, 128);
@@ -2082,7 +2502,8 @@ mod tests {
 
     #[test]
     fn planner_is_deterministic_and_fallback_cues_exist() {
-        let d = descriptor("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]);
+        let mut d = descriptor("avtoslalom", "Автослалом", &["start", "pass", "crash", "over"]);
+        d.theme = Some("variant-1".into());
         let a = build_game_audio(&d).unwrap();
         let b = build_game_audio(&d).unwrap();
         assert_eq!(a.plan, b.plan);
@@ -2159,6 +2580,10 @@ mod tests {
         let hybrid = build_game_audio(&h).unwrap();
         assert_eq!(hybrid.theme_id, "master-hybrid");
         assert_eq!(hybrid.plan["orchestra"]["style"], "hybrid");
+        // Master Orchestra keeps the cartridge's legacy chiptune key/tempo.
+        assert_eq!(hybrid.bpm, 128);
+        assert_eq!(hybrid.root_midi, 64);
+        assert_eq!(hybrid.plan["key"]["root"], "E4");
         assert!(hybrid.plan["orchestra"]["parts"].as_u64().unwrap() >= 12);
         let hcond = &hybrid.plan["theme"]["conductor"];
         assert_eq!(hcond["moves"].as_array().unwrap().len(), 1);
@@ -2173,6 +2598,9 @@ mod tests {
         c.theme = Some("master-chamber".into());
         c.conductor = Some("maneuver".into());
         let chamber = build_game_audio(&c).unwrap();
+        assert_eq!(chamber.bpm, 125, "tainy-okeana legacy variant-4 tempo");
+        assert_eq!(chamber.root_midi, 61, "tainy-okeana legacy variant-4 key");
+        assert_eq!(chamber.plan["key"]["root"], "C#4");
         let ccond = &chamber.plan["theme"]["conductor"];
         let kinds: Vec<&str> = ccond["moves"].as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect();
         assert!(kinds.contains(&"rubato") && kinds.contains(&"ritardando") && kinds.contains(&"accelerando"), "{kinds:?}");
@@ -2196,8 +2624,8 @@ mod tests {
         badc.theme = Some("master-epic".into());
         badc.conductor = Some("warp".into());
         assert!(build_game_audio(&badc).is_err());
-        // Every theme id is reachable.
-        assert_eq!(THEME_IDS.len(), 21);
+        // Every theme id is reachable (4 songs + 6 chiptune + 4 orchestra + 11 learned).
+        assert_eq!(THEME_IDS.len(), 25);
         assert_eq!(master_style("master-epic"), Some(OrchestraStyle::Epic));
         assert_eq!(master_style("nope"), None);
     }

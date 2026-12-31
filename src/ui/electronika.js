@@ -598,6 +598,10 @@
                 '<label class="el-mini-label" for="el-audio-theme">' + esc(uiT('Тема', 'Theme')) + '</label>' +
                 '<select id="el-audio-theme" class="el-select" data-el-audio-pick="theme">' +
                   '<option value="">' + esc(uiT('Авто (для игры)', 'Auto (per game)')) + '</option>' +
+                  '<option value="song-racer">' + esc(uiT('Неоновый рейсер · Synthwave', 'Neon Racer · Synthwave')) + '</option>' +
+                  '<option value="song-toon">' + esc(uiT('Погоня в мультике · Toon-Polka', 'Toon Chase · Cartoon Polka')) + '</option>' +
+                  '<option value="song-kitchen">' + esc(uiT('Фанк-кухня · Disco-Funk', 'Funky Kitchen · Disco-Funk')) + '</option>' +
+                  '<option value="song-ocean">' + esc(uiT('Шёпот океана · Cinematic Ambient', 'Ocean Whisper · Cinematic Ambient')) + '</option>' +
                   '<option value="tokyo-drift">' + esc(uiT('Токийский дрифт · ремикс', 'Tokyo Drift · rework')) + '</option>' +
                   '<option value="variant-1">' + esc(uiT('Вариант 1', 'Variant 1')) + '</option>' +
                   '<option value="variant-2">' + esc(uiT('Вариант 2', 'Variant 2')) + '</option>' +
@@ -890,6 +894,13 @@
       var n = th.id.slice(8);
       return uiT('Вариант ' + n, 'Variant ' + n);
     }
+    var songs = {
+      'song-racer': ['Неоновый рейсер · Synthwave', 'Neon Racer · Synthwave'],
+      'song-toon': ['Погоня в мультике · Toon-Polka', 'Toon Chase · Cartoon Polka'],
+      'song-kitchen': ['Фанк-кухня · Disco-Funk', 'Funky Kitchen · Disco-Funk'],
+      'song-ocean': ['Шёпот океана · Cinematic Ambient', 'Ocean Whisper · Cinematic Ambient']
+    };
+    if (th.id && songs[th.id]) return uiT(songs[th.id][0], songs[th.id][1]);
     var masters = {
       'master-epic': ['Мастер-оркестр · Эпический', 'Master Orchestra · Epic'],
       'master-hybrid': ['Мастер-оркестр · Гибридный', 'Master Orchestra · Hybrid'],
@@ -1300,6 +1311,21 @@
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Инструменты', 'Instruments')) + '</span><div class="el-audio-chips">' + inst + '</div></div>' +
           '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Партитура', 'Score')) + ': ' + esc(audioThemeTitle(p)) + ' · ' + esc(String(k.root || '')) + ' ' + esc(String(k.scale || '')) + ' · ' + esc(String(th.bpm || k.bpm || '')) + ' BPM · ' + esc(loopLabel) + esc(uiT('непрерывный луп', 'continuous loop')) + (th.bit ? ' · ' + esc(uiT(String(th.bit.label || ''), String(th.bit.label_en || th.bit.label || ''))) : '') + '</span></div>' +
           (function () {
+            var sg = th.song;
+            if (!sg || th.kind !== 'song') return '';
+            var formTxt = (sg.form || []).map(function (f) {
+              return uiT(String(f.label || f.role || ''), String(f.label_en || f.role || '')) + ' ' + String(f.bars || '');
+            }).join(' · ');
+            var cond = sg.conditioning || {};
+            var tags = (sg.tags || []).join(', ');
+            return '<div class="el-audio-group el-audio-song"><span class="el-mini-label">' + esc(uiT('Песня', 'Song')) + ': ' +
+              esc(uiT(String(sg.style_label || ''), String(sg.style_label_en || sg.style_label || ''))) + ' · ' + esc(String(sg.genre || '')) +
+              (tags ? ' · ' + esc(tags) : '') +
+              ' · ' + esc(uiT('секции', 'sections')) + ': ' + esc(formTxt) +
+              ' · ' + esc(uiT('мотивы', 'motifs')) + ': ' + esc(String((sg.motifs || []).length)) +
+              (cond.summary ? ' · ' + esc(uiT('условие', 'conditioning')) + ': ' + esc(String(cond.summary)) : '') + '</span></div>';
+          })() +
+          (function () {
             var cT = audioConductorText(p), fT = audioFamiliesText(p);
             if (!cT && !fT) return '';
             return '<div class="el-audio-group"><span class="el-mini-label">' + esc(uiT('Дирижёр', 'Conductor')) + ': ' + esc(cT) + (fT ? ' · ' + esc(uiT('секции', 'sections')) + ': ' + esc(fT) : '') + '</span></div>';
@@ -1563,6 +1589,12 @@
             themeKind: ui.audio.plan && ui.audio.plan.theme ? (ui.audio.plan.theme.kind || 'chiptune') : null,
             loopSeconds: ui.audio.plan && ui.audio.plan.theme ? ui.audio.plan.theme.loop_seconds : null,
             orchestraStyle: ui.audio.plan && ui.audio.plan.orchestra ? ui.audio.plan.orchestra.style : null,
+            songStyle: (function () { var th = ui.audio.plan && ui.audio.plan.theme; return th && th.song ? th.song.style : null; })(),
+            songGenre: (function () { var th = ui.audio.plan && ui.audio.plan.theme; return th && th.song ? th.song.genre : null; })(),
+            songForm: (function () { var th = ui.audio.plan && ui.audio.plan.theme; return th && th.song && th.song.form ? th.song.form.map(function (f) { return f.role; }) : []; })(),
+            songSections: (function () { var th = ui.audio.plan && ui.audio.plan.theme; return th && th.song && th.song.form ? th.song.form.length : 0; })(),
+            songMotifs: (function () { var th = ui.audio.plan && ui.audio.plan.theme; return th && th.song && th.song.motifs ? th.song.motifs.length : 0; })(),
+            songConditioning: (function () { var th = ui.audio.plan && ui.audio.plan.theme; return th && th.song && th.song.conditioning ? th.song.conditioning.summary : null; })(),
             families: ui.audio.plan && ui.audio.plan.orchestra && ui.audio.plan.orchestra.families ? ui.audio.plan.orchestra.families.map(function (f) { return f.id; }) : [],
             conductorMoves: (function () { var c = audioConductor(ui.audio.plan); return c && c.moves ? c.moves.map(function (m) { return m.kind; }) : []; })(),
             tempoMin: (function () { var c = audioConductor(ui.audio.plan); return c ? c.min_bpm : null; })(),

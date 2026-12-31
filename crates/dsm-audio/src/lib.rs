@@ -237,6 +237,7 @@ pub mod recode;
 pub mod render;
 pub mod resample;
 pub mod sample;
+pub mod song;
 pub mod sound_pack;
 pub mod spu;
 pub mod synth;
@@ -364,6 +365,11 @@ pub use render::{
 };
 pub use resample::resample;
 pub use sample::{decode_into, decode_samples, encode_samples, Dither, Encoder, SampleFormat};
+pub use song::{
+    compose_song, compose_song_conditioned, render_song_loop, song_note_name, style_form,
+    suggest_style_for_card, SectionRole, SectionTpl, Song, SongBrief, SongInfo, SongMode,
+    SongMotifInfo, SongSectionInfo, SongStyleId, StyleModel, SONG_MAX_BARS, SONG_SCHEMA,
+};
 pub use sound_pack::{
     SoundCue, SoundPack, SoundPackInfo, MAX_SOUND_CUE_DURATION_SECONDS,
     MAX_SOUND_CUE_SAMPLE_RATE, MAX_SOUND_PACK_CUE_FILE_BYTES, MAX_SOUND_PACK_CUES,

@@ -547,7 +547,7 @@ try {
             $elPrepDesc = @{ id = 'avtoslalom'; title = 'Автослалом'; tag = 'ИМ-23 · 1985'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'pass', 'crash', 'over') }
             $elPrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body $elPrepDesc
             $elPlan = $elPrep.electronika.plan
-            $elPrepOk = ($elPrep.ok -eq $true) -and ($elPrep.electronika.prepared -eq $true) -and ($elPrep.electronika.lazy -eq $true) -and ($elPlan.schema -eq 'dsm.electronika.audio.v1') -and (@($elPlan.instruments).Count -eq 5) -and (@($elPlan.score.tracks).Count -eq 4) -and (@($elPlan.effects).Count -eq 4) -and ($elPlan.effects[0].kind -eq 'start') -and ($elPlan.effects[3].kind -eq 'over') -and ($elPlan.speaker.id -eq 'piezo') -and ([int]$elPlan.key.bpm -ge 90) -and ([int]$elPlan.key.bpm -le 168) -and ($elPlan.score.bpm -eq $elPlan.key.bpm)
+            $elPrepOk = ($elPrep.ok -eq $true) -and ($elPrep.electronika.prepared -eq $true) -and ($elPrep.electronika.lazy -eq $true) -and ($elPlan.schema -eq 'dsm.electronika.audio.v1') -and ($elPlan.theme.kind -eq 'song') -and ($elPlan.theme.id -eq 'song-racer') -and ($elPlan.theme.song.schema -eq 'dsm.song.v1') -and ($elPlan.theme.song.style -eq 'racer') -and ($elPlan.theme.song.mode -eq 'aeolian') -and ($elPlan.theme.song.form.Count -ge 6) -and ($elPlan.theme.song.motifs.Count -ge 6) -and ($elPlan.theme.song.tags.Count -ge 3) -and ($elPlan.theme.song.conditioning.model -eq 'dsm.song.style-vector.v1') -and (@($elPlan.instruments).Count -ge 8) -and (@($elPlan.score.tracks).Count -ge 8) -and ([int]$elPlan.score.parts -eq @($elPlan.score.tracks).Count) -and (@($elPlan.effects).Count -eq 4) -and ($elPlan.effects[0].kind -eq 'start') -and ($elPlan.effects[3].kind -eq 'over') -and ($elPlan.speaker.id -eq 'piezo') -and ([int]$elPlan.key.bpm -eq 122) -and ($elPlan.score.bpm -eq $elPlan.key.bpm) -and ([math]::Abs([double]$elPlan.theme.loop_seconds - (22.0 * 4.0 * 60.0 / 122.0)) -lt 0.05) -and (@($elPlan.orchestra.families | ForEach-Object { $_.id }) -contains 'drums') -and (@($elPlan.orchestra.families | ForEach-Object { $_.id }) -contains 'synth') -and ([string]$elPlan.theme.title -match 'рейсер')
             $elStatus = Invoke-QaApi -App $app -Method GET -Path '/api/electronika/audio/status'
             $elEvent = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/event' -Body @{ name = 'start' }
             $elEventOk = ($elEvent.ok -eq $true) -or ([string]$elEvent.error -match 'WASAPI')
@@ -574,14 +574,14 @@ try {
             $liveDesc = @{ id = 'avtoslalom'; title = 'Автослалом'; tag = 'ИМ-23 · 1985'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'pass', 'crash', 'over') }
             $livePrep = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body $liveDesc -TimeoutSec 30
             $livePlan = $livePrep.electronika.plan
-            $livePrepOk = ($livePrep.ok -eq $true) -and ($livePlan.theme.id -eq 'tokyo-drift') -and ([int]$livePlan.theme.bpm -eq 128) -and ([math]::Abs([double]$livePlan.theme.loop_seconds - 15.0) -lt 0.01) -and ([int]$livePlan.score.bars -eq 8) -and ([int]$livePlan.events.max_per_second -eq 128) -and ($livePlan.music.continuous -eq $true) -and ([math]::Abs([double]$livePlan.music.duck_gain - 0.55) -lt 0.001) -and ($livePlan.theme.continuous -eq $true) -and ([string]$livePlan.theme.title -match 'дрифт')
+            $livePrepOk = ($livePrep.ok -eq $true) -and ($livePlan.theme.id -eq 'song-racer') -and ($livePlan.theme.kind -eq 'song') -and ([int]$livePlan.theme.bpm -eq 122) -and ([math]::Abs([double]$livePlan.theme.loop_seconds - 43.2787) -lt 0.05) -and ([int]$livePlan.score.bars -eq 22) -and ([int]$livePlan.events.max_per_second -eq 128) -and ($livePlan.music.continuous -eq $true) -and ([math]::Abs([double]$livePlan.music.duck_gain - 0.55) -lt 0.001) -and ($livePlan.theme.continuous -eq $true) -and ([string]$livePlan.theme.title -match 'рейсер') -and ($livePlan.theme.song.style -eq 'racer') -and ($livePlan.theme.song.tags -contains 'synthwave') -and ($livePlan.theme.song.form.Count -ge 6) -and ($livePlan.theme.song.motifs.Count -ge 6)
             [void](Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/volume' -Body @{ volume = 0.05 })
             $burstEvents = @(); for ($bi = 0; $bi -lt 128; $bi++) { $burstEvents += 'pass' }
             $burstResp = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/events' -Body @{ events = $burstEvents } -TimeoutSec 30
-            $burstOk = ($burstResp.ok -eq $true) -and ([int]$burstResp.electronika.last_batch.accepted -eq 128) -and ([int]$burstResp.electronika.last_batch.rate_limited -eq 0) -and ([int]$burstResp.electronika.last_batch.queue_full -eq 0) -and ([int]$burstResp.electronika.live.accepted_events -ge 128) -and ([int]$burstResp.electronika.live.max_events_per_second -eq 128) -and ([int]$burstResp.electronika.live.max_voices -ge 24) -and ([string]$burstResp.electronika.playback.state -eq 'playing') -and ([math]::Abs([double]$burstResp.electronika.live.loop_seconds - 15.0) -lt 0.01) -and ($burstResp.electronika.lazy -eq $false)
+            $burstOk = ($burstResp.ok -eq $true) -and ([int]$burstResp.electronika.last_batch.accepted -eq 128) -and ([int]$burstResp.electronika.last_batch.rate_limited -eq 0) -and ([int]$burstResp.electronika.last_batch.queue_full -eq 0) -and ([int]$burstResp.electronika.live.accepted_events -ge 128) -and ([int]$burstResp.electronika.live.max_events_per_second -eq 128) -and ([int]$burstResp.electronika.live.max_voices -ge 24) -and ([string]$burstResp.electronika.playback.state -eq 'playing') -and ([math]::Abs([double]$burstResp.electronika.live.loop_seconds - 43.2787) -lt 0.05) -and ($burstResp.electronika.lazy -eq $false)
             Start-Sleep -Milliseconds 300
             $liveStatus = Invoke-QaApi -App $app -Path '/api/electronika/audio/status'
-            $liveStateOk = ($liveStatus.ok -eq $true) -and ([string]$liveStatus.electronika.playback.state -eq 'playing') -and ([int]$liveStatus.electronika.live.played_events -ge 1) -and ([double]$liveStatus.electronika.playback.position_seconds -ge 0.0) -and ([double]$liveStatus.electronika.live.recent_peak -gt 0.0001) -and ([double]$liveStatus.electronika.live.loop_seconds -gt 14.9)
+            $liveStateOk = ($liveStatus.ok -eq $true) -and ([string]$liveStatus.electronika.playback.state -eq 'playing') -and ([int]$liveStatus.electronika.live.played_events -ge 1) -and ([double]$liveStatus.electronika.playback.position_seconds -ge 0.0) -and ([double]$liveStatus.electronika.live.recent_peak -gt 0.0001) -and ([double]$liveStatus.electronika.live.loop_seconds -gt 43.2)
             $extraEv = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/event' -Body @{ name = 'pass' }
             $rateOk = ($extraEv.ok -eq $true) -and ([string]$extraEv.electronika.last_outcome -eq 'rate_limited') -and ([int]$extraEv.electronika.live.rate_limited_events -ge 1)
             $pausedLive = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/pause' -Body @{}
@@ -611,7 +611,7 @@ try {
                 $themeDetail += ($tc.id + "=" + $tok)
             }
             $np = Invoke-QaApi -App $app -Method POST -Path '/api/electronika/audio/prepare' -Body @{ id = 'nu-pogodi'; title = 'Ну, погоди!'; tick_ms = 50; controls = @('left', 'right'); sounds = @('start', 'catch', 'bonus', 'miss', 'over') } -TimeoutSec 30
-            $npOk = ($np.ok -eq $true) -and ($np.electronika.plan.theme.id -eq 'variant-1') -and ([int]$np.electronika.plan.effects.Count -eq 5)
+            $npOk = ($np.ok -eq $true) -and ($np.electronika.plan.theme.id -eq 'song-toon') -and ($np.electronika.plan.theme.kind -eq 'song') -and ([int]$np.electronika.plan.theme.bpm -eq 150) -and ($np.electronika.plan.theme.song.style -eq 'toon') -and ([int]$np.electronika.plan.theme.song.form.Count -ge 6) -and ([int]$np.electronika.plan.effects.Count -eq 5)
             $themesAllOk = $themesOk -and $npOk
             Assert-Qa -Name 'electronika_themes_tokyo_drift_and_five_variants' -Condition $themesAllOk -Detail ((($themeDetail -join ' ') + " nu-pogodi=" + $npOk + " tokyo=" + ($livePlan.theme.id -eq 'tokyo-drift'))) -Severity 'severe' -Category 'audio'
 
@@ -1834,9 +1834,11 @@ new Promise(async res => {
   (async () => {
     const out = {};
     try {
-      const nav = document.querySelector('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
-      await sleep(2400);
       const snap = () => (window.Electronika && window.Electronika.__test) ? window.Electronika.__test.state() : null;
+      const waitAudio = async (pred, ms) => { const end = Date.now() + (ms || 25000); while (Date.now() < end) { const s = snap(); if (s && s.audio && s.audio.prepared && !s.audio.busy && pred(s)) return s; await sleep(200); } return snap(); };
+      const nav = document.querySelector('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
+      await waitAudio(function (s) { return s.audio.themeId === 'song-racer'; }, 30000);
+      await sleep(400);
       let st = snap();
       out.paused0 = !!(st && st.paused); out.mode0 = st ? st.mode : null; out.audio0 = st && st.audio ? st.audio : null;
       out.card0 = st ? st.id : null;
@@ -1845,7 +1847,8 @@ new Promise(async res => {
       out.buttons = [...document.querySelectorAll('[data-el-audio]')].filter(b => !b.disabled).map(b => b.dataset.elAudio);
       out.cardTitle = (document.querySelector('#el-audio-card .card-title') || {}).textContent || '';
       const card = document.querySelector('[data-el-game="tainy-okeana"]'); if (card) card.click();
-      await sleep(1600);
+      st = await waitAudio(function (s) { return s.id === 'tainy-okeana' && s.audio.themeId === 'song-ocean'; }, 30000);
+      await sleep(300);
       st = snap();
       out.card2 = st ? st.id : null; out.paused2 = st ? st.paused : null; out.audio2 = st && st.audio ? st.audio : null;
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
@@ -1868,7 +1871,7 @@ new Promise(async res => {
                 $fx0 = (@($elAu.audio0.effects) -join ',')
                 $fx2 = (@($elAu.audio2.effects) -join ',')
                 $chipsJoin = (@($elAu.chips) -join ' | ')
-                $elAuOk = ($null -eq $elAu.error) -and ($elAu.paused0 -eq $true) -and ($elAu.mode0 -eq 'playing') -and ($elAu.card0 -eq 'avtoslalom') -and ($elAu.audio0.prepared -eq $true) -and ([int]$elAu.audio0.instruments -eq 5) -and ([int]$elAu.audio0.scoreTracks -eq 4) -and ($fx0 -match 'start') -and ($fx0 -match 'crash') -and ($fx0 -match 'over') -and ($chipsJoin -match 'Square Lead') -and ($chipsJoin -match 'over') -and (@($elAu.buttons).Count -eq 4) -and ($elAu.cardTitle -eq 'Звук игры') -and ([string]$elAu.status0 -match 'инструменты: 5') -and ($elAu.card2 -eq 'tainy-okeana') -and ($elAu.paused2 -eq $true) -and ($elAu.audio2.prepared -eq $true) -and ($fx2 -match 'pearl') -and ($fx2 -match 'chest') -and ($fx2 -match 'hit') -and ($elAu.paused3 -eq $false) -and ($elAu.lastEvent -eq 'start') -and ([string]$elAu.status3 -match 'start')
+                $elAuOk = ($null -eq $elAu.error) -and ($elAu.paused0 -eq $true) -and ($elAu.mode0 -eq 'playing') -and ($elAu.card0 -eq 'avtoslalom') -and ($elAu.audio0.prepared -eq $true) -and ($elAu.audio0.themeId -eq 'song-racer') -and ($elAu.audio0.songStyle -eq 'racer') -and ([int]$elAu.audio0.songSections -ge 6) -and ([int]$elAu.audio0.songMotifs -ge 6) -and ([int]$elAu.audio0.instruments -ge 8) -and ([int]$elAu.audio0.scoreTracks -ge 8) -and ($fx0 -match 'start') -and ($fx0 -match 'crash') -and ($fx0 -match 'over') -and ($chipsJoin -match 'Синт-лид') -and ($chipsJoin -match 'Ударные') -and ($chipsJoin -match 'over') -and (@($elAu.buttons).Count -eq 4) -and ($elAu.cardTitle -eq 'Звук игры') -and ([string]$elAu.status0 -match 'Неоновый рейсер') -and ([string]$elAu.status0 -match ('инструменты: ' + [int]$elAu.audio0.instruments)) -and ($elAu.card2 -eq 'tainy-okeana') -and ($elAu.paused2 -eq $true) -and ($elAu.audio2.prepared -eq $true) -and ($elAu.audio2.themeId -eq 'song-ocean') -and ($elAu.audio2.songStyle -eq 'ocean') -and ($fx2 -match 'pearl') -and ($fx2 -match 'chest') -and ($fx2 -match 'hit') -and ($elAu.paused3 -eq $false) -and ($elAu.lastEvent -eq 'start') -and ([string]$elAu.status3 -match 'start')
                 Assert-Qa -Name 'edge_cdp_0211_electronika_audio_paused_plan_events' -Condition $elAuOk -Detail ("paused0=" + $elAu.paused0 + " inst=" + $elAu.audio0.instruments + " tracks=" + $elAu.audio0.scoreTracks + " fx=" + $fx0 + " card2=" + $elAu.card2 + " paused2=" + $elAu.paused2 + " fx2=" + $fx2 + " paused3=" + $elAu.paused3 + " last=" + $elAu.lastEvent + " buttons=" + (@($elAu.buttons) -join ',') + " err=" + $elAu.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0211_electronika_audio_paused_plan_events' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
@@ -1882,8 +1885,10 @@ new Promise(async res => {
     try {
       const q = s => document.querySelector(s);
       const snap = () => (window.Electronika && window.Electronika.__test) ? window.Electronika.__test.state() : null;
+      const waitAudio = async (pred, ms) => { const end = Date.now() + (ms || 25000); while (Date.now() < end) { const s = snap(); if (s && s.audio && s.audio.prepared && !s.audio.busy && pred(s)) return s; await sleep(200); } return snap(); };
       const nav = q('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
-      await sleep(2400);
+      await waitAudio(function (s) { return s.audio.themeId === 'song-racer'; }, 30000);
+      await sleep(400);
       let st = snap();
       out.theme0 = st && st.audio ? st.audio.themeId : null;
       out.loop0 = st && st.audio ? st.audio.loopSeconds : null;
@@ -1909,9 +1914,10 @@ new Promise(async res => {
       out.resumed = { paused: st ? st.paused : null, pb: st.audio.playbackState, live: st.audio.live };
       // Switch to ocean cartridge: its theme is variant-4 and the game is paused again.
       const card = q('[data-el-game="tainy-okeana"]'); if (card) card.click();
-      await sleep(1700);
+      st = await waitAudio(function (s) { return s.id === 'tainy-okeana' && s.audio.themeId === 'song-ocean'; }, 30000);
+      await sleep(300);
       st = snap();
-      out.ocean = { id: st ? st.id : null, paused: st ? st.paused : null, theme: st && st.audio ? st.audio.themeId : null, loop: st && st.audio ? st.audio.loopSeconds : null, prepared: st && st.audio ? st.audio.prepared : null };
+      out.ocean = { id: st ? st.id : null, paused: st ? st.paused : null, theme: st && st.audio ? st.audio.themeId : null, loop: st && st.audio ? st.audio.loopSeconds : null, prepared: st && st.audio ? st.audio.prepared : null, style: st && st.audio ? st.audio.songStyle : null, sections: st && st.audio ? st.audio.songSections : 0 };
       out.statusOcean = (q('#el-audio-status') || {}).textContent || '';
       out.planOcean = (q('#el-audio-plan') || {}).textContent || '';
       const nav2 = q('.nav-item[data-nav="about"]'); if (nav2) nav2.click();
@@ -1924,7 +1930,7 @@ new Promise(async res => {
 '@
             try {
                 $lui = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $liveUiPre -Expression 'window.__liveUi2 || "{}"').Value | ConvertFrom-Json
-                $luiOk = ($null -eq $lui.error) -and ($lui.theme0 -eq 'tokyo-drift') -and ([math]::Abs([double]$lui.loop0 - 15.0) -lt 0.02) -and ([string]$lui.status0 -match 'дрифт') -and ([string]$lui.plan0 -match 'непрерывный луп') -and ($lui.playing.paused -eq $false) -and ($lui.playing.pb -eq 'playing') -and ($lui.playing.last -eq 'start') -and ([int]$lui.playing.live.accepted -ge 1) -and ([int]$lui.playing.live.played -ge 1) -and ([int]$lui.playing.queued -eq 0) -and ([string]$lui.statusPlaying -match 'играет') -and ($lui.paused.paused -eq $true) -and ($lui.paused.pb -eq 'paused') -and ([string]$lui.statusPaused -match 'пауза') -and ($lui.resumed.paused -eq $false) -and ($lui.resumed.pb -eq 'playing') -and ($lui.ocean.id -eq 'tainy-okeana') -and ($lui.ocean.paused -eq $true) -and ($lui.ocean.prepared -eq $true) -and ($lui.ocean.theme -eq 'variant-4') -and ([math]::Abs([double]$lui.ocean.loop - 15.36) -lt 0.03) -and ([string]$lui.statusOcean -match 'Вариант 4') -and ([string]$lui.planOcean -match 'Вариант 4')
+                $luiOk = ($null -eq $lui.error) -and ($lui.theme0 -eq 'song-racer') -and ([math]::Abs([double]$lui.loop0 - 43.2787) -lt 0.06) -and ([string]$lui.status0 -match 'Неоновый рейсер') -and ([string]$lui.plan0 -match 'непрерывный луп') -and ([string]$lui.plan0 -match 'Песня') -and ([string]$lui.plan0 -match 'synthwave') -and ($lui.playing.paused -eq $false) -and ($lui.playing.pb -eq 'playing') -and ($lui.playing.last -eq 'start') -and ([int]$lui.playing.live.accepted -ge 1) -and ([int]$lui.playing.live.played -ge 1) -and ([int]$lui.playing.queued -eq 0) -and ([string]$lui.statusPlaying -match 'играет') -and ($lui.paused.paused -eq $true) -and ($lui.paused.pb -eq 'paused') -and ([string]$lui.statusPaused -match 'пауза') -and ($lui.resumed.paused -eq $false) -and ($lui.resumed.pb -eq 'playing') -and ($lui.ocean.id -eq 'tainy-okeana') -and ($lui.ocean.paused -eq $true) -and ($lui.ocean.prepared -eq $true) -and ($lui.ocean.theme -eq 'song-ocean') -and ($lui.ocean.style -eq 'ocean') -and ([int]$lui.ocean.sections -ge 6) -and ([math]::Abs([double]$lui.ocean.loop - 60.0) -lt 0.06) -and ([string]$lui.statusOcean -match 'Шёпот океана') -and ([string]$lui.planOcean -match 'Шёпот океана') -and ([string]$lui.planOcean -match 'cinematic ambient')
                 Assert-Qa -Name 'edge_cdp_0211_electronika_live_music_batch_pause_resume' -Condition $luiOk -Detail ("theme0=" + $lui.theme0 + " loop0=" + $lui.loop0 + " play=" + $lui.playing.pb + "/last=" + $lui.playing.last + "/acc=" + $lui.playing.live.accepted + "/played=" + $lui.playing.live.played + "/q=" + $lui.playing.queued + " paused=" + $lui.paused.pb + " resumed=" + $lui.resumed.pb + " ocean=" + $lui.ocean.theme + "/" + $lui.ocean.loop + "/" + $lui.ocean.paused + " err=" + $lui.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0211_electronika_live_music_batch_pause_resume' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
@@ -1940,10 +1946,13 @@ new Promise(async res => {
       const snap = () => (window.Electronika && window.Electronika.__test) ? window.Electronika.__test.state() : null;
       const setPick = (sel, val) => { const el = q(sel); if (!el) return false; el.value = val; el.dispatchEvent(new Event('change', { bubbles: true })); return true; };
       const waitState = async (pred, ms) => { const end = Date.now() + (ms || 15000); while (Date.now() < end) { const st = snap(); if (st && st.audio && pred(st.audio)) return st; await sleep(200); } return snap(); };
+      const waitAudio = async (pred, ms) => { const end = Date.now() + (ms || 25000); while (Date.now() < end) { const s = snap(); if (s && s.audio && s.audio.prepared && !s.audio.busy && pred(s)) return s; await sleep(200); } return snap(); };
       const nav = q('.nav-item[data-nav="electronika"]'); if (nav) nav.click();
-      await sleep(2400);
+      await waitAudio(function (s) { return s.audio.themeId === 'song-racer'; }, 30000);
+      await sleep(400);
       let st = snap();
       out.theme0 = st && st.audio ? st.audio.themeId : null;
+      out.songStyle0 = st && st.audio ? st.audio.songStyle : null;
       out.optTheme = q('#el-audio-theme') ? q('#el-audio-theme').options.length : 0;
       out.optCond = q('#el-audio-conductor') ? q('#el-audio-conductor').options.length : 0;
       out.optBit = q('#el-audio-bit') ? q('#el-audio-bit').options.length : 0;
@@ -1977,7 +1986,7 @@ new Promise(async res => {
 '@
             try {
                 $mui = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $mxUiPre -Expression 'window.__mxUi || "{}"').Value | ConvertFrom-Json
-                $muiOk = ($null -eq $mui.error) -and ($mui.theme0 -eq 'tokyo-drift') -and ([int]$mui.optTheme -eq 22) -and ([int]$mui.optCond -eq 7) -and ([int]$mui.optBit -eq 4) -and ($mui.hybrid.id -eq 'master-hybrid') -and ($mui.hybrid.kind -eq 'orchestra') -and ($mui.hybrid.style -eq 'hybrid') -and ($mui.hybrid.moves -eq 'hold,ritardando,rubato,accelerando') -and ([string]$mui.hybrid.families -match 'synth') -and ([string]$mui.hybrid.families -match 'strings') -and ([double]$mui.hybrid.min -lt 100) -and ([double]$mui.hybrid.max -gt 120) -and ([string]$mui.hybrid.status -match 'Мастер-оркестр · Гибридный') -and ([string]$mui.hybrid.status -match 'темп ') -and ([string]$mui.hybrid.plan -match 'Дирижёр') -and ([string]$mui.hybrid.plan -match 'лавирование') -and ($mui.winter.id -eq 'learned-winter') -and ($mui.winter.kind -eq 'learned') -and ([int]$mui.winter.bit -eq 8) -and ($mui.winter.renderer -eq 'nes_apu') -and ($mui.winter.card -eq 'winter') -and ([string]$mui.winter.families -eq 'nes_apu') -and ([int]$mui.winter.moves -eq 4) -and ([string]$mui.winter.status -match 'Выучено: Winter') -and ([string]$mui.winter.plan -match '8 бит') -and ([string]$mui.winter.plan -match 'NES/APU') -and ([string]$mui.winter.plan -match 'Дирижёр') -and ($mui.endfield.id -eq 'learned-endfield') -and ($mui.endfield.kind -eq 'learned') -and ([int]$mui.endfield.bit -eq 32) -and ($mui.endfield.renderer -eq 'orchestra') -and ($mui.endfield.card -eq 'endfield') -and ([string]$mui.endfield.key -match 'минор') -and ([double]$mui.endfield.build -gt 0.1) -and ([string]$mui.endfield.families -match 'strings') -and ([string]$mui.endfield.families -match 'choir') -and ($mui.endfield.moves -eq 'hold,tension,hold,ritardando') -and ([string]$mui.endfield.status -match 'Выучено: Arknights Endfield') -and ([string]$mui.endfield.plan -match '32 бит') -and ([string]$mui.endfield.plan -match 'Дирижёр') -and ([string]$mui.endfield.plan -match 'Струнные') -and ($mui.chamber.id -eq 'master-chamber') -and ($mui.chamber.style -eq 'chamber') -and ($mui.chamber.moves -eq 'hold') -and ($mui.chamber.choice -eq 'hold') -and ([string]$mui.chamber.status -match 'Держать темп')
+                $muiOk = ($null -eq $mui.error) -and ($mui.theme0 -eq 'song-racer') -and ($mui.songStyle0 -eq 'racer') -and ([int]$mui.optTheme -eq 26) -and ([int]$mui.optCond -eq 7) -and ([int]$mui.optBit -eq 4) -and ($mui.hybrid.id -eq 'master-hybrid') -and ($mui.hybrid.kind -eq 'orchestra') -and ($mui.hybrid.style -eq 'hybrid') -and ($mui.hybrid.moves -eq 'hold,ritardando,rubato,accelerando') -and ([string]$mui.hybrid.families -match 'synth') -and ([string]$mui.hybrid.families -match 'strings') -and ([double]$mui.hybrid.min -lt 100) -and ([double]$mui.hybrid.max -gt 120) -and ([string]$mui.hybrid.status -match 'Мастер-оркестр · Гибридный') -and ([string]$mui.hybrid.status -match 'темп ') -and ([string]$mui.hybrid.plan -match 'Дирижёр') -and ([string]$mui.hybrid.plan -match 'лавирование') -and ($mui.winter.id -eq 'learned-winter') -and ($mui.winter.kind -eq 'learned') -and ([int]$mui.winter.bit -eq 8) -and ($mui.winter.renderer -eq 'nes_apu') -and ($mui.winter.card -eq 'winter') -and ([string]$mui.winter.families -eq 'nes_apu') -and ([int]$mui.winter.moves -eq 4) -and ([string]$mui.winter.status -match 'Выучено: Winter') -and ([string]$mui.winter.plan -match '8 бит') -and ([string]$mui.winter.plan -match 'NES/APU') -and ([string]$mui.winter.plan -match 'Дирижёр') -and ($mui.endfield.id -eq 'learned-endfield') -and ($mui.endfield.kind -eq 'learned') -and ([int]$mui.endfield.bit -eq 32) -and ($mui.endfield.renderer -eq 'orchestra') -and ($mui.endfield.card -eq 'endfield') -and ([string]$mui.endfield.key -match 'минор') -and ([double]$mui.endfield.build -gt 0.1) -and ([string]$mui.endfield.families -match 'strings') -and ([string]$mui.endfield.families -match 'choir') -and ($mui.endfield.moves -eq 'hold,tension,hold,ritardando') -and ([string]$mui.endfield.status -match 'Выучено: Arknights Endfield') -and ([string]$mui.endfield.plan -match '32 бит') -and ([string]$mui.endfield.plan -match 'Дирижёр') -and ([string]$mui.endfield.plan -match 'Струнные') -and ($mui.chamber.id -eq 'master-chamber') -and ($mui.chamber.style -eq 'chamber') -and ($mui.chamber.moves -eq 'hold') -and ($mui.chamber.choice -eq 'hold') -and ([string]$mui.chamber.status -match 'Держать темп')
                 Assert-Qa -Name 'edge_cdp_0211_master_orchestra_learned_and_bit_selects' -Condition $muiOk -Detail ("theme0=" + $mui.theme0 + " opts=" + $mui.optTheme + "/" + $mui.optCond + "/" + $mui.optBit + " hybrid=" + $mui.hybrid.style + "/" + $mui.hybrid.moves + "/" + $mui.hybrid.min + ".." + $mui.hybrid.max + " winter=" + $mui.winter.bit + "/" + $mui.winter.renderer + "/" + $mui.winter.card + " endfield=" + $mui.endfield.bit + "/" + $mui.endfield.card + "/" + $mui.endfield.moves + " chamber=" + $mui.chamber.moves + " err=" + $mui.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0211_master_orchestra_learned_and_bit_selects' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 

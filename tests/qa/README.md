@@ -133,3 +133,10 @@ CDP-слои/реакции/параллакс/teardown и адаптив 390×8
 проверки `aurora-flow`/`aurora-splash`/`aurora-power-on`/`aurora-power-off`,
 запрет удаления встроенной; CDP-селектор из 3 пунктов и переключение
 `vice-pastel` → `aurora-glass` → `default`.
+
+0.2.13-beta.1: генеративный Song Engine — 4 дефолтные песни (`song-racer`/`song-toon`/
+`song-kitchen`/`song-ocean`), `theme.kind="song"`, `theme.song.*`, UI-селектор на 26 опций и
+блок «Песня»; QA обновлены: `electronika_audio_api_prepare_event_export`,
+`electronika_live_music_and_128_events_per_second`, `electronika_themes_tokyo_drift_and_five_variants`
+(`nu-pogodi → song-toon`), CDP-ожидания подготовки песен и переключение `song-racer` →
+`song-ocean`; новые unit-тесты `crates/dsm-audio/src/song.rs` (6) и планировщика (2).

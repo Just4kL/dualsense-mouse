@@ -1612,8 +1612,10 @@ mod tests {
         assert_eq!(status["prepared"], true);
         assert_eq!(status["lazy"], true, "prepare must stay lazy (no WASAPI open)");
         assert_eq!(status["plan"]["schema"], "dsm.electronika.audio.v1");
-        assert_eq!(status["plan"]["instruments"].as_array().unwrap().len(), 5);
-        assert_eq!(status["plan"]["score"]["tracks"].as_array().unwrap().len(), 4);
+        assert_eq!(status["plan"]["theme"]["kind"], "song");
+        assert_eq!(status["plan"]["theme"]["id"], "song-racer");
+        assert!(status["plan"]["instruments"].as_array().unwrap().len() >= 8);
+        assert!(status["plan"]["score"]["tracks"].as_array().unwrap().len() >= 8);
         assert_eq!(status["plan"]["effects"].as_array().unwrap().len(), 4);
         assert_eq!(status["plan"]["effects"][0]["name"], "start");
 
@@ -1680,7 +1682,8 @@ mod tests {
             "sounds": ["start", "pass", "crash", "over"]
         });
         let prepared = service.prepare_electronika(&descriptor).unwrap();
-        assert_eq!(prepared["plan"]["theme"]["id"], "tokyo-drift");
+        assert_eq!(prepared["plan"]["theme"]["id"], "song-racer");
+        assert_eq!(prepared["plan"]["theme"]["kind"], "song");
         assert_eq!(prepared["plan"]["theme"]["continuous"], true);
         assert_eq!(prepared["plan"]["events"]["max_per_second"], 128);
         assert_eq!(prepared["plan"]["music"]["continuous"], true);
