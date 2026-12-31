@@ -127,3 +127,9 @@ CDP-слои/реакции/параллакс/teardown и адаптив 390×8
 0.2.12-beta.2: громкость оболочки (`app.ui_skin_volume`) и предпросмотр
 звуков — API `POST /api/skins/settings {volume}` (clamp 0..100), CDP-проверка
 ползунка `#skin-volume` и селектора `#skin-preview-kind` (7 звуков), EN-строки.
+
+0.2.12-beta.3: вторая встроенная шкурка `aurora-glass` (8 слоёв, 12 реакций,
+`aurora-orb.svg`) и звуковые стили на шкурку: API dry-run `audio.style`,
+проверки `aurora-flow`/`aurora-splash`/`aurora-power-on`/`aurora-power-off`,
+запрет удаления встроенной; CDP-селектор из 3 пунктов и переключение
+`vice-pastel` → `aurora-glass` → `default`.

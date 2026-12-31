@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "aurora-glass",
+  "name": "Aurora Glass · PS Pulse",
+  "version": "1.0.0",
+  "author": "Just4Sense",
+  "description_ru": "Полярное сияние, стеклянные кольца и мягкий пульс в духе динамических тем PlayStation. Оригинальная шкурка Just4Sense.",
+  "description_en": "Aurora ribbons, glass rings and a soft pulse in a PlayStation dynamic-theme mood. Original Just4Sense skin.",
+  "license": "Just4Sense original assets",
+  "min_app_version": "0.2.12",
+  "palette": {
+    "bg": "#070B1C",
+    "bg2": "#101A3A",
+    "surface": "#0E1730",
+    "accent": "#5CE1E6",
+    "accent2": "#9B8CFF",
+    "text": "#EAF6FF",
+    "muted": "#A9C7E8",
+    "glow": "#9BFFD6"
+  },
+  "layers": [
+    { "id": "sky", "kind": "sky", "depth": 0.05, "opacity": 1.0, "speed": 0.3, "color_a": "#070B1C", "color_b": "#162A5E", "color_c": "#3A1F6E" },
+    { "id": "aurora", "kind": "aurora", "depth": 0.16, "opacity": 0.68, "speed": 0.45, "color_a": "#5CE1E6", "color_b": "#9B8CFF" },
+    { "id": "orb", "kind": "sun", "depth": 0.22, "opacity": 0.82, "speed": 0.35, "color_a": "#B9FFF1", "color_b": "#6C7BFF" },
+    { "id": "clouds", "kind": "clouds", "depth": 0.3, "opacity": 0.32, "speed": 0.25, "color_a": "#9B8CFF", "color_b": "#5CE1E6" },
+    { "id": "rings", "kind": "image", "asset": "aurora-orb.svg", "depth": 0.5, "opacity": 0.86, "speed": 0.4, "color_a": "#9BFFD6", "color_b": "#5CE1E6" },
+    { "id": "particles", "kind": "particles", "depth": 0.9, "opacity": 0.72, "speed": 0.55, "color_a": "#EAF6FF", "color_b": "#9B8CFF", "color_c": "#5CE1E6" },
+    { "id": "scanlines", "kind": "scanlines", "depth": 1.1, "opacity": 0.12, "speed": 0.2, "color_a": "#EAF6FF", "color_b": "#070B1C" },
+    { "id": "vignette", "kind": "vignette", "depth": 1.3, "opacity": 0.74, "speed": 0.0, "color_a": "#030617", "color_b": "#030617" }
+  ],
+  "reactions": [
+    { "trigger": "button-any", "effect": "ripple", "strength": 0.85 },
+    { "trigger": "button-cross", "effect": "glow-pulse", "target": "orb", "strength": 0.8 },
+    { "trigger": "button-circle", "effect": "particle-burst", "strength": 0.8 },
+    { "trigger": "button-square", "effect": "screen-shimmer", "strength": 0.55 },
+    { "trigger": "button-triangle", "effect": "glow-pulse", "target": "rings", "strength": 0.8 },
+    { "trigger": "stick-left", "effect": "parallax-tilt", "strength": 1.0 },
+    { "trigger": "stick-right", "effect": "parallax-tilt", "strength": 0.5 },
+    { "trigger": "screen-change", "effect": "screen-shimmer", "strength": 0.6 },
+    { "trigger": "hover", "effect": "glow-pulse", "target": "rings", "strength": 0.3 },
+    { "trigger": "power-on", "effect": "color-flash", "strength": 0.6 },
+    { "trigger": "power-off", "effect": "color-flash", "strength": 0.45 },
+    { "trigger": "charging", "effect": "glow-pulse", "target": "orb", "strength": 0.4 }
+  ],
+  "audio": {
+    "enabled": true,
+    "ambient": "aurora-flow",
+    "ui": true,
+    "spatial": true,
+    "splash": "aurora-splash",
+    "power_on": "aurora-power-on",
+    "power_off": "aurora-power-off",
+    "bpm": 96
+  }
+}

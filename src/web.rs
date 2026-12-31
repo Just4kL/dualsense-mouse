@@ -1444,30 +1444,38 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             } else if silent {
                 // QA/dry-run: render offline with the Audio Engine but never open WASAPI.
                 match crate::skins::SkinSoundKind::parse(&b.kind) {
-                    Some(kind) => match crate::skins::render_skin_sound(kind, b.pan) {
-                        Ok(buffer) => send_json(stream, 200, &json!({
-                            "ok": true,
-                            "audio": {
-                                "kind": kind.id(),
-                                "state": "rendered",
-                                "dry_run": true,
-                                "duration_seconds": buffer.duration_seconds(),
-                                "frames": buffer.frames(),
-                                "peak": buffer.peak(),
-                                "sample_rate": buffer.sample_rate(),
-                                "channels": buffer.channels(),
-                            }
-                        })),
-                        Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
-                    },
+                    Some(kind) => {
+                        let style = crate::skins::sound_style_for(&cfg.app.ui_skin, kind);
+                        match crate::skins::render_skin_sound_styled(kind, b.pan, style.as_deref()) {
+                            Ok(buffer) => send_json(stream, 200, &json!({
+                                "ok": true,
+                                "audio": {
+                                    "kind": kind.id(),
+                                    "style": style,
+                                    "state": "rendered",
+                                    "dry_run": true,
+                                    "duration_seconds": buffer.duration_seconds(),
+                                    "frames": buffer.frames(),
+                                    "peak": buffer.peak(),
+                                    "sample_rate": buffer.sample_rate(),
+                                    "channels": buffer.channels(),
+                                }
+                            })),
+                            Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+                        }
+                    }
                     None => send_json(stream, 200, &json!({"ok": false, "error": format!("Неизвестный звук шкурки {:?}", b.kind)})),
                 }
             } else {
+                let style = crate::skins::SkinSoundKind::parse(&b.kind)
+                    .and_then(|kind| crate::skins::sound_style_for(&cfg.app.ui_skin, kind));
                 let result = shared
                     .audio
                     .lock()
                     .map_err(|_| "Audio Engine недоступен".to_string())
-                    .and_then(|mut audio| audio.play_skin_sound(&b.kind, b.pan, cfg.app.ui_skin_volume));
+                    .and_then(|mut audio| {
+                        audio.play_skin_sound(&b.kind, b.pan, cfg.app.ui_skin_volume, style.as_deref())
+                    });
                 match result {
                     Ok(status) => send_json(stream, 200, &json!({"ok": true, "audio": status})),
                     Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),

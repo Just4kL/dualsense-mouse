@@ -88,3 +88,23 @@ UI-звуки, эффекты, пространственные действия
   звука шкурок — OK; EXE 0.2.12-beta.2 — 6 210 048 Б, SHA-256
   `3e6462aca0dfc0295149342d2a6af398d3483adc100800908a37b9df4dad2791`;
   очистка: старые QA-отчёты и временные файлы удалены, оставлен только последний прогон.
+
+## Дополнение 0.2.12-beta.3 — вторая встроенная шкурка и звуковые стили
+
+- `BUILTIN_SKIN_IDS = ["vice-pastel", "aurora-glass"]`, `builtin_manifests()`,
+  `builtin_asset(id, name)`; `aurora-glass`: 8 слоёв, 12 реакций, палитра
+  `#5CE1E6`/`#9B8CFF`/`#9BFFD6`/`#070B1C`, SVG `aurora-orb.svg`; CSS-слой
+  `rings` (blend `screen`, `skin-ring-drift`).
+- `AUDIO_STYLES` расширен до 8 стилей; `render_skin_sound_styled` +
+  `sound_style_for`; `AudioService::play_skin_sound` принимает `style`;
+  dry-run `POST /api/skins/audio` возвращает `audio.style`.
+- Unit: проверки детерминированности/пиков/длительностей стилей
+  `aurora-flow/splash/power-on/off` и `sound_style_for` (5 тестов `skins::tests`).
+- QA: `skins_catalog_assets_audio_zip_import_and_settings` расширен блоком
+  `aurora-glass`; CDP-тест ждёт 3 пункта селектора и переключает
+  `vice-pastel` → `aurora-glass` → `default`.
+- Проверки beta.3: `cargo test --workspace --locked` — 692 passed/5 ignored;
+  `quietloop quick` — PASS; `suite-web-ui.ps1` — 246/246 PASS; живые тесты
+  Electronika и звука шкурок (aurora-glass: click, ambient 20 с, ambient-stop,
+  power-on через реальный WASAPI) — OK; EXE 0.2.12-beta.3 — 6 222 848 Б, SHA-256
+  `f10abf4a550cb06ae53416de64d3dae25432f852b8dd1bfa03c52fd94c6bf832`.

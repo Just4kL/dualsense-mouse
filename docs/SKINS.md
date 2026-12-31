@@ -1,6 +1,6 @@
 # Шкурки Just4Sense Mouse (анимированные скины)
 
-Дата: 2026-12-30. Версия: `0.2.12-beta.1`.
+Дата: 2026-12-30. Версия: `0.2.12-beta.3`.
 
 Шкурка — сменное визуальное оформление «как в старом WinAMP»: фоновые
 2D/3D-слои, плавные анимации, реакции на геймпад/ввод и звуковая оболочка
@@ -79,6 +79,16 @@ particle-burst, shimmer при смене экрана, color-flash при power
 Никакие логотипы/арты/названия Rockstar/GTA не используются — только общее
 настроение и собственная графика.
 
+## 2a. Встроенная шкурка `aurora-glass` (PS Pulse, оригинальная)
+
+«Aurora Glass · PS Pulse» — вторая встроенная шкурка Just4Sense в духе
+динамических тем PlayStation: полярное сияние (`aurora`), стеклянное ядро
+(`orb` — kind `sun`), облака, вращающиеся кольца (`rings`,
+`assets/skins/aurora-glass/aurora-orb.svg`, blend `screen`), частицы,
+сканлайны и виньетка — 8 слоёв и 12 реакций. Палитра: `#070B1C` / `#101A3A` /
+`#5CE1E6` / `#9B8CFF`. Встроена в бинарь (`include_str!`), не удаляется и не
+переопределяется импортом.
+
 ## 3. Безопасность
 
 - **Нет исполняемого кода:** запрещены `.js/.html/.exe/.dll/.ps1/.bat/...`,
@@ -114,6 +124,23 @@ particle-burst, shimmer при смене экрана, color-flash при power
 - `click`, `hover`, `transition`, `error`, `spatial` — короткие UI-звуки и
   пространственные эффекты (панорама от стика/события, −1..1).
 
+Манифест `audio` выбирает стиль синтеза для активной шкурки
+(`sound_style_for` -> `render_skin_sound_styled`):
+
+| стиль | шкурка | длительность |
+|-------|--------|--------------|
+| `vice-sunset` / `aurora-flow` | `ambient` | 20 с (бесшовный цикл) |
+| `vice-splash` / `aurora-splash` | `splash` | 3,6 с / 3,4 с |
+| `vice-power-on` / `aurora-power-on` | `power-on` | ~1 с / 1,25 с |
+| `vice-power-off` / `aurora-power-off` | `power-off` | ~1 с / 1,05 с |
+
+`aurora-flow` — 4 аккорда по 5 с (арпеджио + стеклянные искры + шумовой
+«полярный» фон). `click`, `hover`, `transition`, `error`, `spatial` всегда
+используют общую тембровую подложку. Неизвестный стиль отклоняется
+валидацией манифеста; в `--dry-run`/QA `POST /api/skins/audio` возвращает
+`audio.style`. `audio.enabled=false`, `audio.ui=false`, `audio.spatial=false`
+отключают соответствующие группы звуков в UI.
+
 Все звуки 48 кГц stereo, детерминированы, проходят `Limiter::safe_master`;
 настройка `app.ui_skin_sounds` (вкл/выкл) и `app.ui_skin` хранятся в
 конфиге. API: `POST /api/skins/audio {kind, pan}`,
@@ -129,13 +156,13 @@ particle-burst, shimmer при смене экрана, color-flash при power
 
 ## 5. API и UI
 
-- `GET /api/skins` — каталог (встроенная + установленные, активная,
+- `GET /api/skins` — каталог (встроенные `vice-pastel`, `aurora-glass` + установленные, активная,
   `skin_sounds`, статус Workshop-заглушки).
 - `GET /api/skins/active` — активный манифест + `asset_base`.
 - `POST /api/skins/import` — тело `application/zip`, установка пакета.
 - `POST /api/skins/activate {id}` — выбрать шкурку или `default`.
 - `POST /api/skins/delete {id}` — удалить установленную (встроенную нельзя).
-- `POST /api/skins/settings {sounds}` — включить/выключить звук оболочки.
+- `POST /api/skins/settings {sounds, volume}` — звук оболочки вкл/выкл и громкость 0–100.
 - `GET /api/skins/asset/<id>/<name>` — байты ассета (с токеном).
 - Настройки → Оформление → карточка «Шкурка (анимация)»: выбор, импорт ZIP,
   удаление, «Послушать» (splash), переключатель звука оболочки, мини-палитра.

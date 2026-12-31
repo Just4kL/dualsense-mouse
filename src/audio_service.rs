@@ -167,7 +167,13 @@ impl AudioService {
 
     /// Renders and plays a skin soundscape event (original procedural sounds).
     /// Offline failures (no WASAPI device) degrade gracefully into the status.
-    pub fn play_skin_sound(&mut self, kind: &str, pan: f32, volume_percent: u8) -> Result<Value, String> {
+    pub fn play_skin_sound(
+        &mut self,
+        kind: &str,
+        pan: f32,
+        volume_percent: u8,
+        style: Option<&str>,
+    ) -> Result<Value, String> {
         let parsed = crate::skins::SkinSoundKind::parse(kind)
             .ok_or_else(|| format!("Неизвестный звук шкурки {kind:?}"))?;
         self.skin_last_sound = Some(parsed.id().to_string());
@@ -183,7 +189,7 @@ impl AudioService {
                 if let Some(mut old) = self.skin_ambient.take() {
                     old.stop();
                 }
-                let buffer = crate::skins::render_skin_sound(parsed, 0.0)?;
+                let buffer = crate::skins::render_skin_sound_styled(parsed, 0.0, style)?;
                 let ambient_volume = (0.32 * factor).clamp(0.0, 1.0);
                 let mut live = LivePlayer::new(buffer, Vec::new(), ambient_volume, 0.85)
                     .map_err(|e| format!("Skin ambient: {e}"))?;
@@ -205,7 +211,7 @@ impl AudioService {
                 return Ok(status);
             }
             _ => {
-                let buffer = crate::skins::render_skin_sound(parsed, pan)?;
+                let buffer = crate::skins::render_skin_sound_styled(parsed, pan, style)?;
                 if self.skin_player.is_none() {
                     self.skin_player = Some(Player::new());
                 }

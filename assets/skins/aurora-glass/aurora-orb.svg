@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 720">
+  <defs>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#EAF6FF" stop-opacity="0.95"/>
+      <stop offset="0.35" stop-color="#9BFFD6" stop-opacity="0.55"/>
+      <stop offset="0.7" stop-color="#5CE1E6" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#070B1C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ringA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5CE1E6"/>
+      <stop offset="0.5" stop-color="#9B8CFF"/>
+      <stop offset="1" stop-color="#9BFFD6"/>
+    </linearGradient>
+    <linearGradient id="ringB" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#EAF6FF" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#5CE1E6" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+  <g fill="none">
+    <ellipse cx="360" cy="360" rx="300" ry="118" stroke="url(#ringA)" stroke-width="2.5" opacity="0.65" transform="rotate(-18 360 360)"/>
+    <ellipse cx="360" cy="360" rx="248" ry="94" stroke="url(#ringB)" stroke-width="2" opacity="0.6" transform="rotate(24 360 360)"/>
+    <ellipse cx="360" cy="360" rx="190" ry="190" stroke="url(#ringA)" stroke-width="1.6" opacity="0.35"/>
+    <circle cx="360" cy="360" r="128" stroke="#EAF6FF" stroke-width="1.4" opacity="0.42"/>
+    <path d="M96 360 C190 300 270 422 360 360 C450 298 530 420 624 360" stroke="url(#ringA)" stroke-width="3" opacity="0.72"/>
+    <path d="M132 410 C220 356 300 458 390 402 C480 346 548 446 610 402" stroke="url(#ringB)" stroke-width="2" opacity="0.55"/>
+  </g>
+  <circle cx="360" cy="360" r="190" fill="url(#core)"/>
+  <g fill="#EAF6FF">
+    <circle cx="176" cy="246" r="2.4" opacity="0.85"/>
+    <circle cx="552" cy="210" r="1.8" opacity="0.7"/>
+    <circle cx="602" cy="470" r="2.2" opacity="0.75"/>
+    <circle cx="148" cy="482" r="1.7" opacity="0.65"/>
+    <circle cx="430" cy="130" r="1.5" opacity="0.6"/>
+  </g>
+</svg>

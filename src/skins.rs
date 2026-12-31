@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 pub const SKIN_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_SKIN_ID: &str = "default";
 pub const BUILTIN_SKIN_ID: &str = "vice-pastel";
+pub const BUILTIN_SKIN_IDS: [&str; 2] = ["vice-pastel", "aurora-glass"];
 pub const MAX_SKIN_ZIP_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_SKIN_UNPACKED_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_SKIN_FILES: usize = 48;
@@ -31,6 +32,8 @@ const BUILTIN_MANIFEST: &str = include_str!("../assets/skins/vice-pastel/skin.js
 const BUILTIN_PALMS: &str = include_str!("../assets/skins/vice-pastel/palms.svg");
 const BUILTIN_CRUISER: &str = include_str!("../assets/skins/vice-pastel/cruiser.svg");
 const BUILTIN_SIGN: &str = include_str!("../assets/skins/vice-pastel/vice-sign.svg");
+const BUILTIN_AURORA_MANIFEST: &str = include_str!("../assets/skins/aurora-glass/skin.json");
+const BUILTIN_AURORA_ORB: &str = include_str!("../assets/skins/aurora-glass/aurora-orb.svg");
 
 pub const LAYER_KINDS: [&str; 12] = [
     "sky", "sun", "clouds", "ocean", "grid", "palms", "image", "particles", "scanlines",
@@ -71,7 +74,10 @@ pub const REACTION_EFFECTS: [&str; 9] = [
     "scan-sweep",
     "neon-flicker",
 ];
-pub const AUDIO_STYLES: [&str; 4] = ["vice-sunset", "vice-splash", "vice-power-on", "vice-power-off"];
+pub const AUDIO_STYLES: [&str; 8] = [
+    "vice-sunset", "vice-splash", "vice-power-on", "vice-power-off",
+    "aurora-flow", "aurora-splash", "aurora-power-on", "aurora-power-off",
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -354,18 +360,40 @@ impl SkinManifest {
     }
 }
 
-pub fn builtin_manifest() -> Result<SkinManifest, String> {
-    let m: SkinManifest = serde_json::from_str(BUILTIN_MANIFEST)
-        .map_err(|e| format!("Встроенная шкурка повреждена: {e}"))?;
+pub fn is_builtin_skin(id: &str) -> bool {
+    BUILTIN_SKIN_IDS.contains(&id)
+}
+
+pub fn builtin_manifest_for(id: &str) -> Result<SkinManifest, String> {
+    let raw = match id {
+        "vice-pastel" => BUILTIN_MANIFEST,
+        "aurora-glass" => BUILTIN_AURORA_MANIFEST,
+        _ => return Err(format!("Встроенная шкурка {id:?} не найдена")),
+    };
+    let m: SkinManifest = serde_json::from_str(raw)
+        .map_err(|e| format!("Встроенная шкурка {id:?} повреждена: {e}"))?;
     m.validate()?;
     Ok(m)
 }
 
-pub fn builtin_asset(name: &str) -> Option<(String, Vec<u8>)> {
-    match name {
-        "palms.svg" => Some(("image/svg+xml; charset=utf-8".into(), BUILTIN_PALMS.as_bytes().to_vec())),
-        "cruiser.svg" => Some(("image/svg+xml; charset=utf-8".into(), BUILTIN_CRUISER.as_bytes().to_vec())),
-        "vice-sign.svg" => Some(("image/svg+xml; charset=utf-8".into(), BUILTIN_SIGN.as_bytes().to_vec())),
+pub fn builtin_manifest() -> Result<SkinManifest, String> {
+    builtin_manifest_for(BUILTIN_SKIN_ID)
+}
+
+pub fn builtin_manifests() -> Vec<SkinManifest> {
+    BUILTIN_SKIN_IDS
+        .iter()
+        .filter_map(|id| builtin_manifest_for(id).ok())
+        .collect()
+}
+
+pub fn builtin_asset(id: &str, name: &str) -> Option<(String, Vec<u8>)> {
+    let mime = "image/svg+xml; charset=utf-8";
+    match (id, name) {
+        ("vice-pastel", "palms.svg") => Some((mime.into(), BUILTIN_PALMS.as_bytes().to_vec())),
+        ("vice-pastel", "cruiser.svg") => Some((mime.into(), BUILTIN_CRUISER.as_bytes().to_vec())),
+        ("vice-pastel", "vice-sign.svg") => Some((mime.into(), BUILTIN_SIGN.as_bytes().to_vec())),
+        ("aurora-glass", "aurora-orb.svg") => Some((mime.into(), BUILTIN_AURORA_ORB.as_bytes().to_vec())),
         _ => None,
     }
 }
@@ -643,10 +671,10 @@ fn load_installed_at(root: &Path) -> Vec<SkinSummary> {
 }
 
 pub fn list_skins() -> Vec<SkinSummary> {
-    let mut out = Vec::new();
-    if let Ok(m) = builtin_manifest() {
-        out.push(SkinSummary { manifest: m, builtin: true });
-    }
+    let mut out: Vec<SkinSummary> = builtin_manifests()
+        .into_iter()
+        .map(|manifest| SkinSummary { manifest, builtin: true })
+        .collect();
     out.extend(load_installed_at(&skins_root()));
     out
 }
@@ -656,8 +684,8 @@ pub fn find_skin(id: &str) -> Result<(SkinSummary, Option<PathBuf>), String> {
 }
 
 fn find_skin_at(root: &Path, id: &str) -> Result<(SkinSummary, Option<PathBuf>), String> {
-    if id == BUILTIN_SKIN_ID {
-        let m = builtin_manifest()?;
+    if is_builtin_skin(id) {
+        let m = builtin_manifest_for(id)?;
         return Ok((SkinSummary { manifest: m, builtin: true }, None));
     }
     if !valid_slug(id) {
@@ -681,8 +709,8 @@ pub fn catalog_json(active: &str, skin_sounds: bool, skin_volume: u8) -> Value {
 
 fn catalog_json_at(root: &Path, active: &str, skin_sounds: bool, skin_volume: u8) -> Value {
     let mut skins = Vec::new();
-    if let Ok(m) = builtin_manifest() {
-        skins.push(summary_json(&m, true, active == BUILTIN_SKIN_ID));
+    for m in builtin_manifests() {
+        skins.push(summary_json(&m, true, active == m.id));
     }
     for item in load_installed_at(root) {
         skins.push(summary_json(&item.manifest, false, active == item.manifest.id));
@@ -745,8 +773,8 @@ fn asset_bytes_at(root: &Path, id: &str, name: &str) -> Result<(String, Vec<u8>)
         return Err("Некорректный путь ассета".into());
     }
     let mime = mime_for_asset(name).ok_or_else(|| "Тип ассета не разрешён".to_string())?;
-    if id == BUILTIN_SKIN_ID {
-        return builtin_asset(name).ok_or_else(|| "Ассет не найден".to_string());
+    if is_builtin_skin(id) {
+        return builtin_asset(id, name).ok_or_else(|| "Ассет не найден".to_string());
     }
     let dir = root.join(id);
     let skin = find_skin_at(root, id)?.0;
@@ -819,7 +847,7 @@ fn import_zip_at(root: &Path, bytes: &[u8]) -> Result<SkinManifest, String> {
     let manifest: SkinManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("Некорректный skin.json: {e}"))?;
     manifest.validate()?;
-    if manifest.id == BUILTIN_SKIN_ID {
+    if is_builtin_skin(&manifest.id) {
         return Err("id встроенной шкурки нельзя переопределить".into());
     }
     let declared = manifest.asset_names();
@@ -881,7 +909,7 @@ pub fn delete_skin(id: &str) -> Result<(), String> {
 }
 
 fn delete_skin_at(root: &Path, id: &str) -> Result<(), String> {
-    if id == DEFAULT_SKIN_ID || id == BUILTIN_SKIN_ID {
+    if id == DEFAULT_SKIN_ID || is_builtin_skin(id) {
         return Err("Встроенную шкурку удалить нельзя".into());
     }
     if !valid_slug(id) {
@@ -943,6 +971,32 @@ impl SkinSoundKind {
             Self::Spatial => "spatial",
         }
     }
+}
+
+/// Resolves the audio style a skin declares for a soundscape event.
+/// `None` means "no skin style" (default Audio Engine timbre) ? UI and
+/// spatial sounds always use the shared timbre, as do skins without audio.
+pub fn sound_style_for(active: &str, kind: SkinSoundKind) -> Option<String> {
+    if active == DEFAULT_SKIN_ID {
+        return None;
+    }
+    let manifest = if is_builtin_skin(active) {
+        builtin_manifest_for(active).ok()?
+    } else {
+        find_skin(active).ok()?.0.manifest
+    };
+    let audio = manifest.audio?;
+    if !audio.enabled {
+        return None;
+    }
+    let style = match kind {
+        SkinSoundKind::Ambient => audio.ambient?,
+        SkinSoundKind::Splash => audio.splash?,
+        SkinSoundKind::PowerOn => audio.power_on?,
+        SkinSoundKind::PowerOff => audio.power_off?,
+        _ => return None,
+    };
+    Some(style)
 }
 
 const SKIN_SOUND_RATE: u32 = 48_000;
@@ -1085,6 +1139,32 @@ fn finalize_sound(samples: Vec<f32>, gain: f32) -> Result<AudioBuffer, String> {
 
 /// Renders an original skin sound offline with the Audio Engine primitives.
 pub fn render_skin_sound(kind: SkinSoundKind, pan: f32) -> Result<AudioBuffer, String> {
+    render_skin_sound_styled(kind, pan, None)
+}
+
+/// Like [`render_skin_sound`], with an optional manifest audio style
+/// (`vice-sunset`, `aurora-flow`, `aurora-splash`, …). Unknown styles fail closed.
+pub fn render_skin_sound_styled(
+    kind: SkinSoundKind,
+    pan: f32,
+    style: Option<&str>,
+) -> Result<AudioBuffer, String> {
+    let style = style.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(s) = style {
+        if !AUDIO_STYLES.contains(&s) {
+            return Err(format!("Неизвестный стиль звука шкурки {s:?}"));
+        }
+    }
+    match (kind, style) {
+        (SkinSoundKind::Ambient, Some("aurora-flow")) => render_aurora_ambient(),
+        (SkinSoundKind::Splash, Some("aurora-splash")) => render_aurora_splash(pan),
+        (SkinSoundKind::PowerOn, Some("aurora-power-on")) => render_aurora_power_on(pan),
+        (SkinSoundKind::PowerOff, Some("aurora-power-off")) => render_aurora_power_off(pan),
+        _ => render_skin_sound_vice(kind, pan),
+    }
+}
+
+fn render_skin_sound_vice(kind: SkinSoundKind, pan: f32) -> Result<AudioBuffer, String> {
     let rate = SKIN_SOUND_RATE;
     let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
     match kind {
@@ -1199,6 +1279,91 @@ pub fn render_skin_sound(kind: SkinSoundKind, pan: f32) -> Result<AudioBuffer, S
     }
 }
 
+fn render_aurora_ambient() -> Result<AudioBuffer, String> {
+    let rate = SKIN_SOUND_RATE;
+    let loop_frames = (8.0 * 4.0 * 60.0 / 96.0 * rate as f32).round() as usize;
+    let mut out = vec![0.0f32; loop_frames * 2];
+    let chords: [&[f32]; 4] = [
+        &[261.63, 329.63, 392.0, 493.88],
+        &[220.0, 261.63, 329.63, 392.0],
+        &[174.61, 220.0, 261.63, 329.63],
+        &[196.0, 246.94, 293.66, 329.63],
+    ];
+    let sec_per_chord = 5.0f32;
+    for (c, notes) in chords.iter().enumerate() {
+        let start = c as f32 * sec_per_chord;
+        for (n, f) in notes.iter().enumerate() {
+            let mut temp = vec![0.0f32; out.len()];
+            add_tone(&mut temp, loop_frames, rate, 0.0, sec_per_chord - 0.1, *f, *f, 0.034, (n as f32 - 1.5) * 0.38, 4, 0.55, 1.3);
+            let offset = (start * rate as f32).round() as usize;
+            for i in 0..loop_frames {
+                if temp[i * 2] != 0.0 || temp[i * 2 + 1] != 0.0 {
+                    let dst = (offset + i) % loop_frames;
+                    out[dst * 2] += temp[i * 2];
+                    out[dst * 2 + 1] += temp[i * 2 + 1];
+                }
+            }
+        }
+        let sub = notes[0] * 0.5;
+        add_tone(&mut out, loop_frames, rate, start, sec_per_chord - 0.2, sub, sub, 0.055, 0.0, 0, 0.35, 1.1);
+        for step in 0..8 {
+            let f = notes[(step + c) % notes.len()] * if step % 4 == 3 { 4.0 } else { 2.0 };
+            let t = start + step as f32 * 0.3125;
+            let pan = if step % 2 == 0 { -0.45 } else { 0.45 };
+            add_tone(&mut out, loop_frames, rate, t, 0.4, f, f, 0.022, pan, 4, 0.004, 0.34);
+        }
+        // Two glassy high sparkles per chord.
+        for (k, mul) in [1.0f32, 1.5].iter().enumerate() {
+            let f = notes[notes.len() - 1] * 4.0 * mul;
+            add_tone(&mut out, loop_frames, rate, start + 1.25 + k as f32 * 2.1, 0.42, f, f, 0.014, if k == 0 { 0.55 } else { -0.55 }, 4, 0.004, 0.36);
+        }
+    }
+    add_noise_bed(&mut out, loop_frames, rate, 0.04, 0x4155_524F, true);
+    finalize_sound(out, 0.85)
+}
+
+fn render_aurora_splash(pan: f32) -> Result<AudioBuffer, String> {
+    let rate = SKIN_SOUND_RATE;
+    let frames = (3.4 * rate as f32) as usize;
+    let mut out = vec![0.0f32; frames * 2];
+    for (n, f) in [261.63f32, 329.63, 392.0, 493.88, 587.33].iter().enumerate() {
+        add_tone(&mut out, frames, rate, 0.0, 2.9, *f, *f, 0.042, (n as f32 - 2.0) * 0.26, 1, 0.35, 1.2);
+    }
+    let arp = [523.25f32, 659.25, 783.99, 987.77, 1174.66, 1318.51, 1567.98, 1975.53, 2349.32];
+    for (i, f) in arp.iter().enumerate() {
+        add_tone(&mut out, frames, rate, 0.06 + i as f32 * 0.165, 0.5, *f, *f, 0.07, pan * 0.4 + if i % 2 == 0 { -0.35 } else { 0.35 }, 4, 0.003, 0.4);
+    }
+    add_tone(&mut out, frames, rate, 0.0, 2.6, 60.0, 110.0, 0.09, 0.0, 0, 0.6, 1.2);
+    add_tone(&mut out, frames, rate, 2.15, 0.85, 2637.02, 2637.02, 0.045, 0.3, 4, 0.003, 0.75);
+    add_tone(&mut out, frames, rate, 2.3, 0.75, 3135.96, 3135.96, 0.03, -0.3, 4, 0.003, 0.65);
+    finalize_sound(out, 0.9)
+}
+
+fn render_aurora_power_on(pan: f32) -> Result<AudioBuffer, String> {
+    let rate = SKIN_SOUND_RATE;
+    let frames = (1.25 * rate as f32) as usize;
+    let mut out = vec![0.0f32; frames * 2];
+    for (i, f) in [392.0f32, 523.25, 659.25, 783.99, 1046.5].iter().enumerate() {
+        add_tone(&mut out, frames, rate, i as f32 * 0.065, 0.62, *f, *f * 1.002, 0.075, pan * 0.3 + (i as f32 - 2.0) * 0.18, 4, 0.005, 0.5);
+    }
+    add_tone(&mut out, frames, rate, 0.0, 0.85, 80.0, 420.0, 0.08, 0.0, 1, 0.12, 0.4);
+    for (n, f) in [130.81f32, 164.81, 196.0, 261.63].iter().enumerate() {
+        add_tone(&mut out, frames, rate, 0.12, 0.8, *f, *f, 0.05, (n as f32 - 1.5) * 0.25, 0, 0.2, 0.5);
+    }
+    finalize_sound(out, 0.85)
+}
+
+fn render_aurora_power_off(pan: f32) -> Result<AudioBuffer, String> {
+    let rate = SKIN_SOUND_RATE;
+    let frames = (1.05 * rate as f32) as usize;
+    let mut out = vec![0.0f32; frames * 2];
+    for (i, f) in [1046.5f32, 783.99, 659.25, 523.25, 392.0].iter().enumerate() {
+        add_tone(&mut out, frames, rate, i as f32 * 0.09, 0.5, *f, *f * 0.998, 0.07, pan * 0.3 + (2.0 - i as f32) * 0.18, 4, 0.004, 0.42);
+    }
+    add_tone(&mut out, frames, rate, 0.0, 0.9, 90.0, 42.0, 0.12, 0.0, 0, 0.02, 0.7);
+    finalize_sound(out, 0.8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1238,15 +1403,21 @@ mod tests {
 
     #[test]
     fn builtin_manifest_is_valid_and_original_assets_are_safe() {
-        let m = builtin_manifest().unwrap();
-        assert_eq!(m.id, BUILTIN_SKIN_ID);
-        assert!(m.layers.len() >= 8);
-        assert!(m.audio.is_some());
-        for name in m.asset_names() {
-            let (_, bytes) = builtin_asset(&name).expect("builtin asset");
-            let clean = sanitize_svg(&bytes).expect("builtin svg sanitises");
-            assert!(clean.contains("<svg"));
+        let all = builtin_manifests();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, "vice-pastel");
+        assert_eq!(all[1].id, "aurora-glass");
+        for m in &all {
+            assert!(m.layers.len() >= 8, "{}", m.id);
+            assert!(m.audio.is_some(), "{}", m.id);
+            for name in m.asset_names() {
+                let (_, bytes) = builtin_asset(&m.id, &name).expect("builtin asset");
+                let clean = sanitize_svg(&bytes).expect("builtin svg sanitises");
+                assert!(clean.contains("<svg"));
+            }
         }
+        let v = builtin_manifest().unwrap();
+        assert_eq!(v.id, BUILTIN_SKIN_ID);
     }
 
     #[test]
@@ -1276,7 +1447,7 @@ mod tests {
         assert_eq!(cat["active"], "qa-skin");
         assert!(cat["skins"].as_array().unwrap().iter().any(|s| s["id"] == "qa-skin" && s["active"] == true));
         assert!(asset_bytes_at(&root, "qa-skin", "palms.svg").is_err());
-        let (_, icon) = builtin_asset("palms.svg").unwrap();
+        let (_, icon) = builtin_asset(BUILTIN_SKIN_ID, "palms.svg").unwrap();
         assert_eq!(asset_bytes_at(&root, BUILTIN_SKIN_ID, "palms.svg").unwrap().1, icon);
         delete_skin_at(&root, "qa-skin").unwrap();
         assert!(find_skin_at(&root, "qa-skin").is_err());
@@ -1331,5 +1502,34 @@ mod tests {
         let s = a1.samples();
         assert!(s[0].abs() < 0.5 && s[1].abs() < 0.5);
         assert!(s[s.len() - 2].abs() < 0.5 && s[s.len() - 1].abs() < 0.5);
+
+        // Aurora style set: deterministic, bounded, distinct from vice.
+        for (kind, style) in [
+            (SkinSoundKind::Ambient, "aurora-flow"),
+            (SkinSoundKind::Splash, "aurora-splash"),
+            (SkinSoundKind::PowerOn, "aurora-power-on"),
+            (SkinSoundKind::PowerOff, "aurora-power-off"),
+        ] {
+            let x = render_skin_sound_styled(kind, 0.2, Some(style)).unwrap();
+            let y = render_skin_sound_styled(kind, 0.2, Some(style)).unwrap();
+            assert_eq!(x.samples(), y.samples(), "{style} deterministic");
+            assert!(x.peak() > 0.01 && x.peak() <= 0.98, "{style} peak {}", x.peak());
+            assert!(x.samples().iter().all(|v| v.is_finite()));
+            assert!(x.duration_seconds() > 0.05);
+        }
+        let flow = render_skin_sound_styled(SkinSoundKind::Ambient, 0.0, Some("aurora-flow")).unwrap();
+        assert!((flow.duration_seconds() - 20.0).abs() < 0.02);
+        assert_ne!(flow.samples(), a1.samples());
+        assert!(render_skin_sound_styled(SkinSoundKind::Click, 0.0, Some("bogus")).is_err());
+
+        // Style resolution follows the active skin manifest.
+        assert_eq!(sound_style_for("vice-pastel", SkinSoundKind::Ambient).as_deref(), Some("vice-sunset"));
+        assert_eq!(sound_style_for("aurora-glass", SkinSoundKind::Ambient).as_deref(), Some("aurora-flow"));
+        assert_eq!(sound_style_for("aurora-glass", SkinSoundKind::Splash).as_deref(), Some("aurora-splash"));
+        assert_eq!(sound_style_for("aurora-glass", SkinSoundKind::PowerOn).as_deref(), Some("aurora-power-on"));
+        assert_eq!(sound_style_for("aurora-glass", SkinSoundKind::PowerOff).as_deref(), Some("aurora-power-off"));
+        assert!(sound_style_for("aurora-glass", SkinSoundKind::Click).is_none());
+        assert!(sound_style_for("default", SkinSoundKind::Ambient).is_none());
+        assert!(sound_style_for("no-such-skin", SkinSoundKind::Ambient).is_none());
     }
 }

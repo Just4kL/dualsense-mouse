@@ -209,6 +209,17 @@ body.has-skin .topbar .save-pill { background: color-mix(in srgb, var(--skin-sur
   object-fit: contain;
   animation: skin-cruiser-drive calc(19s / var(--sk-speed, 1)) linear infinite;
 }
+#skin-stage .skin-kind-image[data-layer="rings"] {
+  align-items: center;
+  justify-content: center;
+  mix-blend-mode: screen;
+}
+#skin-stage .skin-kind-image[data-layer="rings"] img {
+  width: min(56vw, 620px);
+  max-height: 68vh;
+  opacity: 0.92;
+  animation: skin-ring-drift calc(26s / var(--sk-speed, 1)) linear infinite;
+}
 #skin-stage .skin-kind-image[data-layer="sign"] { align-items: flex-start; justify-content: flex-end; padding: 7vh 4vw 0 0; }
 #skin-stage .skin-kind-image[data-layer="sign"] img {
   width: min(32vw, 420px);
@@ -300,6 +311,11 @@ body.has-skin .app.is-skin-parallax { transition: transform 160ms ease-out; }
 @keyframes skin-ocean-shimmer { from { background-position: 0 0; } to { background-position: 0 48px; } }
 @keyframes skin-grid-scroll { from { background-position: 0 0, 0 0; } to { background-position: 0 48px, 0 0; } }
 @keyframes skin-palm-sway { from { transform: rotate(-0.7deg) scale(1.01); } to { transform: rotate(0.8deg) scale(1.015); } }
+@keyframes skin-ring-drift {
+  0% { transform: rotate(0deg) scale(1); opacity: 0.82; }
+  50% { transform: rotate(180deg) scale(1.025); opacity: 0.94; }
+  100% { transform: rotate(360deg) scale(1); opacity: 0.82; }
+}
 @keyframes skin-cruiser-drive {
   0% { transform: translateX(-42vw) translateY(0) scale(0.92); }
   50% { transform: translateX(38vw) translateY(-2px) scale(0.96); }

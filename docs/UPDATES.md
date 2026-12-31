@@ -1446,3 +1446,20 @@ Authentication для внутренней ротации токена подп�
   при выключенном звуке, разведены splash/power-on/power-off без наложения,
   в `vice-pastel` добавлен слой `cruiser.svg` (11 слоёв, 3 SVG), DOOM
   исключён из installer/QA/доков.
+
+## Шкурки: вторая встроенная `aurora-glass` и звуковые стили (0.2.12-beta.3)
+
+- Встроенная шкурка `aurora-glass` («Aurora Glass · PS Pulse»): 8 слоёв
+  (`sky`, `aurora`, `orb`, `clouds`, `rings`, `particles`, `scanlines`,
+  `vignette`), 12 реакций, оригинальный SVG `aurora-orb.svg` (стеклянные
+  кольца, blend `screen`, медленное вращение `skin-ring-drift`); палитра
+  `#070B1C`/`#101A3A`/`#5CE1E6`/`#9B8CFF`.
+- Audio Engine: манифест `audio` активной шкурки выбирает стиль синтеза
+  (`sound_style_for` → `render_skin_sound_styled`): `vice-sunset/splash/
+  power-on/off` для `vice-pastel`, `aurora-flow` (20 с), `aurora-splash`
+  (3,4 с), `aurora-power-on`, `aurora-power-off` для `aurora-glass`;
+  UI/пространственные звуки — общая подложка. Dry-run API отдаёт
+  `audio.style`; неизвестный стиль — fail closed.
+- QA: API-проверки второй встроенной шкурки (каталог, манифест, SVG-ассет,
+  стили звука, запрет удаления) и CDP-переключение
+  `vice-pastel` → `aurora-glass` → `default` (3 пункта в селекторе).
