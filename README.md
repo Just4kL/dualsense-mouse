@@ -7,7 +7,7 @@
 окна, передачей управления играм, анимированными шкурками, собственным
 **Audio Engine** и генеративной музыкой.
 
-**Текущая версия:** `0.2.13-beta.1` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
+**Текущая версия:** `0.2.13-beta.2` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
 
 > **Состав релиза:** без DOOM (с RC9.8 `doom.exe`/`doom1.wad` не входят в MSI и portable-сборку)
 > и **без драйвера** — виртуальный HID-драйвер развивается и выпускается отдельной
@@ -50,17 +50,22 @@
   splash / power-on / power-off, UI-клики, hover, переходы, ошибки и пространственные
   акценты; громкость и предпросмотр звуков в карточке шкурки.
 - 🧩 **Расширения и голосовой оператор.**
-  **Swipe-KeyPad** — виртуальная клавиатура со свайп-вводом RU/EN (словарь 75 000 RU +
-  65 000 EN, предсказания, быстрые ответы, D-pad-перебежки);
+  **Swipe-KeyPad** — премиальная виртуальная клавиатура со свайп-вводом RU/EN
+  (словарь 75 000 RU + 65 000 EN, предсказания, быстрые ответы, D-pad-перебежки);
+  запускается по **лицензионному токену**: обязательная подпись RSA-3072 PSS с
+  ограниченной ротацией (`DSM-ROT1`, ≤ 400 суток), привязка к устройству, явный
+  грант на id и версии расширения, проверяет **только основная программа** —
+  расширение не получает и не подделывает токен;
   **Jarvis / STT** — офлайн-диктовка и голосовые команды RU/EN (tinyasr, без сети,
   запись 30–300 с, аудио только в RAM, подтверждение shell-команд).
 - 🎯 **Игровая отдача.** Подсветка и вибрация DualSense/DualShock 4, адаптивные
   триггеры, гироскоп-прицеливание (бета), телеметрия и отдача **Forza Horizon 5/6**
   через Data Out, энергосбережение Bluetooth.
 - 🛡️ **Безопасность и приватность по умолчанию.** Всё офлайн, без телеметрии и сети
-  (кроме проверки обновлений), подписанные обновления RSA-3072 PSS (с ключами ротации),
-  проверка Windows Defender, PIN-гейт по желанию, атомарный откат обновлений, строгие
-  лимиты и CSP для шкурок и расширений.
+  (кроме проверки обновлений), подписанные обновления и лицензии RSA-3072 PSS
+  (кольца ключей + `DSM-ROT1` с ограничением ротации), проверка Windows Defender,
+  PIN-гейт по желанию, атомарный откат обновлений, строгие лимиты и CSP для шкурок
+  и расширений.
 - ⚡ **Лёгкость.** ~26 МБ RAM в трее, Rust + Win32 API, веб-UI в браузере; ноль
   зависимостей в аудио-ядре.
 - 🖥️ **Впереди — Just4Sense OS.** Собственный 2D + псевдо-3D векторный рендерер сцены
@@ -71,28 +76,48 @@
 
 ---
 
-## 🆕 Что нового в 0.2.13-beta.1
+## 🆕 Что нового в 0.2.13-beta.2
 
-- **Генеративный Song Engine** (`crates/dsm-audio/src/song.rs`): стилевой профиль →
-  стилевой вектор (`StyleModel::train`, кондиционирование `StyleCard`), план формы
-  (22 такта), гармония (трезвучия, септаккорды, ноны, add9, sus4), сэмплируемые мотивы
-  (ритм-ячейки + марков по ступеням + аккордовые тона) и трансформации (transpose,
-  invert, retrograde, ornament, thin, octave), оркестровка, барабаны, FX-слои,
-  бесшовный луп.
-- **Четыре разных песни по умолчанию** для 4 картриджей «Электроники» (`song-racer`,
-  `song-toon`, `song-kitchen`, `song-ocean`); старые явные темы (`tokyo-drift`,
-  `variant-1..5`, `master-*`, `learned-*`) сохранены.
-- UI «Электроники»: 4 новые темы в селекторе, блок «Песня» в карточке плана (стиль,
-  жанр, теги, секции, мотивы, условие), ожидание подготовки песен в CDP-тестах.
-- Планы следующих этапов: [`docs/SONG-ENGINE.md`](docs/SONG-ENGINE.md),
+- **Лицензионные токены платных расширений — проверяет только основная программа.**
+  В `LicenseClaims` добавлен список явных грантов `extensions: [{id, min_version,
+  max_version, plan}]`: запуск платного расширения требует совпадения id и
+  диапазона версий; голого `entitlements` или токена без `extensions`
+  недостаточно. Для платных расширений принимается **только** конверт `DSM-ROT1`
+  (делегированный ключ с сертификатом корня, окно `issued..valid_until ± 1 сутки`,
+  срок жизни ≤ 400 суток) — прямой `DSM-SIG2`/raw отклоняется; `expires_at`
+  обязателен и ограничен 400 сутками. Привязка к устройству (CNG
+  `device_thumbprint`), подпись RSA-3072 PSS (`DSM-ENTITLEMENT-TOKEN-V1`, кольцо
+  `LICENSE_SIGNING_KEYS`) проверяются до разбора JSON; подделать или подобрать
+  токен нельзя. Встроенный список `PAID_EXTENSION_IDS` не даёт обойти гейт
+  правкой `premium: false` в `extension.json`.
+- **Swipe-KeyPad гейтится токеном.** Включение платного расширения без действующего
+  токена отклоняется, супервизор не запускает (и останавливает) нелицензированный
+  процесс. Токен ставится в «Настройки → Расширения → Лицензионный токен» (файлы
+  `.json` + `.sig`) или через `POST /api/extensions/license`; хранится в
+  `<data_dir>\licenses\extensions\<id>.json/.sig` либо берётся из общей лицензии
+  с явным грантом `extensions` (тоже `DSM-ROT1`). Процесс расширения токен не
+  получает и сам его не проверяет. Статус `unlicensed`, бейдж «Токен принят»,
+  блокировка переключателя до установки токена.
+- **Выпуск токенов.** `scripts\new-extension-token.ps1` — персональный токен с
+  привязкой к устройству, явным грантом на версии и обязательной
+  `DSM-ROT1`-подписью (по умолчанию 365 дней, ротация каждые 180 дней, без
+  корня/токена ротации скрипт падает); `scripts\sign-license-token.ps1` получил
+  `-ForceNewToken` и `-RequireRotation`.
+- **Релиз без DOOM и без драйвера:** `doom.exe`/`doom1.wad` удалены из `dist/`;
+  драйвер развивается в ветке
+  [`extensions/driver`](https://github.com/Just4kL/dualsense-mouse/tree/extensions/driver);
+  `update-manifest.json` не содержит `hid-driver`.
+- **Генеративный Song Engine** (из 0.2.13-beta.1): 4 стилевых песни по умолчанию
+  для картриджей «Электроники» (`song-racer`, `song-toon`, `song-kitchen`,
+  `song-ocean`), блок «Песня» в UI, планы
+  [`docs/SONG-ENGINE.md`](docs/SONG-ENGINE.md),
   [`docs/TEMPO-READER.md`](docs/TEMPO-READER.md),
   [`docs/STUDIO-FX-51.md`](docs/STUDIO-FX-51.md),
   [`docs/SKINS-V2.md`](docs/SKINS-V2.md),
   [`docs/JUST4SENSE-OS.md`](docs/JUST4SENSE-OS.md),
   [`docs/ROADMAP-PLAYSTATION-OS.md`](docs/ROADMAP-PLAYSTATION-OS.md).
-- Предыдущие шаги линейки 0.2.12: встроенная шкурка `aurora-glass`, собственные звуковые
-  стили на шкурку (`aurora-flow/splash/power-on/off`), громкость оболочки и предпросмотр
-  7 звуков; см. [`docs/release-notes-0.2.13-beta.1.md`](docs/release-notes-0.2.13-beta.1.md).
+- Подробно — [`docs/release-notes-0.2.13-beta.2.md`](docs/release-notes-0.2.13-beta.2.md)
+  и [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md).
 
 ---
 
@@ -115,17 +140,17 @@
 ## 📦 Установка и обновление
 
 Готовые файлы — в [GitHub Releases](https://github.com/Just4kL/dualsense-mouse/releases)
-(тег `v0.2.13-beta.1`, Pre-release):
+(тег `v0.2.13-beta.2`, Pre-release):
 
-- `DualSenseMouse-0.2.13-beta.1-x64.msi` — per-user установщик (WiX, без прав администратора);
-- `DualSenseMouse-0.2.13-beta.1-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
+- `DualSenseMouse-0.2.13-beta.2-x64.msi` — per-user установщик (WiX, без прав администратора);
+- `DualSenseMouse-0.2.13-beta.2-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
   `DualSenseMouse.exe` + `.sig`, `dsm-security.exe` + `.sig`;
 - `swipe-keypad-0.3.2.zip`, `stt-0.2.7.zip` — модули расширений (обновления из
-  «Настройки → Обновления»);
+  «Настройки → Обновления»); для Swipe-KeyPad нужен лицензионный токен;
 - `update-manifest.json` + `update-manifest.json.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.13-beta.1-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.13-beta.2-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -151,6 +176,11 @@ msiexec /i dist\DualSenseMouse-0.2.13-beta.1-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 - **Авто-восстановление (rollback)** расширений и основной программы при ошибке
   запуска/установки. Подробно — [`docs/TRUST.md`](docs/TRUST.md),
   [`docs/UPDATES.md`](docs/UPDATES.md), [`docs/ROLLBACK.md`](docs/ROLLBACK.md).
+- **Лицензии расширений:** токен платного расширения принимается только основной
+  программой после проверки подписи (кольцо ключей лицензий, обязательный
+  `DSM-ROT1` с ограничением ротации), привязки к устройству, явного гранта
+  `extensions` (id + диапазон версий) и срока действия; невалидный токен не
+  заменяет установленный, процесс расширения токен не получает.
 
 ---
 
@@ -172,6 +202,8 @@ powershell -File scripts\sign-release-binaries.ps1
 powershell -File installer\build-msi.ps1
 powershell -File scripts\build-update-manifest.ps1   # без драйвера; -IncludeDriver — только в ветке extensions/driver
 # portable zip: DualSenseMouse.exe + .sig + dsm-security.exe + .sig (без DOOM/драйвера) -> повторить build-update-manifest.ps1
+# токен для Swipe-KeyPad (нужен ключ лицензий вне репозитория):
+powershell -ExecutionPolicy Bypass -File scripts\new-extension-token.ps1 -ExtensionId swipe-keypad -MinVersion 0.3.0 -MaxVersion 0.3.99 -OutDir dist\tokens
 ```
 
 QA:
@@ -181,10 +213,10 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```
 
-Текущая база QA `0.2.13-beta.1`: `cargo test --workspace --locked` — 699 passed,
-0 failed, 5 ignored; `suite-web-ui.ps1` — 246/246; `quietloop quick` — PASS; живые
-прогоны WASAPI (Song Engine, шкурки) — OK. Ключи подписи обновлений и лицензий
-хранятся вне репозитория (`docs/UPDATES.md`).
+Текущая база QA `0.2.13-beta.2`: `cargo test --workspace --locked` — 715 passed,
+0 failed, 5 ignored; `suite-web-ui.ps1` — 250/250 (246 базовых + 4 проверки токенов
+расширений); `quietloop quick` — PASS; живые прогоны WASAPI (Song Engine, шкурки) —
+OK. Ключи подписи обновлений и лицензий хранятся вне репозитория (`docs/UPDATES.md`).
 
 ---
 
@@ -201,8 +233,10 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 - Игровая отдача Forza Horizon 5/6 проверена unit-тестами, синтетическими UDP-пакетами
   Data Out и host/VM QA; в реальной игре на машине разработчика не проверялась
   (см. [`docs/GAME-FEEDBACK.md`](docs/GAME-FEEDBACK.md)).
-- TPM-путь ключа устройства и Windows Hello/WebAuthn не протестированы; платежи не
-  подключены, Swipe-KeyPad не гейтится лицензией (готовится контур токенов расширений).
+- TPM-путь ключа устройства и Windows Hello/WebAuthn не протестированы; платёжный
+  сервер не подключён — токены Swipe-KeyPad выпускаются скриптом
+  `scripts\new-extension-token.ps1` с ключом лицензий вне репозитория; гейтинг
+  Swipe-KeyPad работает по подписанному токену (см. [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md)).
 - Релизные артефакты не содержат DOOM; локальный запуск возможен только при наличии
   файлов у пользователя.
 
@@ -228,11 +262,12 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
   [`docs/ORCHESTRA.md`](docs/ORCHESTRA.md) — Master Orchestra.
 - [`docs/VOICE-OPERATOR.md`](docs/VOICE-OPERATOR.md), [`docs/STT.md`](docs/STT.md),
   [`docs/SWIPE-KEYPAD.md`](docs/SWIPE-KEYPAD.md), [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) —
-  расширения и голосовой оператор.
+  расширения, лицензионные токены платных расширений и голосовой оператор;
+  [`docs/STEAM-LICENSE.md`](docs/STEAM-LICENSE.md) — лицензирование и Steam.
 - [`docs/UPDATES.md`](docs/UPDATES.md), [`docs/TRUST.md`](docs/TRUST.md),
   [`docs/ROLLBACK.md`](docs/ROLLBACK.md) — обновления, безопасность, откат;
   [`docs/UPDATES.md`](docs/UPDATES.md) также содержит историю релизов.
-- [`docs/release-notes-0.2.13-beta.1.md`](docs/release-notes-0.2.13-beta.1.md) —
+- [`docs/release-notes-0.2.13-beta.2.md`](docs/release-notes-0.2.13-beta.2.md) —
   release notes текущей версии; полный список — в [`docs/UPDATES.md`](docs/UPDATES.md)
   и [`docs/CHANGELOG.md`](docs/CHANGELOG.md) (архив подробной истории).
 

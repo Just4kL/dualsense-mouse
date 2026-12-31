@@ -1,21 +1,26 @@
-//! Payment-ready paid-feature license tokens (future use).
+//! Paid-feature license tokens and host-only extension grants.
 //!
-//! Contract with a future payment/license server:
-//! * the server issues a JSON token (`license.json`) and a detached
-//!   RSA-3072 PSS/SHA-256 signature (`license.sig`, domain
-//!   `DSM-ENTITLEMENT-TOKEN-V1\0`) after successful payment;
-//! * the token lists paid `entitlements` (e.g. `swipe-keypad`) and is bound to
-//!   this device via `device_thumbprint` — SHA-256 of the CNG device public
-//!   key (see `crate::device_key`). The server can verify possession by asking
-//!   the client to sign a random challenge (`dsm-security.exe
-//!   sign-challenge`);
-//! * the app verifies the pinned license public key, device binding and
-//!   validity period offline. Copying the license files to another PC fails.
+//! Contract with the payment/license server (or the offline issuance scripts):
+//! * a JSON token + detached RSA-3072 PSS/SHA-256 signature (domain
+//!   `DSM-ENTITLEMENT-TOKEN-V1\0`) grant `entitlements` and/or explicit
+//!   `extensions` (`{ id, min_version, max_version, plan }`);
+//! * the token is bound to this device via `device_thumbprint` — SHA-256 of
+//!   the CNG device public key (see `crate::device_key`). The server can verify
+//!   possession by asking the client to sign a random challenge
+//!   (`dsm-security.exe sign-challenge`);
+//! * the main app verifies the pinned license key ring (including short-lived
+//!   `DSM-ROT1` rotating tokens certified by a pinned root key), device
+//!   binding, validity period, extension id and covered version range offline.
+//!   Copying the files to another PC fails;
+//! * paid (`premium: true`) extensions are gated by the host: a dedicated
+//!   token lives in `<data_dir>\licenses\extensions\<id>.json/.sig` (or the
+//!   main `licenses/license.json/.sig` carries an `extensions` grant). The
+//!   extension process never receives or validates the token. Base features
+//!   remain ungated in the Direct edition.
 //!
-//! No gating of existing features is enabled yet: this module is the secure
-//! foundation for future paid modules. A production server must be the source
-//! of truth for payments/refunds/revocations; the local token is only an
-//! offline cache with a limited lifetime.
+//! A production server must be the source of truth for payments/refunds/
+//! revocations; the local token is only an offline cache with a limited
+//! lifetime.
 
 #![allow(dead_code)]
 
@@ -24,6 +29,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 /// Public part of the dedicated license-signing key. Keep in sync with
 /// `scripts/new-license-signing-key.ps1`; private key stays on the server /
@@ -58,6 +65,23 @@ pub struct LicenseClaims {
     pub expires_at: Option<u64>,
     #[serde(default)]
     pub nonce: String,
+    /// Paid extension grants: id + covered version range (host-validated).
+    #[serde(default)]
+    pub extensions: Vec<ExtensionGrant>,
+}
+
+/// Grant for one paid extension: the extension id and the version range a
+/// purchase covers (`min_version <= extension.version <= max_version`).
+/// Empty bounds mean "unbounded". `plan` is an optional label (`paid`, `pro`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtensionGrant {
+    pub id: String,
+    #[serde(default)]
+    pub min_version: Option<String>,
+    #[serde(default)]
+    pub max_version: Option<String>,
+    #[serde(default)]
+    pub plan: Option<String>,
 }
 
 fn now_secs() -> u64 {
@@ -104,6 +128,43 @@ fn validate_claims(claims: &LicenseClaims, device_thumbprint: &str, now: u64) ->
             return Err(format!("некорректная возможность в лицензии: «{e}»"));
         }
     }
+    if claims.extensions.len() > 16 {
+        return Err("слишком много расширений в лицензии".into());
+    }
+    for g in &claims.extensions {
+        if !valid_extension_id(&g.id) {
+            return Err(format!("некорректный идентификатор расширения в лицензии: «{}»", g.id));
+        }
+        let min = match &g.min_version {
+            Some(v) => Some(
+                crate::version::Version::parse(v)
+                    .ok_or_else(|| format!("некорректная min_version расширения {}: «{v}»", g.id))?,
+            ),
+            None => None,
+        };
+        let max = match &g.max_version {
+            Some(v) => Some(
+                crate::version::Version::parse(v)
+                    .ok_or_else(|| format!("некорректная max_version расширения {}: «{v}»", g.id))?,
+            ),
+            None => None,
+        };
+        if let (Some(a), Some(b)) = (&min, &max) {
+            if a > b {
+                return Err(format!("диапазон версий расширения {} перевёрнут", g.id));
+            }
+        }
+        if let Some(plan) = &g.plan {
+            if plan.is_empty()
+                || plan.len() > 32
+                || !plan
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            {
+                return Err(format!("некорректный план расширения {}: «{plan}»", g.id));
+            }
+        }
+    }
     if !valid_thumbprint(&claims.device_thumbprint) {
         return Err("некорректная привязка лицензии к устройству".into());
     }
@@ -125,19 +186,20 @@ fn validate_claims(claims: &LicenseClaims, device_thumbprint: &str, now: u64) ->
 }
 
 /// Verify a detached license token. `now` is unix time (pass current time or a
-/// fixed value in tests). Signature is checked BEFORE JSON parsing.
-pub fn verify_token(
+/// fixed value in tests). Signature is checked BEFORE JSON parsing. Returns
+/// the claims together with the verified signer (pinned root or rotating token).
+fn verify_token_with_signer(
     token_bytes: &[u8],
     signature: &[u8],
     device_thumbprint: &str,
     now: u64,
-) -> Result<LicenseClaims, String> {
+) -> Result<(LicenseClaims, crate::secure_pin::VerifiedSigner), String> {
     if token_bytes.is_empty() || token_bytes.len() > 64 * 1024 {
         return Err("файл лицензии пуст или слишком большой".into());
     }
     // 0.2.11-beta.3: accepts the rotating delegated-token envelope (DSM-ROT1,
     // time-windowed like a TOTP step) as well as DSM-SIG2 and legacy raw sigs.
-    crate::secure_pin::verify_rsa_pss_signature_ring_at(
+    let signer = crate::secure_pin::verify_rsa_pss_signature_ring_at(
         LICENSE_SIGNING_KEYS,
         "license-",
         LICENSE_TOKEN_DOMAIN,
@@ -149,7 +211,27 @@ pub fn verify_token(
     let claims: LicenseClaims =
         serde_json::from_slice(token_bytes).map_err(|_| "файл лицензии повреждён".to_string())?;
     validate_claims(&claims, device_thumbprint, now)?;
-    Ok(claims)
+    Ok((claims, signer))
+}
+
+/// Verify a detached license token (rotating, key-id or legacy raw signature).
+pub fn verify_token(
+    token_bytes: &[u8],
+    signature: &[u8],
+    device_thumbprint: &str,
+    now: u64,
+) -> Result<LicenseClaims, String> {
+    verify_token_with_signer(token_bytes, signature, device_thumbprint, now).map(|(claims, _)| claims)
+}
+
+/// Serialises token+signature pair installs/reads in this process (the web
+/// server handles requests on multiple threads). `write_atomic` also uses a
+/// unique temp suffix so two writers can never share one temp path.
+static LICENSE_STORE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn lock_store() -> MutexGuard<'static, ()> {
+    LICENSE_STORE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Install a server-signed license after verification. Atomic write of both
@@ -161,19 +243,23 @@ pub fn install_license(
     device_thumbprint: &str,
 ) -> Result<LicenseClaims, String> {
     let claims = verify_token(token_bytes, signature, device_thumbprint, now_secs())?;
+    let _guard = lock_store();
     let dir = licenses_dir(data_dir);
     fs::create_dir_all(&dir).map_err(|e| format!("не удалось создать папку лицензий: {e}"))?;
     write_atomic(&token_path(data_dir), token_bytes)?;
     write_atomic(&signature_path(data_dir), signature)?;
+    bump_extension_license_epoch();
     Ok(claims)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| "нет папки лицензий".to_string())?;
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
-        ".{}.tmp{}",
+        ".{}.tmp{}-{}",
         path.file_name().and_then(|s| s.to_str()).unwrap_or("lic"),
-        std::process::id()
+        std::process::id(),
+        seq
     ));
     {
         let mut f = fs::File::create(&tmp).map_err(|e| format!("не удалось записать лицензию: {e}"))?;
@@ -188,6 +274,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Load and verify the installed license (None = no license installed).
 pub fn load_installed(data_dir: &Path, device_thumbprint: &str) -> Result<Option<LicenseClaims>, String> {
+    let _guard = lock_store();
     let token = match fs::read(token_path(data_dir)) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -206,6 +293,238 @@ pub fn has_entitlement(data_dir: &Path, entitlement: &str) -> Result<bool, Strin
     Ok(load_installed(data_dir, &thumb)?
         .map(|c| c.entitlements.iter().any(|e| e == entitlement))
         .unwrap_or(false))
+}
+
+/// Checks a verified license's grant for `extension_id` at the installed
+/// `extension_version`. Only explicit `extensions` grants count (id + covered
+/// version range); a bare entitlement is never enough to launch a paid
+/// extension, and a grant for one extension never covers another.
+pub fn extension_grant(
+    claims: &LicenseClaims,
+    extension_id: &str,
+    extension_version: &str,
+) -> Result<ExtensionGrant, String> {
+    let installed = crate::version::Version::parse(extension_version)
+        .ok_or_else(|| format!("некорректная версия расширения {extension_id}: «{extension_version}»"))?;
+    let mut last_err = if claims.extensions.is_empty() {
+        format!("в лицензии нет явного гранта extensions для расширения {extension_id}")
+    } else {
+        format!("в лицензии нет разрешения на расширение {extension_id}")
+    };
+    for g in &claims.extensions {
+        if g.id != extension_id {
+            continue;
+        }
+        if let Some(min) = &g.min_version {
+            if let Some(m) = crate::version::Version::parse(min) {
+                if installed < m {
+                    last_err = format!(
+                        "лицензия на «{extension_id}» действует с версии {min} (установлена {extension_version})"
+                    );
+                    continue;
+                }
+            }
+        }
+        if let Some(max) = &g.max_version {
+            if let Some(m) = crate::version::Version::parse(max) {
+                if installed > m {
+                    last_err = format!(
+                        "лицензия на «{extension_id}» не покрывает версию {extension_version} (максимум {max})"
+                    );
+                    continue;
+                }
+            }
+        }
+        return Ok(g.clone());
+    }
+    Err(last_err)
+}
+
+/// Verifies a detached paid-extension token. Stricter than the general
+/// license check:
+/// * the signature MUST be a `DSM-ROT1` rotating-token envelope (delegated
+///   key certified by the pinned root, bounded lifetime/window) — direct
+///   `DSM-SIG2`/raw root signatures are not accepted for launching paid
+///   extensions;
+/// * the grant MUST be an explicit `extensions` entry for this exact
+///   extension id and installed version range (bare entitlements do not
+///   unlock paid modules);
+/// * `expires_at` is mandatory and bounded by the DSM-ROT1 lifetime limit;
+/// * signature, device binding, issue time and expiry are all verified by the
+///   host before the grant is returned. Extensions never validate tokens.
+pub fn verify_extension_token(
+    token_bytes: &[u8],
+    signature: &[u8],
+    device_thumbprint: &str,
+    extension_id: &str,
+    extension_version: &str,
+    now: u64,
+) -> Result<(LicenseClaims, ExtensionGrant), String> {
+    if !valid_extension_id(extension_id) {
+        return Err("некорректный идентификатор расширения".into());
+    }
+    let (claims, signer) = verify_token_with_signer(token_bytes, signature, device_thumbprint, now)?;
+    if !signer.is_rotating() {
+        return Err(
+            "токен расширения должен быть подписан ротируемым токеном DSM-ROT1 (ограничение ротации обязательно)"
+                .into(),
+        );
+    }
+    let expires_at = claims
+        .expires_at
+        .ok_or_else(|| "токен расширения должен иметь срок действия (expires_at)".to_string())?;
+    if expires_at <= claims.issued_at
+        || expires_at.saturating_sub(claims.issued_at)
+            > crate::secure_pin::ROTATION_MAX_TOKEN_LIFETIME_SECONDS
+    {
+        return Err("срок действия токена расширения превышает предел ротации (400 суток)".into());
+    }
+    let grant = extension_grant(&claims, extension_id, extension_version)?;
+    Ok((claims, grant))
+}
+
+/// Monotonic revision of the on-disk license/token state. The extension
+/// supervisor re-checks license grants when it changes (a token was installed)
+/// and otherwise only at a low frequency, never on every 16 ms tick.
+static EXTENSION_LICENSE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub fn extension_license_epoch() -> u64 {
+    EXTENSION_LICENSE_EPOCH.load(Ordering::Relaxed)
+}
+
+fn bump_extension_license_epoch() {
+    EXTENSION_LICENSE_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+fn extension_token_path(data_dir: &Path, id: &str) -> PathBuf {
+    licenses_dir(data_dir).join("extensions").join(format!("{id}.json"))
+}
+
+fn extension_signature_path(data_dir: &Path, id: &str) -> PathBuf {
+    licenses_dir(data_dir).join("extensions").join(format!("{id}.sig"))
+}
+
+fn valid_extension_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() >= 2
+        && bytes.len() <= 32
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// Installs a per-extension token (`licenses/extensions/<id>.json` + `.sig`)
+/// after full host-side verification. An invalid token never replaces a
+/// previously installed one.
+pub fn install_extension_token(
+    data_dir: &Path,
+    extension_id: &str,
+    token_bytes: &[u8],
+    signature: &[u8],
+    extension_version: &str,
+    device_thumbprint: &str,
+) -> Result<ExtensionGrant, String> {
+    install_extension_token_at(
+        data_dir,
+        extension_id,
+        token_bytes,
+        signature,
+        extension_version,
+        device_thumbprint,
+        now_secs(),
+    )
+}
+
+fn install_extension_token_at(
+    data_dir: &Path,
+    extension_id: &str,
+    token_bytes: &[u8],
+    signature: &[u8],
+    extension_version: &str,
+    device_thumbprint: &str,
+    now: u64,
+) -> Result<ExtensionGrant, String> {
+    if !valid_extension_id(extension_id) {
+        return Err("некорректный идентификатор расширения".into());
+    }
+    let (_claims, grant) = verify_extension_token(
+        token_bytes,
+        signature,
+        device_thumbprint,
+        extension_id,
+        extension_version,
+        now,
+    )?;
+    let _guard = lock_store();
+    let dir = licenses_dir(data_dir).join("extensions");
+    fs::create_dir_all(&dir).map_err(|e| format!("не удалось создать папку лицензий расширений: {e}"))?;
+    write_atomic(&extension_token_path(data_dir, extension_id), token_bytes)?;
+    write_atomic(&extension_signature_path(data_dir, extension_id), signature)?;
+    bump_extension_license_epoch();
+    Ok(grant)
+}
+
+/// Host-side check for an installed extension version. A dedicated token
+/// (`licenses/extensions/<id>.json/.sig`) takes priority; the main license
+/// (`licenses/license.json/.sig`) with an extension grant is the fallback.
+pub fn extension_license(
+    data_dir: &Path,
+    extension_id: &str,
+    extension_version: &str,
+    device_thumbprint: &str,
+) -> Result<ExtensionGrant, String> {
+    extension_license_at(
+        data_dir,
+        extension_id,
+        extension_version,
+        device_thumbprint,
+        now_secs(),
+    )
+}
+
+fn extension_license_at(
+    data_dir: &Path,
+    extension_id: &str,
+    extension_version: &str,
+    device_thumbprint: &str,
+    now: u64,
+) -> Result<ExtensionGrant, String> {
+    let _guard = lock_store();
+    let mut dedicated_err: Option<String> = None;
+    if let (Ok(token), Ok(sig)) = (
+        fs::read(extension_token_path(data_dir, extension_id)),
+        fs::read(extension_signature_path(data_dir, extension_id)),
+    ) {
+        match verify_extension_token(&token, &sig, device_thumbprint, extension_id, extension_version, now) {
+            Ok((_, grant)) => return Ok(grant),
+            Err(e) => dedicated_err = Some(e),
+        }
+    }
+    match fs::read(token_path(data_dir)) {
+        Ok(token) => {
+            let sig = fs::read(signature_path(data_dir))
+                .map_err(|_| "файл подписи лицензии не найден".to_string())?;
+            match verify_extension_token(&token, &sig, device_thumbprint, extension_id, extension_version, now) {
+                Ok((_, grant)) => Ok(grant),
+                Err(e) => Err(dedicated_err.unwrap_or(e)),
+            }
+        }
+        Err(_) => Err(dedicated_err.unwrap_or_else(|| {
+            "лицензия на расширение не установлена (нужен подписанный токен с действующей ротацией)".into()
+        })),
+    }
+}
+
+/// Host-side check using the current device thumbprint.
+pub fn extension_license_status(
+    data_dir: &Path,
+    extension_id: &str,
+    extension_version: &str,
+) -> Result<ExtensionGrant, String> {
+    let key = crate::device_key::DeviceKey::open_or_create()?;
+    let thumb = key.thumbprint()?;
+    extension_license(data_dir, extension_id, extension_version, &thumb)
 }
 
 /// Helper CLI: verify installed license for the current device and return JSON.
@@ -448,6 +767,29 @@ pub fn status_json(data_dir: &Path) -> Value {
 mod tests {
     use super::*;
 
+    // Signed with the real license signing root key (outside the repo) via
+    // `scripts/new-extension-token.ps1`: one DSM-ROT1 rotating envelope and one
+    // direct DSM-SIG2 envelope. Tokens are bound to the synthetic thumbprint
+    // "ab"*32 and grant swipe-keypad 0.3.0..=0.3.99. Timestamps are fixed so the
+    // tests never depend on the wall clock.
+    const EXT_ROT_TOKEN: &[u8] =
+        include_bytes!("../tests/fixtures/extension_token/swipe_keypad_rot.token.json");
+    const EXT_ROT_SIG: &[u8] =
+        include_bytes!("../tests/fixtures/extension_token/swipe_keypad_rot.token.sig");
+    const EXT_ROT_ISSUED: u64 = 1_798_698_293;
+    const EXT_RAW_TOKEN: &[u8] =
+        include_bytes!("../tests/fixtures/extension_token/swipe_keypad_raw.token.json");
+    const EXT_RAW_SIG: &[u8] =
+        include_bytes!("../tests/fixtures/extension_token/swipe_keypad_raw.token.sig");
+    const EXT_RAW_ISSUED: u64 = 1_798_698_294;
+
+    fn test_data_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dsm_license_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
     fn entitlement_status_is_informational_and_works_without_licenses() {
         let none = compose_status(Ok(None), &SteamSnapshot::default(), &[], 100);
@@ -479,6 +821,7 @@ mod tests {
             issued_at: 10,
             expires_at: Some(200),
             nonce: "n1".into(),
+            extensions: vec![],
         };
         let off = compose_status(Ok(Some(claims.clone())), &steam, &[], 100);
         assert_eq!(off["source"], "offline_license");
@@ -508,6 +851,82 @@ mod tests {
         assert!(custom.dlc.len() <= 3);
     }
 
+    fn grant_claims(extensions: Vec<ExtensionGrant>, entitlements: Vec<&str>) -> LicenseClaims {
+        LicenseClaims {
+            schema: 1,
+            license_id: "lic_ext_1".into(),
+            subject: "buyer-1".into(),
+            entitlements: entitlements.into_iter().map(String::from).collect(),
+            device_thumbprint: "ab".repeat(32),
+            issued_at: 10,
+            expires_at: Some(10_000),
+            nonce: "n-ext".into(),
+            extensions,
+        }
+    }
+
+    #[test]
+    fn extension_grant_enforces_id_and_version_range() {
+        let grant = ExtensionGrant {
+            id: "swipe-keypad".into(),
+            min_version: Some("0.3.0".into()),
+            max_version: Some("0.3.9".into()),
+            plan: Some("paid".into()),
+        };
+        let claims = grant_claims(vec![grant.clone()], vec!["swipe-keypad"]);
+        assert!(validate_claims(&claims, &"ab".repeat(32), 100).is_ok());
+        assert_eq!(extension_grant(&claims, "swipe-keypad", "0.3.2").unwrap(), grant);
+        assert_eq!(extension_grant(&claims, "swipe-keypad", "0.3.0").unwrap(), grant);
+        assert_eq!(extension_grant(&claims, "swipe-keypad", "0.3.9").unwrap(), grant);
+        // Version below the paid range and above the paid major line are rejected.
+        let low = extension_grant(&claims, "swipe-keypad", "0.2.9").unwrap_err();
+        assert!(low.contains("0.3.0") && low.contains("0.2.9"), "{low}");
+        let high = extension_grant(&claims, "swipe-keypad", "0.4.0").unwrap_err();
+        assert!(high.contains("0.3.9") && high.contains("0.4.0"), "{high}");
+        // Other extensions are not covered by someone else's token.
+        assert!(extension_grant(&claims, "other-ext", "0.3.2").is_err());
+        // A token with explicit grants ignores plain entitlements.
+        let multi = grant_claims(vec![grant.clone()], vec!["swipe-keypad", "other-ext"]);
+        assert!(extension_grant(&multi, "other-ext", "1.0.0").is_err());
+        // Unbounded grants cover any valid version.
+        let open = grant_claims(vec![ExtensionGrant { id: "swipe-keypad".into(), min_version: None, max_version: None, plan: Some("lifetime".into()) }], vec!["swipe-keypad"]);
+        assert!(extension_grant(&open, "swipe-keypad", "9.9.9").is_ok());
+        // A bare entitlement without an explicit `extensions` grant never
+        // unlocks a paid extension (no legacy/version-unbounded fallback).
+        let legacy = grant_claims(vec![], vec!["swipe-keypad"]);
+        let legacy_err = extension_grant(&legacy, "swipe-keypad", "0.3.2").unwrap_err();
+        assert!(legacy_err.contains("extensions"), "{legacy_err}");
+        assert!(extension_grant(&legacy, "other-ext", "0.3.2").is_err());
+        // Invalid extension version string is rejected, not silently allowed.
+        assert!(extension_grant(&claims, "swipe-keypad", "not-a-version").is_err());
+    }
+
+    #[test]
+    fn extension_claim_validation_rejects_bad_ranges_and_ids() {
+        let bad = vec![
+            ExtensionGrant { id: "Bad Id".into(), min_version: None, max_version: None, plan: None },
+            ExtensionGrant { id: "swipe-keypad".into(), min_version: Some("x.y".into()), max_version: None, plan: None },
+            ExtensionGrant { id: "swipe-keypad".into(), min_version: Some("0.4.0".into()), max_version: Some("0.3.0".into()), plan: None },
+            ExtensionGrant { id: "swipe-keypad".into(), min_version: None, max_version: None, plan: Some("Paid Plan!".into()) },
+        ];
+        for g in bad {
+            let claims = grant_claims(vec![g], vec!["swipe-keypad"]);
+            assert!(validate_claims(&claims, &"ab".repeat(32), 100).is_err());
+        }
+        let many: Vec<ExtensionGrant> = (0..17).map(|i| ExtensionGrant { id: format!("ext-{i}"), min_version: None, max_version: None, plan: None }).collect();
+        assert!(validate_claims(&grant_claims(many, vec!["swipe-keypad"]), &"ab".repeat(32), 100).is_err());
+    }
+
+    #[test]
+    fn extension_token_with_forged_signature_is_rejected() {
+        let claims = grant_claims(vec![ExtensionGrant { id: "swipe-keypad".into(), min_version: None, max_version: None, plan: Some("paid".into()) }], vec!["swipe-keypad"]);
+        let token = serde_json::to_vec(&claims).unwrap();
+        for forged in [b"not-a-signature".to_vec(), vec![0u8; 384], b"DSM-ROT1 forged".to_vec()] {
+            let err = verify_extension_token(&token, &forged, &"ab".repeat(32), "swipe-keypad", "0.3.2", 100).unwrap_err();
+            assert!(err.contains("подпись"), "forged token must fail signature check: {err}");
+        }
+    }
+
     #[test]
     fn thumbprint_validation() {
         assert!(valid_thumbprint(&"a".repeat(64)));
@@ -526,6 +945,7 @@ mod tests {
             issued_at: 1_000,
             expires_at: Some(2_000),
             nonce: "n1".into(),
+            extensions: vec![],
         };
         assert!(validate_claims(&good, &"ab".repeat(32), 1_500).is_ok());
         assert!(validate_claims(&good, &"cd".repeat(32), 1_500).is_err());
@@ -562,5 +982,153 @@ mod tests {
             assert!(!v["note"].as_str().unwrap().contains("rc2"));
             assert!(!v["note"].as_str().unwrap().contains("rc3"));
         }
+    }
+
+    #[test]
+    fn extension_token_fixtures_verify_scope_and_rotation() {
+        let thumb = "ab".repeat(32);
+        let rot_now = EXT_ROT_ISSUED + 3_600;
+        let (claims, grant) = verify_extension_token(
+            EXT_ROT_TOKEN,
+            EXT_ROT_SIG,
+            &thumb,
+            "swipe-keypad",
+            "0.3.2",
+            rot_now,
+        )
+        .expect("rotating extension token must verify");
+        assert_eq!(claims.license_id, "lic_ext_fixture_rot");
+        assert_eq!(grant.id, "swipe-keypad");
+        assert_eq!(grant.min_version.as_deref(), Some("0.3.0"));
+        assert_eq!(grant.max_version.as_deref(), Some("0.3.99"));
+        assert_eq!(grant.plan.as_deref(), Some("paid"));
+
+        // Covered version range boundaries.
+        assert!(verify_extension_token(EXT_ROT_TOKEN, EXT_ROT_SIG, &thumb, "swipe-keypad", "0.3.0", rot_now).is_ok());
+        assert!(verify_extension_token(EXT_ROT_TOKEN, EXT_ROT_SIG, &thumb, "swipe-keypad", "0.3.99", rot_now).is_ok());
+        for bad_version in ["0.2.9", "0.4.0", "not-a-version"] {
+            assert!(
+                verify_extension_token(EXT_ROT_TOKEN, EXT_ROT_SIG, &thumb, "swipe-keypad", bad_version, rot_now).is_err(),
+                "version {bad_version} must be outside the grant"
+            );
+        }
+        // A token for swipe-keypad must never unlock another extension.
+        assert!(verify_extension_token(EXT_ROT_TOKEN, EXT_ROT_SIG, &thumb, "other-ext", "0.3.2", rot_now).is_err());
+        // Device binding: another machine's thumbprint is rejected.
+        assert!(verify_extension_token(EXT_ROT_TOKEN, EXT_ROT_SIG, &"cd".repeat(32), "swipe-keypad", "0.3.2", rot_now).is_err());
+        // Validity window: not yet issued / expired (claims + rotation envelope).
+        assert!(verify_extension_token(EXT_ROT_TOKEN, EXT_ROT_SIG, &thumb, "swipe-keypad", "0.3.2", 0).is_err());
+        assert!(verify_extension_token(EXT_ROT_TOKEN, EXT_ROT_SIG, &thumb, "swipe-keypad", "0.3.2", 1_830_234_293 + 1).is_err());
+        // Tampered claims (paid -> pro) and flipped signature bytes are rejected.
+        let text = std::str::from_utf8(EXT_ROT_TOKEN).unwrap();
+        let tampered = text.replace("\"plan\":\"paid\"", "\"plan\":\"pro\"");
+        assert_ne!(tampered, text);
+        assert!(verify_extension_token(tampered.as_bytes(), EXT_ROT_SIG, &thumb, "swipe-keypad", "0.3.2", rot_now).is_err());
+        let mut flipped = EXT_ROT_SIG.to_vec();
+        let mid = flipped.len() / 2;
+        flipped[mid] = if flipped[mid] == b'0' { b'1' } else { b'0' };
+        assert!(verify_extension_token(EXT_ROT_TOKEN, &flipped, &thumb, "swipe-keypad", "0.3.2", rot_now).is_err());
+        // A signature for another token bytes / envelope type is not transferable.
+        assert!(verify_extension_token(EXT_ROT_TOKEN, EXT_RAW_SIG, &thumb, "swipe-keypad", "0.3.2", rot_now).is_err());
+
+        // Direct root-signed (DSM-SIG2) token is valid as a general license
+        // (see verify_token) but MUST NOT launch a paid extension: extension
+        // tokens require the rotation-limited DSM-ROT1 envelope.
+        let raw_now = EXT_RAW_ISSUED + 3_600;
+        assert!(verify_token(EXT_RAW_TOKEN, EXT_RAW_SIG, &thumb, raw_now).is_ok());
+        let raw_err = verify_extension_token(
+            EXT_RAW_TOKEN,
+            EXT_RAW_SIG,
+            &thumb,
+            "swipe-keypad",
+            "0.3.2",
+            raw_now,
+        )
+        .unwrap_err();
+        assert!(raw_err.contains("DSM-ROT1"), "raw token must be rejected for extensions: {raw_err}");
+    }
+
+    #[test]
+    fn extension_token_install_and_host_check_are_atomic() {
+        let thumb = "ab".repeat(32);
+        let rot_now = EXT_ROT_ISSUED + 3_600;
+        let raw_now = EXT_RAW_ISSUED + 3_600;
+        let dir = test_data_dir("ext_install");
+
+        // No token yet -> host reports a clear error.
+        let err = extension_license_at(&dir, "swipe-keypad", "0.3.2", &thumb, rot_now).unwrap_err();
+        assert!(err.contains("не установлена"), "{err}");
+
+        // Install the rotating token at a fixed time; the epoch bumps.
+        let before = extension_license_epoch();
+        let grant = install_extension_token_at(
+            &dir,
+            "swipe-keypad",
+            EXT_ROT_TOKEN,
+            EXT_ROT_SIG,
+            "0.3.2",
+            &thumb,
+            rot_now,
+        )
+        .expect("valid rotating token installs");
+        assert_eq!(grant.plan.as_deref(), Some("paid"));
+        assert!(extension_license_epoch() > before);
+        assert!(dir.join("licenses").join("extensions").join("swipe-keypad.json").is_file());
+        assert!(dir.join("licenses").join("extensions").join("swipe-keypad.sig").is_file());
+
+        // Host accepts covered versions and rejects others / other devices.
+        let checked = extension_license_at(&dir, "swipe-keypad", "0.3.2", &thumb, rot_now).unwrap();
+        assert_eq!(checked, grant);
+        assert!(extension_license_at(&dir, "swipe-keypad", "0.4.0", &thumb, rot_now).is_err());
+        assert!(extension_license_at(&dir, "swipe-keypad", "0.3.2", &"cd".repeat(32), rot_now).is_err());
+        assert!(extension_license_at(&dir, "other-ext", "0.3.2", &thumb, rot_now).is_err());
+
+        // Forged tokens are rejected before touching the installed files.
+        let epoch_after_install = extension_license_epoch();
+        let err = install_extension_token_at(
+            &dir,
+            "swipe-keypad",
+            EXT_ROT_TOKEN,
+            b"forged-signature",
+            "0.3.2",
+            &thumb,
+            rot_now,
+        )
+        .unwrap_err();
+        assert!(err.contains("подпись"), "{err}");
+        assert_eq!(extension_license_epoch(), epoch_after_install);
+        assert_eq!(extension_license_at(&dir, "swipe-keypad", "0.3.2", &thumb, rot_now).unwrap(), grant);
+
+        // A token installed for the wrong extension id is rejected.
+        assert!(install_extension_token_at(
+            &dir,
+            "other-ext",
+            EXT_ROT_TOKEN,
+            EXT_ROT_SIG,
+            "0.3.2",
+            &thumb,
+            rot_now,
+        )
+        .is_err());
+
+        // Main license fallback: licenses/license.json + .sig with an explicit
+        // extensions grant is accepted only when it is a rotating token.
+        let main_dir = test_data_dir("ext_main_license");
+        let lic_dir = licenses_dir(&main_dir);
+        fs::create_dir_all(&lic_dir).unwrap();
+        fs::write(token_path(&main_dir), EXT_RAW_TOKEN).unwrap();
+        fs::write(signature_path(&main_dir), EXT_RAW_SIG).unwrap();
+        assert!(
+            extension_license_at(&main_dir, "swipe-keypad", "0.3.2", &thumb, raw_now).is_err(),
+            "raw main license must not unlock a paid extension"
+        );
+        fs::write(token_path(&main_dir), EXT_ROT_TOKEN).unwrap();
+        fs::write(signature_path(&main_dir), EXT_ROT_SIG).unwrap();
+        let from_main = extension_license_at(&main_dir, "swipe-keypad", "0.3.2", &thumb, rot_now).unwrap();
+        assert_eq!(from_main, grant);
+        assert!(extension_license_at(&main_dir, "swipe-keypad", "0.4.0", &thumb, rot_now).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&main_dir);
     }
 }

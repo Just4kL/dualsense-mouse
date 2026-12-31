@@ -1,0 +1,1 @@
+{"schema":1,"license_id":"lic_ext_fixture_rot","subject":"fixture","entitlements":["swipe-keypad"],"device_thumbprint":"abababababababababababababababababababababababababababababababab","issued_at":1798698293,"expires_at":1830234293,"nonce":"cf87c6331456059068b23c512328c968","extensions":[{"id":"swipe-keypad","min_version":"0.3.0","max_version":"0.3.99","plan":"paid"}]}

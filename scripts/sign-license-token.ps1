@@ -20,8 +20,25 @@
     "device_thumbprint": "<64 hex from: dsm-security.exe device-info --out ...>",
     "issued_at": 1797930000,
     "expires_at": 1800000000,
-    "nonce": "test"
+    "nonce": "test",
+    "extensions": [
+      {"id": "swipe-keypad", "min_version": "0.3.0", "max_version": "0.3.99", "plan": "paid"}
+    ]
   }
+
+  `extensions` grants are host-validated (id + version range). A dedicated
+  per-extension token can be copied to <data_dir>\licenses\extensions\<id>.json
+  (+ .sig) or installed via the app UI / POST /api/extensions/license; only the
+  main application accepts and verifies it. `scripts\new-extension-token.ps1`
+  mints such a token with expiry and rotation defaults.
+
+  By default the signature is a DSM-ROT1 rotating-token envelope (short-lived
+  delegated key certified by the pinned license root key; max 400-day lifetime,
+  +/-1 day grace). -NoTokenRotation writes a direct root-signed DSM-SIG2
+  envelope instead (general licenses only; the host rejects non-ROT1
+  signatures for paid extensions). -RequireRotation turns a missing rotation
+  root/token into a hard error instead of falling back to DSM-SIG2;
+  new-extension-token.ps1 always passes it.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$TokenPath,
@@ -30,7 +47,9 @@ param(
     [string]$TokenDir = '',
     [switch]$NoTokenRotation,
     [int]$TokenValidDays = 0,
-    [int]$TokenRotationDays = 0
+    [int]$TokenRotationDays = 0,
+    [switch]$ForceNewToken,
+    [switch]$RequireRotation
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'signing-common.ps1')
@@ -44,12 +63,13 @@ $rsa = Import-UpdateSigningKey $SigningKeyPath
 try {
     $rotated = $false
     if (-not $NoTokenRotation) {
-        $rotated = Sign-ArtifactWithRotatingToken -Path $SigPath -Role 'license' -Domain 'DSM-ENTITLEMENT-TOKEN-V1' -Data $data -RootKeyPath $SigningKeyPath -TokenDir $TokenDir -ValidDays $TokenValidDays -RotationDays $TokenRotationDays
+        $rotated = Sign-ArtifactWithRotatingToken -Path $SigPath -Role 'license' -Domain 'DSM-ENTITLEMENT-TOKEN-V1' -Data $data -RootKeyPath $SigningKeyPath -TokenDir $TokenDir -ValidDays $TokenValidDays -RotationDays $TokenRotationDays -ForceNewToken:$ForceNewToken
     }
     if ($rotated) {
         $chk = [System.IO.File]::ReadAllBytes($SigPath)
         if (-not (Test-EnvelopeSignatureWithRotation $rsa 'license' 'DSM-ENTITLEMENT-TOKEN-V1' $data $chk)) { throw 'Rotating license signature verification failed' }
     } else {
+        if ($RequireRotation) { throw 'DSM-ROT1 rotating token is required but no rotation root/token is available' }
         $sig = Sign-UpdateData $rsa 'DSM-ENTITLEMENT-TOKEN-V1' $data
         Write-UpdateSignatureFile $SigPath $rsa 'license' $sig
         Write-Host ("Signed license token -> {0} ({1} bytes, key {2})" -f $SigPath, $sig.Length, (Get-SigningKeyId $rsa 'license'))

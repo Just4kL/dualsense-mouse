@@ -1977,5 +1977,20 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "Клик": "Click",
   "Переход": "Transition",
   "Эмбиент": "Ambient",
-  "Громкость оболочки": "Shell volume"
+  "Громкость оболочки": "Shell volume",
+  "нужен токен": "token required",
+  "Токен принят": "Token accepted",
+  "Лицензионный токен": "License token",
+  "Платное расширение запускается только после проверки токена основной программой: подпись RSA-3072 PSS, привязка к устройству и версии, ограниченное окно ротации. Само расширение токен не получает и не проверяет.": "A paid extension starts only after the main app verifies its token: RSA-3072 PSS signature, device and version binding, bounded rotation window. The extension process neither receives nor validates the token.",
+  "Токен": "Token",
+  "Подпись": "Signature",
+  "Токен не выбран": "No token selected",
+  "Подпись не выбрана": "No signature selected",
+  "Установить токен": "Install token",
+  "Проверка…": "Verifying…",
+  "Нужен лицензионный токен": "License token required",
+  "После установки действующего токена расширение можно будет включить; основная программа работает и без него.": "Once a valid token is installed you can enable the extension; the main app works without it.",
+  "Выберите файл токена и файл подписи": "Select the token file and the signature file",
+  "Лицензионный токен принят основной программой": "License token accepted by the main app",
+  "Токен не принят: ": "Token rejected: "
 });

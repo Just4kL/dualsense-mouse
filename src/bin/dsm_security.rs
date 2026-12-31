@@ -12,6 +12,8 @@ mod secure_pin;
 mod device_key;
 #[path = "../edition.rs"]
 mod edition;
+#[path = "../version.rs"]
+mod version;
 #[path = "../license.rs"]
 mod license;
 
