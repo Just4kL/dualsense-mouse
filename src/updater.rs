@@ -4306,6 +4306,9 @@ mod tests {
                 status: "disabled".into(),
                 error: None,
                 capabilities: vec![],
+                license_required: false,
+                licensed: true,
+                license_error: None,
             });
         }
         let j = json(&shared);
@@ -4511,6 +4514,9 @@ mod tests {
                 status: "disabled".into(),
                 error: None,
                 capabilities: vec![],
+                license_required: true,
+                licensed: true,
+                license_error: None,
             });
             let mut st = shared.update.lock().unwrap();
             // Build manually with an extension history containing an intermediate version.
@@ -4696,6 +4702,9 @@ mod tests {
                 status: "disabled".into(),
                 error: None,
                 capabilities: vec![],
+                license_required: true,
+                licensed: true,
+                license_error: None,
             });
         }
         assert_eq!(auto_update_candidate(&shared).as_deref(), Some(EXT_MODULE_ID));
@@ -4966,6 +4975,9 @@ mod tests {
                 status: "running".into(),
                 error: None,
                 capabilities: vec![],
+                license_required: true,
+                licensed: true,
+                license_error: None,
             });
         }
         {

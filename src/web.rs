@@ -2254,6 +2254,89 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
             }
         }
+        ("POST", "/api/extensions/license") => {
+            // Host-only installation of a paid-extension license token. The
+            // token is verified here (pinned license key ring + rotation
+            // window + device binding + extension id + installed version);
+            // the extension process never sees or validates the token.
+            #[derive(serde::Deserialize)]
+            struct B {
+                id: String,
+                token: serde_json::Value,
+                signature: String,
+            }
+            let b: B = parse_json(&req)?;
+            let id = b.id.trim().to_string();
+            if !crate::extensions::valid_extension_id(&id) {
+                send_json(stream, 200, &json!({"ok": false, "error": "Некорректный идентификатор расширения"}));
+            } else if let Some(pkg) = crate::extensions::discover_packages().into_iter().find(|p| p.id == id && p.valid) {
+                fn decode_license_signature(text: &str) -> Result<Vec<u8>, String> {
+                    let s = text.trim();
+                    if s.is_empty() {
+                        return Err("пустая подпись лицензии".into());
+                    }
+                    if s.starts_with("DSM-") {
+                        if s.len() > 16 * 1024 {
+                            return Err("конверт подписи слишком большой".into());
+                        }
+                        return Ok(s.as_bytes().to_vec());
+                    }
+                    let hex: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+                    if hex.len() < 64 || hex.len() % 2 != 0 || hex.len() > 2 * 16 * 1024 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        return Err("подпись лицензии: ожидается hex или конверт DSM-SIG2/DSM-ROT1".into());
+                    }
+                    let mut out = Vec::with_capacity(hex.len() / 2);
+                    let bytes = hex.as_bytes();
+                    for i in (0..bytes.len()).step_by(2) {
+                        let hi = (bytes[i] as char).to_digit(16).unwrap_or(0) as u8;
+                        let lo = (bytes[i + 1] as char).to_digit(16).unwrap_or(0) as u8;
+                        out.push((hi << 4) | lo);
+                    }
+                    Ok(out)
+                }
+                let token_bytes: Result<Vec<u8>, String> = match &b.token {
+                    serde_json::Value::String(s) => Ok(s.as_bytes().to_vec()),
+                    v => serde_json::to_vec(v).map_err(|e| format!("токен лицензии: {e}")),
+                };
+                let result = token_bytes.and_then(|token_bytes| {
+                    if token_bytes.is_empty() || token_bytes.len() > 64 * 1024 {
+                        return Err("файл лицензии пуст или слишком большой".into());
+                    }
+                    let sig_bytes = decode_license_signature(&b.signature)?;
+                    let key = crate::device_key::DeviceKey::open_or_create()?;
+                    let thumb = key.thumbprint()?;
+                    crate::license::install_extension_token(
+                        &crate::v2config::data_dir(),
+                        &id,
+                        &token_bytes,
+                        &sig_bytes,
+                        &pkg.version,
+                        &thumb,
+                    )
+                });
+                match result {
+                    Ok(grant) => {
+                        log::info(format!("Лицензия расширения принята: {} v{}", grant.id, pkg.version));
+                        // Let the supervisor tick notice the epoch bump and publish
+                        // the fresh `licensed` state before answering the UI.
+                        std::thread::sleep(std::time::Duration::from_millis(140));
+                        send_json(stream, 200, &json!({
+                            "ok": true,
+                            "grant": {
+                                "id": grant.id,
+                                "min_version": grant.min_version,
+                                "max_version": grant.max_version,
+                                "plan": grant.plan,
+                            },
+                            "extensions": crate::extensions::list_json(shared),
+                        }));
+                    }
+                    Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+                }
+            } else {
+                send_json(stream, 200, &json!({"ok": false, "error": "Расширение не найдено: папка отсутствует или манифест некорректен"}));
+            }
+        }
         ("GET", "/api/stt/config") => {
             send_json(
                 stream,

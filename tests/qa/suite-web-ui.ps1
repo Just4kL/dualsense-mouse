@@ -671,6 +671,65 @@ try {
                 $rotDetail = ("static=" + $rotStatic + " roundtrip=" + $rotRound + " [" + $rotRoundDetail + "]")
             } catch { $rotOk = $false; $rotDetail = "err=" + $_.Exception.Message }
             Assert-Qa -Name 'security_rotation_token_static_and_script_roundtrip' -Condition $rotOk -Detail $rotDetail -Severity 'severe' -Category 'security'
+
+            # 0.2.13-beta.2: paid extensions require a host-verified rotating token;
+            # the extension process never accepts/validates tokens itself.
+            $extLicList = Invoke-QaApi -App $app -Path '/api/extensions'
+            $swLic = @($extLicList.extensions | Where-Object { $_.id -eq 'swipe-keypad' })[0]
+            $gateDenied = Invoke-QaApi -App $app -Method POST -Path '/api/extensions/toggle' -Body @{ id = 'swipe-keypad'; enabled = $true }
+            $gateOk = ($extLicList.ok -eq $true) -and ($null -ne $swLic) -and ($swLic.premium -eq $true) -and ($swLic.license_required -eq $true) -and ($swLic.licensed -eq $false) -and ([string]$swLic.status -eq 'unlicensed') -and ($gateDenied.ok -eq $false) -and ([string]$gateDenied.error -match 'токен|лиценз')
+            Assert-Qa -Name 'extension_premium_unlicensed_gate_api' -Condition $gateOk -Detail ("required=" + $swLic.license_required + " licensed=" + $swLic.licensed + " status=" + $swLic.status + " denied=" + ($gateDenied.ok -eq $false) + " err=" + [string]$gateDenied.error) -Severity 'severe' -Category 'security'
+
+            $forgedToken = '{"schema":1,"license_id":"forged","subject":"qa","entitlements":["swipe-keypad"],"device_thumbprint":"' + ('ab' * 32) + '","issued_at":1,"expires_at":4102444800,"nonce":"x","extensions":[{"id":"swipe-keypad","plan":"paid"}]}'
+            $forgedResp = Invoke-QaApi -App $app -Method POST -Path '/api/extensions/license' -Body @{ id = 'swipe-keypad'; token = $forgedToken; signature = ('00' * 384) }
+            $swAfterForged = @((Invoke-QaApi -App $app -Path '/api/extensions').extensions | Where-Object { $_.id -eq 'swipe-keypad' })[0]
+            $forgedPath = Join-Path $app.DataDir 'licenses\extensions\swipe-keypad.json'
+            $forgedRejectedOk = ($forgedResp.ok -eq $false) -and ([string]$forgedResp.error -match 'подпис') -and ($swAfterForged.licensed -eq $false) -and (-not (Test-Path -LiteralPath $forgedPath))
+            Assert-Qa -Name 'extension_license_forged_token_rejected' -Condition $forgedRejectedOk -Detail ("ok=" + $forgedResp.ok + " err=" + [string]$forgedResp.error + " stored=" + (Test-Path -LiteralPath $forgedPath)) -Severity 'severe' -Category 'security'
+
+            $extUiStaticOk = $false; $extUiStaticDetail = ''
+            try {
+                $extJsTxt = [string]$js.Content
+                $extWebTxt = Get-Content (Join-Path $repo 'src\web.rs') -Raw -Encoding UTF8
+                $extLicTxt = Get-Content (Join-Path $repo 'src\license.rs') -Raw -Encoding UTF8
+                $extDocsTxt = Get-Content (Join-Path $repo 'docs\EXTENSIONS.md') -Raw -Encoding UTF8
+                $extNewScript = Get-Content (Join-Path $repo 'scripts\new-extension-token.ps1') -Raw -Encoding UTF8
+                $extSignScript = Get-Content (Join-Path $repo 'scripts\sign-license-token.ps1') -Raw -Encoding UTF8
+                $extFixOk = @('swipe_keypad_rot.token.json','swipe_keypad_rot.token.sig','swipe_keypad_raw.token.json','swipe_keypad_raw.token.sig') | ForEach-Object { Test-Path -LiteralPath (Join-Path $repo ('tests\fixtures\extension_token\' + $_)) } | Where-Object { -not $_ }
+                $extUiStaticOk = ($extJsTxt -match 'data-ext-license-install') -and ($extJsTxt -match 'data-ext-token-file') -and ($extJsTxt -match 'data-ext-sig-file') -and ($extJsTxt -match 'ext-license-box') -and ($extJsTxt -match '/api/extensions/license') -and ($extWebTxt -match '"/api/extensions/license"') -and ($extLicTxt -match 'verify_extension_token') -and ($extLicTxt -match 'verify_rsa_pss_signature_ring_at') -and ($extLicTxt -match 'extension_license_epoch') -and ($extDocsTxt -match 'Токен платного расширения') -and ($extNewScript -match 'DSM-ROT1') -and ($extNewScript -match '400') -and ($extSignScript -match 'ForceNewToken') -and (@($extFixOk).Count -eq 0)
+                $extUiStaticDetail = ("ui=" + ($extJsTxt -match 'data-ext-license-install') + " route=" + ($extWebTxt -match '"/api/extensions/license"') + " verify=" + ($extLicTxt -match 'verify_extension_token') + " fixturesMissing=" + @($extFixOk).Count)
+            } catch { $extUiStaticOk = $false; $extUiStaticDetail = 'err=' + $_.Exception.Message }
+            Assert-Qa -Name 'extension_license_ui_scripts_and_fixtures_static' -Condition $extUiStaticOk -Detail $extUiStaticDetail -Severity 'severe' -Category 'security'
+
+            $extRoundOk = $true; $extRoundDetail = 'skipped (no license signing key)'
+            $licKeyForQa = Join-Path $env:LOCALAPPDATA 'DualSenseMouse\release-signing\license-signing-key.xml'
+            $secExeForQa = Join-Path $repo 'dist\dsm-security.exe'
+            if ((Test-Path -LiteralPath $licKeyForQa -PathType Leaf) -and (Test-Path -LiteralPath $secExeForQa -PathType Leaf)) {
+                $extTmp = Join-Path $env:TEMP ('dsm-extqa-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+                try {
+                    New-Item -ItemType Directory -Force -Path $extTmp | Out-Null
+                    $diPath = Join-Path $extTmp 'device-info.json'
+                    & $secExeForQa device-info --out $diPath | Out-Null
+                    $tokDir = Join-Path $extTmp 'tokens'
+                    $mint = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'scripts\new-extension-token.ps1') -ExtensionId 'swipe-keypad' -MinVersion '0.3.0' -MaxVersion '0.3.99' -Plan 'paid' -Subject 'qa' -DeviceInfoPath $diPath -OutDir (Join-Path $extTmp 'out') -ValidDays 30 -RotationDays 15 -TokenDir $tokDir -ForceNewToken 2>&1
+                    $tokPath = Join-Path $extTmp 'out\swipe-keypad.token.json'
+                    $sigPath = Join-Path $extTmp 'out\swipe-keypad.token.sig'
+                    if (-not ((Test-Path -LiteralPath $tokPath) -and (Test-Path -LiteralPath $sigPath))) { throw ('token mint failed: ' + (($mint | Select-Object -Last 4) -join ' | ')) }
+                    $tokText = [System.IO.File]::ReadAllText($tokPath, [System.Text.Encoding]::UTF8)
+                    $sigText = [System.IO.File]::ReadAllText($sigPath, [System.Text.Encoding]::UTF8)
+                    $instResp = Invoke-QaApi -App $app -Method POST -Path '/api/extensions/license' -Body @{ id = 'swipe-keypad'; token = $tokText; signature = $sigText }
+                    $swInst = @($instResp.extensions | Where-Object { $_.id -eq 'swipe-keypad' })[0]
+                    $toggleOn = Invoke-QaApi -App $app -Method POST -Path '/api/extensions/toggle' -Body @{ id = 'swipe-keypad'; enabled = $true }
+                    $swOn = @($toggleOn.extensions | Where-Object { $_.id -eq 'swipe-keypad' })[0]
+                    $toggleOff = $null
+                    try { $toggleOff = Invoke-QaApi -App $app -Method POST -Path '/api/extensions/toggle' -Body @{ id = 'swipe-keypad'; enabled = $false } } catch { }
+                    $extRoundOk = ($instResp.ok -eq $true) -and ($instResp.grant.id -eq 'swipe-keypad') -and ($instResp.grant.plan -eq 'paid') -and ($swInst.licensed -eq $true) -and ($swInst.status -eq 'disabled') -and (Test-Path -LiteralPath (Join-Path $app.DataDir 'licenses\extensions\swipe-keypad.json')) -and ($toggleOn.ok -eq $true) -and ($swOn.enabled -eq $true) -and ($null -ne $toggleOff -and $toggleOff.ok -eq $true)
+                    $extRoundDetail = ("install=" + $instResp.ok + " grant=" + $instResp.grant.plan + " licensed=" + $swInst.licensed + " toggle=" + $toggleOn.ok + " off=" + $(if ($toggleOff) { $toggleOff.ok } else { 'n/a' }))
+                } catch { $extRoundOk = $false; $extRoundDetail = 'err=' + $_.Exception.Message }
+                finally { Remove-Item -LiteralPath $extTmp -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+            Assert-Qa -Name 'extension_license_rotating_token_install_roundtrip' -Condition $extRoundOk -Detail $extRoundDetail -Severity 'severe' -Category 'security'
+
             # 0.2.12-beta.1: skins package security guards (declarative manifest,
             # SVG/raster allowlists, ZIP limits, no eval, CSP, docs/Workshop).
             $skStaticOk = $false; $skStaticDetail = ''

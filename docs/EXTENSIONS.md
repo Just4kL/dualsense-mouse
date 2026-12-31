@@ -100,14 +100,68 @@ Release публикуется отдельным ассетом `swipe-keypad-0
 ```
 
 Расширение **не запускается**, пока пользователь явно не включит его в
-«Система → Расширения» (`POST /api/extensions/toggle {id, enabled}`). Флаг
-`premium: true` — маркер премиум-дополнения для бейджа «Премиум-расширение» в
-UI; реальной оплаты/биллинга в проекте нет, и Swipe-KeyPad не гейтится
-лицензией. В 0.2.0-alpha.3 добавлен только фундамент платёжного слоя (ключ
-устройства и офлайн-лицензии, см. `docs/UPDATES.md`); `has_entitlement` пока
-нигде не вызывается, расширение включается без оплаты. Встроенный Swipe-KeyPad
+«Система → Расширения» (`POST /api/extensions/toggle {id, enabled}`). Для
+платных расширений (флаг `premium: true` **или** id из встроенного в хост
+списка `extensions::PAID_EXTENSION_IDS`, сейчас Swipe-KeyPad) дополнительно
+действует лицензионный гейт: включить и запустить расширение можно только при
+действующем токене, который проверила **основная программа**. Процесс
+расширения токен не получает и не проверяет — «активировать себя» произвольно
+или подделать токен нельзя. Флаг `premium` в пользовательском
+`extension.json` не может отключить гейт для известного платного id:
+`validate_package` принудительно ставит `premium = true`, а
+`requires_license()` проверяет и список хоста. Встроенный Swipe-KeyPad
 поставляется опционально (`dist/extensions/swipe-keypad`), но по умолчанию
 выключен: отсутствие файла `extensions.json` означает «все выключены».
+
+### Токен платного расширения (0.2.13-beta.2)
+
+- **Claims.** JSON `LicenseClaims` (`schema: 1`, `license_id`, `subject`,
+  `entitlements`, `device_thumbprint`, `issued_at`, `expires_at`, `nonce`)
+  содержит `extensions: [{ id, min_version, max_version, plan }]`. Грант
+  привязан к id расширения и диапазону версий
+  (`min_version <= версия <= max_version`). Для запуска расширения нужен
+  **явный** грант `extensions`; голого `entitlements` (в т.ч. токенов без
+  `extensions`) недостаточно, грант одного расширения не открывает другое.
+- **Подпись и ротация.** Домен `DSM-ENTITLEMENT-TOKEN-V1`, RSA-3072 PSS/SHA-256,
+  закреплённое кольцо `LICENSE_SIGNING_KEYS` (`src/license.rs`). Для токена
+  расширения принимается **только** конверт `DSM-ROT1` (делегированный ключ с
+  сертификатом корня, `generation`, `issued_unix..valid_until_unix ± 1 сутки`,
+  срок жизни ≤ 400 суток); прямой `DSM-SIG2 key_id=<id>` и legacy raw
+  отклоняются (`verify_extension_token` проверяет `signer.is_rotating()`).
+  Подпись проверяется **до** разбора JSON; подделать или подобрать токен
+  нельзя. Дополнительно проверяются привязка к `device_thumbprint`
+  (CNG-ключ устройства), `issued_at`/`expires_at` (обязателен, разница
+  `expires_at - issued_at` ≤ 400 суток) и отсутствие управляющих символов.
+  Общая лицензия (`verify_token`) по-прежнему принимает `DSM-ROT1`,
+  `DSM-SIG2` и legacy raw.
+- **Где хранится.** Отдельный токен расширения:
+  `<data_dir>\licenses\extensions\<id>.json` + `.sig` (приоритет) или общая
+  лицензия `<data_dir>\licenses\license.json` + `.sig` с явным грантом
+  `extensions` (fallback, тоже только `DSM-ROT1`). Невалидный/просроченный
+  токен никогда не заменяет ранее установленный; установка и чтение пары
+  `token + .sig` сериализуются блокировкой, временные файлы уникальны
+  (`PID + счётчик`).
+- **Установка.** UI «Настройки → Расширения → Лицензионный токен» (выбор файлов
+  `.json` и `.sig`) или `POST /api/extensions/license` с телом
+  `{ "id": "swipe-keypad", "token": "<содержимое token.json строкой>", "signature": "<hex | DSM-ROT1>" }`.
+  UI принимает и бинарный 384-байтный `.sig`, и текстовый hex, но хост
+  пропустит только `DSM-ROT1`-конверт (requirement ограничения ротации).
+- **Проверка.** `extensions::set_enabled` отклоняет включение платного
+  расширения без гранта с понятной ошибкой; супервизор `extensions::run` не
+  запускает и останавливает процесс, если `licensed == false`. Гранты
+  перепроверяются по epoch-сигналу установки токена, при
+  добавлении/обновлении платного пакета (кэш вердикта привязан к версии
+  пакета) и не реже раза в 1,5 с; для выключенных расширений предупреждения в
+  лог не пишутся. Элемент списка расширений содержит `license_required`,
+  `licensed`, `license_error`, а `status` может быть `unlicensed`.
+- **Выпуск.** `scripts\new-extension-token.ps1 -ExtensionId swipe-keypad
+  -MinVersion 0.3.0 -MaxVersion 0.3.99 -Subject buyer` — по умолчанию грант
+  365 дней и `DSM-ROT1` с ротацией каждые 180 дней (≤ 400 суток, при
+  отсутствии корня/токена ротации скрипт падает без файлов); приватный ключ
+  лицензий остаётся вне репозитория. `scripts\sign-license-token.ps1`
+  подписывает готовый JSON (`-ForceNewToken`, `-RequireRotation`);
+  `-NoTokenRotation` остался для общей лицензии и для расширений не
+  используется. Подробнее — `docs/STEAM-LICENSE.md`, `docs/TRUST.md`.
 
 Если папка исчезла, `extensions.json` может хранить старую запись — это
 безопасно: загрузчик просто не находит расширение, пишет одно предупреждение в
@@ -276,12 +330,15 @@ offset  size  поле
 
 - `GET /api/extensions` → `{ok, extensions: [...]}`;
 - `POST /api/extensions/toggle` `{id, enabled}` → `{ok, extensions: [...]}`;
+- `POST /api/extensions/license` `{id, token, signature}` → `{ok, grant, extensions}`
+  (устанавливает токен платного расширения после проверки основной программой;
+  при ошибке `{ok: false, error}`);
 - список также приходит в `/api/bootstrap` (`extensions`) и в `display.extensions`
   потока `/api/stream`.
 
 Элемент списка: `id, name, version, description, premium, installed, valid,
-enabled, running, status (disabled|starting|running|active|invalid|error),
-error, capabilities`.
+enabled, running, status (disabled|starting|running|active|unlicensed|invalid|error),
+error, capabilities, license_required, licensed, license_error`.
 
 Dev/QA-хук `POST /api/dev/pad` (только при `DSM_TEST_HOOKS=1`) дополнительно
 принимает `touch: [{active, id, x, y}, ...]` (0..1919 / 0..1079), а также
@@ -330,6 +387,14 @@ CLI-контракт одинаков.
 - Основная программа не обязана доверять расширению: даже при `capture_input`
   она лишь перестаёт инжектить собственный ввод; текст в поля ввода пишет само
   расширение через `SendInput`.
+- Лицензионный токен платного расширения проверяет только основная программа
+  (`src/license.rs`): подпись закреплённым ключом лицензий, окно ротации
+  `DSM-ROT1`, привязка к устройству, id и диапазону версий. Токен хранится в
+  `licenses/` и не передаётся расширению аргументами/переменными окружения;
+  расширение не может «принять» себя само — без разрешения хоста его процесс не
+  запускается. Это не защищает от вредоносного кода, запущенного в обход
+  приложения с теми же правами пользователя (как и любые другие файлы
+  `%LOCALAPPDATA%`).
 - Апдейтер из `docs/UPDATES.md` перед установкой zip-архива расширения
   скачивает его только после подтверждения PIN-кодом (в защищённом окне
   `dsm-security.exe`), проверяет подпись манифеста RSA-3072, размер и SHA-256,

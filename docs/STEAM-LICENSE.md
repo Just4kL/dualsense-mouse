@@ -10,19 +10,35 @@ EULA + нейтральный бренд **Just4Sense Mouse** (DualSense Mouse v
 
 - `src/license.rs` — офлайн-токен `license.json` + отдельная подпись
   `license.sig` (RSA-3072 PSS/SHA-256, домен `DSM-ENTITLEMENT-TOKEN-V1`).
-  Поля: `schema`, `license_id`, `subject`, `entitlements` (например,
-  `swipe-keypad`), `device_thumbprint`, `issued_at`, `expires_at`, `nonce`.
-  Приватный ключ лицензий вне репозитория (`scripts/new-license-signing-key.ps1`,
-  `scripts/sign-license-token.ps1`); публичный ключ закреплён в `license.rs`.
+  Для общей лицензии принимаются `DSM-ROT1`, `DSM-SIG2` и legacy raw. Поля:
+  `schema`, `license_id`, `subject`, `entitlements` (например,
+  `swipe-keypad`), `device_thumbprint`, `issued_at`, `expires_at`, `nonce`,
+  а с **0.2.13-beta.2** — `extensions: [{ id, min_version, max_version, plan }]`.
+  Для запуска платного расширения нужен явный грант `extensions` (id + диапазон
+  версий); голый `entitlements`/старый токен без `extensions` расширение не
+  открывает. Приватный ключ лицензий вне репозитория
+  (`scripts/new-license-signing-key.ps1`, `scripts/sign-license-token.ps1`,
+  `scripts/new-extension-token.ps1`); публичный ключ закреплён в `license.rs`
+  кольцом `LICENSE_SIGNING_KEYS`.
 - `src/device_key.rs` — ключ устройства RSA-2048 в Windows CNG (TPM
   `Microsoft Platform Crypto Provider` предпочтительно, fallback — software
   KSP); `device_thumbprint` = SHA-256 публичного ключа; `dsm-security.exe`
   умеет `sign-challenge` и `verify-license`. Копирование `license.json/sig`
-  на другой ПК не проходит проверку привязки.
-- `license::has_entitlement` и `verify_token`/`install_license` покрыты
-  unit-тестами (в т.ч. в VM: валидная лицензия, чужое устройство, истёкший
-  срок). **Гейтинга нет:** `has_entitlement` нигде не блокирует функции;
-  `premium: true` у Swipe-KeyPad — только маркер для бейджа «Премиум-расширение».
+  на другой ПК не проходит проверку привязки. При software-бэкенде без TPM
+  защита привязки ограничена правами пользователя Windows (см. `docs/TRUST.md`).
+- **Гейтинг платных расширений (0.2.13-beta.2):** `extensions::set_enabled` и
+  супервизор `extensions::run` не запускают платное расширение (флаг
+  `premium` или встроенный список `PAID_EXTENSION_IDS`, сейчас Swipe-KeyPad)
+  без действующего токена, проверенного основной программой
+  (`license::extension_license_status`). Для расширений обязательны конверт
+  `DSM-ROT1` (окно ≤ 400 суток ± 1 сутки), `expires_at` и срок
+  `expires_at - issued_at` ≤ 400 суток; прямой `DSM-SIG2`/raw отклоняется.
+  Отдельный токен расширения лежит в
+  `<data_dir>\licenses\extensions\<id>.json` + `.sig`, fallback — общая
+  лицензия с явным грантом `extensions` (тоже `DSM-ROT1`); установка — UI или
+  `POST /api/extensions/license`. Процесс расширения токен не получает и сам
+  его не валидирует. Гейт базовых функций (`gating_enabled`) по-прежнему
+  выключен для Direct-редакции.
 - В rc2 добавлены `EULA.md` (черновик проприетарной EULA, требует
   юридической проверки), `LICENSE` и `THIRD-PARTY-NOTICES.md`; бренд в UI/EULA —
   Just4Sense Mouse. STT/tinyasr — GPL-3.0-or-later отдельным процессом
@@ -109,7 +125,11 @@ Steam нужно выбрать один из путей (решение вла�
 - **rc2 (сделано):** `EULA.md`/`LICENSE`/`THIRD-PARTY-NOTICES.md`, нейтральный
   бренд Just4Sense Mouse, скелет провайдера entitlement, `/api/license` и
   статус в UI; гейтинг не включён, Steamworks не подключён.
+- **0.2.13-beta.2 (сделано):** контур токенов платных расширений — `DSM-ROT1`
+  с ограничением ротации (≤ 400 суток, ±1 сутки), привязка к устройству, id и
+  диапазону версий, проверка только основной программой, UI/API установки,
+  `scripts/new-extension-token.ps1`; Swipe-KeyPad гейтится токеном.
 - **rc3:** при наличии AppID/аккаунта — реальная проверка `SteamAPI_Init`,
   `BIsSubscribedApp`, `BIsDlcInstalled`, офлайн-режим; UI-статус.
-- **rc4:** финальная проверка, документация, решение о гейтинге премиум-модулей
-  (или сохранение прежнего поведения).
+- **rc4:** финальная проверка, документация, решение о гейтинге базовых
+  функций (премиум-расширения уже гейтятся токенами).

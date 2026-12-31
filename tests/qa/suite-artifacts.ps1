@@ -131,7 +131,10 @@ if (Test-Path -LiteralPath $msi) {
         }
         $props = @{}; foreach ($row in @(Get-MsiRows 'SELECT Property, Value FROM Property' 2)) { $props[[string]$row[0]] = [string]$row[1] }
         $upg = @(Get-MsiRows 'SELECT UpgradeCode, VersionMax, ActionProperty FROM Upgrade' 3)
-        $upgSame = @($upg | Where-Object { $_[0] -eq '{8E4B7C2A-5D3F-4A6E-9C1B-2F7A0D6E4B91}' -and $_[1] -eq '0.2.10' -and $_[2] -eq 'WIX_UPGRADE_DETECTED' }).Count -ge 1
+        # Same-version Major Upgrade rule: VersionMax tracks the numeric
+        # ProductVersion of the build (was hardcoded to 0.2.10 in rc9.2).
+        $msiProdVer = ($Version -split '-')[0]
+        $upgSame = @($upg | Where-Object { $_[0] -eq '{8E4B7C2A-5D3F-4A6E-9C1B-2F7A0D6E4B91}' -and $_[1] -eq $msiProdVer -and $_[2] -eq 'WIX_UPGRADE_DETECTED' }).Count -ge 1
         $ctrl = @(Get-MsiRows "SELECT Control, Text FROM Control WHERE Dialog_='UpgradeDlg'" 2)
         $dlgText = (@($ctrl | ForEach-Object { [string]$_[1] }) -join "`n")
         $payload = @('DualSenseMouse.exe', 'DualSenseMouse.exe.sig', 'dsm-security.exe', 'dsm-security.sig')

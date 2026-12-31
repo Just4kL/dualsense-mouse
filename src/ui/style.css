@@ -2035,13 +2035,30 @@ body.is-onboarding { overflow: hidden; }
 .ext-ver { font: 600 11px/1 var(--mono); color: var(--muted); }
 .ext-badge { display: inline-flex; align-items: center; border-radius: 999px; border: 1px solid var(--border); font: 700 10px/1 var(--font); letter-spacing: 0.04em; text-transform: uppercase; }
 .ext-badge-premium { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber-ink); }
+.ext-badge-ok { background: var(--green-bg); border-color: var(--green-bd); color: var(--green-ink); }
 .ext-badge-error { background: var(--red-bg); border-color: var(--red-bd); color: var(--red-ink); }
 .ext-status { margin-left: auto; font: 600 11px/1 var(--mono); color: var(--muted); }
 .ext-status[data-status="running"], .ext-status[data-status="active"] { color: var(--green-ink); }
 .ext-status[data-status="error"], .ext-status[data-status="invalid"] { color: var(--red-ink); }
+.ext-status[data-status="unlicensed"] { color: var(--amber-ink); }
 .ext-desc { margin: 4px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.45; }
 .ext-item .switch-row { padding-top: 8px; border-top: 1px solid var(--border); }
 .ext-item .field-error { margin-top: 6px; }
+.ext-item.is-locked { border-color: var(--amber-bd); }
+.ext-toggle.is-locked { opacity: 0.82; }
+.ext-license-box { display: flex; flex-direction: column; gap: 9px; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--amber-bd); background: color-mix(in srgb, var(--amber-bg) 46%, var(--bg-soft)); }
+.ext-license-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.ext-license-hint { margin: 0; font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.ext-license-files { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ext-license-file { display: flex; flex-direction: column; gap: 5px; padding: 8px 9px; border-radius: 10px; border: 1px dashed var(--border-strong); background: var(--bg-soft); font-size: 12px; color: var(--text-2); min-width: 0; }
+.ext-license-file code { font-family: var(--mono); font-size: 11px; }
+.ext-license-file input[type="file"] { width: 100%; max-width: 100%; font-size: 11.5px; color: var(--text-2); }
+.ext-license-picked { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--muted); }
+.ext-license-picked .is-picked { color: var(--green-ink); font-weight: 600; }
+.ext-license-btn { align-self: flex-start; }
+@media (max-width: 640px) {
+  .ext-license-files { grid-template-columns: 1fr; }
+}
 
 /* ==========================================================================
    UI MODES (Simple / Advanced) + MODE CURTAIN + MOUSE DRIVER CARD

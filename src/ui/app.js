@@ -1727,6 +1727,7 @@
       case 'active': return 'активно';
       case 'error': return 'ошибка запуска';
       case 'invalid': return 'некорректное расширение';
+      case 'unlicensed': return 'нужен токен';
       default: return String((e && e.status) || 'неизвестно');
     }
   }
@@ -1738,31 +1739,137 @@
     return '<div class="ext-list">' + list.map(function (e) {
       const id = String(e.id || '');
       const busy = state.extBusyId === id;
+      const needLicense = !!(e.valid && e.license_required && !e.licensed);
       const premium = e.premium ? '<span class="ext-badge ext-badge-premium">Премиум-расширение</span>' : '';
+      const tokenOk = e.premium && e.valid && e.licensed ? '<span class="ext-badge ext-badge-ok">Токен принят</span>' : '';
       const bad = !e.valid ? '<span class="ext-badge ext-badge-error">Ошибка</span>' : '';
       const status = '<span class="ext-status" data-status="' + escAttr(String(e.status || '')) + '">' + esc(extStatusLabel(e)) + '</span>';
       const head = '<div class="ext-head"><div class="ext-name-row"><b>' + esc(e.name || id) + '</b>' +
-        (e.version ? '<span class="ext-ver">v' + esc(e.version) + '</span>' : '') + premium + bad + status + '</div>' +
+        (e.version ? '<span class="ext-ver">v' + esc(e.version) + '</span>' : '') + premium + tokenOk + bad + status + '</div>' +
         (e.description ? '<p class="ext-desc">' + esc(e.description) + '</p>' : '') +
         (e.error ? '<div class="field-error" role="alert">' + esc(e.error) + '</div>' : '') + '</div>';
+      let licenseBox = '';
+      if (needLicense) {
+        const draft = (state.extLicenseDraft && state.extLicenseDraft[id]) || {};
+        const lBusy = state.extLicenseBusy === id;
+        const ready = !!(draft.tokenText && draft.sigText);
+        licenseBox = '<div class="ext-license-box" data-ext-license-box="' + escAttr(id) + '">' +
+          '<div class="ext-license-title">Лицензионный токен</div>' +
+          '<p class="ext-license-hint">Платное расширение запускается только после проверки токена основной программой: подпись RSA-3072 PSS, привязка к устройству и версии, ограниченное окно ротации. Само расширение токен не получает и не проверяет.</p>' +
+          '<div class="ext-license-files">' +
+            '<label class="ext-license-file"><span>Токен <code>.json</code></span><input type="file" accept=".json,application/json" data-ext-token-file="' + escAttr(id) + '"></label>' +
+            '<label class="ext-license-file"><span>Подпись <code>.sig</code></span><input type="file" accept=".sig,.txt" data-ext-sig-file="' + escAttr(id) + '"></label>' +
+          '</div>' +
+          '<div class="ext-license-picked"><span' + (draft.tokenName ? ' class="is-picked"' : '') + '>' + (draft.tokenName ? 'Токен: ' + esc(draft.tokenName) : 'Токен не выбран') + '</span>' +
+            '<span' + (draft.sigName ? ' class="is-picked"' : '') + '>' + (draft.sigName ? 'Подпись: ' + esc(draft.sigName) : 'Подпись не выбрана') + '</span></div>' +
+          (draft.error ? '<div class="field-error" role="alert">' + esc(draft.error) + '</div>' : '') +
+          '<button type="button" class="btn btn-primary btn-sm ext-license-btn" data-ext-license-install="' + escAttr(id) + '"' + (lBusy || !ready ? ' disabled' : '') + '>' + (lBusy ? 'Проверка…' : 'Установить токен') + '</button>' +
+          '</div>';
+      }
       let toggle = '';
-      if (e.valid) {
+      if (e.valid && needLicense) {
+        toggle = '<label class="switch-row ext-toggle is-locked"><span class="switch"><input type="checkbox" disabled><span class="switch-track"></span></span>' +
+          '<span class="switch-copy"><b>Нужен лицензионный токен</b>' +
+          '<small>После установки действующего токена расширение можно будет включить; основная программа работает и без него.</small></span></label>';
+      } else if (e.valid) {
         toggle = '<label class="switch-row ext-toggle"><span class="switch"><input type="checkbox" data-ext-toggle="' + escAttr(id) + '"' +
           (e.enabled ? ' checked' : '') + (busy ? ' disabled' : '') + '><span class="switch-track"></span></span>' +
           '<span class="switch-copy"><b>' + (e.enabled ? 'Расширение включено' : 'Включить расширение') + '</b>' +
           '<small>' + (e.enabled ? 'Сервис запускает его отдельным процессом; при удалении папки или остановке ввод вернётся к основной программе.' : 'Необязательное дополнение: включается на лету; основная программа работает и без него.') + '</small></span></label>';
       }
-      return '<div class="ext-item' + (e.enabled && e.valid ? ' is-on' : '') + (e.valid ? '' : ' is-error') + '">' + head + toggle + '</div>';
+      return '<div class="ext-item' + (e.enabled && e.valid && !needLicense ? ' is-on' : '') + (e.valid ? '' : ' is-error') + (needLicense ? ' is-locked' : '') + '">' + head + licenseBox + toggle + '</div>';
     }).join('') + '</div>';
   }
   function refreshExtensionsDom(force) {
     const host = $('#sys-ext-body'); if (!host) return;
-    const sig = JSON.stringify([state.extensions, state.extBusyId]);
+    // Background refreshes must not detach an open file picker: the change
+    // event would never reach the removed input. Explicit force-refreshes
+    // (after a file was read or a token was installed) still redraw.
+    const activeEl = document.activeElement;
+    if (!force && activeEl && host.contains(activeEl) && activeEl.matches && activeEl.matches('input[type="file"]')) return;
+    const drafts = {};
+    Object.keys(state.extLicenseDraft || {}).forEach(function (k) {
+      const d = state.extLicenseDraft[k] || {};
+      drafts[k] = { tokenName: d.tokenName || '', sigName: d.sigName || '', error: d.error || '', ready: !!(d.tokenText && d.sigText) };
+    });
+    const sig = JSON.stringify([state.extensions, state.extBusyId, state.extLicenseBusy, drafts]);
     if (!force && host.dataset.sig === sig) return;
     host.dataset.sig = sig;
     host.innerHTML = systemExtensionsHtml();
     refreshSttDom();
     refreshSwipeDom();
+  }
+  function extLicenseDraft(id) {
+    state.extLicenseDraft = state.extLicenseDraft || {};
+    if (!state.extLicenseDraft[id]) state.extLicenseDraft[id] = {};
+    return state.extLicenseDraft[id];
+  }
+  async function readExtTokenFile(id, file) {
+    if (!id || !file) return;
+    const d = extLicenseDraft(id);
+    d.error = '';
+    try {
+      const text = await file.text();
+      if (!text.trim()) throw new Error('файл пуст');
+      if (text.length > 64 * 1024) throw new Error('файл больше 64 КБ');
+      d.tokenText = text;
+      d.tokenName = file.name || 'token.json';
+    } catch (err) {
+      d.tokenText = ''; d.tokenName = '';
+      d.error = 'Не удалось прочитать токен: ' + (err && err.message ? err.message : 'ошибка');
+    }
+    refreshExtensionsDom(true);
+  }
+  async function readExtSigFile(id, file) {
+    if (!id || !file) return;
+    const d = extLicenseDraft(id);
+    d.error = '';
+    try {
+      const buf = await file.arrayBuffer();
+      const u8 = new Uint8Array(buf);
+      let text = '';
+      if (u8.length >= 4 && u8[0] === 0x44 && u8[1] === 0x53 && u8[2] === 0x4D && u8[3] === 0x2D) {
+        text = new TextDecoder('utf-8').decode(u8).trim();
+      } else {
+        // A .sig may be binary (384 bytes) or a text hex file (as written by
+        // legacy tooling). A hex text file must be sent as-is, not hex-encoded
+        // a second time; binary bytes are converted to hex.
+        let utf8 = '';
+        try { utf8 = new TextDecoder('utf-8', { fatal: true }).decode(u8).trim(); } catch (_) { utf8 = ''; }
+        const compactHex = utf8.replace(/\s+/g, '');
+        if (utf8 && /^[0-9a-fA-F\s]+$/.test(utf8) && compactHex.length >= 64 && compactHex.length % 2 === 0) {
+          text = utf8;
+        } else {
+          if (!u8.length || u8.length > 16 * 1024) throw new Error('подпись пуста или больше 16 КБ');
+          for (let i = 0; i < u8.length; i++) text += (u8[i] < 16 ? '0' : '') + u8[i].toString(16);
+        }
+      }
+      if (!text) throw new Error('подпись пуста');
+      d.sigText = text;
+      d.sigName = file.name || 'token.sig';
+    } catch (err) {
+      d.sigText = ''; d.sigName = '';
+      d.error = 'Не удалось прочитать подпись: ' + (err && err.message ? err.message : 'ошибка');
+    }
+    refreshExtensionsDom(true);
+  }
+  async function installExtensionLicense(id) {
+    if (state.extLicenseBusy || state.sessionExpired) return;
+    const d = (state.extLicenseDraft || {})[id] || {};
+    if (!d.tokenText || !d.sigText) { makeToast('Выберите файл токена и файл подписи', 'error', 4000); return; }
+    state.extLicenseBusy = id;
+    refreshExtensionsDom(true);
+    try {
+      const resp = await api('/api/extensions/license', { method: 'POST', body: { id: id, token: d.tokenText, signature: d.sigText } });
+      if (Array.isArray(resp.extensions)) state.extensions = resp.extensions;
+      if (state.extLicenseDraft) delete state.extLicenseDraft[id];
+      makeToast('Лицензионный токен принят основной программой', 'success', 3200);
+    } catch (err) {
+      d.error = err && err.message ? err.message : 'Токен отклонён';
+      if (!err.unauthorized) makeToast('Токен не принят: ' + d.error, 'error', 7000);
+    }
+    state.extLicenseBusy = '';
+    refreshExtensionsDom(true);
   }
   async function toggleExtension(id, enabled) {
     if (state.extBusyId || state.sessionExpired) return;
@@ -9795,6 +9902,8 @@
   function onSystemClick(e) {
     const tabBtn = e.target.closest('[data-sys-tab]');
     if (tabBtn) { setSysTab(tabBtn.dataset.sysTab, true); return; }
+    const licenseBtn = e.target.closest('[data-ext-license-install]');
+    if (licenseBtn) { if (!licenseBtn.disabled) installExtensionLicense(licenseBtn.dataset.extLicenseInstall); return; }
     if (handleFindGamepadClick(e)) return;
     if (e.target.closest('[data-stt-shell-confirm]')) {
       state.sttShellConfirm = false;
@@ -9943,6 +10052,8 @@
   function onSystemChange(e) {
     const el = e.target;
     if (!el || !el.matches) return;
+    if (el.matches('[data-ext-token-file]')) { readExtTokenFile(el.dataset.extTokenFile, el.files && el.files[0]); return; }
+    if (el.matches('[data-ext-sig-file]')) { readExtSigFile(el.dataset.extSigFile, el.files && el.files[0]); return; }
     if (el.id === 'sys-enabled') { setEnabled(!!el.checked); return; }
     if (el.id === 'sys-mouse-driver') {
       if (!state.config) return;

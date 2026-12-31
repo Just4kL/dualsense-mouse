@@ -74,6 +74,11 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_EXTENSION_FOLDERS: usize = 64;
 const HOST_TICK: Duration = Duration::from_millis(16);
 const RESCAN_EVERY: Duration = Duration::from_millis(350);
+/// How often premium-extension license grants are re-verified in the
+/// supervisor. Token installation bumps the license epoch and is picked up on
+/// the next tick; expiry/revocation is noticed within this window. Checking on
+/// every 16 ms tick would mean CNG + RSA + file reads ~60 times per second.
+const LICENSE_RECHECK_EVERY: Duration = Duration::from_millis(1500);
 const HEARTBEAT_STALE_MS: u32 = 1000;
 const SPAWN_RETRY: Duration = Duration::from_secs(3);
 /// Stop automatic respawn after this many consecutive fast crashes; the user
@@ -482,6 +487,58 @@ pub struct ExtensionInfo {
     pub status: String,
     pub error: Option<String>,
     pub capabilities: Vec<String>,
+    /// Paid extension: a valid host-verified license token is required.
+    pub license_required: bool,
+    /// Token verified by the host for this exact extension id and version.
+    pub licensed: bool,
+    /// Why the installed token is not accepted (only when `licensed == false`).
+    pub license_error: Option<String>,
+}
+
+/// Extension ids that are paid unconditionally, regardless of the
+/// `premium` flag in their user-editable `extension.json`. The host must not
+/// trust the manifest to decide whether a license is required: otherwise a
+/// copy of Swipe-KeyPad with `"premium": false` (or a higher version) would
+/// bypass the token gate.
+pub const PAID_EXTENSION_IDS: &[&str] = &["swipe-keypad"];
+
+pub fn is_paid_extension(id: &str) -> bool {
+    PAID_EXTENSION_IDS.iter().any(|paid| *paid == id)
+}
+
+/// Host-side answer to "does this package need a license token?".
+/// `pkg.premium` alone is not trusted for known paid ids; `validate_package`
+/// also forces `premium = true` for them.
+pub fn requires_license(pkg: &ExtensionPackage) -> bool {
+    pkg.premium || is_paid_extension(&pkg.id)
+}
+
+/// Host-side license check for an extension package. Free extensions need no
+/// token. Paid ones (by manifest flag or host-side paid-id list) are checked
+/// against the signed rotating license token (signature ring + rotation
+/// window + device binding + id + explicit version-range grant); the
+/// extension process itself never validates tokens.
+pub fn license_state_for(pkg: &ExtensionPackage) -> (bool, Option<String>) {
+    if !requires_license(pkg) {
+        return (true, None);
+    }
+    match crate::license::extension_license_status(&crate::v2config::data_dir(), &pkg.id, &pkg.version) {
+        Ok(_grant) => (true, None),
+        Err(e) => (false, Some(e)),
+    }
+}
+
+/// Cached supervisor license verdict for the exact package version. A cached
+/// `true` for an older version must never unlock a freshly updated package:
+/// the version is part of the cache key.
+fn cached_license_state(
+    pkg: &ExtensionPackage,
+    license_state: &HashMap<String, (String, bool, Option<String>)>,
+) -> Option<(bool, Option<String>)> {
+    license_state
+        .get(&pkg.id)
+        .filter(|(version, _, _)| version == &pkg.version)
+        .map(|(_, licensed, error)| (*licensed, error.clone()))
 }
 
 pub fn valid_extension_id(id: &str) -> bool {
@@ -528,7 +585,7 @@ pub fn validate_package(folder: &Path) -> ExtensionPackage {
             name: id.clone(),
             version: String::new(),
             description: String::new(),
-            premium: false,
+            premium: is_paid_extension(&id),
             capabilities: Vec::new(),
             folder: folder.to_path_buf(),
             entry: None,
@@ -653,7 +710,8 @@ pub fn validate_package(folder: &Path) -> ExtensionPackage {
         name,
         version,
         description,
-        premium: raw.premium,
+        // Known paid ids stay paid even if the user edits extension.json.
+        premium: raw.premium || is_paid_extension(&id),
         capabilities,
         folder: folder.to_path_buf(),
         entry: Some(entry_canon),
@@ -826,9 +884,19 @@ pub fn set_enabled(shared: &Shared, id: &str, enabled: bool) -> Result<Vec<Exten
     if !valid_extension_id(id) {
         return Err("Некорректный идентификатор расширения".into());
     }
-    let installed = discover_packages().iter().any(|p| p.id == id && p.valid);
-    if !installed {
+    let pkg = discover_packages().into_iter().find(|p| p.id == id && p.valid);
+    let Some(pkg) = pkg else {
         return Err("Расширение не найдено: папка отсутствует или манифест некорректен".into());
+    };
+    if enabled {
+        let (licensed, license_error) = license_state_for(&pkg);
+        if !licensed {
+            return Err(format!(
+                "Расширение «{}» платное: нужен действующий лицензионный токен, подтверждённый основной программой ({})",
+                pkg.name,
+                license_error.unwrap_or_else(|| "лицензия не найдена".into())
+            ));
+        }
     }
     let mut map = shared.ext_enabled.lock().map_err(|_| "Состояние расширений недоступно".to_string())?;
     if enabled {
@@ -988,6 +1056,12 @@ pub fn run(shared: Arc<Shared>) {
     let mut last_infos: Vec<ExtensionInfo> = Vec::new();
     let mut last_capture = false;
     let mut last_active_id: Option<String> = None;
+    // id -> (package version, licensed, error). Version-tagged so a stale
+    // verdict can never be reused after an extension folder/package changes.
+    let mut license_state: HashMap<String, (String, bool, Option<String>)> = HashMap::new();
+    let mut last_license_check = Instant::now() - LICENSE_RECHECK_EVERY;
+    let mut last_license_epoch = 0u64;
+    let mut last_license_pkg_sig = String::new();
     let mut prev_enabled: BTreeMap<String, bool> = BTreeMap::new();
     // Keep the last control snapshot across a single preempted seqlock read so
     // capture does not flicker off/on for one 16 ms host tick.
@@ -1009,6 +1083,36 @@ pub fn run(shared: Arc<Shared>) {
                         p.id,
                         p.error.as_deref().unwrap_or("некорректный манифест")
                     ));
+                }
+            }
+        }
+        // Host-only license state for premium packages (signature ring + rotation
+        // window + device binding + extension id/version). Re-checked when a token
+        // is installed (epoch bump), when a premium package is added/updated
+        // (version signature changes) or at most every LICENSE_RECHECK_EVERY, so a
+        // newly installed/revoked/expired token or updated extension takes effect
+        // immediately while idle ticks stay cheap.
+        let license_epoch = crate::license::extension_license_epoch();
+        let license_pkg_sig: String = packages
+            .iter()
+            .filter(|p| requires_license(p))
+            .map(|p| format!("{}@{};", p.id, p.version))
+            .collect();
+        if license_epoch != last_license_epoch
+            || license_pkg_sig != last_license_pkg_sig
+            || last_license_check.elapsed() >= LICENSE_RECHECK_EVERY
+        {
+            last_license_epoch = license_epoch;
+            last_license_pkg_sig = license_pkg_sig;
+            last_license_check = Instant::now();
+            license_state.clear();
+            for p in &packages {
+                if requires_license(p) {
+                    let st = license_state_for(p);
+                    if st.0 {
+                        logged_errors.remove(&format!("license:{}", p.id));
+                    }
+                    license_state.insert(p.id.clone(), (p.version.clone(), st.0, st.1));
                 }
             }
         }
@@ -1041,7 +1145,19 @@ pub fn run(shared: Arc<Shared>) {
             .filter(|id| {
                 let desired = enabled_map.get(*id).copied().unwrap_or(false);
                 let valid = pkg_by_id.get(*id).map(|p| p.valid).unwrap_or(false);
-                !desired || !valid
+                let licensed = pkg_by_id
+                    .get(*id)
+                    .map(|p| {
+                        if !requires_license(p) {
+                            true
+                        } else {
+                            cached_license_state(p, &license_state)
+                                .map(|(ok, _)| ok)
+                                .unwrap_or_else(|| license_state_for(p).0)
+                        }
+                    })
+                    .unwrap_or(true);
+                !desired || !valid || !licensed
             })
             .cloned()
             .collect();
@@ -1112,6 +1228,20 @@ pub fn run(shared: Arc<Shared>) {
             }
             if !enabled_map.get(&pkg.id).copied().unwrap_or(false) {
                 continue;
+            }
+            if requires_license(pkg) {
+                let (licensed, err) = cached_license_state(pkg, &license_state)
+                    .unwrap_or_else(|| license_state_for(pkg));
+                if !licensed {
+                    if logged_errors.insert(format!("license:{}", pkg.id)) {
+                        log::warn(format!(
+                            "Расширение {} не запущено: {}",
+                            pkg.id,
+                            err.as_deref().unwrap_or("нет действующего лицензионного токена")
+                        ));
+                    }
+                    continue;
+                }
             }
             if children.contains_key(&pkg.id) {
                 continue;
@@ -1239,8 +1369,15 @@ pub fn run(shared: Arc<Shared>) {
         for p in &packages {
             let enabled = enabled_map.get(&p.id).copied().unwrap_or(false);
             let is_running = children.contains_key(&p.id);
+            let (licensed, license_error) = if requires_license(p) {
+                cached_license_state(p, &license_state).unwrap_or_else(|| license_state_for(p))
+            } else {
+                (true, None)
+            };
             let (status, error) = if !p.valid {
                 ("invalid".to_string(), p.error.clone())
+            } else if !licensed {
+                ("unlicensed".to_string(), license_error.clone())
             } else if !enabled {
                 ("disabled".to_string(), None)
             } else if is_running {
@@ -1259,7 +1396,7 @@ pub fn run(shared: Arc<Shared>) {
                 name: p.name.clone(),
                 version: p.version.clone(),
                 description: p.description.clone(),
-                premium: p.premium,
+                premium: requires_license(p),
                 installed: true,
                 valid: p.valid,
                 enabled,
@@ -1267,6 +1404,9 @@ pub fn run(shared: Arc<Shared>) {
                 status,
                 error,
                 capabilities: p.capabilities.clone(),
+                license_required: requires_license(p),
+                licensed,
+                license_error: if licensed { None } else { license_error },
             });
         }
         if infos != last_infos {
@@ -1352,6 +1492,18 @@ mod tests {
             vec!["input.raw".to_string(), "input.capture".to_string(), "input.observe".to_string()]
         );
         assert!(p.premium);
+
+        // Known paid ids cannot opt out of licensing by editing extension.json
+        // (e.g. setting "premium": false or shipping a modified folder copy).
+        let free_lie = good.replace("\"premium\":true", "\"premium\":false");
+        assert_ne!(free_lie, good);
+        write_ext(&root, "swipe-keypad", &free_lie, Some(b"MZ"));
+        let p_free = validate_package(&root.join("swipe-keypad"));
+        assert!(p_free.valid, "{:?}", p_free.error);
+        assert!(p_free.premium, "host paid-id list must override the manifest flag");
+        assert!(requires_license(&p_free));
+        assert!(is_paid_extension("swipe-keypad"));
+        assert!(!is_paid_extension("stt"));
 
         // Path traversal / absolute / non-exe entries must never become valid.
         for entry in ["..\\..\\Windows\\System32\\cmd.exe", "C:\\Windows\\System32\\cmd.exe", "sub/dummy.exe", "dummy.txt", "CON.exe", ""] {
@@ -1612,5 +1764,34 @@ mod tests {
         // The running package version (with or without a prerelease suffix)
         // is always accepted as min_app for itself.
         assert!(version_at_least(env!("CARGO_PKG_VERSION"), "0.2.0"));
+    }
+
+    #[test]
+    fn cached_license_state_is_version_tagged() {
+        let pkg = ExtensionPackage {
+            id: "swipe-keypad".into(),
+            name: "Swipe-KeyPad".into(),
+            version: "0.3.2".into(),
+            description: String::new(),
+            premium: true,
+            capabilities: Vec::new(),
+            folder: PathBuf::from("swipe-keypad"),
+            entry: Some(PathBuf::from("swipe-keypad.exe")),
+            valid: true,
+            error: None,
+        };
+        let mut state: HashMap<String, (String, bool, Option<String>)> = HashMap::new();
+        // A cached grant for an older version must not unlock the updated package.
+        state.insert("swipe-keypad".into(), ("0.3.0".into(), true, None));
+        assert_eq!(cached_license_state(&pkg, &state), None);
+        // A matching version returns the cached verdict (granted or denied).
+        state.insert("swipe-keypad".into(), ("0.3.2".into(), false, Some("истёк".into())));
+        assert_eq!(cached_license_state(&pkg, &state), Some((false, Some("истёк".into()))));
+        state.insert("swipe-keypad".into(), ("0.3.2".into(), true, None));
+        assert_eq!(cached_license_state(&pkg, &state), Some((true, None)));
+        // Unknown/new package id is not in cache -> caller recomputes/fails closed.
+        let mut newer = pkg.clone();
+        newer.version = "0.4.0".into();
+        assert_eq!(cached_license_state(&newer, &state), None);
     }
 }

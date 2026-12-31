@@ -4,3 +4,4 @@
 *.wad binary
 *.exe binary
 *.msi binary
+tests/fixtures/extension_token/** -text
