@@ -9,9 +9,9 @@ use dsm_audio::{
     decode_flac_with_options, encode_flac_with_options, encode_wav, integrated_lufs, parse_smf,
     read_wav_with_options, render_smf_with_stats, resample, true_peak_4x, AudioBuffer,
     Dither, FlacDecodeOptions, FlacEncodeOptions, InstrumentBank, Limiter, LiveEventOutcome,
-    LivePlayer, PlaybackState, Player, RenderOptions, SampleFormat, Smf, WavReadOptions,
-    WavWriteOptions, DEFAULT_MUSIC_GAIN, LIVE_MAX_EVENTS_PER_SECOND, LIVE_MAX_VOICES,
-    LIVE_QUEUE_CAPACITY,
+    LivePlayer, PlaybackState, Player, RenderOptions, SampleFormat, Smf, SurroundPlayer,
+    WavReadOptions, WavWriteOptions, DEFAULT_MUSIC_GAIN, LIVE_MAX_EVENTS_PER_SECOND,
+    LIVE_MAX_VOICES, LIVE_QUEUE_CAPACITY,
 };
 use dsm_audio::learn::StyleCard;
 use dsm_audio::music::{
@@ -22,9 +22,18 @@ use dsm_audio::ambient::{
     render_ambient_spatial as render_ambient_core, AmbientMode, AmbientSpatialConfig, SpatialTarget,
 };
 use dsm_audio::mastering::song_studio_preset;
-use dsm_audio::waiting::{render_waiting as render_waiting_core, WaitingConfig};
 use dsm_audio::quality::QualityMetrics;
-use dsm_audio::song::{compose_song, render_song_loop_studio, suggest_style_for_card, SongBrief, SongStyleId};
+use dsm_audio::song::{
+    compose_song, render_song_loop, render_song_loop_studio, suggest_style_for_card, SongBrief,
+    SongStyleId,
+};
+use dsm_audio::surround::{
+    apply_bass_management, downmix_51_to_stereo, encode_wav_51, upmix_stereo_to_51,
+    validate_surround_51, BassManagement, BassRoute, DownmixSettings, SurroundBuffer,
+    SurroundMetrics, SurroundUpmixSettings, Wav51Format, SURROUND_51_CHANNELS,
+    SURROUND_51_LAYOUT, WAVE_CHANNEL_MASK_51,
+};
+use dsm_audio::waiting::{render_waiting as render_waiting_core, WaitingConfig};
 use dsm_audio::tempo::{analyze_music as analyze_tempo, TempoReaderConfig, TempoReading};
 use serde_json::{json, Value};
 
@@ -187,6 +196,44 @@ struct GenerativeSession {
     report: Value,
 }
 
+/// Cached 5.1 render + stereo downmix (Step 4, `/api/audio/surround/*`).
+struct SurroundSession {
+    surround: SurroundBuffer,
+    downmix: AudioBuffer,
+    report: Value,
+    source: String,
+}
+
+/// Request options for a 5.1 surround render.
+#[derive(Clone, Debug, Default)]
+pub struct SurroundRenderOptions {
+    /// `song` (default), `ambient`, `waiting` or `loaded`.
+    pub source: String,
+    /// Song style (`racer`/`toon`/`kitchen`/`ocean`, default `ocean`).
+    pub style: Option<String>,
+    /// Deterministic seed (source default when absent).
+    pub seed: Option<u64>,
+    /// Ambient mode (`lydian`/`dorian`/`aeolian`/`pentatonic`).
+    pub mode: Option<String>,
+    /// Song length in bars (`4..=8`, default 4).
+    pub bars: Option<u16>,
+    /// Ambient length (`8..=30 s`, default 8), waiting expected length
+    /// (`6..=30 s`; absent = open-ended 30 s loop).
+    pub duration_seconds: Option<f32>,
+    /// Waiting urgency (`0..=1`).
+    pub urgency: Option<f32>,
+    /// Upmix overrides.
+    pub centre_gain_db: Option<f32>,
+    pub surround_gain_db: Option<f32>,
+    pub lfe_gain_db: Option<f32>,
+    pub ambient_bleed_db: Option<f32>,
+    /// Apply bass management after the upmix (crossover 80 Hz, default off).
+    pub bass_management: bool,
+    pub bass_crossover_hz: Option<f32>,
+    /// `fronts` (default), `fronts-centre` or `all-main`.
+    pub bass_route: Option<String>,
+}
+
 pub struct AudioService {
     player: Option<Player>,
     volume: f32,
@@ -210,6 +257,9 @@ pub struct AudioService {
     waiting_session: Option<GenerativeSession>,
     ambient_last_error: Option<String>,
     waiting_last_error: Option<String>,
+    surround_session: Option<SurroundSession>,
+    surround_player: SurroundPlayer,
+    surround_last_error: Option<String>,
 }
 
 impl Default for AudioService {
@@ -244,6 +294,9 @@ impl AudioService {
             waiting_session: None,
             ambient_last_error: None,
             waiting_last_error: None,
+            surround_session: None,
+            surround_player: SurroundPlayer::new(),
+            surround_last_error: None,
         }
     }
 
@@ -1447,16 +1500,13 @@ impl AudioService {
         result
     }
 
-    fn export_generative(
-        session: Option<&GenerativeSession>,
-        missing: &str,
+    fn encode_stereo_export(
+        buffer: &AudioBuffer,
         base: &str,
         container: AudioExportContainer,
         format: AudioExportFormat,
         bits: Option<u8>,
     ) -> Result<(Vec<u8>, Value), String> {
-        let session = session.ok_or_else(|| missing.to_string())?;
-        let buffer = &session.buffer;
         match container {
             AudioExportContainer::Wav => {
                 let dither = if format == AudioExportFormat::F32 { Dither::None } else { Dither::Tpdf { seed: DITHER_SEED } };
@@ -1494,12 +1544,339 @@ impl AudioService {
         }
     }
 
+    fn export_generative(
+        session: Option<&GenerativeSession>,
+        missing: &str,
+        base: &str,
+        container: AudioExportContainer,
+        format: AudioExportFormat,
+        bits: Option<u8>,
+    ) -> Result<(Vec<u8>, Value), String> {
+        let session = session.ok_or_else(|| missing.to_string())?;
+        Self::encode_stereo_export(&session.buffer, base, container, format, bits)
+    }
+
     pub fn export_ambient_bed(&self, container: AudioExportContainer, format: AudioExportFormat, bits: Option<u8>) -> Result<(Vec<u8>, Value), String> {
         Self::export_generative(self.ambient_session.as_ref(), "Ambient ещё не отрендерен", "ambient-spatial", container, format, bits)
     }
 
     pub fn export_waiting_bed(&self, container: AudioExportContainer, format: AudioExportFormat, bits: Option<u8>) -> Result<(Vec<u8>, Value), String> {
         Self::export_generative(self.waiting_session.as_ref(), "Waiting ещё не отрендерен", "waiting", container, format, bits)
+    }
+
+    fn surround_playback_json(&mut self) -> Value {
+        let status = self.surround_player.status();
+        json!({
+            "state": playback_state_id(status.state),
+            "position_frames": status.position_frames,
+            "duration_frames": status.duration_frames,
+            "position_seconds": status.position_seconds,
+            "duration_seconds": status.duration_seconds,
+            "volume": status.volume,
+            "recent_peak": status.recent_peak,
+            "underruns": status.underruns,
+            "output_sample_rate": status.output_sample_rate,
+            "output_channels": status.output_channels,
+            "last_error": status.last_error,
+        })
+    }
+
+    /// Status of the last 5.1 render and the lazy 5.1 WASAPI player.
+    pub fn surround_status_json(&mut self) -> Value {
+        let playback = self.surround_playback_json();
+        json!({
+            "schema": "dsm.audio.surround.status.v1",
+            "prepared": self.surround_session.is_some(),
+            "report": self.surround_session.as_ref().map(|s| s.report.clone()).unwrap_or(Value::Null),
+            "downmix": self.surround_session.as_ref().map(|s| json!({
+                "frames": s.downmix.frames(),
+                "rate": s.downmix.sample_rate(),
+                "channels": s.downmix.channels(),
+                "peak": s.downmix.peak(),
+                "true_peak_4x": true_peak_4x(&s.downmix),
+                "integrated_lufs": integrated_lufs(&s.downmix),
+            })).unwrap_or(Value::Null),
+            "playback": playback,
+            "last_error": self.surround_last_error,
+        })
+    }
+
+    fn surround_metrics_json(m: &SurroundMetrics) -> Value {
+        json!({
+            "frames": m.frames,
+            "sample_peak": m.sample_peak,
+            "true_peak_4x": m.true_peak_4x,
+            "integrated_lufs": m.integrated_lufs,
+            "channel_peaks": m.channel_peaks,
+            "dc_offset": m.dc_offset,
+            "click_count": m.click_count,
+            "lr_correlation": m.lr_correlation,
+            "lfe_hf_ratio_db": m.lfe_hf_ratio_db,
+        })
+    }
+
+    /// Renders a 5.1 mix (ITU-R BS.775: FL/FR/FC/LFE/BL/BR) from the Song
+    /// Engine, ambient bed, waiting music or the loaded stereo source, runs
+    /// the linked 6-channel safe-master limiter and validates the result.
+    /// Caches the 5.1 buffer and its stereo downmix for export/playback.
+    pub fn render_surround_51(&mut self, opts: SurroundRenderOptions) -> Result<Value, String> {
+        let result = (|| -> Result<Value, String> {
+            let source = if opts.source.trim().is_empty() { "song" } else { opts.source.trim() };
+            let source_id = source.to_ascii_lowercase();
+            let started = std::time::Instant::now();
+            let mut style_label: Option<String> = None;
+            let mut mode_label: Option<String> = None;
+            let mut scheme: Option<&'static str> = None;
+            let stereo = match source_id.as_str() {
+                "song" => {
+                    let style_id = match opts.style.as_deref() {
+                        Some(s) => SongStyleId::parse(s)
+                            .ok_or_else(|| format!("Неизвестный стиль: {s} (racer/toon/kitchen/ocean)"))?,
+                        None => SongStyleId::Ocean,
+                    };
+                    let seed = opts.seed.unwrap_or(0x3531_5352_4F4E47);
+                    let mut brief = SongBrief::new(style_id, seed);
+                    brief.bars = Some(opts.bars.unwrap_or(4).clamp(4, 8));
+                    let song = compose_song(&brief).map_err(|e| format!("Композиция: {e}"))?;
+                    let (buffer, _stats) = render_song_loop(&song, RENDER_RATE)
+                        .map_err(|e| format!("Рендер песни 5.1: {e}"))?;
+                    style_label = Some(style_id.key().to_string());
+                    scheme = Some("song");
+                    buffer
+                }
+                "ambient" => {
+                    let mode = match opts.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(m) => AmbientMode::parse(m)
+                            .ok_or_else(|| format!("Неизвестный лад: {m} (lydian/dorian/aeolian/pentatonic)"))?,
+                        None => AmbientMode::Lydian,
+                    };
+                    let cfg = AmbientSpatialConfig {
+                        seed: opts.seed.unwrap_or(1),
+                        sample_rate: RENDER_RATE,
+                        duration_seconds: opts.duration_seconds.unwrap_or(8.0).clamp(8.0, 30.0),
+                        root_midi: 50,
+                        mode,
+                        density: 0.35,
+                        motion: 0.40,
+                        brightness: 0.45,
+                        width: 0.85,
+                        reverb_mix: 0.45,
+                        target: SpatialTarget::Stereo,
+                        lufs_target: Some(-20.0),
+                    };
+                    let (buffer, _rep) = render_ambient_core(cfg)
+                        .map_err(|e| format!("Ambient 5.1: {e}"))?;
+                    mode_label = Some(mode.id().to_string());
+                    scheme = Some("ambient");
+                    buffer
+                }
+                "waiting" => {
+                    let expected = match opts.duration_seconds {
+                        Some(v) if v.is_finite() && v >= 6.0 => Some(v.clamp(6.0, 30.0)),
+                        _ => None,
+                    };
+                    let cfg = WaitingConfig {
+                        seed: opts.seed.unwrap_or(7),
+                        sample_rate: RENDER_RATE,
+                        expected_seconds: expected,
+                        max_seconds: 30.0,
+                        urgency: opts.urgency.unwrap_or(0.30).clamp(0.0, 1.0),
+                        target: SpatialTarget::Stereo,
+                        lufs_target: Some(-21.0),
+                        fade_ms: 350,
+                    };
+                    let (buffer, _rep) = render_waiting_core(cfg)
+                        .map_err(|e| format!("Waiting 5.1: {e}"))?;
+                    scheme = Some("waiting");
+                    buffer
+                }
+                "loaded" => {
+                    let buffer = self.playback_buffer()?;
+                    if buffer.duration_seconds() > 60.0 {
+                        return Err("Для 5.1 из загруженного файла максимум 60 секунд".into());
+                    }
+                    let buffer = if buffer.sample_rate() == RENDER_RATE {
+                        buffer
+                    } else {
+                        resample(&buffer, RENDER_RATE).map_err(|e| format!("Ресемплинг 48 кГц: {e}"))?
+                    };
+                    scheme = Some("loaded");
+                    buffer
+                }
+                other => {
+                    return Err(format!(
+                        "Неизвестный источник 5.1: {other} (song/ambient/waiting/loaded)"
+                    ))
+                }
+            };
+
+            let mut upmix_settings = SurroundUpmixSettings::default();
+            if let Some(v) = opts.centre_gain_db { upmix_settings.centre_gain_db = v; }
+            if let Some(v) = opts.surround_gain_db { upmix_settings.surround_gain_db = v; }
+            if let Some(v) = opts.lfe_gain_db { upmix_settings.lfe_gain_db = v; }
+            if let Some(v) = opts.ambient_bleed_db { upmix_settings.ambient_bleed_db = v; }
+            let mut surround = upmix_stereo_to_51(&stereo, &upmix_settings)
+                .map_err(|e| format!("Upmix 5.1: {e}"))?;
+            let bass_json = if opts.bass_management {
+                let route = match opts.bass_route.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(r) => BassRoute::parse(r)
+                        .ok_or_else(|| format!("Неизвестный bass route: {r} (fronts/fronts-centre/all-main)"))?,
+                    None => BassRoute::Fronts,
+                };
+                let bm = BassManagement {
+                    crossover_hz: opts.bass_crossover_hz.unwrap_or(80.0),
+                    route,
+                    ..BassManagement::default()
+                };
+                apply_bass_management(&mut surround, &bm).map_err(|e| format!("Bass management: {e}"))?;
+                json!({"enabled": true, "crossover_hz": bm.crossover_hz, "route": route.id(), "lfe_mode": "add", "lfe_lowpass_hz": bm.lfe_lowpass_hz})
+            } else {
+                json!({"enabled": false})
+            };
+            let limited = Limiter::safe_master().process_surround(&surround, 1.0)
+                .map_err(|e| format!("5.1 safe-master: {e}"))?;
+            let metrics = validate_surround_51(&limited)
+                .map_err(|e| format!("5.1 validate: {e}"))?;
+            let downmix = downmix_51_to_stereo(&limited, &DownmixSettings::default())
+                .map_err(|e| format!("5.1 downmix: {e}"))?;
+            let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let report = json!({
+                "schema": "dsm.audio.surround.v1",
+                "source": source_id,
+                "scheme": scheme,
+                "style": style_label,
+                "mode": mode_label,
+                "seed": opts.seed,
+                "frames": limited.frames(),
+                "duration_seconds": limited.duration_seconds(),
+                "sample_rate": limited.sample_rate(),
+                "channels": SURROUND_51_CHANNELS,
+                "layout": SURROUND_51_LAYOUT,
+                "channel_mask": WAVE_CHANNEL_MASK_51,
+                "valid": true,
+                "metrics": Self::surround_metrics_json(&metrics),
+                "upmix": {
+                    "centre_gain_db": upmix_settings.centre_gain_db,
+                    "surround_gain_db": upmix_settings.surround_gain_db,
+                    "lfe_gain_db": upmix_settings.lfe_gain_db,
+                    "ambient_bleed_db": upmix_settings.ambient_bleed_db,
+                    "centre_from_correlation": upmix_settings.centre_from_correlation,
+                    "surround_mode": upmix_settings.surround_mode.id(),
+                    "lfe_crossover_hz": upmix_settings.lfe_crossover_hz,
+                },
+                "bass_management": bass_json,
+                "downmix": {
+                    "centre_db": -3.01,
+                    "surround_db": -3.01,
+                    "lfe": "mute",
+                    "peak": downmix.peak(),
+                    "true_peak_4x": true_peak_4x(&downmix),
+                    "integrated_lufs": integrated_lufs(&downmix),
+                },
+                "render_ms": render_ms,
+                "audio": {
+                    "rate": limited.sample_rate(),
+                    "channels": SURROUND_51_CHANNELS,
+                    "frames": limited.frames(),
+                    "peak": limited.peak(),
+                    "true_peak_4x": metrics.true_peak_4x,
+                    "lufs": metrics.integrated_lufs,
+                    "lfe_hf_ratio_db": metrics.lfe_hf_ratio_db,
+                    "lr_correlation": metrics.lr_correlation,
+                },
+            });
+            self.surround_session = Some(SurroundSession {
+                surround: limited,
+                downmix,
+                report: report.clone(),
+                source: source_id,
+            });
+            Ok(report)
+        })();
+        match &result {
+            Ok(_) => self.surround_last_error = None,
+            Err(e) => self.surround_last_error = Some(e.clone()),
+        }
+        result
+    }
+
+    /// Exports the cached 5.1 render as `WAVE_FORMAT_EXTENSIBLE` 6-channel WAV
+    /// (F32 by default or 24-bit TPDF PCM).
+    pub fn export_surround_51(&self, format: Option<&str>) -> Result<(Vec<u8>, Value), String> {
+        let session = self.surround_session.as_ref()
+            .ok_or_else(|| "5.1 ещё не отрендерен (POST /api/audio/surround/render)".to_string())?;
+        let format = Wav51Format::parse(format.unwrap_or("f32"))
+            .ok_or_else(|| "Формат 5.1 WAV: f32 или i24".to_string())?;
+        let bytes = encode_wav_51(&session.surround, format)
+            .map_err(|e| format!("5.1 WAV encode: {e}"))?;
+        let metrics = validate_surround_51(&session.surround)
+            .map_err(|e| format!("5.1 validate: {e}"))?;
+        let filename = format!("surround-5.1-{}.wav", format.id());
+        let meta = json!({
+            "container": "wav51",
+            "format": format.id(),
+            "channels": SURROUND_51_CHANNELS,
+            "channel_mask": WAVE_CHANNEL_MASK_51,
+            "layout": SURROUND_51_LAYOUT,
+            "rate": session.surround.sample_rate(),
+            "frames": session.surround.frames(),
+            "duration_seconds": session.surround.duration_seconds(),
+            "bytes": bytes.len(),
+            "source": session.source,
+            "peak": session.surround.peak(),
+            "true_peak_4x": metrics.true_peak_4x,
+            "integrated_lufs": metrics.integrated_lufs,
+            "lfe_hf_ratio_db": metrics.lfe_hf_ratio_db,
+            "filename": filename,
+        });
+        Ok((bytes, meta))
+    }
+
+    /// Exports the stereo compatibility downmix of the cached 5.1 render.
+    pub fn export_surround_downmix(
+        &self,
+        container: AudioExportContainer,
+        format: AudioExportFormat,
+        bits: Option<u8>,
+    ) -> Result<(Vec<u8>, Value), String> {
+        let session = self.surround_session.as_ref()
+            .ok_or_else(|| "5.1 ещё не отрендерен (POST /api/audio/surround/render)".to_string())?;
+        Self::encode_stereo_export(&session.downmix, "surround-downmix", container, format, bits)
+    }
+
+    /// Starts lazy shared-mode WASAPI playback of the cached 5.1 mix.
+    pub fn surround_play_51(&mut self) -> Result<Value, String> {
+        let buffer = self.surround_session.as_ref()
+            .ok_or_else(|| "5.1 ещё не отрендерен (POST /api/audio/surround/render)".to_string())?
+            .surround
+            .clone();
+        let result = self.surround_player.play_surround(&buffer);
+        match result {
+            Ok(()) => {
+                self.surround_last_error = None;
+                Ok(self.surround_playback_json())
+            }
+            Err(e) => {
+                let message = format!("WASAPI 5.1: {e}");
+                self.surround_last_error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    pub fn surround_pause_51(&mut self) -> Result<Value, String> {
+        self.surround_player.pause().map_err(|e| format!("WASAPI 5.1 pause: {e}"))?;
+        Ok(self.surround_playback_json())
+    }
+
+    pub fn surround_resume_51(&mut self) -> Result<Value, String> {
+        self.surround_player.resume().map_err(|e| format!("WASAPI 5.1 resume: {e}"))?;
+        Ok(self.surround_playback_json())
+    }
+
+    pub fn surround_stop_51(&mut self) -> Value {
+        self.surround_player.stop();
+        self.surround_playback_json()
     }
 
     /// Loads WAV or MIDI bytes; never opens the output device.
@@ -2700,5 +3077,126 @@ mod tests {
         assert_eq!(st3["reading"], Value::Null);
         assert_eq!(st3["layer"], Value::Null);
         assert!(service.export_music_loop(AudioExportContainer::Wav, AudioExportFormat::I16, None).is_err());
+    }
+
+    #[test]
+    fn surround_51_render_export_downmix_and_guards_roundtrip() {
+        let mut service = AudioService::new();
+        let initial = service.surround_status_json();
+        assert_eq!(initial["prepared"], false);
+        assert_eq!(initial["playback"]["output_channels"], 6);
+        assert_eq!(initial["playback"]["state"], "idle");
+        assert!(service.export_surround_51(None).is_err());
+        assert!(service.export_surround_downmix(AudioExportContainer::Wav, AudioExportFormat::I16, None).is_err());
+        assert!(service.surround_play_51().is_err());
+        assert!(service.surround_pause_51().is_err());
+
+        // Ambient 8 s ? 5.1 with bass management.
+        let rep = service.render_surround_51(SurroundRenderOptions {
+            source: "ambient".into(),
+            mode: Some("lydian".into()),
+            duration_seconds: Some(8.0),
+            seed: Some(42),
+            bass_management: true,
+            ..SurroundRenderOptions::default()
+        }).unwrap();
+        assert_eq!(rep["schema"], "dsm.audio.surround.v1");
+        assert_eq!(rep["source"], "ambient");
+        assert_eq!(rep["mode"], "lydian");
+        assert_eq!(rep["channels"], 6);
+        assert_eq!(rep["layout"], "FL,FR,FC,LFE,BL,BR");
+        assert_eq!(rep["channel_mask"], 63);
+        assert_eq!(rep["valid"], true);
+        assert_eq!(rep["frames"], 8 * 48_000);
+        assert_eq!(rep["bass_management"]["enabled"], true);
+        assert_eq!(rep["bass_management"]["route"], "fronts");
+        let metrics = &rep["metrics"];
+        assert!(metrics["sample_peak"].as_f64().unwrap() <= 0.9501);
+        assert!(metrics["true_peak_4x"].as_f64().unwrap() <= 0.9501);
+        assert!(metrics["lfe_hf_ratio_db"].as_f64().unwrap() <= -20.0);
+        assert_eq!(metrics["channel_peaks"].as_array().unwrap().len(), 6);
+        assert!(metrics["integrated_lufs"].as_f64().is_some());
+        assert!(rep["downmix"]["peak"].as_f64().unwrap() <= 0.9501);
+        assert!(rep["downmix"]["true_peak_4x"].as_f64().unwrap() <= 0.9501);
+        assert!(rep["render_ms"].as_u64().is_some());
+
+        let st = service.surround_status_json();
+        assert_eq!(st["prepared"], true);
+        assert_eq!(st["report"]["source"], "ambient");
+        assert_eq!(st["downmix"]["channels"], 2);
+        assert_eq!(st["last_error"], Value::Null);
+
+        // 5.1 WAV F32 and I24 exports (WAVE_FORMAT_EXTENSIBLE, mask 0x3F).
+        let (f32_wav, f32_meta) = service.export_surround_51(None).unwrap();
+        assert_eq!(&f32_wav[0..4], b"RIFF");
+        assert_eq!(&f32_wav[8..12], b"WAVE");
+        assert_eq!(u16::from_le_bytes([f32_wav[20], f32_wav[21]]), 0xFFFE);
+        assert_eq!(u16::from_le_bytes([f32_wav[22], f32_wav[23]]), 6);
+        assert_eq!(u32::from_le_bytes([f32_wav[40], f32_wav[41], f32_wav[42], f32_wav[43]]), 0x3F);
+        assert_eq!(f32_wav.len(), 80 + 8 * 48_000 * 6 * 4);
+        assert_eq!(f32_meta["filename"], "surround-5.1-f32.wav");
+        assert_eq!(f32_meta["container"], "wav51");
+        assert_eq!(f32_meta["channels"], 6);
+        let (i24_wav, i24_meta) = service.export_surround_51(Some("i24")).unwrap();
+        assert_eq!(u16::from_le_bytes([i24_wav[34], i24_wav[35]]), 24);
+        assert_eq!(i24_wav.len(), 80 + 8 * 48_000 * 6 * 3);
+        assert_eq!(i24_meta["filename"], "surround-5.1-i24.wav");
+        assert!(service.export_surround_51(Some("bogus")).is_err());
+
+        // Stereo compatibility downmix exports.
+        let (dm_wav, dm_meta) = service.export_surround_downmix(AudioExportContainer::Wav, AudioExportFormat::I16, None).unwrap();
+        assert_eq!(&dm_wav[0..4], b"RIFF");
+        assert_eq!(u16::from_le_bytes([dm_wav[22], dm_wav[23]]), 2);
+        assert_eq!(dm_meta["filename"], "surround-downmix.wav");
+        let (dm_flac, dm_fmeta) = service.export_surround_downmix(AudioExportContainer::Flac, AudioExportFormat::I16, Some(16)).unwrap();
+        assert_eq!(&dm_flac[0..4], b"fLaC");
+        assert_eq!(dm_fmeta["filename"], "surround-downmix.flac");
+
+        // Invalid requests keep the previous session intact.
+        assert!(service.render_surround_51(SurroundRenderOptions { source: "bogus".into(), ..SurroundRenderOptions::default() }).is_err());
+        assert!(service.render_surround_51(SurroundRenderOptions { source: "ambient".into(), mode: Some("nope".into()), ..SurroundRenderOptions::default() }).is_err());
+        assert!(service.render_surround_51(SurroundRenderOptions { source: "ambient".into(), centre_gain_db: Some(50.0), ..SurroundRenderOptions::default() }).is_err());
+        let kept = service.surround_status_json();
+        assert_eq!(kept["prepared"], true);
+        assert_eq!(kept["report"]["source"], "ambient");
+        assert!(kept["last_error"].as_str().unwrap().contains("Upmix"));
+
+        // Waiting 6 s finite.
+        let wait = service.render_surround_51(SurroundRenderOptions {
+            source: "waiting".into(),
+            duration_seconds: Some(6.0),
+            seed: Some(7),
+            urgency: Some(0.35),
+            ..SurroundRenderOptions::default()
+        }).unwrap();
+        assert_eq!(wait["source"], "waiting");
+        assert_eq!(wait["frames"], 6 * 48_000);
+        assert!(wait["metrics"]["true_peak_4x"].as_f64().unwrap() <= 0.9501);
+        assert!(wait["metrics"]["lfe_hf_ratio_db"].as_f64().unwrap() <= -20.0);
+
+        // Loaded stereo WAV ? 5.1 (1 s, resampled if needed).
+        let frames = 48_000usize;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / 48_000.0;
+            let s = 0.3 * (2.0 * std::f32::consts::PI * 220.0 * t).sin();
+            pcm.push(s);
+            pcm.push(s);
+        }
+        let wav = encode_wav(&AudioBuffer::stereo(48_000, pcm).unwrap(), SampleFormat::I16, WavWriteOptions::with_dither(Dither::None)).unwrap();
+        service.load("tone.wav", &wav).unwrap();
+        let loaded = service.render_surround_51(SurroundRenderOptions {
+            source: "loaded".into(),
+            ..SurroundRenderOptions::default()
+        }).unwrap();
+        assert_eq!(loaded["source"], "loaded");
+        assert_eq!(loaded["frames"], 48_000);
+        assert_eq!(loaded["metrics"]["true_peak_4x"].as_f64().unwrap() <= 0.9501, true);
+
+        // Playback stop is always safe; no device is opened by stop.
+        let stopped = service.surround_stop_51();
+        assert_eq!(stopped["state"], "idle");
+        assert_eq!(stopped["output_channels"], 6);
+        assert!(service.surround_pause_51().is_err());
     }
 }

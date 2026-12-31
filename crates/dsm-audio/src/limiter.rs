@@ -122,22 +122,63 @@ impl Limiter {
     /// Applies `gain` and the limiter to a whole buffer, returning a new buffer
     /// with the same sample rate and channel count.
     pub fn process(&self, buffer: &AudioBuffer, gain: f32) -> Result<AudioBuffer> {
+        let out = self.process_channels(
+            buffer.sample_rate(),
+            buffer.channels() as usize,
+            buffer.samples(),
+            gain,
+        )?;
+        AudioBuffer::new(buffer.sample_rate(), buffer.channels(), out)
+    }
+
+    /// Channel-agnostic variant of [`Limiter::process`]: the single gain
+    /// envelope is linked across `channels` interleaved channels (mono/stereo
+    /// as well as 5.1). `samples.len()` must be a multiple of `channels` and
+    /// every sample must be finite.
+    pub fn process_channels(
+        &self,
+        sample_rate: u32,
+        channels: usize,
+        input: &[f32],
+        gain: f32,
+    ) -> Result<Vec<f32>> {
         self.validate()?;
+        if sample_rate == 0 {
+            return Err(AudioError::InvalidArgument(
+                "limiter sample rate must be greater than zero".into(),
+            ));
+        }
+        if channels == 0 {
+            return Err(AudioError::InvalidArgument(
+                "limiter channel count must be greater than zero".into(),
+            ));
+        }
+        if input.len() % channels != 0 {
+            return Err(AudioError::InvalidArgument(format!(
+                "interleaved sample count {} is not a multiple of {} channel(s)",
+                input.len(),
+                channels
+            )));
+        }
         if !gain.is_finite() {
             return Err(AudioError::InvalidArgument(format!(
                 "limiter gain must be finite, got {gain}"
             )));
         }
-        let frames = buffer.frames();
+        if let Some(index) = input.iter().position(|s| !s.is_finite()) {
+            return Err(AudioError::InvalidArgument(format!(
+                "limiter sample at index {index} is not finite"
+            )));
+        }
+        let frames = input.len() / channels;
         if frames == 0 {
-            return AudioBuffer::new(buffer.sample_rate(), buffer.channels(), Vec::new());
+            return Ok(Vec::new());
         }
 
-        let channels = buffer.channels() as usize;
         let ceiling = self.ceiling as f64;
         let gain64 = gain as f64;
         let abs_gain = gain64.abs();
-        let rate = buffer.sample_rate() as f64;
+        let rate = sample_rate as f64;
 
         let lookahead_frames_wide = (self.lookahead_ms as f64 * rate / 1000.0).round();
         let lookahead = if lookahead_frames_wide <= 0.0 {
@@ -153,8 +194,6 @@ impl Limiter {
         } else {
             1.0
         };
-
-        let input = buffer.samples();
 
         // 1. Gain required to keep each frame (and, with true_peak, each
         //    neighbouring inter-sample interval) at or below the ceiling.
@@ -278,7 +317,7 @@ impl Limiter {
             }
         }
 
-        AudioBuffer::new(buffer.sample_rate(), buffer.channels(), out)
+        Ok(out)
     }
 }
 

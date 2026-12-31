@@ -121,9 +121,7 @@ impl AmbientSpatialConfig {
                 return Err(AudioError::InvalidArgument("ambient lufs_target must be in -40..=-10".into()));
             }
         }
-        if self.target == SpatialTarget::Surround51 {
-            return Err(AudioError::InvalidArgument("ambient 5.1 rendering is planned for 0.2.14-beta.3 (surround.rs); use Stereo".into()));
-        }
+        // SpatialTarget::Surround51 is rendered by `render_ambient_spatial_51`.
         Ok(())
     }
 }
@@ -400,6 +398,37 @@ pub fn render_ambient_spatial(cfg: AmbientSpatialConfig) -> Result<(AudioBuffer,
     ))
 }
 
+/// Renders the ambient bed as 5.1 (`dsm.ambient.v1`, Step 4): the stereo loop
+/// is upmixed with wide rear bleed (`-24 dB`) and a conservative `-12 dB` LFE
+/// low band, then limited with a linked 6-channel `safe_master` envelope and
+/// validated (true peak <= 0.95, LFE > 180 Hz at least 20 dB down).
+pub fn render_ambient_spatial_51(
+    cfg: AmbientSpatialConfig,
+) -> Result<(crate::surround::SurroundBuffer, AmbientSpatialReport)> {
+    cfg.validate()?;
+    let mut stereo_cfg = cfg;
+    stereo_cfg.target = SpatialTarget::Stereo;
+    let (stereo, base) = render_ambient_spatial(stereo_cfg)?;
+    let upmix_settings = crate::surround::SurroundUpmixSettings {
+        ambient_bleed_db: -24.0,
+        lfe_gain_db: -12.0,
+        ..crate::surround::SurroundUpmixSettings::default()
+    };
+    let upmixed = crate::surround::upmix_stereo_to_51(&stereo, &upmix_settings)?;
+    let limited = Limiter::safe_master().process_surround(&upmixed, 1.0)?;
+    let metrics = crate::surround::validate_surround_51(&limited)?;
+    Ok((
+        limited,
+        AmbientSpatialReport {
+            frames: base.frames,
+            events: base.events,
+            layers: base.layers,
+            true_peak_4x: metrics.true_peak_4x,
+            integrated_lufs: metrics.integrated_lufs.or(base.integrated_lufs),
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,8 +461,11 @@ mod tests {
         bad.density = 2.0;
         assert!(bad.validate().is_err());
         bad = cfg;
-        bad.target = SpatialTarget::Surround51;
+        bad.reverb_mix = 2.0;
         assert!(bad.validate().is_err());
+        let mut surround_cfg = cfg;
+        surround_cfg.target = SpatialTarget::Surround51;
+        surround_cfg.validate().unwrap();
         assert_eq!(AmbientMode::parse("lydian"), Some(AmbientMode::Lydian));
         assert_eq!(AmbientMode::parse("penta"), Some(AmbientMode::Pentatonic));
         assert_eq!(AmbientMode::Aeolian.intervals().len(), 7);
@@ -480,5 +512,28 @@ mod tests {
         assert!(rep.events > 1);
         assert!(a.peak() <= 0.950001);
         assert!(rep.true_peak_4x <= 0.96);
+    }
+
+    #[test]
+    fn ambient_51_render_is_band_limited_measured_and_deterministic() {
+        let mut cfg = small_ambient();
+        cfg.target = SpatialTarget::Surround51;
+        let (surround, rep) = render_ambient_spatial_51(cfg).unwrap();
+        assert_eq!(surround.channels(), 6);
+        assert_eq!(surround.frames(), 8 * 48_000);
+        assert_eq!(rep.frames, surround.frames());
+        assert_eq!(rep.layers, 5);
+        assert!(rep.events >= 1);
+        assert!(rep.true_peak_4x <= 0.96, "true peak {}", rep.true_peak_4x);
+        assert!(surround.peak() <= 0.9501, "sample peak {}", surround.peak());
+        let metrics = crate::surround::validate_surround_51(&surround).unwrap();
+        assert!(metrics.lfe_hf_ratio_db < -20.0, "LFE ratio {}", metrics.lfe_hf_ratio_db);
+        assert!(metrics.channel_peaks[3] > 0.0, "5.1 ambient should carry LFE sub");
+        assert!(surround.channel_rms(4) > 0.001 || surround.channel_rms(5) > 0.001, "ambient rears");
+        assert!(surround.samples().iter().all(|s| s.is_finite()));
+        assert!(rep.integrated_lufs.is_some());
+        let (again, rep2) = render_ambient_spatial_51(cfg).unwrap();
+        assert_eq!(surround.samples(), again.samples());
+        assert_eq!(rep, rep2);
     }
 }

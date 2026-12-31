@@ -367,6 +367,11 @@
     _genRefreshing: false,
     genMessage: '',
     genMessageAt: 0,
+    surround: null,
+    surroundBusy: false,
+    _surroundRefreshing: false,
+    surroundMessage: '',
+    surroundMessageAt: 0,
     about: null,
     aboutLoading: false,
     aboutError: '',
@@ -7133,6 +7138,54 @@
             '<div><dt>True-peak ожидания</dt><dd data-gen-out="waiting_tp">—</dd></div>' +
           '</dl>' +
           '<p class="hint audio-message" data-gen-out="message" role="status"></p>' +
+        '</div>' +
+        '<div class="card audio-card" id="surround-card">' +
+          '<div class="card-head"><div>' +
+            '<div class="eyebrow">Surround 5.1 · ITU-R BS.775</div>' +
+            '<h2 class="card-title">Объёмный звук 5.1</h2>' +
+            '<p class="card-desc">Апмикс в 5.1 (FL, FR, FC, LFE, BL, BR): центр по корреляции, декорелированные тылы, LFE 80 Гц и bass management. Экспорт 6-канального WAV и стерео-даунмикса, вывод через WASAPI shared.</p>' +
+          '</div></div>' +
+          '<div class="audio-tempo-bar">' +
+            '<label>Источник 5.1<select class="select" data-surround-source>' +
+              '<option value="song">Песня (Song Engine)</option>' +
+              '<option value="ambient" selected>Эмбиент</option>' +
+              '<option value="waiting">Музыка ожидания</option>' +
+            '</select></label>' +
+            '<label>Стиль песни<select class="select" data-surround-style>' +
+              '<option value="ocean" selected>Ocean · Cinematic</option>' +
+              '<option value="racer">Racer · Synthwave</option>' +
+              '<option value="toon">Toon · Polka</option>' +
+              '<option value="kitchen">Kitchen · Disco-Funk</option>' +
+            '</select></label>' +
+            '<label>Лад эмбиента<select class="select" data-surround-mode>' +
+              '<option value="lydian">Lydian</option><option value="dorian">Dorian</option>' +
+              '<option value="aeolian">Aeolian</option><option value="pentatonic">Pentatonic</option>' +
+            '</select></label>' +
+            '<label>Длина 5.1<select class="select" data-surround-duration>' +
+              '<option value="8" selected>8 с</option><option value="16">16 с</option><option value="30">30 с</option>' +
+            '</select></label>' +
+            '<label>Bass management<select class="select" data-surround-bass>' +
+              '<option value="0" selected>Выкл</option><option value="1">Вкл (80 Гц)</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-surround-render>Рендер 5.1</button>' +
+          '</div>' +
+          '<dl class="audio-meta audio-tempo-meta">' +
+            '<div><dt>5.1 поток</dt><dd data-surround-out="stream">—</dd></div>' +
+            '<div><dt>True-peak 5.1</dt><dd data-surround-out="truepeak">—</dd></div>' +
+            '<div><dt>LUFS 5.1</dt><dd data-surround-out="lufs">—</dd></div>' +
+            '<div><dt>LFE > 180 Гц</dt><dd data-surround-out="lfe">—</dd></div>' +
+            '<div><dt>Даунмикс</dt><dd data-surround-out="downmix">—</dd></div>' +
+            '<div><dt>WASAPI 5.1</dt><dd data-surround-out="playback">—</dd></div>' +
+          '</dl>' +
+          '<div class="audio-tempo-bar">' +
+            '<button type="button" class="btn btn-soft btn-sm" data-surround-export>Скачать 5.1 WAV</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-surround-export24>Скачать 5.1 WAV 24 бит</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-surround-downmix>Скачать стерео-даунмикс</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-surround-play>Играть 5.1</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-surround-pause>Пауза 5.1</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-surround-stop>Стоп 5.1</button>' +
+          '</div>' +
+          '<p class="hint audio-message" data-surround-out="message" role="status"></p>' +
         '</div>';
       host.dataset.ready = '1';
     }
@@ -7140,6 +7193,7 @@
     refreshMusicStatus(true);
     refreshStudioStatus(true);
     refreshGenerativeStatus(true);
+    refreshSurroundStatus(true);
     startAudioPolling();
   }
 
@@ -7151,6 +7205,159 @@
   }
   function stopAudioPolling() {
     if (state.audioPollTimer) { clearInterval(state.audioPollTimer); state.audioPollTimer = null; }
+  }
+
+  async function refreshSurroundStatus(silent) {
+    if (state._surroundRefreshing) return;
+    state._surroundRefreshing = true;
+    try {
+      const data = await api('/api/audio/surround/status');
+      const prev = JSON.stringify(state.surround);
+      if (data && data.surround) state.surround = data.surround;
+      if (prev !== JSON.stringify(state.surround) || !silent) updateSurroundDom();
+      else updateSurroundControls();
+    } catch (err) {
+      if (!silent && !err.unauthorized) setSurroundMessage(pmL('Surround-модуль недоступен', 'Surround module is unavailable'));
+    } finally {
+      state._surroundRefreshing = false;
+    }
+  }
+
+  function setSurroundMessage(text) {
+    state.surroundMessage = text || '';
+    state.surroundMessageAt = Date.now();
+    const el = document.querySelector('#surround-card [data-surround-out="message"]');
+    if (el) el.textContent = state.surroundMessage;
+  }
+
+  function updateSurroundControls() {
+    const host = $('#surround-card');
+    if (!host) return;
+    const busy = !!state.surroundBusy || !!state.audioBusy || !!state.genBusy || !!state.studioBusy;
+    const ready = !!(state.surround && state.surround.prepared);
+    const pb = (state.surround && state.surround.playback) || {};
+    const playing = pb.state === 'playing' || pb.state === 'paused';
+    host.querySelectorAll('[data-surround-render]').forEach(function (b) { b.disabled = busy; });
+    host.querySelectorAll('[data-surround-export],[data-surround-export24],[data-surround-downmix],[data-surround-play]').forEach(function (b) { b.disabled = busy || !ready; });
+    host.querySelectorAll('[data-surround-pause]').forEach(function (b) { b.disabled = busy || !playing; });
+    host.querySelectorAll('[data-surround-stop]').forEach(function (b) { b.disabled = busy; });
+    host.querySelectorAll('select').forEach(function (s) { s.disabled = busy; });
+    const el = host.querySelector('[data-surround-out="message"]');
+    if (el) el.textContent = state.surroundMessage || '';
+  }
+
+  function updateSurroundDom() {
+    const host = $('#surround-card');
+    if (!host) return;
+    const set = function (slot, text) {
+      const el = host.querySelector('[data-surround-out="' + slot + '"]');
+      if (el) el.textContent = text;
+    };
+    const s = state.surround;
+    const rep = s && s.report;
+    if (rep && rep.frames) {
+      const m = rep.metrics || {};
+      set('stream', (rep.layout || '5.1') + ' · ' + (rep.channels || 6) + pmL(' кан. · ', ' ch · ') + (Number(rep.frames) / 48000).toFixed(1) + pmL(' с', ' s'));
+      set('truepeak', Number(m.true_peak_4x || 0).toFixed(3));
+      set('lufs', m.integrated_lufs !== null && m.integrated_lufs !== undefined ? Number(m.integrated_lufs).toFixed(2) + ' LUFS' : '—');
+      set('lfe', m.lfe_hf_ratio_db !== null && m.lfe_hf_ratio_db !== undefined ? Number(m.lfe_hf_ratio_db).toFixed(1) + ' dB' : '—');
+      const dm = rep.downmix || {};
+      set('downmix', dm.peak !== undefined ? pmL('пик ', 'peak ') + Number(dm.peak).toFixed(3) + ' · ' + (dm.integrated_lufs !== null && dm.integrated_lufs !== undefined ? Number(dm.integrated_lufs).toFixed(1) + ' LUFS' : '—') : '—');
+    } else {
+      set('stream', '—'); set('truepeak', '—'); set('lufs', '—'); set('lfe', '—'); set('downmix', '—');
+    }
+    const pb = (s && s.playback) || { state: 'idle', output_channels: 6 };
+    if (s) {
+      const pos = Number(pb.position_seconds || 0).toFixed(1);
+      const dur = Number(pb.duration_seconds || 0).toFixed(1);
+      set('playback', audioStateLabel(pb.state) + (pb.state === 'playing' || pb.state === 'paused' ? ' · ' + pos + '/' + dur + pmL(' с', ' s') : '') + ' · ' + (pb.output_channels || 6) + pmL(' кан.', ' ch'));
+    } else set('playback', '—');
+    updateSurroundControls();
+  }
+
+  async function renderSurround51() {
+    const host = $('#surround-card');
+    if (!host || state.surroundBusy || state.audioBusy) return;
+    state.surroundBusy = true;
+    setSurroundMessage('');
+    updateSurroundControls();
+    try {
+      const source = (host.querySelector('[data-surround-source]') || {}).value || 'song';
+      const style = (host.querySelector('[data-surround-style]') || {}).value || 'ocean';
+      const mode = (host.querySelector('[data-surround-mode]') || {}).value || 'lydian';
+      const duration = parseFloat((host.querySelector('[data-surround-duration]') || {}).value || '8');
+      const bass = (host.querySelector('[data-surround-bass]') || {}).value === '1';
+      const body = { source: source, seed: 42, duration_seconds: duration, bass_management: bass };
+      if (source === 'song') { body.style = style; body.bars = 4; }
+      if (source === 'ambient') { body.mode = mode; }
+      if (source === 'waiting') { body.urgency = 0.3; }
+      await api('/api/audio/surround/render', { method: 'POST', body: body });
+      await refreshSurroundStatus(true);
+      setSurroundMessage(pmL('5.1 готов', '5.1 ready'));
+      updateSurroundDom();
+    } catch (err) {
+      if (!err.unauthorized) setSurroundMessage(pmL('5.1-рендер не выполнен', '5.1 render failed'));
+    } finally {
+      state.surroundBusy = false;
+      updateSurroundDom();
+    }
+  }
+
+  async function surroundPlaybackAction(action) {
+    if (state.surroundBusy || state.audioBusy) return;
+    state.surroundBusy = true;
+    setSurroundMessage('');
+    updateSurroundControls();
+    try {
+      await api('/api/audio/surround/' + action, { method: 'POST', body: {} });
+      await refreshSurroundStatus(true);
+      setSurroundMessage(action === 'play' ? pmL('WASAPI 5.1 запущен', 'WASAPI 5.1 started') : action === 'pause' ? pmL('Пауза 5.1', '5.1 paused') : action === 'resume' ? pmL('Продолжено 5.1', '5.1 resumed') : pmL('5.1 остановлен', '5.1 stopped'));
+      updateSurroundDom();
+    } catch (err) {
+      if (!err.unauthorized) setSurroundMessage(action === 'play' ? pmL('WASAPI 5.1 недоступен на этом устройстве', 'WASAPI 5.1 is unavailable on this device') : pmL('Управление 5.1 недоступно', '5.1 transport is unavailable'));
+    } finally {
+      state.surroundBusy = false;
+      updateSurroundDom();
+    }
+  }
+
+  async function downloadSurround(kind) {
+    if (state.surroundBusy || state.audioBusy) return;
+    state.surroundBusy = true;
+    setSurroundMessage('');
+    updateSurroundControls();
+    try {
+      let url = '/api/audio/surround/downmix';
+      let body = { container: 'wav', format: 'i16' };
+      if (kind === 'f32') { url = '/api/audio/surround/export'; body = { format: 'f32' }; }
+      else if (kind === 'i24') { url = '/api/audio/surround/export'; body = { format: 'i24' }; }
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), cache: 'no-store', credentials: 'omit'
+      });
+      if (res.status === 401) { sessionExpired(); return; }
+      const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+      if (!res.ok || ctype.indexOf('audio/') !== 0) {
+        throw new Error('export failed');
+      }
+      const cd = res.headers.get('Content-Disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const fallback = kind === 'f32' ? 'surround-5.1-f32.wav' : kind === 'i24' ? 'surround-5.1-i24.wav' : 'surround-downmix.wav';
+      const filename = match ? match[1] : fallback;
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = blobUrl; anchor.download = filename;
+      document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 1500);
+      setSurroundMessage(pmL('Сохранено: ', 'Saved: ') + filename + ' (' + blob.size + ' ' + pmL('байт', 'bytes') + ')');
+    } catch (err) {
+      setSurroundMessage(pmL('Экспорт 5.1 не выполнен', '5.1 export failed'));
+    } finally {
+      state.surroundBusy = false;
+      updateSurroundControls();
+    }
   }
 
   function audioStateLabel(id) {
@@ -7270,7 +7477,7 @@
     } finally {
       state._audioRefreshing = false;
     }
-    if (state.screen === 'audio') { refreshMusicStatus(true); refreshStudioStatus(true); refreshGenerativeStatus(true); }
+    if (state.screen === 'audio') { refreshMusicStatus(true); refreshStudioStatus(true); refreshGenerativeStatus(true); refreshSurroundStatus(true); }
   }
 
   async function refreshGenerativeStatus(silent) {
@@ -7773,8 +7980,15 @@
   function onAudioClick(e) {
     const host = $('#screen-audio');
     if (!host || !host.contains(e.target)) return;
-    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export],[data-studio-render],[data-studio-export],[data-ambient-render],[data-ambient-export],[data-waiting-render],[data-waiting-export]');
+    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export],[data-studio-render],[data-studio-export],[data-ambient-render],[data-ambient-export],[data-waiting-render],[data-waiting-export],[data-surround-render],[data-surround-export],[data-surround-export24],[data-surround-downmix],[data-surround-play],[data-surround-pause],[data-surround-stop]');
     if (!act) return;
+    if (act.hasAttribute('data-surround-render')) { renderSurround51(); return; }
+    if (act.hasAttribute('data-surround-export')) { downloadSurround('f32'); return; }
+    if (act.hasAttribute('data-surround-export24')) { downloadSurround('i24'); return; }
+    if (act.hasAttribute('data-surround-downmix')) { downloadSurround('downmix'); return; }
+    if (act.hasAttribute('data-surround-play')) { surroundPlaybackAction('play'); return; }
+    if (act.hasAttribute('data-surround-pause')) { surroundPlaybackAction('pause'); return; }
+    if (act.hasAttribute('data-surround-stop')) { surroundPlaybackAction('stop'); return; }
     if (act.hasAttribute('data-ambient-render')) { renderGenerative('ambient'); return; }
     if (act.hasAttribute('data-ambient-export')) { downloadGenerative('ambient'); return; }
     if (act.hasAttribute('data-waiting-render')) { renderGenerative('waiting'); return; }

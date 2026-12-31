@@ -7,7 +7,7 @@
 окна, передачей управления играм, анимированными шкурками, собственным
 **Audio Engine** и генеративной музыкой.
 
-**Текущая версия:** `0.2.14-beta.2` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
+**Текущая версия:** `0.2.14-beta.3` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
 
 > **Состав релиза:** без DOOM (с RC9.8 `doom.exe`/`doom1.wad` не входят в MSI и portable-сборку)
 > и **без драйвера** — виртуальный HID-драйвер развивается и выпускается отдельной
@@ -34,7 +34,10 @@
 - 🎵 **Собственный Audio Engine студийного класса (0-dependency).** Ядро `dsm-audio`:
   64 фабричных тембра, 18-падовый драм-кит, 32 оркестровые секции в 9 семействах,
   дирижёр с манёврами темпа, hall-реверб, safe-master лимитер (true-peak 4×), плеер и
-  конвертер **WAV / FLAC / MP3 / MIDI** (офлайн, без внешних утилит).
+  конвертер **WAV / FLAC / MP3 / MIDI** (офлайн, без внешних утилит), студийные
+  FX и мастер, Tempo Reader, генеративный эмбиент и музыка ожидания, а также
+  **surround 5.1** (ITU-R BS.775: апмикс, bass management, 6-канальный WAV,
+  даунмикс и WASAPI shared).
 - 🎼 **Генеративная музыка — Song Engine (SUNO-inspired).** Движок сам сочиняет
   оригинальные песни: стилевой вектор, форма Intro/Verse/Chorus/Bridge/Outro, гармония,
   сэмплируемые мотивы с развитием (транспонирование, обращение, орнаментика), 9–13 партий,
@@ -75,6 +78,25 @@
   [`docs/ROADMAP-PLAYSTATION-OS.md`](docs/ROADMAP-PLAYSTATION-OS.md).
 
 ---
+
+## 🆕 Что нового в 0.2.14-beta.3
+
+- **Surround 5.1 (`crates/dsm-audio/src/surround.rs`):** ITU-R BS.775
+  `SurroundBuffer` (FL, FR, FC, LFE, BL, BR), корреляционный центр 20 мс,
+  декорелированные тылы (HP 150 / LP 7 кГц, delay 12 мс, Off/Delay/Allpass),
+  mid-bleed −18 дБ, LFE −6 дБ · LP4 80 Гц; апмикс моно (Center/FrontPair/Wide),
+  bass management LR4 80 Гц (`Fronts/FrontsAndCentre/AllMain`, `Add/Replace/Keep`),
+  `ObjectPanner` (constant-power, air LP, `lfe_send`), даунмикс 5.1 → stereo
+  (−3.01 дБ, safe-master), связанный 6-канальный лимитер, BS.1770-метрики
+  (веса BL/BR 1.41, LFE 0) и валидация LFE ≤120 Гц.
+- **6-канальный WAV и рендеры:** `WAVE_FORMAT_EXTENSIBLE` (mask `0x003F`,
+  `fact`, F32 / I24 TPDF); `render_song_51`, `render_ambient_spatial_51`,
+  `render_waiting_51`; `SurroundPlayer` — shared-mode WASAPI 5.1 (48 кГц float,
+  `WAVEFORMATEXTENSIBLE`).
+- **API/UI:** `/api/audio/surround/{render,export,downmix,status,play,pause,resume,stop}`;
+  карточка «Surround 5.1 · ITU-R BS.775» в «Аудио» — источник (песня/эмбиент/
+  ожидание), bass management, показатели потока/true-peak/LUFS/LFE/даунмикса,
+  экспорт 5.1 WAV (F32/24 бит) и стерео-даунмикса, play/pause/stop 5.1.
 
 ## 🆕 Что нового в 0.2.14-beta.2
 
@@ -203,17 +225,17 @@
 ## 📦 Установка и обновление
 
 Готовые файлы — в [GitHub Releases](https://github.com/Just4kL/dualsense-mouse/releases)
-(тег `v0.2.14-beta.2`, Pre-release):
+(тег `v0.2.14-beta.3`, Pre-release):
 
-- `DualSenseMouse-0.2.14-beta.2-x64.msi` — per-user установщик (WiX, без прав администратора);
-- `DualSenseMouse-0.2.14-beta.2-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
+- `DualSenseMouse-0.2.14-beta.3-x64.msi` — per-user установщик (WiX, без прав администратора);
+- `DualSenseMouse-0.2.14-beta.3-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
   `DualSenseMouse.exe` + `.sig`, `dsm-security.exe` + `.sig`;
 - `swipe-keypad-0.3.2.zip`, `stt-0.2.7.zip` — модули расширений (обновления из
   «Настройки → Обновления»); для Swipe-KeyPad нужен лицензионный токен;
 - `update-manifest.json` + `update-manifest.json.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.14-beta.2-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.14-beta.3-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -276,10 +298,10 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```
 
-Текущая база QA `0.2.14-beta.2`: `cargo test --workspace --locked` — 749 passed,
-0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 260/260
-(250 базовых + 4 Tempo Reader + 3 Studio FX/master + 3 Generative/Ambient/Waiting);
-`quietloop quick` — PASS.
+Текущая база QA `0.2.14-beta.3`: `cargo test --workspace --locked` — 762 passed,
+0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 263/263
+(250 базовых + 4 Tempo Reader + 3 Studio FX/master + 3 Generative/Ambient/Waiting +
+3 Surround 5.1); `quietloop quick` — PASS.
 Ключи подписи обновлений и лицензий хранятся вне репозитория (`docs/UPDATES.md`).
 
 ---

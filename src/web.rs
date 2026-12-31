@@ -2961,6 +2961,148 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
             }
         }
+        ("GET", "/api/audio/surround/status") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .map(|mut audio| audio.surround_status_json());
+            match result {
+                Ok(v) => send_json(stream, 200, &json!({"ok": true, "surround": v})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/surround/render") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)] source: Option<String>,
+                #[serde(default)] style: Option<String>,
+                #[serde(default)] seed: Option<u64>,
+                #[serde(default)] mode: Option<String>,
+                #[serde(default)] bars: Option<u16>,
+                #[serde(default)] duration_seconds: Option<f32>,
+                #[serde(default)] urgency: Option<f32>,
+                #[serde(default)] centre_gain_db: Option<f32>,
+                #[serde(default)] surround_gain_db: Option<f32>,
+                #[serde(default)] lfe_gain_db: Option<f32>,
+                #[serde(default)] ambient_bleed_db: Option<f32>,
+                #[serde(default)] bass_management: Option<bool>,
+                #[serde(default)] bass_crossover_hz: Option<f32>,
+                #[serde(default)] bass_route: Option<String>,
+            }
+            let b: B = if req.body.iter().all(|x| x.is_ascii_whitespace()) { B::default() } else { parse_json(&req)? };
+            let opts = crate::audio_service::SurroundRenderOptions {
+                source: b.source.unwrap_or_else(|| "song".to_string()),
+                style: b.style,
+                seed: b.seed,
+                mode: b.mode,
+                bars: b.bars,
+                duration_seconds: b.duration_seconds,
+                urgency: b.urgency,
+                centre_gain_db: b.centre_gain_db,
+                surround_gain_db: b.surround_gain_db,
+                lfe_gain_db: b.lfe_gain_db,
+                ambient_bleed_db: b.ambient_bleed_db,
+                bass_management: b.bass_management.unwrap_or(false),
+                bass_crossover_hz: b.bass_crossover_hz,
+                bass_route: b.bass_route,
+            };
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    let report = audio.render_surround_51(opts)?;
+                    Ok((report, audio.surround_status_json()))
+                });
+            match result {
+                Ok((report, status)) => send_json(stream, 200, &json!({"ok": true, "report": report, "surround": status})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/surround/export") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B { #[serde(default)] format: Option<String> }
+            let b: B = if req.body.iter().all(|x| x.is_ascii_whitespace()) { B::default() } else { parse_json(&req)? };
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|audio| audio.export_surround_51(b.format.as_deref()));
+            match result {
+                Ok((bytes, meta)) => {
+                    let filename = meta["filename"].as_str().unwrap_or("surround-5.1-f32.wav").to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(stream, 200, "audio/wav", &bytes, &[("Content-Disposition", &disposition)]);
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/surround/downmix") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B { #[serde(default)] container: Option<String>, #[serde(default)] format: Option<String>, #[serde(default)] bits: Option<u8> }
+            let b: B = if req.body.iter().all(|x| x.is_ascii_whitespace()) { B::default() } else { parse_json(&req)? };
+            let container = crate::audio_service::AudioExportContainer::parse(b.container.as_deref().unwrap_or("wav")).map_err(|e| (400, e))?;
+            let format = crate::audio_service::AudioExportFormat::parse(b.format.as_deref().unwrap_or("i16")).map_err(|e| (400, e))?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|audio| audio.export_surround_downmix(container, format, b.bits));
+            match result {
+                Ok((bytes, meta)) => {
+                    let flac = container == crate::audio_service::AudioExportContainer::Flac;
+                    let filename = meta["filename"].as_str().unwrap_or(if flac { "surround-downmix.flac" } else { "surround-downmix.wav" }).to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(stream, 200, if flac { "audio/flac" } else { "audio/wav" }, &bytes, &[("Content-Disposition", &disposition)]);
+                }
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/surround/play") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.surround_play_51());
+            match result {
+                Ok(playback) => send_json(stream, 200, &json!({"ok": true, "playback": playback})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/surround/pause") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.surround_pause_51());
+            match result {
+                Ok(playback) => send_json(stream, 200, &json!({"ok": true, "playback": playback})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/surround/resume") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| audio.surround_resume_51());
+            match result {
+                Ok(playback) => send_json(stream, 200, &json!({"ok": true, "playback": playback})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", "/api/audio/surround/stop") => {
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .map(|mut audio| audio.surround_stop_51());
+            match result {
+                Ok(playback) => send_json(stream, 200, &json!({"ok": true, "playback": playback})),
+                Err(e) => send_json(stream, 200, &json!({"ok": false, "error": e})),
+            }
+        }
         ("POST", "/api/audio/export-midi") => {
             let result = shared
                 .audio

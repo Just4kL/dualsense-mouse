@@ -244,6 +244,7 @@ pub mod fx;
 pub mod mastering;
 pub mod ambient;
 pub mod waiting;
+pub mod surround;
 pub mod sound_pack;
 pub mod spu;
 pub mod synth;
@@ -264,7 +265,8 @@ pub use live::{
 };
 #[cfg(windows)]
 pub use playback::{
-    PlaybackState, PlaybackStatus, Player, MAX_VOLUME, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE,
+    PlaybackState, PlaybackStatus, Player, SurroundPlayer, MAX_VOLUME, OUTPUT_CHANNELS,
+    OUTPUT_SAMPLE_RATE,
 };
 
 pub use buffer::AudioBuffer;

@@ -32,7 +32,8 @@ use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows_sys::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    WAVEFORMATEXTENSIBLE_0,
 };
 use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -44,9 +45,10 @@ use windows_sys::Win32::System::Threading::{
 use crate::error::AudioError;
 use crate::live::{LiveCore, LiveRenderState};
 use crate::playback::{
-    PlaybackCore, RenderState, ERR_STAGE_COM, ERR_STAGE_DEVICE, ERR_STAGE_INIT, ERR_STAGE_RENDER,
-    ERR_STAGE_WAIT, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE,
+    PlaybackCore, RenderState, SurroundCore, ERR_STAGE_COM, ERR_STAGE_DEVICE, ERR_STAGE_INIT,
+    ERR_STAGE_RENDER, ERR_STAGE_WAIT, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE,
 };
+use crate::surround::{SURROUND_51_CHANNELS, WAVE_CHANNEL_MASK_51};
 
 const CLSID_MMDEVICE_ENUMERATOR: GUID =
     GUID::from_u128(0xBCDE_0395_E52F_467C_8E3D_C457_9291_692E);
@@ -298,6 +300,7 @@ struct StreamResources {
     render: ComPtr,
     buffer_event: SafeHandle,
     buffer_frames: u32,
+    channels: u16,
     started: bool,
 }
 
@@ -332,7 +335,35 @@ impl StreamContext {
     }
 }
 
-fn setup_stream() -> Result<StreamContext, SetupError> {
+/// `WAVE_FORMAT_EXTENSIBLE` 48 kHz 5.1 float format (FL FR FC LFE BL BR,
+/// mask `0x003F`, `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`) for shared-mode WASAPI.
+fn wave_format_extensible_51() -> WAVEFORMATEXTENSIBLE {
+    WAVEFORMATEXTENSIBLE {
+        Format: WAVEFORMATEX {
+            wFormatTag: 0xFFFE, // WAVE_FORMAT_EXTENSIBLE
+            nChannels: SURROUND_51_CHANNELS as u16,
+            nSamplesPerSec: OUTPUT_SAMPLE_RATE,
+            nAvgBytesPerSec: OUTPUT_SAMPLE_RATE * SURROUND_51_CHANNELS as u32 * 4,
+            nBlockAlign: SURROUND_51_CHANNELS as u16 * 4,
+            wBitsPerSample: 32,
+            cbSize: 22,
+        },
+        Samples: WAVEFORMATEXTENSIBLE_0 {
+            wValidBitsPerSample: 32,
+        },
+        dwChannelMask: WAVE_CHANNEL_MASK_51,
+        SubFormat: GUID::from_u128(0x0000_0003_0000_0010_8000_00aa_0038_9b71),
+    }
+}
+
+fn setup_stream(channels: u16) -> Result<StreamContext, SetupError> {
+    if channels != OUTPUT_CHANNELS && channels != SURROUND_51_CHANNELS as u16 {
+        return Err(SetupError::new(
+            ERR_STAGE_INIT,
+            "unsupported WASAPI output channel layout",
+            0,
+        ));
+    }
     let com = ComGuard::init()?;
 
     unsafe {
@@ -388,33 +419,50 @@ fn setup_stream() -> Result<StreamContext, SetupError> {
         }
         let client = ComPtr(client_raw);
 
-        let format = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
-            nChannels: OUTPUT_CHANNELS,
-            nSamplesPerSec: OUTPUT_SAMPLE_RATE,
-            nAvgBytesPerSec: OUTPUT_SAMPLE_RATE * OUTPUT_CHANNELS as u32 * 4,
-            nBlockAlign: OUTPUT_CHANNELS * 4,
-            wBitsPerSample: 32,
-            cbSize: 0,
-        };
         let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
             | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
             | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        let hr = (audio_client_vtbl(client.as_ptr()).initialize)(
-            client.as_ptr(),
-            AUDCLNT_SHAREMODE_SHARED,
-            flags,
-            BUFFER_DURATION_100NS,
-            0,
-            &format,
-            ptr::null(),
-        );
+        let hr = if channels == SURROUND_51_CHANNELS as u16 {
+            let ext = wave_format_extensible_51();
+            // `WAVEFORMATEXTENSIBLE` starts with the `WAVEFORMATEX` header;
+            // the pointer cast avoids taking a reference to a packed field.
+            let format_ptr = (&ext as *const WAVEFORMATEXTENSIBLE) as *const WAVEFORMATEX;
+            (audio_client_vtbl(client.as_ptr()).initialize)(
+                client.as_ptr(),
+                AUDCLNT_SHAREMODE_SHARED,
+                flags,
+                BUFFER_DURATION_100NS,
+                0,
+                format_ptr,
+                ptr::null(),
+            )
+        } else {
+            let format = WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                nChannels: OUTPUT_CHANNELS,
+                nSamplesPerSec: OUTPUT_SAMPLE_RATE,
+                nAvgBytesPerSec: OUTPUT_SAMPLE_RATE * OUTPUT_CHANNELS as u32 * 4,
+                nBlockAlign: OUTPUT_CHANNELS * 4,
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+            (audio_client_vtbl(client.as_ptr()).initialize)(
+                client.as_ptr(),
+                AUDCLNT_SHAREMODE_SHARED,
+                flags,
+                BUFFER_DURATION_100NS,
+                0,
+                &format,
+                ptr::null(),
+            )
+        };
         if hr < 0 {
-            return Err(SetupError::new(
-                ERR_STAGE_INIT,
-                "WASAPI shared-mode 48 kHz stereo float initialization failed",
-                hr,
-            ));
+            let context = if channels == SURROUND_51_CHANNELS as u16 {
+                "WASAPI shared-mode 48 kHz 5.1 float initialization failed"
+            } else {
+                "WASAPI shared-mode 48 kHz stereo float initialization failed"
+            };
+            return Err(SetupError::new(ERR_STAGE_INIT, context, hr));
         }
 
         let buffer_event_raw = CreateEventW(ptr::null(), 0, 0, ptr::null());
@@ -483,6 +531,7 @@ fn setup_stream() -> Result<StreamContext, SetupError> {
                 render,
                 buffer_event,
                 buffer_frames,
+                channels,
                 started: true,
             },
             _com: com,
@@ -495,6 +544,7 @@ fn setup_stream() -> Result<StreamContext, SetupError> {
 pub(crate) enum StreamCore {
     File(Arc<PlaybackCore>),
     Live(Arc<LiveCore>),
+    Surround(Arc<SurroundCore>),
 }
 
 impl StreamCore {
@@ -507,6 +557,7 @@ impl StreamCore {
         match self {
             Self::File(core) => core.fill(file_state, out),
             Self::Live(core) => core.fill(live_state, out),
+            Self::Surround(core) => core.fill(file_state, out),
         }
     }
 
@@ -514,6 +565,7 @@ impl StreamCore {
         match self {
             Self::File(core) => core.set_error(stage, hr),
             Self::Live(core) => core.set_error(stage, hr),
+            Self::Surround(core) => core.set_error(stage, hr),
         }
     }
 
@@ -521,6 +573,7 @@ impl StreamCore {
         match self {
             Self::File(core) => core.inc_underrun(),
             Self::Live(core) => core.inc_underrun(),
+            Self::Surround(core) => core.inc_underrun(),
         }
     }
 
@@ -528,6 +581,7 @@ impl StreamCore {
         match self {
             Self::File(core) => core.stop_requested(),
             Self::Live(core) => core.stop_requested(),
+            Self::Surround(core) => core.stop_requested(),
         }
     }
 
@@ -535,6 +589,7 @@ impl StreamCore {
         match self {
             Self::File(core) => core.request_stop(),
             Self::Live(core) => core.request_stop(),
+            Self::Surround(core) => core.request_stop(),
         }
     }
 
@@ -542,6 +597,7 @@ impl StreamCore {
         match self {
             Self::File(core) => core.volume(),
             Self::Live(core) => core.volume(),
+            Self::Surround(core) => core.volume(),
         }
     }
 
@@ -549,9 +605,16 @@ impl StreamCore {
         match self {
             Self::File(core) => core.end_reached(),
             Self::Live(core) => core.end_reached(),
+            Self::Surround(core) => core.end_reached(),
         }
     }
 
+    fn channels(&self) -> u16 {
+        match self {
+            Self::File(_) | Self::Live(_) => OUTPUT_CHANNELS,
+            Self::Surround(_) => SURROUND_51_CHANNELS as u16,
+        }
+    }
 }
 
 /// Fills one WASAPI buffer if there is room. Returns `false` after latching an
@@ -598,7 +661,7 @@ fn render_available(
     let samples = unsafe {
         std::slice::from_raw_parts_mut(
             data as *mut f32,
-            available as usize * OUTPUT_CHANNELS as usize,
+            available as usize * stream.channels as usize,
         )
     };
     core.fill(render_state, live_state, samples);
@@ -680,7 +743,7 @@ fn output_thread_main(
     stop_event: SendHandle,
     ready_tx: SyncSender<std::result::Result<(), String>>,
 ) {
-    let mut ctx = match setup_stream() {
+    let mut ctx = match setup_stream(core.channels()) {
         Ok(ctx) => ctx,
         Err(err) => {
             core.set_error(err.stage, err.hr);
@@ -727,6 +790,11 @@ impl WasapiOutput {
         Self::start_core(StreamCore::Live(core))
     }
 
+    /// Starts a 48 kHz 5.1 shared-mode float stream for [`SurroundPlayer`].
+    pub(crate) fn start_51(core: Arc<SurroundCore>) -> Result<Self, AudioError> {
+        Self::start_core(StreamCore::Surround(core))
+    }
+
     fn start_core(core: StreamCore) -> Result<Self, AudioError> {
         let stop_event_raw = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
         if stop_event_raw.is_null() {
@@ -739,6 +807,7 @@ impl WasapiOutput {
         let thread_core = match &core {
             StreamCore::File(file) => StreamCore::File(Arc::clone(file)),
             StreamCore::Live(live) => StreamCore::Live(Arc::clone(live)),
+            StreamCore::Surround(surround) => StreamCore::Surround(Arc::clone(surround)),
         };
         let thread_stop = SendHandle::from_handle(stop_event.0);
         let spawned = thread::Builder::new()
