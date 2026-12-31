@@ -1652,3 +1652,40 @@ Authentication для внутренней ротации токена подп�
   и `/api/audio/surround/status`; карточка «Surround 5.1 · ITU-R BS.775» в
   «Аудио» (EN/RU). Тесты: 9 surround + 1 ambient 5.1 + 1 waiting 5.1 +
   1 `SurroundCore` + 1 host roundtrip.
+
+## Adaptive-музыка, MusicDirector и SongSource (0.2.14-beta.4)
+
+- **`crates/dsm-audio/src/director.rs`**: `AdaptiveLayer`
+  (`base` = бас+гармония+арп, `percussion`, `lead`, `fx`), `AdaptiveMask`
+  (биты 1/2/4/8), `AdaptiveState` (`menu/game/idle/loading/notification`) и
+  `AdaptiveScore`: маски по умолчанию `1 / 7 / 9 / 3 / 15`, `new`,
+  `from_reading` (с `OctaveLock`), `render_bank` (4 выровненных 4-тактовых
+  лупа на `TempoGrid`), `AdaptiveBank::mix` (усиления 0.85/0.72/0.58/0.54,
+  `Limiter::safe_master`), `synthetic_reading`.
+- **`MusicDirector`**: `MusicPriority` (`Silence=0`, `ShellAmbient=1`,
+  `ExternalTrack=2`, `Electronika=3`), claims, `resolve/current/pending`,
+  `set_claim`, `commit_pending`, `auto_transitions`, `switches/last_switch`.
+- **`SongSource`**: `Descriptor` / `Buffer` / `File` / `Stream` +
+  `PcmFormat` (8–192 кГц, 1–2 канала) и трейт `PcmSource`; `kind`,
+  `validate`, `buffer_ref`.
+- **`render_transition_stem`**: `BuildUp / Riser / Fill / Drop / Crossfade`,
+  длина `round(beats·60/tempo·sr)`, детерминированный синтез, `safe_master`.
+- **Хост/API:** `AudioService::{prepare_music_adaptive,
+  set_music_adaptive_state, music_play, music_pause, music_resume, music_stop,
+  music_sync, music_transition}`; loop через `LivePlayer` (WASAPI только по
+  play); `Follow`-пересчёт слоя при изменении темпа/октавы; сброс
+  adaptive/transition/playback при загрузке нового источника; приоритетный
+  гейт `MusicDirector` (Electronika останавливает внешнюю музыку и блокирует
+  `/api/music/play`). Маршруты `POST /api/music/play|pause|resume|stop|sync|
+  transition|state`, `POST /api/music/prepare` (`adaptive:true, state`),
+  `GET /api/music/status` (+ `director/playback/sync/adaptive/transition/
+  sources/config`).
+- **Конфиг `app.music_*`:** `music_mode` (`off` default / `electronika` /
+  `adaptive` / `tempo_lock`), `music_volume` 0–100 (80), `music_layer_gain`
+  0–1 (0.75), `music_follow_tempo` (true), `music_auto_transitions` (true),
+  `music_source` (`auto` / `layer` / `adaptive` / `external`); старые
+  конфиги получают значения по умолчанию, `clamped()` ограничивает диапазоны.
+- **UI:** карточка «MusicDirector · Adaptive» в «Аудио» (цель, состояние,
+  стиль, Adaptive, play/pause/resume/stop, sync, beat-synced переход,
+  показатели) и карточка «Музыка и MusicDirector» в «Системе» (`app.music_*`);
+  EN/RU переводы в `i18n-en.js`.

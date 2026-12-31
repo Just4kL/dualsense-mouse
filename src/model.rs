@@ -837,6 +837,60 @@ impl UiLang {
     }
 }
 
+/// Background music engine mode (`app.music_mode`, Step 5).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicMode {
+    Off,
+    Electronika,
+    Adaptive,
+    TempoLock,
+}
+
+impl Default for MusicMode {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
+impl MusicMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Electronika => "electronika",
+            Self::Adaptive => "adaptive",
+            Self::TempoLock => "tempo_lock",
+        }
+    }
+}
+
+/// Preferred music source for the `MusicDirector` (`app.music_source`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicSourceMode {
+    Auto,
+    Layer,
+    Adaptive,
+    External,
+}
+
+impl Default for MusicSourceMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl MusicSourceMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Layer => "layer",
+            Self::Adaptive => "adaptive",
+            Self::External => "external",
+        }
+    }
+}
+
 /// What happens when an anti-cheat is detected. `Passive` is the default
 /// safety switch (input pause); `SendInput` keeps normal input running through
 /// SendInput while the optional mouse driver stays disabled.
@@ -1179,6 +1233,19 @@ pub struct AppSettings {
     pub ui_mode: UiMode,
     /// Interface language: Russian (default) or English (`i18n.js`).
     pub ui_lang: UiLang,
+    /// Background music engine mode: `off` (default), `electronika`,
+    /// `adaptive` or `tempo_lock`. Additive field (Step 5).
+    pub music_mode: MusicMode,
+    /// Music volume percent (`0..=100`, default 80).
+    pub music_volume: u8,
+    /// Tempo-locked / adaptive layer gain (`0.0..=1.0`, default 0.75).
+    pub music_layer_gain: f32,
+    /// Follow external tempo changes (`TempoLockMode::Follow`).
+    pub music_follow_tempo: bool,
+    /// Automatic beat-synced transitions in the MusicDirector.
+    pub music_auto_transitions: bool,
+    /// Preferred music source (`auto`/`layer`/`adaptive`/`external`).
+    pub music_source: MusicSourceMode,
     /// Use the optional DSM virtual mouse driver (when installed and allowed)
     /// instead of SendInput for cursor movement, buttons and wheel.
     pub mouse_driver: bool,
@@ -1250,6 +1317,12 @@ impl Default for AppSettings {
             browser_gestures: true,
             ui_mode: UiMode::Simple,
             ui_lang: UiLang::Ru,
+            music_mode: MusicMode::Off,
+            music_volume: 80,
+            music_layer_gain: 0.75,
+            music_follow_tempo: true,
+            music_auto_transitions: true,
+            music_source: MusicSourceMode::Auto,
             mouse_driver: true,
             legacy_gamepad: true,
             legacy_gamepad_emulation: LegacyGamepadEmulation::Rumblepad2,
@@ -1285,6 +1358,12 @@ impl AppSettings {
             .collect();
         a.ui_skin = if skin_id.is_empty() { "default".into() } else { skin_id };
         a.ui_skin_volume = a.ui_skin_volume.min(100);
+        a.music_volume = a.music_volume.min(100);
+        a.music_layer_gain = if a.music_layer_gain.is_finite() {
+            a.music_layer_gain.clamp(0.0, 1.0)
+        } else {
+            0.75
+        };
         a
     }
 }
@@ -1926,6 +2005,42 @@ mod tests {
         let back: ConfigV2 = serde_json::from_str(&j).unwrap();
         assert_eq!(back.app.pad_shape, PadShape::Xbox);
         assert_eq!(back.app.onboarding, OnboardingStage::Dismissed);
+    }
+
+    #[test]
+    fn app_music_fields_are_additive_and_clamped() {
+        // Old config without music_* defaults to off and does not disturb existing fields.
+        let old: ConfigV2 = serde_json::from_str(r#"{"schema_version":2,"app":{"ui_theme":"dark"}}"#).unwrap();
+        assert_eq!(old.app.music_mode, MusicMode::Off);
+        assert_eq!(old.app.music_volume, 80);
+        assert!((old.app.music_layer_gain - 0.75).abs() < 1e-6);
+        assert!(old.app.music_follow_tempo);
+        assert!(old.app.music_auto_transitions);
+        assert_eq!(old.app.music_source, MusicSourceMode::Auto);
+        assert_eq!(serde_json::to_string(&MusicMode::TempoLock).unwrap(), "\"tempo_lock\"");
+        assert_eq!(serde_json::to_string(&MusicSourceMode::External).unwrap(), "\"external\"");
+
+        let custom: ConfigV2 = serde_json::from_str(
+            r#"{"schema_version":11,"app":{"music_mode":"adaptive","music_volume":140,"music_layer_gain":3.5,"music_follow_tempo":false,"music_auto_transitions":false,"music_source":"external"}}"#,
+        )
+        .unwrap();
+        assert_eq!(custom.app.music_mode, MusicMode::Adaptive);
+        assert_eq!(custom.app.music_volume, 140);
+        assert_eq!(custom.app.music_source, MusicSourceMode::External);
+        assert!(!custom.app.music_follow_tempo);
+        assert!(!custom.app.music_auto_transitions);
+        let clamped = custom.clamped();
+        assert_eq!(clamped.app.music_volume, 100);
+        assert!((clamped.app.music_layer_gain - 1.0).abs() < 1e-6);
+        assert_eq!(clamped.app.music_mode, MusicMode::Adaptive);
+        let mut bad = ConfigV2::default();
+        bad.app.music_layer_gain = f32::NAN;
+        assert!((bad.clamped().app.music_layer_gain - 0.75).abs() < 1e-6);
+        // JSON roundtrip preserves all music fields.
+        let json = serde_json::to_string(&clamped).unwrap();
+        let back: ConfigV2 = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.app.music_mode, MusicMode::Adaptive);
+        assert_eq!(back.app.music_source, MusicSourceMode::External);
     }
 
     #[test]

@@ -245,6 +245,7 @@ pub mod mastering;
 pub mod ambient;
 pub mod waiting;
 pub mod surround;
+pub mod director;
 pub mod sound_pack;
 pub mod spu;
 pub mod synth;

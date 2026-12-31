@@ -7,7 +7,7 @@
 окна, передачей управления играм, анимированными шкурками, собственным
 **Audio Engine** и генеративной музыкой.
 
-**Текущая версия:** `0.2.14-beta.3` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
+**Текущая версия:** `0.2.14-beta.4` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
 
 > **Состав релиза:** без DOOM (с RC9.8 `doom.exe`/`doom1.wad` не входят в MSI и portable-сборку)
 > и **без драйвера** — виртуальный HID-драйвер развивается и выпускается отдельной
@@ -35,9 +35,10 @@
   64 фабричных тембра, 18-падовый драм-кит, 32 оркестровые секции в 9 семействах,
   дирижёр с манёврами темпа, hall-реверб, safe-master лимитер (true-peak 4×), плеер и
   конвертер **WAV / FLAC / MP3 / MIDI** (офлайн, без внешних утилит), студийные
-  FX и мастер, Tempo Reader, генеративный эмбиент и музыка ожидания, а также
+  FX и мастер, Tempo Reader, генеративный эмбиент и музыка ожидания,
   **surround 5.1** (ITU-R BS.775: апмикс, bass management, 6-канальный WAV,
-  даунмикс и WASAPI shared).
+  даунмикс и WASAPI shared) и **MusicDirector** (adaptive-слои, приоритеты
+  Electronika > внешний трек > эмбиент оболочки > тишина, beat-synced переходы).
 - 🎼 **Генеративная музыка — Song Engine (SUNO-inspired).** Движок сам сочиняет
   оригинальные песни: стилевой вектор, форма Intro/Verse/Chorus/Bridge/Outro, гармония,
   сэмплируемые мотивы с развитием (транспонирование, обращение, орнаментика), 9–13 партий,
@@ -78,6 +79,28 @@
   [`docs/ROADMAP-PLAYSTATION-OS.md`](docs/ROADMAP-PLAYSTATION-OS.md).
 
 ---
+
+## 🆕 Что нового в 0.2.14-beta.4
+
+- **Adaptive-музыка (`crates/dsm-audio/src/director.rs`):** `AdaptiveScore`
+  со слоями `base`/`percussion`/`lead`/`fx` для состояний
+  `menu`/`game`/`idle`/`loading`/`notification`; 4 выровненных лупа на точной
+  дробной сетке (`render_bank`), миксы состояний через `AdaptiveBank::mix`
+  (+ safe-master); `synthetic_reading` для автономного рендера/планирования.
+- **`MusicDirector`:** приоритеты `Electronika > ExternalTrack >
+  ShellAmbient > Silence`, claims, `pending`/`commit_pending`,
+  авто/ручные переключения; хост останавливает внешнюю музыку при активной
+  Electronika и блокирует `/api/music/play`.
+- **`SongSource`:** `Descriptor` / `Buffer` / `File` / `Stream` + `PcmFormat`
+  и трейт `PcmSource`; **`render_transition_stem`**: `BuildUp`/`Riser`/`Fill`/
+  `Drop`/`Crossfade` ровно на `beats` долей.
+- **Хост/API/конфиг:** `/api/music/play|pause|resume|stop|sync|transition|state`,
+  `prepare` с `adaptive: true`, loop-воспроизведение через `LivePlayer`
+  (lazy WASAPI), Follow-пересчёт слоя при смене темпа/октавы; `app.music_mode`,
+  `music_volume`, `music_layer_gain`, `music_follow_tempo`,
+  `music_auto_transitions`, `music_source` (аддитивно, clamp).
+- **UI:** карточка «MusicDirector · Adaptive» в «Аудио» и карточка «Музыка и
+  MusicDirector» в «Системе» (EN/RU).
 
 ## 🆕 Что нового в 0.2.14-beta.3
 
@@ -225,17 +248,17 @@
 ## 📦 Установка и обновление
 
 Готовые файлы — в [GitHub Releases](https://github.com/Just4kL/dualsense-mouse/releases)
-(тег `v0.2.14-beta.3`, Pre-release):
+(тег `v0.2.14-beta.4`, Pre-release):
 
-- `DualSenseMouse-0.2.14-beta.3-x64.msi` — per-user установщик (WiX, без прав администратора);
-- `DualSenseMouse-0.2.14-beta.3-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
+- `DualSenseMouse-0.2.14-beta.4-x64.msi` — per-user установщик (WiX, без прав администратора);
+- `DualSenseMouse-0.2.14-beta.4-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
   `DualSenseMouse.exe` + `.sig`, `dsm-security.exe` + `.sig`;
 - `swipe-keypad-0.3.2.zip`, `stt-0.2.7.zip` — модули расширений (обновления из
   «Настройки → Обновления»); для Swipe-KeyPad нужен лицензионный токен;
 - `update-manifest.json` + `update-manifest.json.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.14-beta.3-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.14-beta.4-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -298,10 +321,11 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```
 
-Текущая база QA `0.2.14-beta.3`: `cargo test --workspace --locked` — 762 passed,
-0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 263/263
+Текущая база QA `0.2.14-beta.4`: `cargo test --workspace --locked` — 773 passed,
+0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 267/267
 (250 базовых + 4 Tempo Reader + 3 Studio FX/master + 3 Generative/Ambient/Waiting +
-3 Surround 5.1); `quietloop quick` — PASS.
+3 Surround 5.1 + 4 MusicDirector/Adaptive/Sync/Transition/Playback);
+`quietloop quick` — PASS.
 Ключи подписи обновлений и лицензий хранятся вне репозитория (`docs/UPDATES.md`).
 
 ---

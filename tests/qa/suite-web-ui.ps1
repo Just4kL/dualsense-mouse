@@ -1139,6 +1139,74 @@ try {
         } catch {
             Assert-Qa -Name 'surround_51_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
         }
+        # 0.2.14-beta.4 (Step 5): MusicDirector, AdaptiveScore, sync/Follow retune, transitions, playback.
+        try {
+            $mdBoot = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $mdCfgDefaults = ($mdBoot.config.app.music_mode -eq 'off') -and ([int]$mdBoot.config.app.music_volume -eq 80) -and ([math]::Abs([double]$mdBoot.config.app.music_layer_gain - 0.75) -lt 0.001) -and ($mdBoot.config.app.music_follow_tempo -eq $true) -and ($mdBoot.config.app.music_auto_transitions -eq $true) -and ($mdBoot.config.app.music_source -eq 'auto')
+            $mdWav = New-QaTempoClickWavBytes -Rate 48000 -DurationMs 6000 -Bpm 120.0
+            $mdAnalyzeResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/music/analyze') -Headers $app.Headers -ContentType 'audio/wav' -Body $mdWav -TimeoutSec 30
+            $mdAnalyze = ([Text.Encoding]::UTF8.GetString($mdAnalyzeResp.RawContentStream.ToArray())) | ConvertFrom-Json
+            $mdReadBpm = [double]$mdAnalyze.music.reading.bpm
+            $mdPrepAd = Invoke-QaApi -App $app -Method POST -Path '/api/music/prepare' -Body @{ adaptive = $true; style = 'racer'; state = 'game'; seed = 42 } -TimeoutSec 60
+            $mdAd = $mdPrepAd.music.adaptive
+            $mdGameRms = [double]$mdAd.audio.rms
+            $mdStatus = Invoke-QaApi -App $app -Path '/api/music/status'
+            $mdAdOk = ($mdAnalyze.ok -eq $true) -and ([math]::Abs($mdReadBpm - 120.0) -le 0.8) -and ($mdPrepAd.ok -eq $true) -and ($null -ne $mdAd) -and ([string]$mdAd.schema -eq 'dsm.audio.adaptive_score.v1') -and ([string]$mdAd.style -eq 'racer') -and ([string]$mdAd.state -eq 'game') -and ([int]$mdAd.mask -eq 7) -and (@($mdAd.layers).Count -eq 3) -and ([int]$mdAd.masks.menu -eq 1) -and ([int]$mdAd.masks.idle -eq 9) -and ([int]$mdAd.masks.loading -eq 3) -and ([int]$mdAd.masks.notification -eq 15) -and ([math]::Abs([double]$mdAd.tempo_bpm - $mdReadBpm) -le 0.8) -and ([double]$mdAd.audio.peak -le 0.9501) -and ([double]$mdAd.audio.true_peak -le 0.9501) -and ($mdGameRms -gt 0.005) -and ([int]$mdAd.loop_frames -gt 48000) -and ($null -ne $mdStatus.music.director) -and ([string]$mdStatus.music.director.schema -eq 'dsm.audio.music_director.v1') -and ([string]$mdStatus.music.director.current -eq 'silence') -and (@($mdStatus.music.director.priorities).Count -eq 4) -and ([string]$mdStatus.config.music_mode -eq 'off') -and ([int]$mdStatus.config.music_volume -eq 80) -and ([math]::Abs([double]$mdStatus.config.music_layer_gain - 0.75) -lt 0.001) -and ($mdStatus.config.music_follow_tempo -eq $true) -and ($mdStatus.config.music_auto_transitions -eq $true) -and ([string]$mdStatus.config.music_source -eq 'auto') -and ($mdStatus.music.sources.adaptive -eq $true) -and ($mdStatus.music.sources.external -eq $true) -and $mdCfgDefaults
+            Assert-Qa -Name 'music_director_adaptive_prepare_state_api' -Condition $mdAdOk -Detail ("readBpm=" + $mdReadBpm + " prep=" + $mdPrepAd.ok + " style=" + $mdAd.style + " state=" + $mdAd.state + " mask=" + $mdAd.mask + " rms=" + $mdGameRms + " peak=" + $mdAd.audio.peak + " cfg=" + $mdCfgDefaults + " director=" + $mdStatus.music.director.current + " err=" + $mdPrepAd.error) -Severity 'severe' -Category 'audio'
+
+            $mdMenu = Invoke-QaApi -App $app -Method POST -Path '/api/music/state' -Body @{ state = 'menu' } -TimeoutSec 30
+            $mdMenuRms = [double]$mdMenu.music.adaptive.audio.rms
+            $mdIdle = Invoke-QaApi -App $app -Method POST -Path '/api/music/state' -Body @{ state = 'idle' } -TimeoutSec 30
+            $mdBadState = Invoke-QaApi -App $app -Method POST -Path '/api/music/state' -Body @{ state = 'bogus' } -TimeoutSec 30
+            $mdStateOk = ($mdMenu.ok -eq $true) -and ([string]$mdMenu.music.adaptive.state -eq 'menu') -and ([int]$mdMenu.music.adaptive.mask -eq 1) -and (@($mdMenu.music.adaptive.layers).Count -eq 1) -and ($mdMenuRms -gt 0.001) -and ($mdMenuRms -lt $mdGameRms) -and ($mdIdle.ok -eq $true) -and ([string]$mdIdle.music.adaptive.state -eq 'idle') -and ([int]$mdIdle.music.adaptive.mask -eq 9) -and ($mdBadState.ok -eq $false) -and ([string]$mdIdle.music.adaptive.state -eq 'idle')
+            Assert-Qa -Name 'music_director_adaptive_state_switch_api' -Condition $mdStateOk -Detail ("menu=" + $mdMenu.ok + " menuRms=" + $mdMenuRms + " gameRms=" + $mdGameRms + " idleMask=" + $mdIdle.music.adaptive.mask + " bad=" + $mdBadState.ok) -Severity 'severe' -Category 'audio'
+        } catch {
+            Assert-Qa -Name 'music_director_adaptive_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
+        }
+        try {
+            $mdPrepLayer = Invoke-QaApi -App $app -Method POST -Path '/api/music/prepare' -Body @{ style = 'racer'; layers = @('accompaniment'); beats = 16; seed = 7 } -TimeoutSec 60
+            $mdLayerBpm = [double]$mdPrepLayer.music.layer.grid.tempo_bpm
+            $mdSync = Invoke-QaApi -App $app -Method POST -Path '/api/music/sync' -Body @{ lock = 'follow'; octave = 'half'; quantize = 'bar'; auto_transitions = $false } -TimeoutSec 60
+            $mdSyncBpm = [double]$mdSync.music.layer.grid.tempo_bpm
+            $mdBadSync = Invoke-QaApi -App $app -Method POST -Path '/api/music/sync' -Body @{ lock = 'bogus' }
+            $mdTr = Invoke-QaApi -App $app -Method POST -Path '/api/music/transition' -Body @{ kind = 'riser'; beats = 4; quantize = 'bar'; target = 'lead'; gain = 0.5 } -TimeoutSec 60
+            $mdT = $mdTr.transition
+            $mdExpFrames = [math]::Round(4.0 * 60.0 / [double]$mdT.tempo_bpm * 48000.0)
+            $mdBadTr = Invoke-QaApi -App $app -Method POST -Path '/api/music/transition' -Body @{ kind = 'bogus' }
+            $mdBadBeats = Invoke-QaApi -App $app -Method POST -Path '/api/music/transition' -Body @{ kind = 'riser'; beats = 0 }
+            $mdStatus2 = Invoke-QaApi -App $app -Path '/api/music/status'
+            $mdSyncOk = ($mdPrepLayer.ok -eq $true) -and ($mdSync.ok -eq $true) -and ([string]$mdSync.music.sync.octave -eq 'half') -and ($mdSync.music.sync.last_retuned -eq $true) -and ([math]::Abs($mdSyncBpm * 2.0 - $mdLayerBpm) -le 0.05) -and ([string]$mdSync.music.layer.sync.octave -eq 'half') -and ($mdSync.music.director.auto_transitions -eq $false) -and ($mdBadSync.ok -eq $false) -and ([math]::Abs([double]$mdStatus2.music.layer.grid.tempo_bpm - $mdSyncBpm) -le 0.001) -and ($mdTr.ok -eq $true) -and ([string]$mdT.schema -eq 'dsm.music.transition.v1') -and ([string]$mdT.kind -eq 'riser') -and ([int]$mdT.beats -eq 4) -and ([string]$mdT.quantize -eq 'bar') -and ([string]$mdT.target -eq 'lead') -and ([double]$mdT.scheduled_beats -ge 0.0) -and ([double]$mdT.scheduled_beats -le 4.0) -and ([math]::Abs([double]$mdT.scheduled_ms - ([double]$mdT.scheduled_beats * 60000.0 / [double]$mdT.tempo_bpm)) -le 2.0) -and ([math]::Abs([double]$mdT.scheduled_seconds - ([double]$mdT.scheduled_ms / 1000.0)) -le 0.002) -and ([math]::Abs([double]$mdT.tempo_bpm - $mdSyncBpm) -le 0.001) -and ([int]$mdT.stem_frames -eq $mdExpFrames) -and ([double]$mdT.stem_peak -le 0.9501) -and ([double]$mdT.stem_true_peak -le 0.9501) -and ([double]$mdT.stem_rms -gt 0.001) -and ($null -ne $mdT.stem_lufs) -and ($mdBadTr.ok -eq $false) -and ($mdBadBeats.ok -eq $false) -and ([string]$mdStatus2.music.transition.kind -eq 'riser')
+            Assert-Qa -Name 'music_director_sync_retune_transition_api' -Condition $mdSyncOk -Detail ("layerBpm=" + $mdLayerBpm + " syncBpm=" + $mdSyncBpm + " retuned=" + $mdSync.music.sync.last_retuned + " tr=" + $mdTr.ok + " kind=" + $mdT.kind + " sched=" + $mdT.scheduled_beats + " frames=" + $mdT.stem_frames + "/" + $mdExpFrames + " peak=" + $mdT.stem_peak + " badSync=" + $mdBadSync.ok + " badTr=" + $mdBadTr.ok) -Severity 'severe' -Category 'audio'
+
+            $mdPlay = Invoke-QaApi -App $app -Method POST -Path '/api/music/play' -Body @{ target = 'layer'; volume = 0.6; layer_gain = 0.5 } -TimeoutSec 30
+            if ($mdPlay.ok -eq $true) {
+                Start-Sleep -Milliseconds 380
+                $mdPlaying = Invoke-QaApi -App $app -Path '/api/music/status'
+                $mdPause = Invoke-QaApi -App $app -Method POST -Path '/api/music/pause' -Body @{} -TimeoutSec 20
+                Start-Sleep -Milliseconds 260
+                $mdPaused = Invoke-QaApi -App $app -Path '/api/music/status'
+                $mdResume = Invoke-QaApi -App $app -Method POST -Path '/api/music/resume' -Body @{} -TimeoutSec 20
+                Start-Sleep -Milliseconds 260
+                $mdResumed = Invoke-QaApi -App $app -Path '/api/music/status'
+                $mdStop = Invoke-QaApi -App $app -Method POST -Path '/api/music/stop' -Body @{} -TimeoutSec 20
+                $mdPlayMode = 'device'
+                $mdPlayOk = ($mdPlaying.music.playback.active -eq $true) -and ([string]$mdPlaying.music.playback.state -eq 'playing') -and ([string]$mdPlaying.music.playback.target -eq 'layer') -and ([double]$mdPlaying.music.playback.loop_seconds -gt 0.0) -and ([double]$mdPlaying.music.playback.position_seconds -ge 0.0) -and ([string]$mdPlaying.music.director.current -eq 'external-track') -and ($mdPlaying.music.director.claims.external_track -eq $true) -and ($mdPause.ok -eq $true) -and ([string]$mdPaused.music.playback.state -eq 'paused') -and ($mdResume.ok -eq $true) -and ([string]$mdResumed.music.playback.state -eq 'playing') -and ($mdStop.ok -eq $true) -and ([string]$mdStop.music.playback.state -eq 'idle') -and ([string]$mdStop.music.director.current -eq 'silence') -and ($mdStop.music.director.claims.external_track -eq $false)
+                $mdPlayDetail = ("mode=device pos=" + $mdPlaying.music.playback.position_seconds + " loop=" + $mdPlaying.music.playback.loop_seconds + " paused=" + $mdPaused.music.playback.state + " resumed=" + $mdResumed.music.playback.state + " stop=" + $mdStop.music.playback.state + "/" + $mdStop.music.director.current)
+            } else {
+                $mdPlayMode = 'no-device'
+                $mdAfterFail = Invoke-QaApi -App $app -Path '/api/music/status'
+                $mdStop = Invoke-QaApi -App $app -Method POST -Path '/api/music/stop' -Body @{} -TimeoutSec 20
+                $mdPlayOk = (-not [string]::IsNullOrWhiteSpace([string]$mdPlay.error)) -and ($mdAfterFail.music.playback.state -eq 'idle') -and ([string]$mdAfterFail.music.director.current -eq 'silence') -and ($mdStop.music.playback.state -eq 'idle')
+                $mdPlayDetail = ("mode=no-device err=" + $mdPlay.error)
+            }
+            $jsMdTxt = [string]$js.Content
+            $i18nMdTxt = Get-Content (Join-Path $repo 'src\ui\i18n-en.js') -Raw -Encoding UTF8
+            $webMdTxt = Get-Content (Join-Path $repo 'src\web.rs') -Raw -Encoding UTF8
+            $mdStaticOk = ($jsMdTxt -match 'music-director-card') -and ($jsMdTxt -match 'sys-music-card') -and ($jsMdTxt -match 'data-md-prepare-adaptive') -and ($jsMdTxt -match 'data-md-state-apply') -and ($jsMdTxt -match 'data-md-play') -and ($jsMdTxt -match 'data-md-sync') -and ($jsMdTxt -match 'data-md-transition-go') -and ($jsMdTxt -match '/api/music/play') -and ($jsMdTxt -match '/api/music/sync') -and ($jsMdTxt -match '/api/music/transition') -and ($jsMdTxt -match '/api/music/state') -and ($jsMdTxt -match 'data-app-select="music_mode"') -and ($jsMdTxt -match 'music_follow_tempo') -and ($jsMdTxt -match 'music_auto_transitions') -and ($i18nMdTxt -match 'Адаптивная музыка и переходы') -and ($i18nMdTxt -match 'Музыка и MusicDirector') -and ($i18nMdTxt -match 'Применить sync') -and ($i18nMdTxt -match 'Сменить состояние') -and ($webMdTxt -match '"/api/music/play"') -and ($webMdTxt -match '"/api/music/pause"') -and ($webMdTxt -match '"/api/music/resume"') -and ($webMdTxt -match '"/api/music/stop"') -and ($webMdTxt -match '"/api/music/sync"') -and ($webMdTxt -match '"/api/music/transition"') -and ($webMdTxt -match '"/api/music/state"')
+            Assert-Qa -Name 'music_director_playback_and_ui_static' -Condition ($mdPlayOk -and $mdStaticOk) -Detail ("play=" + $mdPlay.ok + " " + $mdPlayDetail + " static=" + $mdStaticOk) -Severity 'severe' -Category 'audio'
+        } catch {
+            Assert-Qa -Name 'music_director_sync_playback_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
+        }
         $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
         $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
         $rc96Defaults = ([string]$rc96Boot.config.app.legacy_gamepad_emulation -eq 'rumblepad2') -and ([string]$rc96Boot.display.legacy_gamepad_emulation -eq 'rumblepad2') -and ($rc96Live.display.PSObject.Properties.Name -contains 'ffb_rumble') -and (@($rc96Live.display.ffb_rumble).Count -eq 2) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_strength - 0.5) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_max - 2.0) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_exp - 1.6) -lt 0.001)
