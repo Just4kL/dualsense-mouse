@@ -163,6 +163,28 @@ PlayStation OS с эффектами и анимациями, где **шкур�
 | QA swarm | матрица P0/P1/P2, негативные кейсы, перфоманс | `tests/qa/README.md`, сценарии CDP |
 | Docs swarm | `docs/SONG-ENGINE.md`, roadmap, release notes | документация |
 
+## 3a. Направление D — Just4Sense OS: 2D + псевдо-3D векторный рендерер шкурок
+
+Подробный план: **`docs/JUST4SENSE-OS.md`**. Кратко:
+- Текущих CSS-слоёв/motion недостаточно для PlayStation-подобных UX-тем:
+  нужен **собственный векторный 2D + псевдо-3D движок вывода** внутри
+  доверенного рантайма шкурок (`src/ui/skins-renderer.js`, WebGL2 → WebGL1 →
+  Canvas2D-lite → статичный постер/CSS-фолбэк) с декларативной `scene`
+  (schema v3): граф узлов (векторные примитивы/`path`/`image`/градиенты/
+  `particles3d`/группы), 3D-трансформы + камера (FOV, параллакс от ввода,
+  дрейф, DOF/туман), таймлайны/пружинные драйверы/реакции, встроенные
+  материалы без пользовательского GLSL (neon+bloom, glass, water,
+  hologram, gradient_mesh, grain/CRT), audio-reactive визуализатор.
+- **Стеклянные темы в духе iOS (Liquid Glass):** `glass_frosted/glass_liquid/
+  glass_clear/glass_tinted`, squircle-геометрия, преломление фона (SDF/height
+  в шейдере), блики/rim-light, стеклянные токены оболочки (light/dark glass),
+  встроенная тема «Just4Sense OS · Liquid Glass»; читаемость AA,
+  reduced-transparency, FPS-губернатор.
+- **Just4Sense OS:** оболочка уровня PlayStation OS — home/XMB-плитки,
+  quick-меню, виджеты, boot/splash/suspend/resume, системные звуки, связка с
+  Song Engine/Tempo Reader (визуализатор в такт, idle-музыка), авторский
+  SDK/валидатор/превью/Workshop.
+
 ## 4. Этапы и релизы
 
 | Этап | Версия | Содержимое | Тесты/готовность |
@@ -175,6 +197,15 @@ PlayStation OS с эффектами и анимациями, где **шкур�
 | 5 | `0.2.15-beta.1` | Skin API v2 (`schema_version: 2`), motion-паки, UI-токены, звуковые хуки, `docs/SKINS-V2.md` | unit схемы, CDP, безопасность |
 | 6 | `0.2.15-beta.2` | Playstation-OS-оболочка (home-плитки, переходы, boot/splash, виджеты, визуализатор), интеграция шкурок v2 | CDP 1440×900 и 390×844, FPS-бюджет, EN/RU |
 | 7 | `0.2.16-beta.1` | Adaptive-музыка (`MusicDirector`), `SongSource` для будущих связей (игры/Steam/loopback), полировка, релиз-доки | полный QA, live, артефакты |
+| 8 | `0.2.16-beta.2` | **Just4Sense OS P0**: схема `scene` v3 + валидатор, `skins-renderer.js` (WebGL2: векторные пути/примитивы, 3D-камера/параллакс, градиенты, neon+bloom, `particles3d`, `glass_frosted`/`glass_clear`+squircle), фолбэк/контекст-лост, CDP/бенчмарки | сцена рендерится, 60 FPS, откаты работают, v1/v2 не сломаны |
+| 9 | `0.2.16-beta.3` | **Just4Sense OS P1**: материалы (`glass_liquid`/`glass_tinted`, water, hologram, gradient_mesh, grain/CRT, DOF/туман), path-morph, таймлайны/пружины, audio-reactive визуализатор, 3D-частицы, встроенная тема «Liquid Glass» (iOS-like), home-плитки + boot/splash/suspend на сцене, LOD v2 | 60 FPS + деградация, CDP стекла/реакций/parallax, 1440×900 и 390×844 |
+| 10 | `0.2.17-beta.1` | **Just4Sense OS P2**: полная оболочка (home/XMB, quick-меню, виджеты, визуализатор, suspend/resume, звук), стеклянные поверхности оболочки (light/dark glass), `POST /api/skins/validate`, live-превью/редактор, docs `SKINS-V3-SCENE.md`, сборщик ZIP v3, Workshop при AppID | полный QA, доступность, безопасность, релиз |
+
+- **Рендер и стекло**: WebGL-фолбэки и контекст-лост обязательны; blur/refraction
+  только через downsample-FBO и LOD-губернатор (≤8 стеклянных панелей, blur ≤24 px);
+  контраст текста на стекле ≥ 4.5:1; reduced-transparency → непрозрачные панели;
+  никакого пользовательского GLSL/JS — только allowlist материалов и числовые
+  параметры.
 
 ## 5. Риски и ограничения
 

@@ -172,6 +172,16 @@ aurora, убрать blur карточек); >40 мс или 3 кадра >50 м
 `hardwareConcurrency ≤2`/`saveData` → старт с L1; уровень виден в
 `Skins.__test.state()`.
 
+### 3a. Дальше v2: `vector3d`-сцена и стеклянные темы iOS-like
+
+Токены/`glass`/motion/shell v2 — это CSS-уровень (blur, полупрозрачность,
+переходы), но для PlayStation-подобных UX-тем и **стеклянных тем в духе iOS
+(Liquid Glass)** нужен отдельный рендерер: см. `docs/JUST4SENSE-OS.md`
+(2D + псевдо-3D векторная `scene` v3, `glass_liquid`/`glass_tinted`,
+squircle-геометрия, преломление/блики/rim-light, встроенная тема «Liquid
+Glass», Just4Sense OS-оболочка). `tokens.glass` из v2 остаётся CSS-фолбэком
+для v1/v2-шкурок и оболочки без WebGL.
+
 ## 4. Этапы и QA
 
 | Этап | Содержание | Критерий выхода |
