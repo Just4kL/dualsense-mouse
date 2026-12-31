@@ -2937,9 +2937,122 @@ pub fn render_song_loop(song: &Song, sample_rate: u32) -> Result<(AudioBuffer, O
     Ok((buffer, stats))
 }
 
+/// Report of the studio (FX + mastering) song render.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudioLoopReport {
+    pub orchestra: OrchestraStats,
+    pub master: crate::mastering::MasterReport,
+    pub loop_frames: usize,
+    pub fx_tail_frames: usize,
+}
+
+/// Studio song loop: style FX bus + cyclic mastering (0.2.14-beta.1).
+///
+/// Pipeline: style preset → raw orchestra render with an extended reverb/FX
+/// tail (cap 15 s) → FxBus over the whole buffer including tail → fold the
+/// whole tail modulo `loop_frames` → MasterChain cyclic limiter/LUFS/master
+/// report with `drive_gain = song.score.master_gain`. The original
+/// [`render_song_loop`] path is untouched.
+pub fn render_song_loop_studio(song: &Song, sample_rate: u32) -> Result<(AudioBuffer, StudioLoopReport)> {
+    let preset = crate::mastering::song_studio_preset(song.info.style)?;
+    let fx_tail_frames = {
+        let bus = crate::fx::FxBus::new(sample_rate, &preset.fx)?;
+        bus.tail_frames(sample_rate)
+    };
+    let max_tail = crate::fx::MAX_FX_TAIL_SECONDS as f64;
+    let tail_seconds = (crate::orchestra::ORCHESTRA_TAIL_SECONDS as f64
+        + fx_tail_frames as f64 / sample_rate as f64)
+        .min(max_tail) as f32;
+    let (raw, orchestra) =
+        crate::orchestra::render_orchestra_raw_with_tail(&song.score, sample_rate, tail_seconds)?;
+    let loop_frames = orchestra_plan_frames(&song.score, sample_rate)? as usize;
+    if loop_frames == 0 || raw.frames() < loop_frames || raw.channels() != 2 {
+        return Err(AudioError::Format("song raw render is shorter than its musical loop".into()));
+    }
+    let mut fx = crate::fx::FxBus::new(sample_rate, &preset.fx)?;
+    let processed = fx.process(&raw, None)?;
+    // Fold the whole tail (FX/reverb/delay) modulo the loop length.
+    let mut folded = vec![0.0_f32; loop_frames * 2];
+    for frame in 0..processed.frames() {
+        let src = frame * 2;
+        let dst = (frame % loop_frames) * 2;
+        folded[dst] += processed.samples()[src];
+        folded[dst + 1] += processed.samples()[src + 1];
+    }
+    for s in folded.iter_mut() {
+        *s = if s.is_finite() { s.clamp(-4.0, 4.0) } else { 0.0 };
+    }
+    let folded_buf = AudioBuffer::stereo(sample_rate, folded)?;
+    let mut master_settings = preset.master.clone();
+    master_settings.drive_gain = song.score.master_gain;
+    let chain = crate::mastering::MasterChain::new(sample_rate, &master_settings)?;
+    let (mastered, report) = chain.process_cyclic_with_report(&folded_buf)?;
+    Ok((
+        mastered,
+        StudioLoopReport {
+            orchestra,
+            master: report,
+            loop_frames,
+            fx_tail_frames,
+        },
+    ))
+}
+
 /// Note name helper exposed for host plan JSON (`A3`, `C#5`, ...).
 pub fn song_note_name(midi: i32) -> String {
     midi_name(midi)
+}
+
+#[cfg(test)]
+mod studio_tests {
+    use super::*;
+    use crate::quality::true_peak_4x;
+
+    #[test]
+    fn studio_song_loop_keeps_length_fx_tail_and_safe_master() {
+        let sr = 48_000;
+        for style in [SongStyleId::Racer, SongStyleId::Toon, SongStyleId::Kitchen, SongStyleId::Ocean] {
+            let mut brief = SongBrief::new(style, 0x51D10);
+            brief.bars = Some(4);
+            let song = compose_song(&brief).unwrap();
+            let plan_frames = orchestra_plan_frames(&song.score, sr).unwrap() as usize;
+            let started = std::time::Instant::now();
+            let (studio, rep) = render_song_loop_studio(&song, sr).unwrap();
+            let _ = started;
+            assert_eq!(studio.frames(), plan_frames, "{style:?} studio loop length");
+            assert_eq!(studio.frames(), rep.loop_frames);
+            assert_eq!(studio.channels(), 2);
+            assert!(rep.fx_tail_frames > 0, "{style:?} fx tail");
+            assert!(rep.orchestra.output_frames > 0);
+            assert!(studio.samples().iter().all(|v| v.is_finite()));
+            assert!(!studio.is_empty() && studio.rms() > 0.01, "{style:?} silent studio loop");
+            assert!(rep.master.pre.integrated_lufs.is_some(), "{style:?} pre LUFS");
+            assert!(rep.master.post.integrated_lufs.is_some(), "{style:?} post LUFS");
+            assert!(rep.master.post.sample_peak <= 0.950001, "{style:?} sample peak {}", rep.master.post.sample_peak);
+            assert!(rep.master.post.true_peak_4x <= 0.96, "{style:?} true peak {}", rep.master.post.true_peak_4x);
+            let tp = true_peak_4x(&studio);
+            assert!(tp <= 0.96, "{style:?} post true peak 4x {tp}");
+            assert!(rep.master.lufs_delta.is_some(), "{style:?} LUFS delta");
+            assert!(rep.master.lufs_delta.unwrap().abs() < 3.0, "{style:?} LUFS delta {:?}", rep.master.lufs_delta);
+        }
+    }
+
+    #[test]
+    fn studio_render_does_not_change_legacy_song_loop() {
+        let sr = 48_000;
+        let mut brief = SongBrief::new(SongStyleId::Racer, 7);
+        brief.bars = Some(4);
+        let song = compose_song(&brief).unwrap();
+        let (legacy, legacy_stats) = render_song_loop(&song, sr).unwrap();
+        let plan_frames = orchestra_plan_frames(&song.score, sr).unwrap() as usize;
+        assert_eq!(legacy.frames(), plan_frames);
+        assert!(legacy_stats.output_peak <= 0.950001);
+        // The studio path adds FX/master on top of the raw render but keeps the loop length.
+        let (studio, rep) = render_song_loop_studio(&song, sr).unwrap();
+        assert_eq!(studio.frames(), legacy.frames());
+        assert!(rep.fx_tail_frames > 0);
+        assert_ne!(studio.samples(), legacy.samples(), "studio FX/master must be audible");
+    }
 }
 
 // ---------------------------------------------------------------------------

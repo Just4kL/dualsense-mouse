@@ -7,7 +7,7 @@
 окна, передачей управления играм, анимированными шкурками, собственным
 **Audio Engine** и генеративной музыкой.
 
-**Текущая версия:** `0.2.13-beta.3` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
+**Текущая версия:** `0.2.14-beta.1` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
 
 > **Состав релиза:** без DOOM (с RC9.8 `doom.exe`/`doom1.wad` не входят в MSI и portable-сборку)
 > и **без драйвера** — виртуальный HID-драйвер развивается и выпускается отдельной
@@ -75,6 +75,25 @@
   [`docs/ROADMAP-PLAYSTATION-OS.md`](docs/ROADMAP-PLAYSTATION-OS.md).
 
 ---
+
+## 🆕 Что нового в 0.2.14-beta.1
+
+- **Studio FX (`crates/dsm-audio/src/fx.rs`):** EQ (HP/LP, shelf, bell),
+  компрессор с сайдчейном (`SelfBand` 60–140 Гц / `External`), ADAA1-сатурация
+  (Tape/Tube/Console/Fold), хорус 1–4 голоса, ping-pong дилей с BPM-синхроном,
+  8-линейный FDN-реверб (Room/Plate/Hall/Cathedral), M/S-width с bass-mono;
+  4 стилевых пресета (`racer-studio`, `toon-studio`, `kitchen-studio`,
+  `ocean-studio`).
+- **Мастер (`mastering.rs`):** `MasterChain` (tone → glue → color → width →
+  авто-драйв по LUFS → safe-master), отчёт «до/после» (`QualityMetrics`:
+  LUFS, true-peak 4×, пик, DC, клики), циклический лимитер с pre-roll.
+- **Song Engine studio:** `render_orchestra_raw` (старый путь бит-в-бит) и
+  `render_song_loop_studio`: FX-хвост сворачивается по модулю лупа, мастер с
+  целями −14 LUFS (Racer/Toon/Kitchen) и −17 LUFS (Ocean), инварианты
+  `true_peak_4x ≤ 0.96`, `sample_peak ≤ 0.950001`.
+- **API/UI:** `POST /api/audio/studio/render|export` (WAV/FLAC),
+  `GET /api/audio/studio/status`; карточка «Studio FX · Master» в «Аудио»
+  (пресет, LUFS до/после, цель, true-peak, пик, драйв, FX-хвост, экспорт).
 
 ## 🆕 Что нового в 0.2.13-beta.3
 
@@ -164,17 +183,17 @@
 ## 📦 Установка и обновление
 
 Готовые файлы — в [GitHub Releases](https://github.com/Just4kL/dualsense-mouse/releases)
-(тег `v0.2.13-beta.3`, Pre-release):
+(тег `v0.2.14-beta.1`, Pre-release):
 
-- `DualSenseMouse-0.2.13-beta.3-x64.msi` — per-user установщик (WiX, без прав администратора);
-- `DualSenseMouse-0.2.13-beta.3-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
+- `DualSenseMouse-0.2.14-beta.1-x64.msi` — per-user установщик (WiX, без прав администратора);
+- `DualSenseMouse-0.2.14-beta.1-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
   `DualSenseMouse.exe` + `.sig`, `dsm-security.exe` + `.sig`;
 - `swipe-keypad-0.3.2.zip`, `stt-0.2.7.zip` — модули расширений (обновления из
   «Настройки → Обновления»); для Swipe-KeyPad нужен лицензионный токен;
 - `update-manifest.json` + `update-manifest.json.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.13-beta.3-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.14-beta.1-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -237,9 +256,9 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```
 
-Текущая база QA `0.2.13-beta.3`: `cargo test --workspace --locked` — 730 passed,
-0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 254/254
-(250 базовых + 4 проверки Tempo Reader / tempo-locked); `quietloop quick` — PASS.
+Текущая база QA `0.2.14-beta.1`: `cargo test --workspace --locked` — 741 passed,
+0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 257/257
+(250 базовых + 4 Tempo Reader + 3 Studio FX/master); `quietloop quick` — PASS.
 Ключи подписи обновлений и лицензий хранятся вне репозитория (`docs/UPDATES.md`).
 
 ---

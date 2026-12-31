@@ -105,6 +105,12 @@ release notes, сборка и подпись EXE/MSI/portable (2 exe + 2 под
   27/27, web-ui 254/254, quickloop quick PASS; релиз
   `v0.2.13-beta.3` опубликован (GitHub pre-release), ветка
   `extensions/driver` синхронизирована; см. `docs/release-notes-0.2.13-beta.3.md`.
-- **Шаг 2 (0.2.14-beta.1) — СЛЕДУЮЩИЙ:** студийные FX-цепочки и мастер
-  (`fx.rs`, `mastering.rs`, интеграция в рендер/экспорт, QA «до/после»).
-- **Шаги 3–10:** запланированы, выполняются строго по цепочке после Шага 2.
+- **Шаг 2 (0.2.14-beta.1) — ЗАВЕРШЁН:** `fx.rs` (EQ, компрессор/sidechain,
+  ADAA1-сатурация, хорус, BPM-дилей, 8-линейный FDN-реверб, M/S-width,
+  4 стилевых пресета), `mastering.rs` (MasterChain, auto-LUFS, cyclic
+  limiter, отчёт pre/post), `render_orchestra_raw` + `render_song_loop_studio`,
+  `AudioService`/API `/api/audio/studio/*` и карточка Studio FX · Master в UI;
+  QA «до/после»; релиз `v0.2.14-beta.1` опубликован.
+- **Шаг 3 (0.2.14-beta.2) — СЛЕДУЮЩИЙ:** пространственный эмбиент
+  (`ambient.rs`) и адаптивная музыка ожидания (`waiting.rs`).
+- **Шаги 4–10:** запланированы, выполняются строго по цепочке после Шага 3.

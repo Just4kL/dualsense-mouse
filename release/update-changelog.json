@@ -3,6 +3,15 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.14-beta.1",
+        "date": "2026-12-31",
+        "notes": [
+          "Студийные FX-цепочки (crates/dsm-audio/src/fx.rs): 3-полосный EQ + HP/LP, компрессор с сайдчейном (SelfBand 60–140 Гц / External), ADAA1-сатурация (Tape/Tube/Console/Fold), хорус 1–4 голоса, ping-pong дилей с BPM-синхронизацией, 8-линейный FDN-реверб (Room/Plate/Hall/Cathedral), M/S-width с bass-mono; FxBus и 4 стилевых пресета.",
+          "Мастер-шина (mastering.rs): MasterChain (tone→glue→color→width→авто-драйв по LUFS→safe-master), отчёт pre/post (LUFS, true-peak, пик, клики), process_cyclic_with_report; song_studio_preset для Racer/Toon/Kitchen/Ocean; render_orchestra_raw и render_song_loop_studio (хвост FX сворачивается по модулю лупа).",
+          "Интеграция: AudioService::render_studio_song/export_studio_loop/studio_status_json; API POST /api/audio/studio/render|export, GET /api/audio/studio/status; карточка Studio FX · Master в UI «Аудио» (LUFS до/после, true-peak, пресет, экспорт WAV/FLAC); 741 unit-тестов passed; QA 257/257 web-ui, 27/27 artifacts; релиз без DOOM и без драйвера."
+        ]
+      },
+      {
         "version": "0.2.13-beta.3",
         "date": "2026-12-31",
         "notes": [

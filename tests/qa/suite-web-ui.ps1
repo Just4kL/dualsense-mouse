@@ -1038,6 +1038,34 @@ try {
         } catch {
             Assert-Qa -Name 'music_tempo_reader_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
         }
+        # 0.2.14-beta.1 (Step 2): Studio FX bus + mastering chain (Song Engine).
+        try {
+            $stRender = Invoke-QaApi -App $app -Method POST -Path '/api/audio/studio/render' -Body @{ style = 'racer'; seed = 7; bars = 4 } -TimeoutSec 60
+            $stRep = $stRender.report
+            $stMaster = $stRep.master
+            $stPost = $stMaster.post
+            $stPre = $stMaster.pre
+            $stOk = ($stRender.ok -eq $true) -and ([string]$stRep.schema -eq 'dsm.audio.studio.v1') -and ([string]$stRep.style -eq 'racer') -and ([int]$stRep.bars -eq 4) -and ([string]$stRep.fx_preset -eq 'racer-studio') -and ([int]$stRep.loop_frames -gt 10000) -and ([int]$stRep.fx_tail_frames -gt 0) -and ($stRep.fx.reverb.enabled -eq $true) -and ($stRep.fx.delay.enabled -eq $true) -and ([math]::Abs([double]$stMaster.target_lufs - (-14.0)) -lt 0.01) -and ([double]$stMaster.drive_gain -gt 0.0) -and ([math]::Abs([double]$stPost.integrated_lufs - (-14.0)) -le 3.0) -and ($null -ne $stPre.integrated_lufs) -and ([double]$stPost.true_peak_4x -le 0.96) -and ([double]$stPost.sample_peak -le 0.950001) -and ([double]$stRep.audio.peak -le 0.950001) -and ([int]$stRep.audio.rate -eq 48000)
+            Assert-Qa -Name 'studio_fx_master_render_api' -Condition $stOk -Detail ("ok=" + $stRender.ok + " preset=" + $stRep.fx_preset + " frames=" + $stRep.loop_frames + " tail=" + $stRep.fx_tail_frames + " pre=" + $stPre.integrated_lufs + " post=" + $stPost.integrated_lufs + " tp=" + $stPost.true_peak_4x + " peak=" + $stPost.sample_peak + " err=" + $stRender.error) -Severity 'severe' -Category 'audio'
+
+            $stExpWav = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/studio/export') -Headers $app.Headers -ContentType 'application/json' -Body '{"container":"wav","format":"i16"}' -TimeoutSec 60
+            $stWavBytes = [byte[]]$stExpWav.Content
+            $stExpFlac = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/audio/studio/export') -Headers $app.Headers -ContentType 'application/json' -Body '{"container":"flac","bits":16}' -TimeoutSec 60
+            $stFlacBytes = [byte[]]$stExpFlac.Content
+            $stStatus = Invoke-QaApi -App $app -Path '/api/audio/studio/status'
+            $stExpOk = ([Text.Encoding]::ASCII.GetString($stWavBytes[0..3]) -eq 'RIFF') -and ([string]$stExpWav.Headers['Content-Type'] -match 'audio/wav') -and ([string]$stExpWav.Headers['Content-Disposition'] -match 'studio-racer\.wav') -and ($stWavBytes.Length -gt 20000) -and ([Text.Encoding]::ASCII.GetString($stFlacBytes[0..3]) -eq 'fLaC') -and ([string]$stExpFlac.Headers['Content-Type'] -match 'audio/flac') -and ([string]$stExpFlac.Headers['Content-Disposition'] -match 'studio-racer\.flac') -and ($stFlacBytes.Length -gt 10000) -and ($stStatus.ok -eq $true) -and ($stStatus.studio.prepared -eq $true) -and ([string]$stStatus.studio.report.style -eq 'racer')
+            Assert-Qa -Name 'studio_fx_master_export_and_status_api' -Condition $stExpOk -Detail ("wav=" + $stWavBytes.Length + " flac=" + $stFlacBytes.Length + " prepared=" + $stStatus.studio.prepared + " disp=" + $stExpWav.Headers['Content-Disposition']) -Severity 'severe' -Category 'audio'
+
+            $stOcean = Invoke-QaApi -App $app -Method POST -Path '/api/audio/studio/render' -Body @{ style = 'ocean'; seed = 9; bars = 4 } -TimeoutSec 60
+            $stBad = Invoke-QaApi -App $app -Method POST -Path '/api/audio/studio/render' -Body @{ style = 'nope' }
+            $stStatus2 = Invoke-QaApi -App $app -Path '/api/audio/studio/status'
+            $jsStudioTxt = [string]$js.Content
+            $webStudioTxt = Get-Content (Join-Path $repo 'src\web.rs') -Raw -Encoding UTF8
+            $stGuardOk = ($stOcean.ok -eq $true) -and ([string]$stOcean.report.fx_preset -eq 'ocean-studio') -and ([math]::Abs([double]$stOcean.report.master.target_lufs - (-17.0)) -lt 0.01) -and ($stBad.ok -eq $false) -and ([string]$stStatus2.studio.last_error -match 'Неизвестный стиль') -and ([string]$stStatus2.studio.report.style -eq 'ocean') -and ($jsStudioTxt -match 'studio-fx-card') -and ($jsStudioTxt -match 'data-studio-render') -and ($jsStudioTxt -match 'data-studio-export') -and ($jsStudioTxt -match '/api/audio/studio/render') -and ($jsStudioTxt -match '/api/audio/studio/export') -and ($webStudioTxt -match '"/api/audio/studio/status"') -and ($webStudioTxt -match '"/api/audio/studio/render"') -and ($webStudioTxt -match '"/api/audio/studio/export"')
+            Assert-Qa -Name 'studio_fx_master_ocean_guard_and_ui_static' -Condition $stGuardOk -Detail ("ocean=" + $stOcean.ok + " preset=" + $stOcean.report.fx_preset + " bad=" + $stBad.ok + " kept=" + $stStatus2.studio.report.style + " ui=" + ($jsStudioTxt -match 'studio-fx-card')) -Severity 'severe' -Category 'audio'
+        } catch {
+            Assert-Qa -Name 'studio_fx_master_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
+        }
         $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
         $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
         $rc96Defaults = ([string]$rc96Boot.config.app.legacy_gamepad_emulation -eq 'rumblepad2') -and ([string]$rc96Boot.display.legacy_gamepad_emulation -eq 'rumblepad2') -and ($rc96Live.display.PSObject.Properties.Name -contains 'ffb_rumble') -and (@($rc96Live.display.ffb_rumble).Count -eq 2) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_strength - 0.5) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_max - 2.0) -lt 0.001) -and ([math]::Abs([double]$rc96Boot.config.base.stick_boost_exp - 1.6) -lt 0.001)

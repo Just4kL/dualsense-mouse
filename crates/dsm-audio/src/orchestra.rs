@@ -430,11 +430,39 @@ pub fn render_orchestra(
     score: &OrchestraScore,
     sample_rate: u32,
 ) -> Result<(AudioBuffer, OrchestraStats)> {
+    let (mixed, mut stats) = render_orchestra_raw(score, sample_rate)?;
+    let buffer = Limiter::safe_master().process(&mixed, score.master_gain)?;
+    stats.output_frames = buffer.frames();
+    stats.output_peak = buffer.peak();
+    stats.output_rms = buffer.rms();
+    Ok((buffer, stats))
+}
+
+/// Raw orchestra render without the final `master_gain` / safe-master limiter
+/// (same mix and hall reverb as [`render_orchestra`], default 2.2 s tail).
+/// Used by the studio FX/master chain so audio is not limited twice.
+pub fn render_orchestra_raw(
+    score: &OrchestraScore,
+    sample_rate: u32,
+) -> Result<(AudioBuffer, OrchestraStats)> {
+    render_orchestra_raw_with_tail(score, sample_rate, ORCHESTRA_TAIL_SECONDS)
+}
+
+/// Raw orchestra render with an explicit release/reverb tail in seconds
+/// (`0.0..=15.0`). No limiter or `master_gain` is applied.
+pub fn render_orchestra_raw_with_tail(
+    score: &OrchestraScore,
+    sample_rate: u32,
+    tail_seconds: f32,
+) -> Result<(AudioBuffer, OrchestraStats)> {
     score.validate()?;
     if !(8_000..=192_000).contains(&sample_rate) {
         return Err(AudioError::InvalidArgument(format!(
             "orchestra sample rate {sample_rate} must be in 8000..=192000 Hz"
         )));
+    }
+    if !tail_seconds.is_finite() || !(0.0..=15.0).contains(&tail_seconds) {
+        return Err(AudioError::InvalidArgument(format!("orchestra tail_seconds {tail_seconds} must be in 0..=15")));
     }
     let plan_ticks = score.bars as u64 * 4 * ORCHESTRA_PPQN as u64;
     let steady_tempo = (60_000_000.0 / score.bpm as f64).round() as u32;
@@ -454,7 +482,7 @@ pub fn render_orchestra(
     let options = RenderOptions {
         sample_rate,
         max_voices: DEFAULT_MAX_VOICES,
-        tail_seconds: ORCHESTRA_TAIL_SECONDS,
+        tail_seconds,
         gain: 1.0,
         reverb,
         ..RenderOptions::default()
@@ -487,12 +515,11 @@ pub fn render_orchestra(
         })
         .collect();
     let mixed = mix_tracks(sample_rate, 2, &mix_input)?;
-    let buffer = Limiter::safe_master().process(&mixed, score.master_gain)?;
     stats.parts_rendered = score.parts.len();
-    stats.output_frames = buffer.frames();
-    stats.output_peak = buffer.peak();
-    stats.output_rms = buffer.rms();
-    Ok((buffer, stats))
+    stats.output_frames = mixed.frames();
+    stats.output_peak = mixed.peak();
+    stats.output_rms = mixed.rms();
+    Ok((mixed, stats))
 }
 
 /// Statistics of an orchestra render.
