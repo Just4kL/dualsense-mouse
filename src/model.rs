@@ -837,6 +837,31 @@ impl UiLang {
     }
 }
 
+/// Top-level UI shell variant (`app.ui_variant`, Step 7). `classic` is the
+/// original lightweight/fast shell and stays the default; `playstation` is the
+/// optional PS-OS-like shell with home tiles, widgets and shell boot scenes.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiVariant {
+    Classic,
+    Playstation,
+}
+
+impl Default for UiVariant {
+    fn default() -> Self {
+        Self::Classic
+    }
+}
+
+impl UiVariant {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Playstation => "playstation",
+        }
+    }
+}
+
 /// Background music engine mode (`app.music_mode`, Step 5).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1233,6 +1258,10 @@ pub struct AppSettings {
     pub ui_mode: UiMode,
     /// Interface language: Russian (default) or English (`i18n.js`).
     pub ui_lang: UiLang,
+    /// UI shell variant: `classic` (default lightweight shell) or
+    /// `playstation` (PS-OS-like shell with home tiles/widgets/boot scenes).
+    /// Additive field (Step 7); old configs default to `classic`.
+    pub ui_variant: UiVariant,
     /// Background music engine mode: `off` (default), `electronika`,
     /// `adaptive` or `tempo_lock`. Additive field (Step 5).
     pub music_mode: MusicMode,
@@ -1317,6 +1346,7 @@ impl Default for AppSettings {
             browser_gestures: true,
             ui_mode: UiMode::Simple,
             ui_lang: UiLang::Ru,
+            ui_variant: UiVariant::Classic,
             music_mode: MusicMode::Off,
             music_volume: 80,
             music_layer_gain: 0.75,
@@ -2005,6 +2035,22 @@ mod tests {
         let back: ConfigV2 = serde_json::from_str(&j).unwrap();
         assert_eq!(back.app.pad_shape, PadShape::Xbox);
         assert_eq!(back.app.onboarding, OnboardingStage::Dismissed);
+    }
+
+    #[test]
+    fn app_ui_variant_is_additive_and_defaults_to_classic() {
+        let old: ConfigV2 = serde_json::from_str(r#"{"schema_version":2,"app":{"ui_theme":"dark"}}"#).unwrap();
+        assert_eq!(old.app.ui_variant, UiVariant::Classic);
+        assert_eq!(old.app.ui_variant.as_str(), "classic");
+        let ps: ConfigV2 = serde_json::from_str(r#"{"schema_version":11,"app":{"ui_variant":"playstation"}}"#).unwrap();
+        assert_eq!(ps.app.ui_variant, UiVariant::Playstation);
+        assert_eq!(ps.clamped().app.ui_variant, UiVariant::Playstation);
+        assert_eq!(serde_json::to_string(&UiVariant::Playstation).unwrap(), "\"playstation\"");
+        let bad: Result<ConfigV2, _> = serde_json::from_str(r#"{"schema_version":11,"app":{"ui_variant":"xbox"}}"#);
+        assert!(bad.is_err(), "unknown ui_variant must fail closed");
+        let json = serde_json::to_string(&ps).unwrap();
+        let back: ConfigV2 = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.app.ui_variant, UiVariant::Playstation);
     }
 
     #[test]

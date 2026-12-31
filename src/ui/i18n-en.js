@@ -2111,3 +2111,25 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "MusicDirector применяет смену приоритетов и переходы по границе доли или такта.": "MusicDirector applies priority changes and transitions on beat/bar boundaries.",
   "Сменить состояние": "Switch state"
 });
+
+
+/* 0.2.15-beta.2: PlayStation-like shell variant (optional second UI). */
+Object.assign(window.DSM_I18N_EN, {
+  "Оболочка интерфейса": "Interface shell",
+  "Лёгкая и быстрая классическая оболочка (по умолчанию)": "Lightweight and fast classic shell (default)",
+  "Оболочка в духе PlayStation: плитки, виджеты, визуализатор и заставка": "PlayStation-style shell: tiles, widgets, visualizer and boot screen",
+  "Classic — лёгкая оболочка по умолчанию. PlayStation — домашние плитки, виджеты, визуализатор и заставка запуска. Настройки, профили и шкурки общие.": "Classic is the lightweight default shell. PlayStation adds home tiles, widgets, a visualizer and a startup screen. Settings, profiles and skins are shared.",
+  "Classic — лёгкая": "Classic — lightweight",
+  "PlayStation — плитки и заставка": "PlayStation — tiles and boot screen",
+  "Classic остаётся по умолчанию; PlayStation добавляет домашние плитки, виджеты, визуализатор и заставку запуска. Настройки, профили и шкурки общие.": "Classic stays the default; PlayStation adds home tiles, widgets, a visualizer and a boot screen. Settings, profiles and skins are shared.",
+  "Запуск оболочки": "Shell startup",
+  "Загрузка сцены…": "Loading scene…",
+  "Пропустить": "Skip",
+  "Активация оформления…": "Activating appearance…",
+  "Обзор": "Overview",
+  "Сейчас играет": "Now playing",
+  "Быстрый доступ": "Quick access",
+  "Визуализатор": "Visualizer",
+  "Classic": "Classic",
+  "PlayStation": "PlayStation"
+});

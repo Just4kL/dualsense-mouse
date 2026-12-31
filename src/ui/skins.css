@@ -56,7 +56,7 @@ body.has-skin .card:hover {
 body.has-skin .btn-primary {
   background: linear-gradient(135deg, var(--skin-accent, #FF7EB6), var(--skin-glow, #FF9E7A));
   border-color: transparent;
-  color: #23102F;
+  color: var(--skin-accent-ink, #23102F);
 }
 body.has-skin .nav-item.is-active {
   background: color-mix(in srgb, var(--skin-accent, #FF7EB6) 22%, transparent);
@@ -346,4 +346,149 @@ body.has-skin .app.is-skin-parallax { transition: transform 160ms ease-out; }
   #skin-stage.skin-shimmer::after,
   body.has-skin.skin-color-flash::after { animation: none !important; transition: none !important; }
   #skin-stage .skin-layer { transform: none !important; }
+}
+
+
+/* ==========================================================================
+   Skin API v2 — tokens, motion packs, v2 layers/effects, accessibility
+   ========================================================================== */
+:root {
+  --sk-radius-card: 22px;
+  --sk-radius-control: 14px;
+  --sk-radius-tile: 20px;
+  --sk-glass-blur: 14px;
+  --sk-glass-alpha: 0.72;
+  --sk-glass-saturate: 1.12;
+  --sk-focus-width: 2px;
+  --sk-focus-offset: 2px;
+  --sk-motion-speed: 1;
+}
+body.has-skin .card,
+body.has-skin .sys-card {
+  border-radius: var(--sk-radius-card, 22px);
+  backdrop-filter: blur(var(--sk-glass-blur, 14px)) saturate(var(--sk-glass-saturate, 1.12));
+}
+body.has-skin .btn,
+body.has-skin .select,
+body.has-skin .input {
+  border-radius: var(--sk-radius-control, 14px);
+}
+body.has-skin .nav-item:focus-visible,
+body.has-skin .btn:focus-visible,
+body.has-skin .select:focus-visible,
+body.has-skin .input:focus-visible,
+body.has-skin [tabindex]:focus-visible {
+  outline: var(--sk-focus-width, 2px) solid var(--sk-focus-color, var(--skin-accent2, #5CE1E6));
+  outline-offset: var(--sk-focus-offset, 2px);
+}
+body.has-skin[data-motion-press="ripple"] .btn:active { transform: scale(0.97); }
+body.has-skin[data-motion-press="dim"] .btn:active { opacity: 0.78; }
+body.has-skin[data-density="compact"] .card { padding-top: 12px; padding-bottom: 12px; }
+body.has-skin[data-density="compact"] .audio-tempo-bar { gap: 6px; }
+
+/* New v2 layer kinds (pure CSS placeholders; WebGL/glass renderer comes later) */
+#skin-stage .skin-kind-waves .skin-wave {
+  position: absolute; left: -10%; right: -10%; height: calc(6% + var(--sk-wave-amp, 0.3) * 10%);
+  border: 1px solid color-mix(in srgb, var(--skin-accent2, #5CE1E6) 36%, transparent);
+  border-radius: 50%; bottom: 6%; opacity: 0.55;
+}
+#skin-stage .skin-kind-waves .skin-wave:nth-child(2) { bottom: 12%; opacity: 0.42; }
+#skin-stage .skin-kind-waves .skin-wave:nth-child(3) { bottom: 18%; opacity: 0.34; }
+#skin-stage .skin-kind-bokeh .skin-bokeh-dot {
+  position: absolute; width: 70px; height: 70px; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--skin-glow, #FF9E7A) 55%, transparent), transparent 70%);
+  opacity: 0.5;
+}
+#skin-stage .skin-kind-bokeh .skin-bokeh-dot:nth-child(1) { left: 12%; top: 18%; }
+#skin-stage .skin-kind-bokeh .skin-bokeh-dot:nth-child(2) { left: 72%; top: 26%; width: 110px; height: 110px; }
+#skin-stage .skin-kind-bokeh .skin-bokeh-dot:nth-child(3) { left: 42%; top: 62%; width: 90px; height: 90px; }
+#skin-stage .skin-kind-starfield .skin-star {
+  position: absolute; width: 2px; height: 2px; border-radius: 50%; background: var(--skin-text, #fff); opacity: 0.7;
+}
+#skin-stage .skin-kind-orbit .skin-orbit-ring {
+  position: absolute; inset: 22%; border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--skin-accent2, #5CE1E6) 34%, transparent);
+}
+#skin-stage .skin-kind-orbit .skin-orbit-ring:nth-child(2) { inset: 30%; border-color: color-mix(in srgb, var(--skin-accent, #FF7EB6) 30%, transparent); }
+#skin-stage .skin-kind-beam .skin-beam-line {
+  position: absolute; left: 50%; top: -20%; width: 2px; height: 140%;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--skin-glow, #FF9E7A) 54%, transparent), transparent);
+  transform: translateX(-50%) rotate(var(--sk-angle, 0deg));
+  opacity: calc(0.35 + var(--sk-size, 1) * 0.2);
+}
+#skin-stage .skin-kind-horizon .skin-horizon-line {
+  position: absolute; left: 0; right: 0; bottom: 24%; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--skin-accent2, #5CE1E6), transparent);
+  opacity: 0.5;
+}
+#skin-stage .skin-kind-grain .skin-mesh-cell {
+  position: absolute; inset: 0;
+  background-image: radial-gradient(color-mix(in srgb, var(--skin-text, #fff) 16%, transparent) 0.6px, transparent 0.6px);
+  background-size: 3px 3px; opacity: calc(0.25 + var(--sk-softness, 0.5) * 0.35);
+}
+#skin-stage .skin-kind-mesh .skin-mesh-cell {
+  position: absolute; inset: 12%;
+  background: conic-gradient(from 210deg at 50% 50%, color-mix(in srgb, var(--skin-accent, #FF7EB6) 22%, transparent),
+    color-mix(in srgb, var(--skin-accent2, #5CE1E6) 20%, transparent), transparent 70%);
+  border-radius: 42%; opacity: 0.55;
+}
+#skin-stage .skin-layer[data-motion="float"] img { animation: sk-float calc(6s / var(--sk-motion-speed, 1)) ease-in-out infinite; }
+#skin-stage .skin-layer[data-motion="breathe"] img { animation: sk-breathe calc(5s / var(--sk-motion-speed, 1)) ease-in-out infinite; }
+#skin-stage .skin-layer[data-motion="rotate"] img { animation: sk-rotate calc(16s / var(--sk-motion-speed, 1)) linear infinite; }
+#skin-stage .skin-layer[data-motion="sway"] img { animation: sk-float calc(7s / var(--sk-motion-speed, 1)) ease-in-out infinite; }
+#skin-stage .skin-layer[data-motion="drive"] img { animation: sk-breathe calc(4s / var(--sk-motion-speed, 1)) ease-in-out infinite; }
+
+/* v2 reaction effects (transform/opacity only, cooldown enforced by runtime) */
+.is-wave-pulse { animation: sk-wave-pulse 480ms ease-out; }
+.is-orbit-spin { animation: sk-orbit-spin 720ms ease-out; }
+.is-star-twinkle { animation: sk-star-twinkle 620ms ease-in-out; }
+.is-shockwave { animation: sk-shockwave 520ms ease-out; }
+.is-tile-bounce { animation: sk-tile-bounce 420ms cubic-bezier(.2, 1.4, .4, 1); }
+.is-shine-sweep { animation: sk-shine-sweep 660ms ease-out; }
+.is-hue-shift { animation: sk-hue-shift 700ms ease-in-out; }
+.is-zoom-pulse { animation: sk-zoom-pulse 520ms ease-out; }
+.is-focus-beacon { animation: sk-focus-beacon 360ms ease-out; }
+.is-particle-magnet { animation: sk-zoom-pulse 560ms ease-in-out; }
+@keyframes sk-wave-pulse { 0% { transform: scaleY(1); } 45% { transform: scaleY(1.06); } 100% { transform: scaleY(1); } }
+@keyframes sk-orbit-spin { from { transform: rotate(0deg); } to { transform: rotate(180deg); } }
+@keyframes sk-star-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+@keyframes sk-shockwave { 0% { filter: brightness(1); } 35% { filter: brightness(1.25); } 100% { filter: brightness(1); } }
+@keyframes sk-tile-bounce { 0% { transform: translateY(0); } 40% { transform: translateY(-8px); } 100% { transform: translateY(0); } }
+@keyframes sk-shine-sweep { 0% { opacity: 1; } 50% { opacity: 0.82; } 100% { opacity: 1; } }
+@keyframes sk-hue-shift { 0%, 100% { filter: hue-rotate(0deg); } 50% { filter: hue-rotate(24deg); } }
+@keyframes sk-zoom-pulse { 0%, 100% { transform: scale(1); } 45% { transform: scale(1.025); } }
+@keyframes sk-focus-beacon { 0% { outline: 0 solid var(--skin-accent2, #5CE1E6); } 100% { outline: 6px solid transparent; } }
+@keyframes sk-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+@keyframes sk-breathe { 0%, 100% { transform: scale(1); opacity: 0.94; } 50% { transform: scale(1.035); opacity: 1; } }
+@keyframes sk-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* Schema v3 vector scene canvas (trusted renderer, behind DOM layers) */
+#skin-stage .skin-scene-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Accessibility: reduced motion / transparency / forced colors */
+body.has-skin[data-motion="none"] #skin-stage *,
+body.has-skin[data-motion="none"] .skin-ripple,
+body.has-skin[data-motion="none"] .skin-shimmer { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  #skin-stage *, .skin-ripple, .skin-shimmer { animation: none !important; transition: none !important; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  body.has-skin .card, body.has-skin .sys-card, body.has-skin .sidebar, body.has-skin .topbar {
+    backdrop-filter: none !important;
+    background: var(--skin-surface, #2A1745) !important;
+  }
+}
+@media (forced-colors: active) {
+  #skin-stage { display: none !important; }
+  body.has-skin .nav-item:focus-visible, body.has-skin .btn:focus-visible {
+    outline: 2px solid Highlight !important;
+  }
 }

@@ -1,0 +1,874 @@
+/* ==========================================================================
+   Just4Sense OS — PlayStation-like shell (optional second UI variant).
+   Every selector is scoped to body[data-ui-variant="playstation"] so the
+   default lightweight "classic" shell is never affected.
+   ========================================================================== */
+
+body[data-ui-variant="playstation"] {
+  --ps-gap: 12px;
+  --ps-tile-min: 112px;
+  --ps-ease: cubic-bezier(.2, .8, .2, 1);
+  --ps-surface: color-mix(in srgb, var(--surface) calc(var(--sk-glass-alpha, 0.86) * 100%), transparent);
+  --ps-surface-solid: var(--surface);
+  --ps-border: var(--border);
+  --ps-accent: var(--skin-accent2, var(--blue));
+  --ps-accent-2: var(--skin-accent, var(--violet));
+}
+
+/* ---- Sidebar: keep Home reachable in both Simple and Advanced modes ---- */
+body[data-ui-variant="playstation"] #nav [data-nav="simple"] {
+  display: flex;
+}
+
+/* ---- Home container (inside #screen-simple, spans both columns) ---- */
+body[data-ui-variant="playstation"] #ps-home {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--ps-gap);
+  min-width: 0;
+  margin: 0 0 4px;
+}
+
+/* ---- Hero ---- */
+body[data-ui-variant="playstation"] #home-hero {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 20px;
+  min-width: 0;
+  padding: 22px 24px;
+  border-radius: var(--sk-radius-card, var(--r-lg, 18px));
+  border: 1px solid var(--ps-border);
+  background:
+    radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, var(--ps-accent) 22%, transparent), transparent 58%),
+    linear-gradient(135deg, color-mix(in srgb, var(--surface-2, var(--surface)) 88%, transparent), var(--ps-surface));
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+  min-height: 148px;
+}
+
+body[data-ui-variant="playstation"] #home-hero.has-skin,
+body[data-ui-variant="playstation"].has-skin #home-hero {
+  border-color: color-mix(in srgb, var(--skin-accent2, var(--blue)) 34%, var(--border));
+}
+
+body[data-ui-variant="playstation"] .ps-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
+}
+
+body[data-ui-variant="playstation"] .ps-hero-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+body[data-ui-variant="playstation"] .ps-hero-greeting {
+  font: 700 20px/1.25 var(--font-display);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+body[data-ui-variant="playstation"] .ps-hero-time {
+  font: 700 clamp(30px, 3.4vw, 46px)/1 var(--mono);
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+body[data-ui-variant="playstation"] .ps-hero-date {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+body[data-ui-variant="playstation"] .ps-hero-now {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 46%;
+  padding: 14px 16px;
+  border-radius: var(--sk-radius-control, var(--r-lg, 14px));
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+}
+
+body[data-ui-variant="playstation"] .ps-hero-now strong {
+  font: 700 14px/1.3 var(--font-display);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+body[data-ui-variant="playstation"] .ps-hero-now small {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+body[data-ui-variant="playstation"] .ps-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+body[data-ui-variant="playstation"] .ps-hero-orbs {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+body[data-ui-variant="playstation"] .ps-hero-orbs span {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  filter: blur(26px);
+  opacity: 0.36;
+  background: var(--ps-accent);
+  animation: ps-orb-float calc(14s / var(--sk-motion-speed, 1)) ease-in-out infinite alternate;
+}
+
+body[data-ui-variant="playstation"] .ps-hero-orbs span:nth-child(1) {
+  width: 220px;
+  height: 220px;
+  right: -40px;
+  top: -90px;
+}
+
+body[data-ui-variant="playstation"] .ps-hero-orbs span:nth-child(2) {
+  width: 150px;
+  height: 150px;
+  right: 140px;
+  bottom: -90px;
+  background: var(--ps-accent-2);
+  animation-delay: -4s;
+  opacity: 0.24;
+}
+
+body[data-ui-variant="playstation"] .ps-hero-orbs span:nth-child(3) {
+  width: 90px;
+  height: 90px;
+  left: 42%;
+  top: -50px;
+  animation-delay: -8s;
+  opacity: 0.18;
+}
+
+/* ---- Section heading + chips ---- */
+body[data-ui-variant="playstation"] .ps-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+body[data-ui-variant="playstation"] .ps-section-head h2 {
+  margin: 0;
+  font: 700 15.5px/1.3 var(--font-display);
+  color: var(--text);
+}
+
+body[data-ui-variant="playstation"] .ps-chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+body[data-ui-variant="playstation"] .ps-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2, var(--text));
+  white-space: nowrap;
+}
+
+/* ---- Home tiles ---- */
+body[data-ui-variant="playstation"] .ps-tiles-wrap {
+  min-width: 0;
+}
+
+body[data-ui-variant="playstation"] #home-tiles {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+body[data-ui-variant="playstation"] .home-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--ps-tile-min);
+  padding: 12px;
+  appearance: none;
+  text-align: left;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--sk-radius-tile, var(--r-lg, 20px));
+  border: 1px solid var(--border);
+  background:
+    linear-gradient(160deg, color-mix(in srgb, var(--surface-2, var(--surface)) 82%, transparent), var(--ps-surface));
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+  transition:
+    transform calc(160ms / var(--sk-motion-speed, 1)) var(--ps-ease),
+    border-color calc(160ms / var(--sk-motion-speed, 1)) ease,
+    box-shadow calc(160ms / var(--sk-motion-speed, 1)) ease;
+}
+
+body[data-ui-variant="playstation"] .home-tile:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--ps-accent) 42%, var(--border));
+}
+
+body[data-ui-variant="playstation"] .home-tile.is-active,
+body[data-ui-variant="playstation"] .home-tile[aria-current="true"] {
+  border-color: color-mix(in srgb, var(--ps-accent) 62%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ps-accent) 34%, transparent), 0 14px 30px rgba(0, 0, 0, 0.26);
+}
+
+body[data-ui-variant="playstation"] .home-tile:active {
+  transform: translateY(0) scale(0.985);
+}
+
+body[data-ui-variant="playstation"] .home-tile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: var(--sk-radius-control, 12px);
+  border: 1px solid color-mix(in srgb, var(--ps-accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--ps-accent) 14%, transparent);
+  color: var(--ps-accent);
+}
+
+body[data-ui-variant="playstation"] .home-tile-icon svg {
+  width: 21px;
+  height: 21px;
+  display: block;
+}
+
+body[data-ui-variant="playstation"] .home-tile-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+body[data-ui-variant="playstation"] .home-tile-title {
+  display: block;
+  font: 700 13px/1.25 var(--font-display);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+body[data-ui-variant="playstation"] .home-tile-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+body[data-ui-variant="playstation"] .home-tile-chevron {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--faint);
+  pointer-events: none;
+}
+
+/* ---- Widgets + visualizer ---- */
+body[data-ui-variant="playstation"] #home-widgets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+body[data-ui-variant="playstation"] .ps-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--sk-radius-control, var(--r-lg, 14px));
+  border: 1px solid var(--border);
+  background: var(--ps-surface);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+
+body[data-ui-variant="playstation"] .ps-widget-k {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+body[data-ui-variant="playstation"] .ps-widget strong {
+  font: 700 14px/1.3 var(--font-display);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+body[data-ui-variant="playstation"] .ps-widget small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+body[data-ui-variant="playstation"] #home-visualizer {
+  padding-bottom: 10px;
+}
+
+body[data-ui-variant="playstation"] .ps-visualizer {
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin-top: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 46%, transparent);
+}
+
+/* ---- Screen transition + skin motion packs ---- */
+body[data-ui-variant="playstation"] .screen.is-active {
+  animation: ps-screen-in calc(300ms / var(--sk-motion-speed, 1)) var(--ps-ease) both;
+}
+
+body[data-ui-variant="playstation"][data-motion-screen="slide"] .screen.is-active {
+  animation-name: ps-screen-slide;
+}
+
+body[data-ui-variant="playstation"][data-motion-screen="zoom-soft"] .screen.is-active {
+  animation-name: ps-screen-zoom;
+}
+
+body[data-ui-variant="playstation"][data-motion-screen="blur"] .screen.is-active {
+  animation-name: ps-screen-blur;
+}
+
+body[data-ui-variant="playstation"][data-motion-tile="scale"] .home-tile:hover {
+  transform: scale(1.03);
+}
+
+body[data-ui-variant="playstation"][data-motion-tile="lift-glow"] .home-tile:hover {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ps-accent) 36%, transparent), 0 16px 34px rgba(0, 0, 0, 0.32);
+}
+
+body[data-ui-variant="playstation"][data-motion-tile="glow"] .home-tile:hover {
+  box-shadow: 0 0 22px color-mix(in srgb, var(--ps-accent) 34%, transparent);
+}
+
+body[data-ui-variant="playstation"][data-motion-press="scale"] .home-tile:active {
+  transform: scale(0.97);
+}
+
+body[data-ui-variant="playstation"][data-motion-press="ripple"] .home-tile:active {
+  transform: scale(0.97);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ps-accent) 30%, transparent);
+}
+
+body[data-ui-variant="playstation"][data-motion-press="dim"] .home-tile:active {
+  opacity: 0.78;
+}
+
+/* Density + shell hero hints from Skin API v2 manifest */
+body[data-ui-variant="playstation"][data-density="compact"] {
+  --ps-tile-min: 92px;
+  --ps-gap: 10px;
+}
+
+body[data-ui-variant="playstation"][data-density="compact"] .home-tile {
+  padding: 9px;
+}
+
+body[data-ui-variant="playstation"][data-density="compact"] .ps-widget {
+  padding: 9px 12px;
+}
+
+body[data-ui-variant="playstation"][data-shell-hero="none"] #home-hero {
+  display: none;
+}
+
+body[data-ui-variant="playstation"][data-shell-hero="clock"] .ps-hero-now {
+  display: none;
+}
+
+/* ---- Focus visibility ---- */
+body[data-ui-variant="playstation"] .home-tile:focus-visible,
+body[data-ui-variant="playstation"] .ps-widget :is(button, a, input, select):focus-visible,
+body[data-ui-variant="playstation"] .shell-skip:focus-visible,
+body[data-ui-variant="playstation"] #sys-ui-variant-card .seg-btn:focus-visible,
+body[data-ui-variant="playstation"] #simple-ui-variant:focus-visible {
+  outline: var(--sk-focus-width, 2px) solid var(--focus-ring, #7BB8FF);
+  outline-offset: var(--sk-focus-offset, 2px);
+  box-shadow: 0 0 0 calc(var(--sk-focus-width, 2px) + 2px) color-mix(in srgb, var(--focus-ring, #7BB8FF) 28%, transparent);
+}
+
+/* ---- Boot / splash overlays ---- */
+body[data-ui-variant="playstation"] .shell-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 105;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  color: var(--text);
+  background:
+    radial-gradient(120% 90% at 50% 36%, color-mix(in srgb, var(--ps-accent) 20%, transparent), transparent 62%),
+    radial-gradient(90% 70% at 50% 100%, color-mix(in srgb, var(--ps-accent-2) 14%, transparent), transparent 60%),
+    var(--bg);
+  overflow: hidden;
+}
+
+body[data-ui-variant="playstation"] #shell-boot {
+  cursor: pointer;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-bg {
+  position: absolute;
+  inset: -20%;
+  pointer-events: none;
+  background: conic-gradient(from 210deg at 50% 40%, transparent 0deg, color-mix(in srgb, var(--ps-accent) 12%, transparent) 90deg, transparent 180deg, color-mix(in srgb, var(--ps-accent-2) 10%, transparent) 270deg, transparent 360deg);
+  opacity: 0.7;
+  animation: ps-boot-sweep calc(18s / var(--sk-motion-speed, 1)) linear infinite;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 168px;
+  height: 168px;
+  margin-bottom: 6px;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art .sb-ring {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art .sb-ring-a {
+  inset: 8px;
+  border-top-color: var(--ps-accent);
+  border-right-color: color-mix(in srgb, var(--ps-accent) 40%, transparent);
+  animation: ps-boot-spin calc(2.6s / var(--sk-motion-speed, 1)) linear infinite;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art .sb-ring-b {
+  inset: 26px;
+  border-bottom-color: var(--ps-accent-2);
+  border-left-color: color-mix(in srgb, var(--ps-accent-2) 36%, transparent);
+  animation: ps-boot-spin calc(4.2s / var(--sk-motion-speed, 1)) linear infinite reverse;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art .sb-core {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--ps-accent) 70%, white), var(--ps-accent) 55%, var(--ps-accent-2) 100%);
+  box-shadow: 0 0 34px color-mix(in srgb, var(--ps-accent) 45%, transparent);
+  animation: ps-core-pulse calc(1.8s / var(--sk-motion-speed, 1)) ease-in-out infinite alternate;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art .sb-logo {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 2px solid rgba(255, 255, 255, 0.82);
+  transform: rotate(45deg);
+  opacity: 0.9;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="minimal"] .sb-ring {
+  display: none;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="minimal"] .sb-core {
+  width: 42px;
+  height: 42px;
+  box-shadow: none;
+  animation: none;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="ring-pulse"] .sb-core {
+  animation-name: ps-core-pulse;
+  animation-duration: calc(1s / var(--sk-motion-speed, 1));
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="aurora-veil"] .sb-core {
+  background: linear-gradient(135deg, #7cf5c8, #5ce1e6 45%, #a78bfa);
+  box-shadow: 0 0 44px rgba(92, 225, 230, 0.45);
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="aurora-veil"] .sb-ring-a {
+  border-top-color: #7cf5c8;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="sunset-bloom"] .sb-core {
+  background: linear-gradient(135deg, #ffd28a, #ff7eb6 55%, #b06ab3);
+  box-shadow: 0 0 44px rgba(255, 126, 182, 0.45);
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="sunset-bloom"] .sb-ring-a {
+  border-top-color: #ff9e7a;
+}
+
+body[data-ui-variant="playstation"] .shell-boot-art[data-boot-preset="prism"] .sb-core {
+  background: conic-gradient(from 0deg, #5ce1e6, #a78bfa, #ff7eb6, #ffd28a, #5ce1e6);
+  box-shadow: 0 0 44px rgba(167, 139, 250, 0.45);
+}
+
+body[data-ui-variant="playstation"] .shell-boot-word {
+  position: relative;
+  font: 700 clamp(22px, 3vw, 32px)/1.2 var(--font-display);
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+
+body[data-ui-variant="playstation"] .shell-boot-sub {
+  position: relative;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+
+body[data-ui-variant="playstation"] .shell-skip {
+  position: relative;
+  margin-top: 10px;
+  min-height: 44px;
+  padding: 0 22px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--border-strong, var(--border));
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  color: var(--text);
+  font: 600 13px/1 var(--font);
+  cursor: pointer;
+}
+
+body[data-ui-variant="playstation"] .shell-skip:hover {
+  border-color: color-mix(in srgb, var(--ps-accent) 55%, var(--border));
+}
+
+body[data-ui-variant="playstation"] #shell-splash {
+  cursor: pointer;
+}
+
+body[data-ui-variant="playstation"] .shell-splash-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 128px;
+  height: 128px;
+}
+
+body[data-ui-variant="playstation"] .shell-splash-art .ss-ring {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+
+body[data-ui-variant="playstation"] .shell-splash-art .ss-ring-a {
+  inset: 4px;
+  border-top-color: var(--ps-accent);
+  border-right-color: color-mix(in srgb, var(--ps-accent) 30%, transparent);
+  animation: ps-boot-spin calc(1.4s / var(--sk-motion-speed, 1)) linear infinite;
+}
+
+body[data-ui-variant="playstation"] .shell-splash-art .ss-ring-b {
+  inset: 20px;
+  border-bottom-color: var(--ps-accent-2);
+  animation: ps-boot-spin calc(2.2s / var(--sk-motion-speed, 1)) linear infinite reverse;
+}
+
+body[data-ui-variant="playstation"] .shell-splash-art .ss-core {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--ps-accent);
+  box-shadow: 0 0 26px color-mix(in srgb, var(--ps-accent) 50%, transparent);
+}
+
+body[data-ui-variant="playstation"] .shell-splash-label {
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* ---- Performance governor levels ---- */
+body[data-ui-variant="playstation"][data-perf-level="1"] .ps-hero-orbs span {
+  animation: none;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="2"] .ps-hero-orbs,
+body[data-ui-variant="playstation"][data-perf-level="3"] .ps-hero-orbs {
+  display: none;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="2"] .shell-boot-bg,
+body[data-ui-variant="playstation"][data-perf-level="3"] .shell-boot-bg {
+  display: none;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="3"] .home-tile,
+body[data-ui-variant="playstation"][data-perf-level="3"] .ps-widget,
+body[data-ui-variant="playstation"][data-perf-level="3"] #home-hero {
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="3"] .ps-hero-orbs span,
+body[data-ui-variant="playstation"][data-perf-level="3"] #ps-visualizer {
+  display: none;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="2"] #skin-stage .skin-kind-particles,
+body[data-ui-variant="playstation"][data-perf-level="2"] #skin-stage .skin-kind-bokeh,
+body[data-ui-variant="playstation"][data-perf-level="2"] #skin-stage .skin-kind-grain,
+body[data-ui-variant="playstation"][data-perf-level="2"] #skin-stage .skin-kind-aurora {
+  display: none !important;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="2"] .card,
+body[data-ui-variant="playstation"][data-perf-level="2"] .sys-card,
+body[data-ui-variant="playstation"][data-perf-level="2"] #home-hero,
+body[data-ui-variant="playstation"][data-perf-level="2"] .home-tile,
+body[data-ui-variant="playstation"][data-perf-level="2"] .ps-widget {
+  backdrop-filter: none !important;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="3"] #skin-stage .skin-layer,
+body[data-ui-variant="playstation"][data-perf-level="3"] #skin-stage .skin-ripple {
+  display: none !important;
+}
+
+body[data-ui-variant="playstation"][data-perf-level="3"] .screen.is-active,
+body[data-ui-variant="playstation"][data-perf-level="3"] #skin-stage * {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* ---- Responsive layout ---- */
+@media (max-width: 1319px) {
+  body[data-ui-variant="playstation"] #home-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1100px) {
+  body[data-ui-variant="playstation"] #home-widgets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  body[data-ui-variant="playstation"] #ps-home {
+    gap: 10px;
+  }
+  body[data-ui-variant="playstation"] #home-hero {
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 14px;
+    min-height: 0;
+  }
+  body[data-ui-variant="playstation"] .ps-hero-now {
+    max-width: none;
+    width: 100%;
+  }
+  body[data-ui-variant="playstation"] #home-tiles {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(144px, 58%);
+    grid-template-columns: none;
+    gap: 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: 4px;
+    padding: calc(var(--sk-focus-width, 2px) + var(--sk-focus-offset, 2px) + 2px) 4px 10px;
+    max-width: 100%;
+    min-width: 0;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
+  }
+  body[data-ui-variant="playstation"] #home-tiles::-webkit-scrollbar {
+    display: none;
+  }
+  body[data-ui-variant="playstation"] .home-tile {
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+    min-height: 108px;
+  }
+  body[data-ui-variant="playstation"] #home-widgets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  body[data-ui-variant="playstation"] #home-visualizer {
+    grid-column: 1 / -1;
+  }
+  body[data-ui-variant="playstation"] .shell-overlay {
+    padding: 18px;
+  }
+  body[data-ui-variant="playstation"] .shell-boot-art {
+    width: 132px;
+    height: 132px;
+  }
+}
+
+@media (max-width: 359px) {
+  body[data-ui-variant="playstation"] #home-widgets {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- Keyframes (ps- prefix) ---- */
+@keyframes ps-screen-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ps-screen-slide {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ps-screen-zoom {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ps-screen-blur {
+  from { opacity: 0; filter: blur(4px); }
+  to { opacity: 1; filter: none; }
+}
+@keyframes ps-boot-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes ps-boot-sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes ps-core-pulse {
+  from { transform: scale(1); opacity: 0.92; }
+  to { transform: scale(1.06); opacity: 1; }
+}
+@keyframes ps-orb-float {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-14px, 10px, 0); }
+}
+
+/* ---- Accessibility: reduced motion / transparency / forced colors ---- */
+@media (prefers-reduced-motion: reduce) {
+  body[data-ui-variant="playstation"] .screen.is-active,
+  body[data-ui-variant="playstation"] .home-tile,
+  body[data-ui-variant="playstation"] .ps-hero-orbs span,
+  body[data-ui-variant="playstation"] .shell-boot-bg,
+  body[data-ui-variant="playstation"] .shell-boot-art .sb-ring,
+  body[data-ui-variant="playstation"] .shell-boot-art .sb-core,
+  body[data-ui-variant="playstation"] .shell-splash-art .ss-ring {
+    animation: none !important;
+    transition: none !important;
+  }
+  body[data-ui-variant="playstation"] .home-tile:hover,
+  body[data-ui-variant="playstation"] .home-tile:active {
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  body[data-ui-variant="playstation"] #home-hero,
+  body[data-ui-variant="playstation"] .home-tile,
+  body[data-ui-variant="playstation"] .ps-widget,
+  body[data-ui-variant="playstation"] .ps-chip,
+  body[data-ui-variant="playstation"] .ps-hero-now,
+  body[data-ui-variant="playstation"] .shell-skip {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--surface) !important;
+  }
+  body[data-ui-variant="playstation"].has-skin #home-hero,
+  body[data-ui-variant="playstation"].has-skin .home-tile,
+  body[data-ui-variant="playstation"].has-skin .ps-widget,
+  body[data-ui-variant="playstation"].has-skin .ps-chip,
+  body[data-ui-variant="playstation"].has-skin .ps-hero-now,
+  body[data-ui-variant="playstation"].has-skin .shell-skip {
+    background: var(--skin-surface, var(--surface)) !important;
+  }
+}
+
+@media (forced-colors: active) {
+  body[data-ui-variant="playstation"] #home-hero,
+  body[data-ui-variant="playstation"] .home-tile,
+  body[data-ui-variant="playstation"] .ps-widget,
+  body[data-ui-variant="playstation"] .ps-chip,
+  body[data-ui-variant="playstation"] .ps-hero-now {
+    forced-color-adjust: auto;
+    background: Canvas !important;
+    color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+  body[data-ui-variant="playstation"] .ps-hero-orbs,
+  body[data-ui-variant="playstation"] .ps-visualizer,
+  body[data-ui-variant="playstation"] .shell-boot-bg,
+  body[data-ui-variant="playstation"] .shell-boot-art,
+  body[data-ui-variant="playstation"] .shell-splash-art {
+    display: none !important;
+  }
+  body[data-ui-variant="playstation"] .home-tile.is-active,
+  body[data-ui-variant="playstation"] .home-tile[aria-current="true"] {
+    border: 2px solid Highlight !important;
+  }
+  body[data-ui-variant="playstation"] .home-tile:focus-visible,
+  body[data-ui-variant="playstation"] .shell-skip:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  body[data-ui-variant="playstation"] .shell-overlay {
+    background: Canvas !important;
+    color: CanvasText !important;
+  }
+}

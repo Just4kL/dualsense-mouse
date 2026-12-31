@@ -155,6 +155,7 @@ try {
             Assert-Qa -Name 'rc97_clock_palette_default_auto' -Condition ([string]$boot.config.app.clock_palette -eq 'auto') -Detail ("value=" + $boot.config.app.clock_palette) -Severity 'moderate' -Category 'ui'
             Assert-Qa -Name 'legacy_gamepad_default_on' -Condition ($boot.config.app.legacy_gamepad -eq $true) -Detail ("value=" + $boot.config.app.legacy_gamepad) -Severity 'severe' -Category 'ui'
             Assert-Qa -Name 'ui_lang_default_ru' -Condition ([string]$boot.config.app.ui_lang -eq 'ru') -Detail ("value=" + $boot.config.app.ui_lang) -Severity 'severe' -Category 'ui'
+            Assert-Qa -Name 'ui_variant_default_classic' -Condition ([string]$boot.config.app.ui_variant -eq 'classic') -Detail ("value=" + $boot.config.app.ui_variant) -Severity 'severe' -Category 'ui'
             $mdBoot = $boot.display.mouse_driver
             Assert-Qa -Name 'mouse_driver_gamepad_status_fields' -Condition ($null -ne $mdBoot -and ($mdBoot.PSObject.Properties.Name -contains 'gamepad_supported') -and ($mdBoot.PSObject.Properties.Name -contains 'gamepad_sends') -and ($mdBoot.PSObject.Properties.Name -contains 'gamepad_last')) -Detail ("fields=" + (($mdBoot.PSObject.Properties.Name) -join ',')) -Severity 'severe' -Category 'ui'
             $steamOff = Invoke-QaApi -App $app -Path '/api/steam/recent'
@@ -857,7 +858,7 @@ try {
             $skCat = Invoke-QaApi -App $app -Path '/api/skins'
             $skBuiltin = @($skCat.skins | Where-Object { $_.id -eq 'vice-pastel' }) | Select-Object -First 1
             $skBuiltinAurora = @($skCat.skins | Where-Object { $_.id -eq 'aurora-glass' }) | Select-Object -First 1
-            $skCatOk = ($skCat.ok -eq $true) -and ($skCat.active -eq 'default') -and ($null -ne $skBuiltin) -and ($skBuiltin.builtin -eq $true) -and ([int]@($skBuiltin.manifest.layers).Count -ge 8) -and ([int]@($skBuiltin.manifest.reactions).Count -ge 10) -and ($null -ne $skBuiltinAurora) -and ($skBuiltinAurora.builtin -eq $true) -and ([int]@($skBuiltinAurora.manifest.layers).Count -eq 8) -and ([int]@($skBuiltinAurora.manifest.reactions).Count -eq 12) -and (@($skCat.skins | Where-Object { $_.builtin -eq $true }).Count -eq 2) -and ($skCat.workshop.available -eq $false)
+            $skCatOk = ($skCat.ok -eq $true) -and ($skCat.active -eq 'default') -and ($null -ne $skBuiltin) -and ($skBuiltin.builtin -eq $true) -and ([int]@($skBuiltin.manifest.layers).Count -ge 8) -and ([int]@($skBuiltin.manifest.reactions).Count -ge 10) -and ($null -ne $skBuiltinAurora) -and ($skBuiltinAurora.builtin -eq $true) -and ([int]@($skBuiltinAurora.manifest.layers).Count -eq 8) -and ([int]@($skBuiltinAurora.manifest.reactions).Count -eq 12) -and (@($skCat.skins | Where-Object { $_.builtin -eq $true }).Count -eq 3) -and ($skCat.workshop.available -eq $false)
             $skAct = Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'vice-pastel' }
             $skActive = Invoke-QaApi -App $app -Path '/api/skins/active'
             $skBoot = Invoke-QaApi -App $app -Path '/api/bootstrap'
@@ -1206,6 +1207,193 @@ try {
             Assert-Qa -Name 'music_director_playback_and_ui_static' -Condition ($mdPlayOk -and $mdStaticOk) -Detail ("play=" + $mdPlay.ok + " " + $mdPlayDetail + " static=" + $mdStaticOk) -Severity 'severe' -Category 'audio'
         } catch {
             Assert-Qa -Name 'music_director_sync_playback_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'audio'
+        }
+        # 0.2.15-beta.1 (Step 6): Skin API v2 — dry-run validate, v1->v2 migration,
+        # tokens/motion/shell/audio hooks, strict negative security cases.
+        try {
+            $sk2Tmp = Join-Path $env:TEMP ('dsm-skin-v2-qa-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Force -Path $sk2Tmp | Out-Null
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $mkZip = {
+                param($zipPath, $entries)
+                $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
+                foreach ($name in $entries.Keys) {
+                    $entry = $zip.CreateEntry($name)
+                    $sw = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
+                    $sw.Write([string]$entries[$name]); $sw.Close()
+                }
+                $zip.Dispose()
+            }
+            $sk2Svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient></defs><rect width="32" height="32" rx="6" fill="url(#g)"/></svg>'
+            $sk2Json = '{"schema_version":2,"id":"qa-v2","name":"QA V2 Skin","version":"2.0.0","author":"QA","license":"MIT","min_app_version":"0.2.14","palette":{"bg":"#101020","bg2":"#202040","surface":"#181830","accent":"#FF7EB6","accent2":"#5CE1E6","text":"#FFFFFF","muted":"#CCCCCC","glow":"#FFAA88"},"tokens":{"radius":{"card":22,"control":14,"tile":20},"density":"comfortable","glass":{"blur":16,"alpha":0.62,"saturate":1.15},"shadow":"soft","accent_ink":"#0B0E14","focus":{"style":"ring-glow","width":2,"offset":2},"cursor":{"fx":"spotlight","radius":120,"opacity":0.22}},"motion":{"pack":"fluid","speed":1.0,"easing":"standard","screen_in":"zoom-soft","tile_focus":"lift-glow","press":"ripple"},"shell":{"home":{"layout":"tiles","hero":"gamepad"},"boot":{"preset":"wave-bloom","duration_ms":2200,"logo_asset":"mark.svg","sound":"splash"},"splash":{"preset":"ring-pulse","duration_ms":1400,"sound":"power-on"},"suspend":{"preset":"dim","duration_ms":800,"sound":"suspend-down"},"resume":{"preset":"brighten","duration_ms":900,"sound":"resume-up"}},"layers":[{"id":"waves","kind":"waves","depth":0.4,"opacity":0.9,"speed":0.8,"params":{"bands":5,"amplitude":0.32}},{"id":"bells","kind":"particles","depth":0.6,"opacity":0.7,"speed":0.4,"params":{"variant":"stars","count":18}},{"id":"mark","kind":"image","asset":"mark.svg","params":{"anchor":"center","scale":1.2,"fit":"contain","motion":"breathe"}}],"reactions":[{"trigger":"tile-open","effect":"tile-bounce","target":"@tiles","strength":0.8,"duration_ms":420,"cooldown_ms":80},{"trigger":"dpad-up","effect":"focus-beacon","target":"@active-tile","strength":0.7,"duration_ms":300,"cooldown_ms":50},{"trigger":"suspend","effect":"zoom-pulse","target":"@shell","strength":0.6,"duration_ms":500,"cooldown_ms":0}],"audio":{"enabled":true,"ambient":"song-ocean","ui_pack":"glass","spatial_mode":"pan_filter","hooks":{"confirm":"confirm","back":"back","toggle":"toggle"}}}'
+            $sk2ZipPath = Join-Path $sk2Tmp 'qa-v2.zip'
+            & $mkZip $sk2ZipPath @{ 'skin.json' = $sk2Json; 'mark.svg' = $sk2Svg }
+            $sk2ZipBytes = [IO.File]::ReadAllBytes($sk2ZipPath)
+            $sk2ValJsonResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/validate') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($sk2Json)) -TimeoutSec 30
+            $sk2ValJson = ([string]$sk2ValJsonResp.Content) | ConvertFrom-Json
+            $sk2CatBefore = Invoke-QaApi -App $app -Path '/api/skins'
+            $sk2ValZipResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/validate') -Headers $app.Headers -ContentType 'application/zip' -Body $sk2ZipBytes -TimeoutSec 30
+            $sk2ValZip = ([string]$sk2ValZipResp.Content) | ConvertFrom-Json
+            $sk2CatDry = Invoke-QaApi -App $app -Path '/api/skins'
+            $sk2ImpResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/import') -Headers $app.Headers -ContentType 'application/zip' -Body $sk2ZipBytes -TimeoutSec 30
+            $sk2Imp = ([string]$sk2ImpResp.Content) | ConvertFrom-Json
+            $sk2Act = Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'qa-v2' } -TimeoutSec 20
+            $sk2Active = Invoke-QaApi -App $app -Path '/api/skins/active' -TimeoutSec 20
+            $sk2Aud = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'confirm'; pan = 0.1 } -TimeoutSec 30
+            $sk2AudAmb = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'ambient'; pan = 0.0 } -TimeoutSec 60
+            $sk2AudStop = Invoke-QaApi -App $app -Method POST -Path '/api/skins/audio' -Body @{ kind = 'ambient-stop'; pan = 0.0 } -TimeoutSec 20
+            $sk2Builtin = @($sk2CatBefore.skins | Where-Object { $_.id -eq 'vice-pastel' }) | Select-Object -First 1
+            $sk2Item = @($sk2Imp.catalog.skins | Where-Object { $_.id -eq 'qa-v2' }) | Select-Object -First 1
+            $sk2Ok = ($sk2ValJson.ok -eq $true) -and ($sk2ValJson.valid -eq $true) -and ($sk2ValJson.dry_run -eq $true) -and ([int]$sk2ValJson.source_schema -eq 2) -and ($sk2ValJson.package -eq $false) -and ($sk2ValJson.assets_checked -eq $false) -and ([string]$sk2ValJson.manifest.id -eq 'qa-v2') -and ([int]$sk2ValJson.manifest.tokens.glass.blur -eq 16) -and ([string]$sk2ValJson.manifest.motion.pack -eq 'fluid') -and ([string]$sk2ValJson.manifest.shell.home.layout -eq 'tiles') -and ([string]$sk2ValJson.manifest.audio.ui_pack -eq 'glass') -and ([string]$sk2ValJson.manifest.audio.spatial_mode -eq 'pan_filter') -and ([string]$sk2ValJson.manifest.audio.hooks.confirm -eq 'confirm') -and ([string]$sk2ValJson.manifest.audio.ambient -eq 'song-ocean') -and (@($sk2ValJson.assets) -contains 'mark.svg')
+            $sk2ZipOk = ($sk2ValZip.ok -eq $true) -and ([int]$sk2ValZip.source_schema -eq 2) -and ($sk2ValZip.package -eq $true) -and ($sk2ValZip.assets_checked -eq $true) -and (@($sk2ValZip.assets) -contains 'mark.svg') -and (@($sk2CatBefore.skins | Where-Object { $_.id -eq 'qa-v2' }).Count -eq 0) -and (@($sk2CatDry.skins | Where-Object { $_.id -eq 'qa-v2' }).Count -eq 0) -and ([int]$sk2CatBefore.skin_api_version -eq 2) -and ($null -ne $sk2Builtin) -and ([int]$sk2Builtin.source_schema -eq 1) -and ([int]$sk2Builtin.manifest.schema_version -eq 2) -and ([int]@($sk2Builtin.manifest.layers).Count -eq 11)
+            $sk2ImpOk = ($sk2Imp.ok -eq $true) -and ([string]$sk2Imp.installed.id -eq 'qa-v2') -and ([int]$sk2Imp.installed.source_schema -eq 2) -and ($null -ne $sk2Item) -and ([int]$sk2Item.source_schema -eq 2) -and ([string]$sk2Item.manifest.motion.pack -eq 'fluid') -and ($sk2Act.ok -eq $true) -and ($sk2Active.ok -eq $true) -and ([string]$sk2Active.id -eq 'qa-v2') -and ([int]$sk2Active.source_schema -eq 2) -and ([string]$sk2Active.manifest.motion.pack -eq 'fluid') -and ([int]$sk2Active.manifest.tokens.radius.card -eq 22) -and ([string]$sk2Active.manifest.shell.boot.logo_asset -eq 'mark.svg') -and ($sk2Aud.ok -eq $true) -and ([string]$sk2Aud.audio.kind -eq 'confirm') -and ([string]$sk2Aud.audio.state -eq 'rendered') -and ([double]$sk2Aud.audio.peak -gt 0.01) -and ($sk2AudAmb.ok -eq $true) -and ([string]$sk2AudAmb.audio.style -eq 'song-ocean') -and ([string]$sk2AudAmb.audio.state -eq 'rendered') -and ([double]$sk2AudAmb.audio.duration_seconds -gt 19.0) -and ($sk2AudStop.ok -eq $true) -and ([string]$sk2AudStop.audio.state -eq 'stopped')
+            Assert-Qa -Name 'skins_v2_validate_migration_import_and_audio_api' -Condition ($sk2Ok -and $sk2ZipOk -and $sk2ImpOk) -Detail ("json=" + $sk2Ok + " zip=" + $sk2ZipOk + " import=" + $sk2ImpOk + " src=" + $sk2ValJson.source_schema + " imp=" + $sk2Imp.ok + " active=" + $sk2Active.id + " audio=" + $sk2Aud.ok + "/" + $sk2Aud.audio.state + " amb=" + $sk2AudAmb.ok + "/" + $sk2AudAmb.audio.style + "/" + $sk2AudAmb.audio.duration_seconds + " err=" + $sk2ValJson.error + $sk2Imp.error) -Severity 'severe' -Category 'security'
+            $sk2Del = Invoke-QaApi -App $app -Method POST -Path '/api/skins/delete' -Body @{ id = 'qa-v2' } -TimeoutSec 20
+            [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 20)
+
+            # Negative schema/security cases must all fail closed and leave no files behind.
+            $tryVal = {
+                param($text)
+                try {
+                    $r = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/validate') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes([string]$text)) -TimeoutSec 20
+                    return (([string]$r.Content) | ConvertFrom-Json)
+                } catch { return [pscustomobject]@{ ok = $false; error = 'http' } }
+            }
+            $vBadUnknown = & $tryVal ($sk2Json.Replace('"schema_version":2,', '"schema_version":2,"script":"alert(1)",'))
+            $vBadToken = & $tryVal ($sk2Json.Replace('"blur":16', '"blur":40'))
+            $vBadMotion = & $tryVal ($sk2Json.Replace('"pack":"fluid"', '"pack":"fast"'))
+            $vBadHook = & $tryVal ($sk2Json.Replace('"confirm":"confirm"', '"confirm":"boom"'))
+            $vBadVersion = & $tryVal ($sk2Json.Replace('"min_app_version":"0.2.14"', '"min_app_version":"9.9.9"'))
+            $vBadLayer = & $tryVal ($sk2Json.Replace('"kind":"waves"', '"kind":"shader"'))
+            $vBadTarget = & $tryVal ($sk2Json.Replace('"target":"@tiles"', '"target":"body > *"'))
+            $v1Base = '{"schema_version":1,"id":"qa-v1-neg","name":"QA V1","version":"1.0.0","author":"QA","license":"MIT","palette":{"bg":"#101020","bg2":"#202040","surface":"#181830","accent":"#FF7EB6","accent2":"#5CE1E6","text":"#FFFFFF","muted":"#CCCCCC","glow":"#FFAA88"},"layers":[{"id":"sky","kind":"sky","depth":0.1,"opacity":1.0,"speed":0.4}],"reactions":[{"trigger":"button-any","effect":"ripple"}]}'
+            $vBadV1Trigger = & $tryVal ($v1Base.Replace('"trigger":"button-any"', '"trigger":"tile-open"'))
+            $vBadV1Field = & $tryVal ($v1Base.Replace('"schema_version":1,', '"schema_version":1,"tokens":{},'))
+            $sk2NegZip = {
+                param($zipPath, $entries)
+                & $mkZip $zipPath $entries
+                $bytes = [IO.File]::ReadAllBytes($zipPath)
+                $r = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/validate') -Headers $app.Headers -ContentType 'application/zip' -Body $bytes -TimeoutSec 20
+                return (([string]$r.Content) | ConvertFrom-Json)
+            }
+            $vBadMissing = & $sk2NegZip (Join-Path $sk2Tmp 'missing.zip') @{ 'skin.json' = $sk2Json }
+            $sk2JsonCon = $sk2Json.Replace('"asset":"mark.svg"', '"asset":"con.png"')
+            $vBadName = & $sk2NegZip (Join-Path $sk2Tmp 'name.zip') @{ 'skin.json' = $sk2JsonCon; 'con.png' = 'x' }
+            $sk2BadSvg = '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f1"><feGaussianBlur stdDeviation="1"/></filter><filter id="f2"><feGaussianBlur stdDeviation="1"/></filter><filter id="f3"><feGaussianBlur stdDeviation="1"/></filter><filter id="f4"><feGaussianBlur stdDeviation="1"/></filter><filter id="f5"><feGaussianBlur stdDeviation="1"/></filter></svg>'
+            $vBadSvg = & $sk2NegZip (Join-Path $sk2Tmp 'svg.zip') @{ 'skin.json' = $sk2Json; 'mark.svg' = $sk2BadSvg }
+            $vBadExtra = & $sk2NegZip (Join-Path $sk2Tmp 'extra.zip') @{ 'skin.json' = $sk2Json; 'mark.svg' = $sk2Svg; 'extra.svg' = $sk2Svg }
+            $sk2CatAfter = Invoke-QaApi -App $app -Path '/api/skins'
+            $sk2NegAll = @($vBadUnknown, $vBadToken, $vBadMotion, $vBadHook, $vBadVersion, $vBadLayer, $vBadTarget, $vBadV1Trigger, $vBadV1Field, $vBadMissing, $vBadName, $vBadSvg, $vBadExtra)
+            $sk2NegOk = ($sk2Del.ok -eq $true) -and (@($sk2NegAll | Where-Object { $_.ok -ne $false -or [string]::IsNullOrWhiteSpace([string]$_.error) }).Count -eq 0) -and (@($sk2CatAfter.skins | Where-Object { $_.id -eq 'qa-v2' }).Count -eq 0) -and ($sk2CatAfter.active -eq 'default')
+            Assert-Qa -Name 'skins_v2_negative_schema_and_package_security' -Condition $sk2NegOk -Detail ("cases=" + $sk2NegAll.Count + " rejected=" + @($sk2NegAll | Where-Object { $_.ok -eq $false }).Count + " unknown=" + $vBadUnknown.error + " token=" + $vBadToken.error + " hook=" + $vBadHook.error + " version=" + $vBadVersion.error + " name=" + $vBadName.error + " svg=" + $vBadSvg.error + " extra=" + $vBadExtra.error + " del=" + $sk2Del.ok) -Severity 'severe' -Category 'security'
+
+            # Live payload exposes battery.state/connected for v2 triggers (dev link override).
+            try {
+                [void](Invoke-QaApi -App $app -Method POST -Path '/api/dev/link' -Body @{ display = @{ connected = $true; has_state = $true; full_mode = $true; transport = 'usb'; controller_kind = 'dualsense' }; live = @{ connected = $true; has_state = $true; full = $true; l2 = 200; r2 = 10; pressed = @(); lx = 128; ly = 128; rx = 128; ry = 128; battery = @{ percent = 100; state = 'charging' } } } -TimeoutSec 20)
+                $sk2Live = Invoke-QaApi -App $app -Path '/api/live' -TimeoutSec 20
+                $sk2LiveOk = ($sk2Live.live.connected -eq $true) -and ([int]$sk2Live.live.battery.percent -eq 100) -and ([string]$sk2Live.live.battery.state -eq 'charging') -and (@($sk2Live.live.touch).Count -eq 2)
+                [void](Invoke-QaApi -App $app -Method POST -Path '/api/dev/link' -Body @{ clear = $true } -TimeoutSec 20)
+                Assert-Qa -Name 'skins_v2_live_battery_state_contract' -Condition $sk2LiveOk -Detail ("connected=" + $sk2Live.live.connected + " battery=" + $sk2Live.live.battery.percent + "/" + $sk2Live.live.battery.state) -Severity 'severe' -Category 'ui'
+            } catch {
+                try { [void](Invoke-QaApi -App $app -Method POST -Path '/api/dev/link' -Body @{ clear = $true } -TimeoutSec 10) } catch {}
+                Assert-Qa -Name 'skins_v2_live_battery_state_contract' -Condition $false -Detail $_.Exception.Message -Severity 'severe' -Category 'ui'
+            }
+            Remove-Item -LiteralPath $sk2Tmp -Recurse -Force -ErrorAction SilentlyContinue
+        } catch {
+            Assert-Qa -Name 'skins_v2_api_block' -Condition $false -Detail $_.Exception.Message -Severity 'severe' -Category 'security'
+        }
+        # 0.2.15-beta.2 (Step 7): PS shell as optional second UI variant; classic stays default.
+        try {
+            $psBoot = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $psCfg = $psBoot.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $psCfg.app.ui_variant = 'playstation'
+            $psPut = Invoke-QaApi -App $app -Method PUT -Path '/api/config' -Body $psCfg -TimeoutSec 20
+            $psGet = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $psRound = ([string]$psPut.config.app.ui_variant -eq 'playstation') -and ([string]$psGet.config.app.ui_variant -eq 'playstation')
+            $psBadStatus = 0
+            try {
+                $psBadCfg = $psGet.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+                $psBadCfg.app.ui_variant = 'xbox'
+                [void](Invoke-QaApi -App $app -Method PUT -Path '/api/config' -Body $psBadCfg -TimeoutSec 20)
+            } catch {
+                try { $psBadStatus = [int]$_.Exception.Response.StatusCode } catch { $psBadStatus = 0 }
+            }
+            $psRestoreCfg = $psGet.config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $psRestoreCfg.app.ui_variant = 'classic'
+            [void](Invoke-QaApi -App $app -Method PUT -Path '/api/config' -Body $psRestoreCfg -TimeoutSec 20)
+            $psFinal = Invoke-QaApi -App $app -Path '/api/bootstrap'
+            $psCfgOk = $psRound -and ($psBadStatus -eq 400) -and ([string]$psFinal.config.app.ui_variant -eq 'classic')
+            Assert-Qa -Name 'ui_variant_config_roundtrip_and_strict_enum' -Condition $psCfgOk -Detail ("roundtrip=" + $psRound + " invalid=" + $psBadStatus + " restored=" + $psFinal.config.app.ui_variant) -Severity 'severe' -Category 'ui'
+        } catch {
+            Assert-Qa -Name 'ui_variant_config_roundtrip_and_strict_enum' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+        }
+        try {
+            $psCssResp = Invoke-WebRequest -Uri ($app.BaseUrl + '/ps-shell.css') -UseBasicParsing -TimeoutSec 15
+            $psJsResp = Invoke-WebRequest -Uri ($app.BaseUrl + '/ps-shell.js') -UseBasicParsing -TimeoutSec 15
+            $psCssDisk = Get-Content (Join-Path $repo 'src\ui\ps-shell.css') -Raw -Encoding UTF8
+            $psJsDisk = Get-Content (Join-Path $repo 'src\ui\ps-shell.js') -Raw -Encoding UTF8
+            $psAppDisk = Get-Content (Join-Path $repo 'src\ui\app.js') -Raw -Encoding UTF8
+            $psIdxDisk = Get-Content (Join-Path $repo 'src\ui\index.html') -Raw -Encoding UTF8
+            $psI18nDisk = Get-Content (Join-Path $repo 'src\ui\i18n-en.js') -Raw -Encoding UTF8
+            $psDoc = if (Test-Path (Join-Path $repo 'docs\PS-SHELL.md')) { Get-Content (Join-Path $repo 'docs\PS-SHELL.md') -Raw -Encoding UTF8 } else { '' }
+            $psNotes = if (Test-Path (Join-Path $repo 'docs\CHANGELOG-0.2.15-NOTES.md')) { Get-Content (Join-Path $repo 'docs\CHANGELOG-0.2.15-NOTES.md') -Raw -Encoding UTF8 } else { '' }
+            $psCssMarkers = ($psCssDisk -match 'body\[data-ui-variant="playstation"\]') -and ($psCssDisk -match '#home-tiles') -and ($psCssDisk -match '#home-hero') -and ($psCssDisk -match '#home-widgets') -and ($psCssDisk -match '#home-visualizer') -and ($psCssDisk -match '#shell-boot') -and ($psCssDisk -match 'scroll-snap-type:\s*x mandatory') -and ($psCssDisk -match ':focus-visible') -and ($psCssDisk -match 'prefers-reduced-motion') -and ($psCssDisk -match 'prefers-reduced-transparency') -and ($psCssDisk -match 'forced-colors') -and ($psCssDisk -match 'var\(--sk-radius-tile')
+            $psBadSelectors = @()
+            foreach ($ln in ($psCssDisk -split "`n")) {
+                $trim = $ln.Trim()
+                if ($trim -eq '' -or $trim -notmatch '\{') { continue }
+                if ($trim -match '^(@|/\*|\*|from\b|to\b|\d+%)') { continue }
+                $sel = ($trim -split '\{', 2)[0].Trim()
+                if ($sel -ne '' -and $sel -notmatch '^body\[data-ui-variant="playstation"\]') { $psBadSelectors += $sel }
+            }
+            $psScoped = @($psBadSelectors).Count -eq 0
+            $psJsMarkers = ($psJsDisk -match 'window\.PSShell') -and ($psJsDisk -match 'home-tiles') -and ($psJsDisk -match 'data-perf-level') -and ($psJsDisk -match 'replayBoot') -and ($psJsDisk -match 'skipBoot') -and ($psJsDisk -match 'Skins\.fire') -and ($psJsDisk -notmatch 'new Function') -and ($psJsDisk -notmatch '\beval\s*\(')
+            $psWireMarkers = ($psAppDisk -match 'ui_variant') -and ($psAppDisk -match 'applyUiVariant') -and ($psAppDisk -match 'data-shell-variant') -and ($psAppDisk -match 'id="ps-home"') -and ($psAppDisk -match 'data-ui-variant') -and ($psIdxDisk -match 'ps-shell\.css') -and ($psIdxDisk -match 'ps-shell\.js')
+            $psI18nOk = ($psI18nDisk -match '"Оболочка интерфейса": "Interface shell"') -and ($psI18nDisk -match '"Gamepad": "Gamepad"' -or $psI18nDisk -match '"Геймпад": "Gamepad"')
+            $psServedOk = ($psCssResp.StatusCode -eq 200) -and ($psJsResp.StatusCode -eq 200) -and ($psCssResp.Content -match 'data-ui-variant') -and ($psJsResp.Content -match 'PSShell')
+            $psDocsOk = ($psDoc.Length -gt 600) -and ($psDoc -match 'ui_variant') -and ($psDoc -match 'home-tiles') -and ($psDoc -match 'FPS') -and ($psNotes -match 'Шаг 7')
+            $psStaticOk = $psCssMarkers -and $psScoped -and $psJsMarkers -and $psWireMarkers -and $psI18nOk -and $psServedOk -and $psDocsOk
+            Assert-Qa -Name 'ps_shell_static_assets_scoping_and_docs' -Condition $psStaticOk -Detail ("css=" + $psCssMarkers + " scoped=" + $psScoped + " bad=" + (@($psBadSelectors) -join '|') + " js=" + $psJsMarkers + " wire=" + $psWireMarkers + " served=" + $psServedOk + " docs=" + $psDocsOk) -Severity 'severe' -Category 'ui'
+        } catch {
+            Assert-Qa -Name 'ps_shell_static_assets_scoping_and_docs' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+        }
+        # 0.2.15-beta.3 (Step 8): scene schema v3 + trusted vector3d renderer.
+        try {
+            $v3Cat = Invoke-QaApi -App $app -Path '/api/skins'
+            $v3Builtin = @($v3Cat.skins | Where-Object { $_.id -eq 'liquid-glass' }) | Select-Object -First 1
+            $v3BuiltinOk = ($null -ne $v3Builtin) -and ($v3Builtin.builtin -eq $true) -and ([int]$v3Builtin.schema_version -eq 3) -and ([int]$v3Builtin.source_schema -eq 3) -and ([string]$v3Builtin.manifest.renderer -eq 'vector3d') -and ($null -ne $v3Builtin.manifest.scene) -and (@($v3Builtin.manifest.scene.nodes).Count -eq 8) -and ([int]$v3Builtin.manifest.scene.camera.fov_deg -eq 45)
+            $v3ManifestText = (Get-Content (Join-Path $repo 'assets\skins\liquid-glass\skin.json') -Raw -Encoding UTF8).Replace('"id": "liquid-glass"', '"id": "qa-scene-v3"')
+            $v3ValResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/validate') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($v3ManifestText)) -TimeoutSec 20
+            $v3Val = ([string]$v3ValResp.Content) | ConvertFrom-Json
+            $v3ValOk = ($v3Val.ok -eq $true) -and ($v3Val.valid -eq $true) -and ([int]$v3Val.source_schema -eq 3) -and ([string]$v3Val.manifest.renderer -eq 'vector3d') -and (@($v3Val.manifest.scene.nodes).Count -eq 8)
+            $tryV3Val = {
+                param($txt)
+                try {
+                    $r = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/validate') -Headers $app.Headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($txt)) -TimeoutSec 20
+                    return (([string]$r.Content) | ConvertFrom-Json)
+                } catch { return [pscustomobject]@{ ok = $false; error = 'http' } }
+            }
+            $v3BadKind = & $tryV3Val ($v3ManifestText.Replace('"id": "sky", "type": "gradient"', '"id": "sky", "type": "shader"'))
+            $v3BadScript = & $tryV3Val ($v3ManifestText.Replace('"renderer": "vector3d",', '"renderer": "vector3d", "script": "alert(1)",'))
+            $v3BadPath = & $tryV3Val ($v3ManifestText.Replace('"id": "lake", "type": "rect", "rect": [-2.2, -1.3, 2.2, -0.55]', '"id": "lake", "type": "path", "d": "M0 0 <script>"'))
+            $v3BadEffect = & $tryV3Val ($v3ManifestText.Replace('"effect": "scene-pulse"', '"effect": "eval"'))
+            $v3BadList = @($v3BadKind, $v3BadScript, $v3BadPath, $v3BadEffect)
+            $v3NegOk = (@($v3BadList | Where-Object { $_.ok -ne $false })).Count -eq 0
+            $v3Act = Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'liquid-glass' } -TimeoutSec 20
+            $v3Active = Invoke-QaApi -App $app -Path '/api/skins/active' -TimeoutSec 20
+            $v3ActOk = ($v3Act.ok -eq $true) -and ($v3Active.builtin -eq $true) -and ([string]$v3Active.manifest.renderer -eq 'vector3d') -and ([int]$v3Active.manifest.schema_version -eq 3) -and (@($v3Active.manifest.scene.nodes).Count -eq 8)
+            $visR = Invoke-QaApi -App $app -Path '/api/audio/visualizer' -TimeoutSec 20
+            $visOk = ($visR.ok -eq $true) -and ([string]$visR.visualizer.schema -eq 'dsm.audio.visualizer.v1') -and ($visR.visualizer.synthetic -eq $true) -and ([double]$visR.visualizer.bands.low -ge 0) -and ([double]$visR.visualizer.bands.low -le 1) -and ([double]$visR.visualizer.bands.high -ge 0) -and ([double]$visR.visualizer.energy -ge 0) -and ([double]$visR.visualizer.energy -le 1)
+            Assert-Qa -Name 'audio_visualizer_envelope_api' -Condition $visOk -Detail ("ok=" + $visR.ok + " schema=" + $visR.visualizer.schema + " synthetic=" + $visR.visualizer.synthetic + " low=" + [math]::Round([double]$visR.visualizer.bands.low, 2)) -Severity 'moderate' -Category 'audio'
+            [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 20)
+            $v3RendResp = Invoke-WebRequest -Uri ($app.BaseUrl + '/skins-renderer.js') -UseBasicParsing -TimeoutSec 15
+            $v3RendDisk = Get-Content (Join-Path $repo 'src\ui\skins-renderer.js') -Raw -Encoding UTF8
+            $v3IdxDisk = Get-Content (Join-Path $repo 'src\ui\index.html') -Raw -Encoding UTF8
+            $v3Doc = if (Test-Path (Join-Path $repo 'docs\SKINS-V3-SCENE.md')) { Get-Content (Join-Path $repo 'docs\SKINS-V3-SCENE.md') -Raw -Encoding UTF8 } else { '' }
+            $v3StaticOk = ($v3RendResp.StatusCode -eq 200) -and ($v3RendResp.Content -match 'SkinRenderer') -and ($v3RendDisk -match 'webgl2') -and ($v3RendDisk -match 'webglcontextlost') -and ($v3RendDisk -match 'prefers-reduced-motion') -and ($v3RendDisk -match 'canvas2d') -and ($v3RendDisk -notmatch 'new Function') -and ($v3RendDisk -notmatch '\beval\s*\(') -and ($v3IdxDisk -match 'skins-renderer\.js') -and ($v3Doc.Length -gt 800) -and ($v3Doc -match 'schema_version') -and ($v3Doc -match 'vector3d')
+            Assert-Qa -Name 'skins_v3_scene_schema_validate_and_static' -Condition ($v3BuiltinOk -and $v3ValOk -and $v3NegOk -and $v3ActOk -and $v3StaticOk) -Detail ("builtin=" + $v3BuiltinOk + " validate=" + $v3ValOk + " neg=" + $v3NegOk + " active=" + $v3ActOk + " static=" + $v3StaticOk + " bad=" + (@($v3BadList | Where-Object { $_.ok -ne $false }).Count)) -Severity 'severe' -Category 'security'
+        } catch {
+            Assert-Qa -Name 'skins_v3_scene_schema_validate_and_static' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'security'
         }
         $rc96Boot = Invoke-QaApi -App $app -Path '/api/bootstrap'
         $rc96Live = Invoke-QaApi -App $app -Path '/api/live'
@@ -2383,7 +2571,7 @@ new Promise(async res => {
                 $skKindsJoined = (@($sku.stageKinds) -join ',')
                 $skAurLayers = (@($sku.aurora.layers) -join ',')
                 $skAurKinds = (@($sku.aurora.stageKinds) -join ',')
-                $skUiOk = ($null -eq $sku.error) -and ($sku.card -eq $true) -and ([int]$sku.options -eq 3) -and ($sku.activeId -eq 'vice-pastel') -and ($sku.manifest -eq 'vice-pastel') -and ([int]@($sku.layers).Count -eq 11) -and ($skLayersJoined -match 'sky') -and ($skLayersJoined -match 'palms') -and ($skLayersJoined -match 'cruiser') -and ($skLayersJoined -match 'particles') -and ([int]$sku.reactions -eq 12) -and ($sku.hasSkin -eq $true) -and ($sku.skinAttr -eq 'vice-pastel') -and ([int]$sku.stageLayers -eq 11) -and ($skKindsJoined -match 'sky') -and ($skKindsJoined -match 'sun') -and ($skKindsJoined -match 'ocean') -and ($skKindsJoined -match 'grid') -and ($skKindsJoined -match 'palms') -and ($skKindsJoined -match 'cruiser') -and ($skKindsJoined -match 'particles') -and ([int]$sku.imgCount -eq 3) -and ($sku.imgLoaded -eq $true) -and ($sku.canvas -eq $true) -and ($sku.accent -eq '#FF7EB6') -and ([string]$sku.cardStatus -match 'Vice Pastel') -and ([string]$sku.cardStatus -match '11') -and ([string]$sku.cardStatus -match '12') -and ($sku.soundToggle -eq $true) -and ($sku.soundOn -eq $true) -and ($sku.volExists -eq $true) -and ([string]$sku.volValue0 -eq '60') -and ([int]$sku.previewKinds -eq 7) -and ($sku.previewKind -eq 'power-on') -and ([int]$sku.volAfter -eq 35) -and ([int]$sku.ripple -ge 1) -and ([int]$sku.glow -ge 1) -and ([double]$sku.tiltVar -gt 0.4) -and ($sku.shimmer -eq $true) -and ([int]$sku.overflow -le 1) -and ($sku.liveCount -eq $true) -and ($sku.aurora.activeId -eq 'aurora-glass') -and ($sku.aurora.manifest -eq 'aurora-glass') -and ([int]@($sku.aurora.layers).Count -eq 8) -and ($skAurLayers -match 'aurora') -and ($skAurLayers -match 'orb') -and ($skAurLayers -match 'rings') -and ($skAurLayers -match 'particles') -and ([int]$sku.aurora.reactions -eq 12) -and ($sku.aurora.skinAttr -eq 'aurora-glass') -and ([int]$sku.aurora.stageLayers -eq 8) -and ($skAurKinds -match 'aurora') -and ($skAurKinds -match 'orb') -and ($skAurKinds -match 'clouds') -and ($skAurKinds -match 'particles') -and ([int]$sku.aurora.imgCount -eq 1) -and ($sku.aurora.imgLoaded -eq $true) -and ($sku.aurora.accent -eq '#5CE1E6') -and ([string]$sku.aurora.cardStatus -match 'Aurora Glass') -and ([string]$sku.aurora.cardStatus -match '8') -and ([string]$sku.aurora.cardStatus -match '12') -and ($sku.afterDefault.activeId -eq 'default') -and ($sku.afterDefault.hasSkin -eq $false) -and ([int]$sku.afterDefault.stageLayers -eq 0)
+                $skUiOk = ($null -eq $sku.error) -and ($sku.card -eq $true) -and ([int]$sku.options -eq 4) -and ($sku.activeId -eq 'vice-pastel') -and ($sku.manifest -eq 'vice-pastel') -and ([int]@($sku.layers).Count -eq 11) -and ($skLayersJoined -match 'sky') -and ($skLayersJoined -match 'palms') -and ($skLayersJoined -match 'cruiser') -and ($skLayersJoined -match 'particles') -and ([int]$sku.reactions -eq 12) -and ($sku.hasSkin -eq $true) -and ($sku.skinAttr -eq 'vice-pastel') -and ([int]$sku.stageLayers -eq 11) -and ($skKindsJoined -match 'sky') -and ($skKindsJoined -match 'sun') -and ($skKindsJoined -match 'ocean') -and ($skKindsJoined -match 'grid') -and ($skKindsJoined -match 'palms') -and ($skKindsJoined -match 'cruiser') -and ($skKindsJoined -match 'particles') -and ([int]$sku.imgCount -eq 3) -and ($sku.imgLoaded -eq $true) -and ($sku.canvas -eq $true) -and ($sku.accent -eq '#FF7EB6') -and ([string]$sku.cardStatus -match 'Vice Pastel') -and ([string]$sku.cardStatus -match '11') -and ([string]$sku.cardStatus -match '12') -and ($sku.soundToggle -eq $true) -and ($sku.soundOn -eq $true) -and ($sku.volExists -eq $true) -and ([string]$sku.volValue0 -eq '60') -and ([int]$sku.previewKinds -eq 7) -and ($sku.previewKind -eq 'power-on') -and ([int]$sku.volAfter -eq 35) -and ([int]$sku.ripple -ge 1) -and ([int]$sku.glow -ge 1) -and ([double]$sku.tiltVar -gt 0.4) -and ($sku.shimmer -eq $true) -and ([int]$sku.overflow -le 1) -and ($sku.liveCount -eq $true) -and ($sku.aurora.activeId -eq 'aurora-glass') -and ($sku.aurora.manifest -eq 'aurora-glass') -and ([int]@($sku.aurora.layers).Count -eq 8) -and ($skAurLayers -match 'aurora') -and ($skAurLayers -match 'orb') -and ($skAurLayers -match 'rings') -and ($skAurLayers -match 'particles') -and ([int]$sku.aurora.reactions -eq 12) -and ($sku.aurora.skinAttr -eq 'aurora-glass') -and ([int]$sku.aurora.stageLayers -eq 8) -and ($skAurKinds -match 'aurora') -and ($skAurKinds -match 'orb') -and ($skAurKinds -match 'clouds') -and ($skAurKinds -match 'particles') -and ([int]$sku.aurora.imgCount -eq 1) -and ($sku.aurora.imgLoaded -eq $true) -and ($sku.aurora.accent -eq '#5CE1E6') -and ([string]$sku.aurora.cardStatus -match 'Aurora Glass') -and ([string]$sku.aurora.cardStatus -match '8') -and ([string]$sku.aurora.cardStatus -match '12') -and ($sku.afterDefault.activeId -eq 'default') -and ($sku.afterDefault.hasSkin -eq $false) -and ([int]$sku.afterDefault.stageLayers -eq 0)
                 Assert-Qa -Name 'edge_cdp_0212_skins_vice_pastel_layers_reactions_and_teardown' -Condition $skUiOk -Detail ("card=" + $sku.card + " opts=" + $sku.options + " id=" + $sku.activeId + "/" + $sku.manifest + " layers=" + @($sku.layers).Count + " reactions=" + $sku.reactions + " stage=" + $sku.stageLayers + " imgs=" + $sku.imgCount + "/" + $sku.imgLoaded + " canvas=" + $sku.canvas + " accent=" + $sku.accent + " ripple=" + $sku.ripple + " glow=" + $sku.glow + " tilt=" + $sku.tiltVar + " sound=" + $sku.soundToggle + "/" + $sku.soundOn + " shimmer=" + $sku.shimmer + " live=" + $sku.liveCount + " aurora=" + $sku.aurora.activeId + "/" + @($sku.aurora.layers).Count + "/" + $sku.aurora.stageLayers + "/" + $sku.aurora.accent + "/" + $sku.aurora.imgCount + "/" + $sku.aurora.imgLoaded + " overflow=" + $sku.overflow + " default=" + $sku.afterDefault.activeId + "/" + $sku.afterDefault.hasSkin + "/" + $sku.afterDefault.stageLayers + " status=" + ([string]$sku.cardStatus).Substring(0, [Math]::Min(120, ([string]$sku.cardStatus).Length)) + " err=" + $sku.error) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0212_skins_vice_pastel_layers_reactions_and_teardown' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
 
@@ -2425,6 +2613,82 @@ JSON.stringify((function(){
                 Assert-Qa -Name 'edge_cdp_0212_skins_mobile_390_no_overflow' -Condition $skMobOk -Detail ("active=" + $skm.active + " layers=" + $skm.layers + " hasSkin=" + $skm.hasSkin + " stageW=" + $skm.stageW + "/" + $skm.innerW + " scroll=" + $skm.scrollW + " cardOverflow=" + $skm.cardOverflow) -Severity 'severe' -Category 'ui'
             } catch { Assert-Qa -Name 'edge_cdp_0212_skins_mobile_390_no_overflow' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
             try { [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 20) } catch { }
+
+            # 0.2.15-beta.1 (Step 6): Skin API v2 CDP — tokens, motion pack, hooks,
+            # shell attrs, new layer kinds, reactions and reduced-motion override.
+            try {
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $skC2Tmp = Join-Path $env:TEMP ('dsm-skin-v2-cdp-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+                New-Item -ItemType Directory -Force -Path $skC2Tmp | Out-Null
+                $skC2Svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#FF7EB6"/></svg>'
+                $skC2Json = '{"schema_version":2,"id":"qa-v2-cdp","name":"QA V2 CDP","version":"2.0.0","author":"QA","license":"MIT","palette":{"bg":"#101020","bg2":"#202040","surface":"#181830","accent":"#FF7EB6","accent2":"#5CE1E6","text":"#FFFFFF","muted":"#CCCCCC","glow":"#FFAA88"},"tokens":{"radius":{"card":22,"control":14,"tile":20},"density":"comfortable","glass":{"blur":16,"alpha":0.62,"saturate":1.15},"shadow":"soft","accent_ink":"#0B0E14","focus":{"style":"ring-glow","width":2,"offset":2},"cursor":{"fx":"spotlight","radius":120,"opacity":0.22}},"motion":{"pack":"fluid","speed":1.0,"easing":"standard","screen_in":"zoom-soft","tile_focus":"lift-glow","press":"ripple"},"shell":{"home":{"layout":"tiles","hero":"gamepad"},"boot":{"preset":"wave-bloom","duration_ms":2200,"logo_asset":"mark.svg","sound":"splash"},"splash":{"preset":"ring-pulse","duration_ms":1400,"sound":"power-on"},"suspend":{"preset":"dim","duration_ms":800,"sound":"suspend-down"},"resume":{"preset":"brighten","duration_ms":900,"sound":"resume-up"}},"layers":[{"id":"waves","kind":"waves","depth":0.4,"opacity":0.9,"speed":0.8,"params":{"bands":5,"amplitude":0.32}},{"id":"bells","kind":"particles","depth":0.6,"opacity":0.7,"speed":0.4,"params":{"variant":"stars","count":18}},{"id":"mark","kind":"image","asset":"mark.svg","params":{"anchor":"center","scale":1.2,"fit":"contain","motion":"breathe"}}],"reactions":[{"trigger":"tile-open","effect":"tile-bounce","target":"@tiles","strength":0.8,"duration_ms":420,"cooldown_ms":80},{"trigger":"dpad-up","effect":"focus-beacon","target":"@active-tile","strength":0.7,"duration_ms":300,"cooldown_ms":50},{"trigger":"suspend","effect":"zoom-pulse","target":"@shell","strength":0.6,"duration_ms":500,"cooldown_ms":0}],"audio":{"enabled":true,"ambient":"song-ocean","ui_pack":"glass","spatial_mode":"pan_filter","hooks":{"confirm":"confirm","back":"back","toggle":"toggle"}}}'
+                $skC2ZipPath = Join-Path $skC2Tmp 'qa-v2-cdp.zip'
+                $skC2Zip = [IO.Compression.ZipFile]::Open($skC2ZipPath, 'Create')
+                foreach ($pair in @(@('skin.json', $skC2Json), @('mark.svg', $skC2Svg))) {
+                    $entry = $skC2Zip.CreateEntry([string]$pair[0])
+                    $sw = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
+                    $sw.Write([string]$pair[1]); $sw.Close()
+                }
+                $skC2Zip.Dispose()
+                $skC2Bytes = [IO.File]::ReadAllBytes($skC2ZipPath)
+                $skC2ImpResp = Invoke-WebRequest -UseBasicParsing -Method POST -Uri ($app.BaseUrl + '/api/skins/import') -Headers $app.Headers -ContentType 'application/zip' -Body $skC2Bytes -TimeoutSec 30
+                $skC2Imp = ([string]$skC2ImpResp.Content) | ConvertFrom-Json
+                [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'qa-v2-cdp' } -TimeoutSec 20)
+                $skC2Pre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  try { if (window.Skins && window.Skins.refresh) await window.Skins.refresh(); } catch (_) {}
+  await sleep(900);
+  res(1);
+})
+'@
+                $skC2Expr = @'
+JSON.stringify((function(){
+  const st = (window.Skins && window.Skins.__test) ? window.Skins.__test.state() : null;
+  const stage = document.querySelector('#skin-stage');
+  const before = st ? st.reactionCount : -1;
+  let fired = false, cooldownOk = true;
+  try {
+    window.Skins.fire('tile-open', {});
+    fired = !!(stage && stage.classList.contains('is-tile-bounce'));
+    const after1 = (window.Skins.__test.state() || {}).reactionCount || 0;
+    window.Skins.fire('tile-open', {});
+    const after2 = (window.Skins.__test.state() || {}).reactionCount || 0;
+    cooldownOk = after1 === 1 && after2 === 1;
+  } catch (_) {}
+  const st2 = (window.Skins && window.Skins.__test) ? window.Skins.__test.state() : null;
+  return {
+    st: st2, fired: fired, cooldownOk: cooldownOk, before: before,
+    stageLayers: stage ? stage.children.length : 0,
+    waveBands: stage ? stage.querySelectorAll('.skin-kind-waves .skin-wave').length : 0,
+    hasSkin: document.body.classList.contains('has-skin'),
+    accent: getComputedStyle(document.documentElement).getPropertyValue('--skin-accent').trim()
+  };
+})())
+'@
+                $skC2 = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -PreExpression $skC2Pre -Expression $skC2Expr).Value | ConvertFrom-Json
+                $skC2st = $skC2.st
+                $skC2Ok = ($skC2Imp.ok -eq $true) -and ($skC2.hasSkin -eq $true) -and ($skC2.accent -eq '#FF7EB6') -and ($skC2st.activeId -eq 'qa-v2-cdp') -and ([int]$skC2st.schemaVersion -eq 2) -and ([int]$skC2st.sourceSchema -eq 2) -and ([int]$skC2st.apiVersion -eq 2) -and ([string]$skC2st.motionData -eq 'fluid') -and ([string]$skC2st.motionScreen -eq 'zoom-soft') -and ([string]$skC2st.density -eq 'comfortable') -and ([string]$skC2st.shellLayout -eq 'tiles') -and ([string]$skC2st.shellHero -eq 'gamepad') -and ([string]$skC2st.audioPack -eq 'glass') -and ([string]$skC2st.spatialMode -eq 'pan_filter') -and ([string]$skC2st.hooks.confirm -eq 'confirm') -and ([string]$skC2st.cssCard -eq '22px') -and ([string]$skC2st.cssGlassBlur -eq '16.0px') -and ([string]$skC2st.cssAccentInk -eq '#0B0E14') -and ([string]$skC2st.cssFocusWidth -eq '2px') -and ([int]$skC2.stageLayers -eq 3) -and ([int]$skC2.waveBands -eq 5) -and ([int]$skC2st.particleCount -eq 18) -and ([int]$skC2.before -eq 0) -and ([int]$skC2st.reactionCount -eq 1) -and ($skC2.fired -eq $true) -and ($skC2.cooldownOk -eq $true)
+                Assert-Qa -Name 'edge_cdp_0215_skins_v2_tokens_motion_hooks_reactions' -Condition $skC2Ok -Detail ("active=" + $skC2st.activeId + " schema=" + $skC2st.schemaVersion + "/" + $skC2st.sourceSchema + " motion=" + $skC2st.motionData + "/" + $skC2st.motionScreen + " shell=" + $skC2st.shellLayout + "/" + $skC2st.shellHero + " audio=" + $skC2st.audioPack + "/" + $skC2st.spatialMode + " hook=" + $skC2st.hooks.confirm + " css=" + $skC2st.cssCard + "/" + $skC2st.cssGlassBlur + "/" + $skC2st.cssAccentInk + " layers=" + $skC2.stageLayers + " waves=" + $skC2.waveBands + " particles=" + $skC2st.particleCount + " fired=" + $skC2.fired + " cd=" + $skC2.cooldownOk + " reactions=" + $skC2st.reactionCount) -Severity 'severe' -Category 'ui'
+
+                # Reduced-motion override forces motion.pack=none at runtime (CDP emulated media).
+                $skC2RmPre = $skC2Pre
+                $skC2RmExpr = @'
+JSON.stringify((function(){
+  const st = (window.Skins && window.Skins.__test) ? window.Skins.__test.state() : null;
+  return st ? { activeId: st.activeId, motionData: st.motionData, reduced: st.reducedMotion, layers: st.layers.length, particles: st.particleCount } : {};
+})())
+'@
+                $skC2Rm = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 4200 -Media 'reduce' -PreExpression $skC2RmPre -Expression $skC2RmExpr).Value | ConvertFrom-Json
+                $skC2RmOk = ($skC2Rm.activeId -eq 'qa-v2-cdp') -and ([string]$skC2Rm.motionData -eq 'none') -and ($skC2Rm.reduced -eq $true) -and ([int]$skC2Rm.layers -eq 3) -and ([int]$skC2Rm.particles -eq 18)
+                Assert-Qa -Name 'edge_cdp_0215_skins_v2_reduced_motion' -Condition $skC2RmOk -Detail ("active=" + $skC2Rm.activeId + " motion=" + $skC2Rm.motionData + " reduced=" + $skC2Rm.reduced + " layers=" + $skC2Rm.layers + " particles=" + $skC2Rm.particles) -Severity 'severe' -Category 'a11y'
+                [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/delete' -Body @{ id = 'qa-v2-cdp' } -TimeoutSec 20)
+                [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 20)
+                Remove-Item -LiteralPath $skC2Tmp -Recurse -Force -ErrorAction SilentlyContinue
+            } catch {
+                try { [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 10) } catch {}
+                Assert-Qa -Name 'edge_cdp_0215_skins_v2_cdp_block' -Condition $false -Detail $_.Exception.Message -Severity 'severe' -Category 'ui'
+            }
 
             # 0.2.11-beta.2: Simple mode shows the same live photo/vector gamepad as
             # Advanced and carries the same settings (mode switch, remember, facts).
@@ -3543,6 +3807,198 @@ new Promise(async res => {
                 Assert-Qa -Name 'edge_cdp_0211_wallpaper_ui_unlock_upload_toggle_remove' -Condition $wpuOk -Detail ("unlocked=" + $wpuUnlocked + " upload=" + $wpuUpload + " toggle=" + $wpuToggle + " remove=" + $wpuRemove + " state=" + $wpu.afterUpload.state + " saved=" + $wpu.saved.custom + "/" + $wpu.saved.steam + " custom=" + $wpu.afterUpload.custom + "/" + $wpu.on.custom + " err=" + $wpu.err) -Severity 'severe' -Category 'ui'
             }
         } catch { Assert-Qa -Name 'wallpaper_api_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui' }
+        # 0.2.15-beta.2 (Step 7): PS shell CDP scenarios (desktop/mobile, EN/RU,
+        # boot+skip, suspend/resume, FPS governor, reduced-motion). Config restored.
+        try {
+            $psPreCfg = (Invoke-QaApi -App $app -Path '/api/bootstrap').config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            $psPreState = @{ variant = [string]$psPreCfg.app.ui_variant; mode = [string]$psPreCfg.app.ui_mode; lang = [string]$psPreCfg.app.ui_lang; theme = [string]$psPreCfg.app.ui_theme; onboarding = [string]$psPreCfg.app.onboarding }
+            try {
+                $psCfgOn = $psPreCfg | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+                $psCfgOn.app.ui_variant = 'playstation'
+                $psCfgOn.app.ui_mode = 'simple'
+                $psCfgOn.app.ui_lang = 'ru'
+                $psCfgOn.app.ui_theme = 'dark'
+                $psCfgOn.app.onboarding = 'done'
+                [void](Invoke-QaApi -App $app -Method PUT -Path '/api/config' -Body $psCfgOn -TimeoutSec 20)
+                $psWaitPre = @'
+new Promise(async res => { const sleep = ms => new Promise(r => setTimeout(r, ms)); try { if (window.Skins && window.Skins.refresh) await window.Skins.refresh(); } catch (_) {} await sleep(3400); res(1); })
+'@
+                $psDeskExpr = @'
+JSON.stringify((function(){
+  const ps = window.PSShell && window.PSShell.__test ? window.PSShell.__test.state() : null;
+  if (!ps) return { err: 'no PSShell' };
+  const tiles = Array.from(document.querySelectorAll('#home-tiles [data-home-tile]'));
+  const tile = tiles[0] || null;
+  const tr = tile ? tile.getBoundingClientRect() : null;
+  const hero = document.getElementById('home-hero');
+  const tabs = tiles.map(t => t.getAttribute('tabindex')).join(',');
+  return {
+    bodyVariant: document.body.getAttribute('data-ui-variant'),
+    variant: ps.variant, phase: ps.phase, tiles: ps.tileCount, tabs: tabs,
+    tileH: tr ? Math.round(tr.height) : 0, tileW: tr ? Math.round(tr.width) : 0,
+    hero: !!hero && hero.getBoundingClientRect().height > 40,
+    widgets: !!document.getElementById('home-widgets'),
+    hasVisualizer: ps.hasVisualizer, visFrames: ps.visFrames,
+    homeHidden: ps.homeHidden,
+    docScroll: document.documentElement.scrollWidth, innerW: window.innerWidth,
+    activeScreen: (document.querySelector('.screen.is-active') || {}).id || '',
+    tileTitle: (document.querySelector('#home-tiles .home-tile-title') || {}).textContent || '',
+    perfAttr: document.body.getAttribute('data-perf-level'),
+    bootCount: ps.bootCount, preset: ps.preset
+  };
+})())
+'@
+                $psDesk = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 2600 -PreExpression $psWaitPre -Expression $psDeskExpr).Value | ConvertFrom-Json
+                $psDeskOk = ($null -eq $psDesk.err) -and ([string]$psDesk.bodyVariant -eq 'playstation') -and ([string]$psDesk.variant -eq 'playstation') -and ([string]$psDesk.phase -eq 'ready') -and ([int]$psDesk.tiles -eq 6) -and ([string]$psDesk.tabs -eq '0,-1,-1,-1,-1,-1') -and ([int]$psDesk.tileH -ge 44) -and ([int]$psDesk.tileW -ge 44) -and ($psDesk.hero -eq $true) -and ($psDesk.widgets -eq $true) -and ($psDesk.hasVisualizer -eq $true) -and ([int]$psDesk.visFrames -gt 0) -and ($psDesk.homeHidden -eq $false) -and ([int]$psDesk.docScroll -le ([int]$psDesk.innerW + 1)) -and ([string]$psDesk.activeScreen -eq 'screen-simple') -and ([string]$psDesk.tileTitle -eq 'Геймпад') -and ([int]$psDesk.bootCount -ge 1)
+                $psNavExpr = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const app = window.DSMApp;
+  const ps = window.PSShell;
+  const out = {};
+  try {
+    const btn = document.querySelector('#home-tiles [data-home-tile="gamepad"]');
+    if (btn) btn.click();
+    await sleep(350);
+    out.afterClick = { screen: app.state().screen, active: (document.querySelector('.screen.is-active') || {}).id || '' };
+    app.go('simple', { keepScroll: true });
+    await sleep(350);
+    out.homeBack = !!document.getElementById('home-tiles') && !document.getElementById('ps-home').hidden;
+    const en = document.querySelector('#hdr-lang-seg [data-lang="en"]'); if (en) en.click();
+    await sleep(450);
+    app.go('simple', { keepScroll: true });
+    await sleep(350);
+    out.tilesEn = Array.from(document.querySelectorAll('#home-tiles .home-tile-title')).map(e => e.textContent);
+    const cyr = /[\u0400-\u04FF]/; const bad = [];
+    document.querySelectorAll('#ps-home, .shell-overlay').forEach(root => {
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n;
+      while ((n = w.nextNode())) { const s = n.nodeValue || ''; if (cyr.test(s)) bad.push(s.trim().slice(0, 30)); }
+    });
+    out.bad = bad;
+    const ru = document.querySelector('#hdr-lang-seg [data-lang="ru"]'); if (ru) ru.click();
+    await sleep(350);
+    ps.replayBoot({ bootMs: 2500, splashMs: 2500, forceTiming: true });
+    await sleep(120);
+    out.bootVisible = ps.__test.state().bootVisible;
+    out.bootPreset = ps.__test.state().bootArtPreset;
+    out.skip = ps.skipBoot();
+    out.afterSkip = { phase: ps.__test.state().phase, visible: ps.__test.state().bootVisible };
+    out.sleep = ps.sleep();
+    await sleep(220);
+    out.suspendedPhase = ps.__test.state().phase;
+    out.wake = ps.wake();
+    await sleep(340);
+    out.afterResume = ps.__test.state().phase;
+    const g0 = ps.__test.resetGovernor();
+    ps.__test.simulateFrames(23, 60); const g1 = ps.__test.state().perfLevel;
+    ps.__test.simulateFrames(30, 60); const g2 = ps.__test.state().perfLevel;
+    ps.__test.simulateFrames(45, 60); const g3 = ps.__test.state().perfLevel;
+    out.gov = { g0: g0, g1: g1, g2: g2, g3: g3, attr: document.body.getAttribute('data-perf-level') };
+  } catch (e) { out.err = String(e && e.message || e); }
+  res(JSON.stringify(out));
+})
+'@
+                $psNav = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 2600 -PreExpression $psWaitPre -Expression $psNavExpr).Value | ConvertFrom-Json
+                $psNavOk = ($null -eq $psNav.err) -and ([string]$psNav.afterClick.screen -eq 'gamepad') -and ([string]$psNav.afterClick.active -eq 'screen-gamepad') -and ($psNav.homeBack -eq $true) -and (@($psNav.tilesEn).Count -eq 6) -and ([string]$psNav.tilesEn[0] -eq 'Gamepad') -and ([string]$psNav.tilesEn[5] -eq 'System') -and (@($psNav.bad).Count -eq 0) -and ($psNav.bootVisible -eq $true) -and ($psNav.skip -eq $true) -and ([string]$psNav.afterSkip.phase -eq 'ready') -and ($psNav.afterSkip.visible -eq $false) -and ([string]$psNav.suspendedPhase -eq 'suspended') -and ([string]$psNav.afterResume -eq 'ready') -and ([int]$psNav.gov.g0 -eq 0) -and ([int]$psNav.gov.g1 -eq 1) -and ([int]$psNav.gov.g2 -eq 2) -and ([int]$psNav.gov.g3 -eq 3) -and ([string]$psNav.gov.attr -eq 'L3')
+                Assert-Qa -Name 'edge_cdp_0215_ps_shell_home_tiles_widgets_navigation_governor' -Condition ($psDeskOk -and $psNavOk) -Detail ("desk=" + $psDeskOk + " nav=" + $psNavOk + " tiles=" + $psDesk.tiles + " vis=" + $psDesk.visFrames + " gov=" + $psNav.gov.g1 + "/" + $psNav.gov.g2 + "/" + $psNav.gov.g3 + " err=" + $psNav.err) -Severity 'severe' -Category 'ui'
+                $psMobExpr = @'
+JSON.stringify((function(){
+  const tiles = document.getElementById('home-tiles');
+  const cs = tiles ? getComputedStyle(tiles) : null;
+  const tile = document.querySelector('.home-tile');
+  const tr = tile ? tile.getBoundingClientRect() : null;
+  return {
+    innerW: window.innerWidth, scrollW: document.documentElement.scrollWidth, bodyW: document.body.scrollWidth,
+    tilesClient: tiles ? tiles.clientWidth : 0, tilesScroll: tiles ? tiles.scrollWidth : 0,
+    snap: cs ? cs.scrollSnapType : null, overflowX: cs ? cs.overflowX : null,
+    tileH: tr ? Math.round(tr.height) : 0, tileW: tr ? Math.round(tr.width) : 0,
+    phase: window.PSShell.__test.state().phase, tiles: window.PSShell.__test.state().tileCount
+  };
+})())
+'@
+                $psMob = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 390 -Height 844 -WaitMs 2600 -PreExpression $psWaitPre -Expression $psMobExpr).Value | ConvertFrom-Json
+                $psMobOk = ([int]$psMob.innerW -eq 390) -and ([int]$psMob.scrollW -le 391) -and ([int]$psMob.bodyW -le 391) -and ([int]$psMob.tilesScroll -gt [int]$psMob.tilesClient) -and ([string]$psMob.snap -eq 'x mandatory') -and ([string]$psMob.overflowX -eq 'auto') -and ([int]$psMob.tileH -ge 44) -and ([int]$psMob.tileW -ge 44) -and ([int]$psMob.tiles -eq 6) -and ([string]$psMob.phase -eq 'ready')
+                Assert-Qa -Name 'edge_cdp_0215_ps_shell_mobile_390_scroll_snap' -Condition $psMobOk -Detail ("innerW=" + $psMob.innerW + " scrollW=" + $psMob.scrollW + " snap=" + $psMob.snap + " tilesScroll=" + $psMob.tilesScroll + " client=" + $psMob.tilesClient + " tile=" + $psMob.tileW + "x" + $psMob.tileH) -Severity 'severe' -Category 'ui'
+                $psRmExpr = @'
+JSON.stringify((function(){
+  const ps = window.PSShell;
+  ps.replayBoot({});
+  const s = ps.__test.state();
+  const tile = document.querySelector('.home-tile');
+  const cs = tile ? getComputedStyle(tile) : null;
+  ps.skipBoot();
+  return { reduced: s.reducedMotion, bootMs: s.bootDurationMs, splashMs: s.splashDurationMs, transition: cs ? cs.transitionDuration : null, anim: cs ? cs.animationName : null, tiles: s.tileCount, phase: ps.__test.state().phase };
+})())
+'@
+                $psRm = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 2600 -PreExpression $psWaitPre -Media 'reduce' -Expression $psRmExpr).Value | ConvertFrom-Json
+                $psRmOk = ($psRm.reduced -eq $true) -and ([int]$psRm.bootMs -eq 300) -and ([int]$psRm.splashMs -eq 300) -and ([string]$psRm.transition -eq '0s') -and ([string]$psRm.anim -eq 'none') -and ([int]$psRm.tiles -eq 6) -and ([string]$psRm.phase -eq 'ready')
+                Assert-Qa -Name 'edge_cdp_0215_ps_shell_reduced_motion' -Condition $psRmOk -Detail ("reduced=" + $psRm.reduced + " boot=" + $psRm.bootMs + " splash=" + $psRm.splashMs + " transition=" + $psRm.transition + " anim=" + $psRm.anim) -Severity 'severe' -Category 'ui'
+            } finally {
+                try {
+                    $psRestore = (Invoke-QaApi -App $app -Path '/api/bootstrap').config | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+                    $psRestore.app.ui_variant = [string]$psPreState.variant
+                    $psRestore.app.ui_mode = [string]$psPreState.mode
+                    $psRestore.app.ui_lang = [string]$psPreState.lang
+                    $psRestore.app.ui_theme = [string]$psPreState.theme
+                    $psRestore.app.onboarding = [string]$psPreState.onboarding
+                    [void](Invoke-QaApi -App $app -Method PUT -Path '/api/config' -Body $psRestore -TimeoutSec 20)
+                } catch {}
+            }
+        } catch {
+            Assert-Qa -Name 'edge_cdp_0215_ps_shell_cdp_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+        }
+        # 0.2.15-beta.3 (Step 8): schema v3 scene renders via trusted renderer
+        # (WebGL2/WebGL1/Canvas2D fallback), reaction fire, reduced-motion static frame.
+        try {
+            [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'liquid-glass' } -TimeoutSec 20)
+            try {
+                $v3Pre = @'
+new Promise(async res => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  for (let i = 0; i < 60; i++) {
+    let st = null;
+    try { st = window.Skins && window.Skins.__test ? window.Skins.__test.state() : null; } catch (_) {}
+    if (st && st.activeId === 'liquid-glass' && st.rendererState && (st.rendererState.drawCalls > 0 || st.rendererState.frames > 0)) break;
+    await sleep(150);
+  }
+  await sleep(500);
+  res(1);
+})
+'@
+                $v3Expr = @'
+JSON.stringify((function(){
+  const st = window.Skins && window.Skins.__test ? window.Skins.__test.state() : null;
+  if (!st) return { err: 'no skins' };
+  const rs = st.rendererState || {};
+  const cv = document.querySelector('#skin-stage .skin-scene-canvas');
+  const rect = cv ? cv.getBoundingClientRect() : null;
+  let fired = false;
+  try { window.Skins.fire('tile-open', {}); fired = true; } catch (_) {}
+  return {
+    activeId: st.activeId, renderer: st.renderer, schema: st.schemaVersion, source: st.sourceSchema,
+    sceneMounted: !!st.sceneMounted, rendererError: String(st.rendererError || ''), layers: (st.layers || []).length,
+    backend: String(rs.backend || ''), supported: !!rs.supported, contextLost: !!rs.contextLost,
+    sceneNodes: Number(rs.sceneNodes || 0), drawCalls: Number(rs.drawCalls || 0), frames: Number(rs.frames || 0),
+    frameMsAvg: Number(rs.frameMsAvg || 0), reduced: !!rs.reducedMotion, staticFrame: !!rs.staticFrame,
+    canvasW: cv ? cv.width : 0, canvasH: cv ? cv.height : 0,
+    rectW: rect ? Math.round(rect.width) : 0, rectH: rect ? Math.round(rect.height) : 0,
+    stageKids: document.getElementById('skin-stage') ? document.getElementById('skin-stage').children.length : 0,
+    fired: fired, accent: getComputedStyle(document.documentElement).getPropertyValue('--skin-accent').trim()
+  };
+})())
+'@
+                $v3R = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3400 -PreExpression $v3Pre -Expression $v3Expr).Value | ConvertFrom-Json
+                $v3CdpOk = ($null -eq $v3R.err) -and ([string]$v3R.activeId -eq 'liquid-glass') -and ([string]$v3R.renderer -eq 'vector3d') -and ([int]$v3R.schema -eq 3) -and ([int]$v3R.source -eq 3) -and ($v3R.sceneMounted -eq $true) -and (@('webgl2', 'webgl1', 'canvas2d') -contains [string]$v3R.backend) -and ($v3R.contextLost -eq $false) -and ([int]$v3R.sceneNodes -eq 8) -and ([int]$v3R.drawCalls -gt 0) -and ([int]$v3R.frames -gt 0) -and ([int]$v3R.canvasW -gt 0) -and ([int]$v3R.canvasH -gt 0) -and ([int]$v3R.rectW -gt 100) -and ([int]$v3R.stageKids -ge 1) -and ([string]$v3R.accent -eq '#7BD8F5') -and ($v3R.fired -eq $true)
+                Assert-Qa -Name 'edge_cdp_0215_skins_v3_scene_renderer_webgl_fallback' -Condition $v3CdpOk -Detail ("active=" + $v3R.activeId + " renderer=" + $v3R.renderer + " backend=" + $v3R.backend + " nodes=" + $v3R.sceneNodes + " draws=" + $v3R.drawCalls + " frames=" + $v3R.frames + " err=" + $v3R.rendererError) -Severity 'severe' -Category 'ui'
+                $v3Rm = (Invoke-EdgeCdp -Edge $edge -Url $app.Url -Width 1440 -Height 900 -WaitMs 3400 -PreExpression $v3Pre -Media 'reduce' -Expression $v3Expr).Value | ConvertFrom-Json
+                $v3RmOk = ($null -eq $v3Rm.err) -and ([string]$v3Rm.activeId -eq 'liquid-glass') -and ([string]$v3Rm.renderer -eq 'vector3d') -and ($v3Rm.sceneMounted -eq $true) -and ($v3Rm.reduced -eq $true) -and ($v3Rm.staticFrame -eq $true) -and ([int]$v3Rm.sceneNodes -eq 8) -and ([int]$v3Rm.canvasW -gt 0) -and ([int]$v3Rm.drawCalls -gt 0)
+                Assert-Qa -Name 'edge_cdp_0215_skins_v3_scene_reduced_motion_static' -Condition $v3RmOk -Detail ("reduced=" + $v3Rm.reduced + " static=" + $v3Rm.staticFrame + " backend=" + $v3Rm.backend + " draws=" + $v3Rm.drawCalls + " frames=" + $v3Rm.frames) -Severity 'severe' -Category 'ui'
+            } finally {
+                try { [void](Invoke-QaApi -App $app -Method POST -Path '/api/skins/activate' -Body @{ id = 'default' } -TimeoutSec 20) } catch {}
+            }
+        } catch {
+            Assert-Qa -Name 'edge_cdp_0215_skins_v3_scene_cdp_block' -Condition $false -Detail ($_.Exception.Message) -Severity 'severe' -Category 'ui'
+        }
         # 0.2.10-rc1: DELETE the external measurement; stats stay, recommendation returns to "insufficient".
         try {
             $batClr = Invoke-QaApi -App $app -Method 'DELETE' -Path '/api/battery/measurement'

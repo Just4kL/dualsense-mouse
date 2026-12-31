@@ -36,7 +36,18 @@
     liveCount: 0,
     previewKind: 'splash',
     tiltX: 0,
-    tiltY: 0
+    tiltY: 0,
+    lastReaction: {},
+    prevBatteryState: '',
+    prevConnected: null,
+    prevBattFull: false,
+    rightStickActive: false,
+    userGestured: false,
+    sceneMounted: false,
+    rendererError: '',
+    visBusy: false,
+    visLast: 0,
+    visEnergy: { low: 0.26, mid: 0.26, high: 0.26, energy: 0.26 }
   };
 
   function token() {
@@ -58,13 +69,12 @@
     opts = opts || {};
     var headers = { 'X-DSM-Token': token() };
     var init = { method: opts.method || 'GET', headers: headers, cache: 'no-store', credentials: 'omit' };
-    if (opts.body !== undefined) {
-      if (opts.raw !== undefined) {
-        init.body = opts.raw;
-      } else {
-        headers['Content-Type'] = 'application/json';
-        init.body = JSON.stringify(opts.body);
-      }
+    if (opts.raw !== undefined) {
+      init.body = opts.raw;
+      if (opts.contentType) headers['Content-Type'] = opts.contentType;
+    } else if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
       if (opts.contentType) headers['Content-Type'] = opts.contentType;
     }
     var res = await fetch(path, init);
@@ -106,6 +116,11 @@
   function teardownStage() {
     stopParticles();
     stopPoll();
+    if (window.SkinRenderer && typeof window.SkinRenderer.destroy === 'function') {
+      try { window.SkinRenderer.destroy(); } catch (_) { /* ignore */ }
+    }
+    state.sceneMounted = false;
+    state.rendererError = '';
     revokeAssets();
     if (state.stage) state.stage.innerHTML = '';
     state.layers = {};
@@ -123,34 +138,129 @@
     }
     var root = document.documentElement;
     if (root) {
-      ['--skin-bg','--skin-bg2','--skin-surface','--skin-accent','--skin-accent2','--skin-text','--skin-muted','--skin-glow'].forEach(function (k) {
+      ['--skin-bg','--skin-bg2','--skin-surface','--skin-accent','--skin-accent2','--skin-text','--skin-muted','--skin-glow',
+       '--skin-accent-ink','--sk-radius-card','--sk-radius-control','--sk-radius-tile','--sk-density',
+       '--sk-glass-blur','--sk-glass-alpha','--sk-glass-saturate','--sk-shadow','--sk-focus-style','--sk-focus-width',
+       '--sk-focus-offset','--sk-cursor-fx','--sk-cursor-radius','--sk-cursor-opacity','--sk-motion-speed',
+       '--sk-motion-easing','--sk-tilt-x','--sk-tilt-y'].forEach(function (k) {
         root.style.removeProperty(k);
       });
-      root.style.removeProperty('--sk-tilt-x');
-      root.style.removeProperty('--sk-tilt-y');
     }
+    if (b) {
+      ['data-motion','data-motion-screen','data-motion-tile','data-motion-press','data-density','data-cursor-fx',
+       'data-shell-layout','data-shell-hero','data-source-schema'].forEach(function (a) { b.removeAttribute(a); });
+    }
+    state.lastReaction = {};
+    state.prevBattFull = false;
+    state.prevBatteryState = '';
+    state.prevConnected = null;
+    state.rightStickActive = false;
+    try { document.dispatchEvent(new CustomEvent('dsm:skin-change')); } catch (_) { /* ignore */ }
   }
 
   function applyPalette(m) {
     var p = m.palette || {};
     var root = document.documentElement;
-    root.style.setProperty('--skin-bg', p.bg || '#1B0F2E');
-    root.style.setProperty('--skin-bg2', p.bg2 || '#3A1450');
-    root.style.setProperty('--skin-surface', p.surface || '#2A1745');
-    root.style.setProperty('--skin-accent', p.accent || '#FF7EB6');
-    root.style.setProperty('--skin-accent2', p.accent2 || '#5CE1E6');
-    root.style.setProperty('--skin-text', p.text || '#FFF1E0');
-    root.style.setProperty('--skin-muted', p.muted || '#F4C7DE');
-    root.style.setProperty('--skin-glow', p.glow || '#FF9E7A');
+    root.style.setProperty('--skin-bg', safeHex(p.bg, '#1B0F2E'));
+    root.style.setProperty('--skin-bg2', safeHex(p.bg2, '#3A1450'));
+    root.style.setProperty('--skin-surface', safeHex(p.surface, '#2A1745'));
+    root.style.setProperty('--skin-accent', safeHex(p.accent, '#FF7EB6'));
+    root.style.setProperty('--skin-accent2', safeHex(p.accent2, '#5CE1E6'));
+    root.style.setProperty('--skin-text', safeHex(p.text, '#FFF1E0'));
+    root.style.setProperty('--skin-muted', safeHex(p.muted, '#F4C7DE'));
+    root.style.setProperty('--skin-glow', safeHex(p.glow, '#FF9E7A'));
     document.body.classList.add('has-skin');
-    document.body.setAttribute('data-skin', m.id);
+    document.body.setAttribute('data-skin', String(m.id || '').replace(/[^a-z0-9_-]/gi, ''));
+    try { document.dispatchEvent(new CustomEvent('dsm:skin-change')); } catch (_) { /* ignore */ }
+  }
+
+  function safeEnum(v, list, fallback) {
+    var s = String(v == null ? '' : v);
+    return list.indexOf(s) >= 0 ? s : fallback;
+  }
+  function safeNum(v, lo, hi, fallback) {
+    var n = Number(v);
+    if (!isFinite(n)) n = fallback;
+    return clamp(n, lo, hi);
+  }
+  function safeHex(v, fallback) {
+    var s = String(v == null ? '' : v);
+    return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
+  }
+  function motionOf(m) {
+    return (m && m.motion && typeof m.motion === 'object') ? m.motion : {};
+  }
+  function applyMotion(m) {
+    var root = document.documentElement, body = document.body;
+    if (!root || !body) return;
+    var mo = motionOf(m);
+    var pack = reducedMotion() ? 'none' : safeEnum(mo.pack, ['calm', 'snappy', 'fluid', 'cinematic', 'retro', 'none'], 'calm');
+    body.setAttribute('data-motion', pack);
+    body.setAttribute('data-motion-screen', safeEnum(mo.screen_in, ['fade', 'slide', 'zoom-soft', 'blur'], 'fade'));
+    body.setAttribute('data-motion-tile', safeEnum(mo.tile_focus, ['lift', 'lift-glow', 'scale', 'glow'], 'lift'));
+    body.setAttribute('data-motion-press', safeEnum(mo.press, ['none', 'ripple', 'scale', 'dim'], 'none'));
+    root.style.setProperty('--sk-motion-speed', String(safeNum(mo.speed, 0.5, 2.0, 1.0)));
+    root.style.setProperty('--sk-motion-easing', safeEnum(mo.easing, ['standard', 'linear', 'spring', 'decelerate', 'accelerate'], 'standard'));
+  }
+  function applyTokens(m) {
+    var root = document.documentElement, body = document.body;
+    if (!root || !body) return;
+    var tk = (m && m.tokens && typeof m.tokens === 'object') ? m.tokens : {};
+    var rad = (tk.radius && typeof tk.radius === 'object') ? tk.radius : {};
+    root.style.setProperty('--sk-radius-card', Math.round(safeNum(rad.card, 0, 32, 22)) + 'px');
+    root.style.setProperty('--sk-radius-control', Math.round(safeNum(rad.control, 0, 32, 14)) + 'px');
+    root.style.setProperty('--sk-radius-tile', Math.round(safeNum(rad.tile, 0, 32, 20)) + 'px');
+    var density = safeEnum(tk.density, ['comfortable', 'compact'], 'comfortable');
+    root.style.setProperty('--sk-density', density);
+    body.setAttribute('data-density', density);
+    var glass = (tk.glass && typeof tk.glass === 'object') ? tk.glass : {};
+    root.style.setProperty('--sk-glass-blur', safeNum(glass.blur, 0, 18, 0).toFixed(1) + 'px');
+    root.style.setProperty('--sk-glass-alpha', safeNum(glass.alpha, 0.5, 1.0, 1.0).toFixed(3));
+    root.style.setProperty('--sk-glass-saturate', safeNum(glass.saturate, 0.8, 1.4, 1.0).toFixed(3));
+    root.style.setProperty('--sk-shadow', safeEnum(tk.shadow, ['flat', 'soft', 'raised', 'glow'], 'flat'));
+    root.style.setProperty('--skin-accent-ink', safeHex(tk.accent_ink, '#0B0E14'));
+    var focus = (tk.focus && typeof tk.focus === 'object') ? tk.focus : {};
+    root.style.setProperty('--sk-focus-style', safeEnum(focus.style, ['ring', 'ring-glow', 'bar'], 'ring'));
+    root.style.setProperty('--sk-focus-width', Math.round(safeNum(focus.width, 2, 4, 2)) + 'px');
+    root.style.setProperty('--sk-focus-offset', Math.round(safeNum(focus.offset, 0, 6, 2)) + 'px');
+    var cursor = (tk.cursor && typeof tk.cursor === 'object') ? tk.cursor : {};
+    var cfx = safeEnum(cursor.fx, ['none', 'spotlight', 'ring', 'trail'], 'none');
+    root.style.setProperty('--sk-cursor-fx', cfx);
+    root.style.setProperty('--sk-cursor-radius', Math.round(safeNum(cursor.radius, cfx === 'none' ? 0 : 40, 240, 0)) + 'px');
+    root.style.setProperty('--sk-cursor-opacity', safeNum(cursor.opacity, 0, 0.35, 0).toFixed(3));
+    body.setAttribute('data-cursor-fx', cfx);
+    var shell = (m && m.shell && typeof m.shell === 'object') ? m.shell : {};
+    var home = (shell.home && typeof shell.home === 'object') ? shell.home : {};
+    body.setAttribute('data-shell-layout', safeEnum(home.layout, ['classic', 'tiles'], 'classic'));
+    body.setAttribute('data-shell-hero', safeEnum(home.hero, ['gamepad', 'now-playing', 'clock', 'none'], 'gamepad'));
+    body.setAttribute('data-source-schema', String(m && Number(m.source_schema) === 2 ? 2 : 1));
+    applyMotion(m);
+  }
+  function phaseLogoAssets(m) {
+    var out = [];
+    var shell = (m && m.shell && typeof m.shell === 'object') ? m.shell : {};
+    ['boot', 'splash', 'suspend', 'resume'].forEach(function (phase) {
+      var p = shell[phase];
+      if (p && typeof p === 'object' && p.logo_asset) out.push(String(p.logo_asset));
+    });
+    return out;
   }
 
   async function loadAssets(m) {
     var urls = {};
+    var assets = [];
     var layers = Array.isArray(m.layers) ? m.layers : [];
     for (var i = 0; i < layers.length; i++) {
-      var asset = layers[i].asset;
+      if (layers[i].asset) assets.push(layers[i].asset);
+    }
+    phaseLogoAssets(m).forEach(function (a) { assets.push(a); });
+    if (m.scene && Array.isArray(m.scene.nodes)) {
+      for (var sn = 0; sn < m.scene.nodes.length; sn++) {
+        if (m.scene.nodes[sn] && m.scene.nodes[sn].asset) assets.push(m.scene.nodes[sn].asset);
+      }
+    }
+    for (var j = 0; j < assets.length; j++) {
+      var asset = assets[j];
       if (!asset || urls[asset]) continue;
       try {
         var res = await fetch('/api/skins/asset/' + encodeURIComponent(m.id) + '/' + encodeURIComponent(asset), {
@@ -168,10 +278,16 @@
 
   function renderStage(m) {
     var stage = ensureStage();
+    if (window.SkinRenderer && typeof window.SkinRenderer.destroy === 'function') {
+      try { window.SkinRenderer.destroy(); } catch (_) { /* ignore */ }
+    }
+    state.sceneMounted = false;
+    state.rendererError = '';
     stage.innerHTML = '';
     var layers = Array.isArray(m.layers) ? m.layers : [];
     for (var i = 0; i < layers.length; i++) {
       var l = layers[i];
+      var p = (l.params && typeof l.params === 'object') ? l.params : {};
       var el = document.createElement('div');
       el.className = 'skin-layer skin-kind-' + l.kind;
       el.setAttribute('data-layer', l.id);
@@ -202,11 +318,54 @@
         img.decoding = 'async';
         if (l.asset && state.assets[l.asset]) img.src = state.assets[l.asset];
         el.appendChild(img);
+        el.setAttribute('data-anchor', safeEnum(p.anchor, ['top', 'bottom', 'left', 'right', 'center'], 'center'));
+        el.setAttribute('data-fit', safeEnum(p.fit, ['cover', 'contain', 'fill'], 'cover'));
+        el.setAttribute('data-motion', safeEnum(p.motion, ['none', 'float', 'sway', 'drive', 'breathe', 'rotate'], 'none'));
+        el.style.setProperty('--sk-img-scale', String(safeNum(p.scale, 0.1, 4.0, 1.0)));
+      } else if (l.kind === 'waves') {
+        var bands = Math.round(safeNum(p.bands, 1, 12, 5));
+        el.style.setProperty('--sk-wave-amp', String(safeNum(p.amplitude, 0, 1, 0.3)));
+        for (var wv = 0; wv < bands; wv++) {
+          var ws = document.createElement('span');
+          ws.className = 'skin-wave';
+          el.appendChild(ws);
+        }
+      } else if (l.kind === 'bokeh') {
+        for (var bk = 0; bk < 7; bk++) { var bs = document.createElement('span'); bs.className = 'skin-bokeh-dot'; el.appendChild(bs); }
+      } else if (l.kind === 'starfield') {
+        var sc = Math.round(safeNum(p.count, 8, 48, 24));
+        for (var si = 0; si < sc; si++) { var st = document.createElement('span'); st.className = 'skin-star'; el.appendChild(st); }
+      } else if (l.kind === 'orbit') {
+        var oc = Math.max(2, Math.round(safeNum(p.bands, 1, 12, 3)));
+        for (var oi = 0; oi < oc; oi++) { var os = document.createElement('span'); os.className = 'skin-orbit-ring'; el.appendChild(os); }
+      } else if (l.kind === 'mesh' || l.kind === 'grain') {
+        var cell = document.createElement('span'); cell.className = 'skin-mesh-cell'; el.appendChild(cell);
+      } else if (l.kind === 'beam' || l.kind === 'horizon') {
+        var line = document.createElement('span'); line.className = l.kind === 'beam' ? 'skin-beam-line' : 'skin-horizon-line'; el.appendChild(line);
+        if (p.angle != null) el.style.setProperty('--sk-angle', String(safeNum(p.angle, -180, 180, 0)) + 'deg');
+        if (p.size != null) el.style.setProperty('--sk-size', String(safeNum(p.size, 0.1, 3.0, 1.0)));
+        if (p.amplitude != null) el.style.setProperty('--sk-wave-amp', String(safeNum(p.amplitude, 0, 1, 0.4)));
+      } else if (p.softness != null) {
+        el.style.setProperty('--sk-softness', String(safeNum(p.softness, 0, 1, 0.5)));
       }
       stage.appendChild(el);
       state.layers[l.id] = el;
     }
     if (state.particles) initParticles(m);
+    if (m.renderer === 'vector3d' && m.scene && window.SkinRenderer && typeof window.SkinRenderer.mount === 'function') {
+      try {
+        var inst = window.SkinRenderer.mount(stage, m, {
+          assets: state.assets || {},
+          getTilt: function () { return { x: state.tiltX, y: state.tiltY }; },
+          onFallback: function (reason) { state.rendererError = String(reason || ''); }
+        });
+        state.sceneMounted = !!inst;
+        if (!inst) state.rendererError = 'fallback';
+      } catch (err) {
+        state.sceneMounted = false;
+        state.rendererError = String(err && err.message || err);
+      }
+    }
   }
 
   function resizeParticlesCanvas() {
@@ -222,7 +381,12 @@
 
   function initParticles(m) {
     resizeParticlesCanvas();
-    var count = 26;
+    var player = null;
+    var ls = Array.isArray(m.layers) ? m.layers : [];
+    for (var li = 0; li < ls.length; li++) {
+      if (ls[li].kind === 'particles') { player = (ls[li].params && typeof ls[li].params === 'object') ? ls[li].params : {}; break; }
+    }
+    var count = Math.round(safeNum(player && player.count, 8, 48, 26));
     var p = (m.palette || {});
     var colors = [p.accent || '#FF7EB6', p.accent2 || '#5CE1E6', p.glow || '#FF9E7A', p.text || '#FFF1E0'];
     var rnd = (function (seed) {
@@ -310,13 +474,59 @@
     for (var i = 0; i < list.length; i++) {
       if (list[i].trigger === trigger) applyReaction(list[i], data || {});
     }
+    var scene = state.manifest.scene;
+    if (scene && window.SkinRenderer && typeof window.SkinRenderer.fire === 'function') {
+      var sr = Array.isArray(scene.reactions) ? scene.reactions : [];
+      for (var si = 0; si < sr.length; si++) {
+        if (sr[si] && sr[si].trigger === trigger) {
+          try {
+            window.SkinRenderer.fire(String(sr[si].effect || ''), String(sr[si].target || ''), clamp(Number(sr[si].strength) || 1, 0, 2));
+          } catch (_) { /* renderer fallback */ }
+        }
+      }
+    }
   }
 
+  function pulseClass(el, cls, ms) {
+    if (!el) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    setTimeout(function () { el.classList.remove(cls); }, ms);
+  }
+  function pseudoTarget(name) {
+    if (name === '@tiles') return document.getElementById('home-tiles') || state.stage;
+    if (name === '@active-tile') return document.querySelector('#home-tiles .is-active, #home-tiles [aria-current="true"]') || document.getElementById('home-tiles') || state.stage;
+    if (name === '@home-hero') return document.getElementById('home-hero') || document.body;
+    if (name === '@topbar') return document.querySelector('.topbar, header') || document.body;
+    return document.body;
+  }
   function applyReaction(r, data) {
     var strength = clamp(Number(r.strength) || 1, 0, 2);
-    var target = r.target && state.layers[r.target] ? state.layers[r.target] : null;
+    var now = Date.now();
+    var key = String(r.trigger || '') + '|' + String(r.effect || '') + '|' + String(r.target || '');
+    var cd = clamp(Number(r.cooldown_ms) || 0, 0, 5000);
+    if (cd > 0 && state.lastReaction[key] && now - state.lastReaction[key] < cd) return;
+    state.lastReaction[key] = now;
+    var dur = Math.round(clamp(Number(r.duration_ms) || 500, 120, 1500));
+    var sceneSpec = state.manifest && state.manifest.scene;
+    if (sceneSpec && window.SkinRenderer && typeof window.SkinRenderer.fire === 'function') {
+      var sceneNodeIds = {};
+      var snodes = Array.isArray(sceneSpec.nodes) ? sceneSpec.nodes : [];
+      for (var sni = 0; sni < snodes.length; sni++) { if (snodes[sni] && snodes[sni].id) sceneNodeIds[snodes[sni].id] = true; }
+      var isSceneTarget = !!(r.target && sceneNodeIds[r.target]);
+      if (isSceneTarget) {
+        try { window.SkinRenderer.fire(String(r.effect || ''), String(r.target), strength); } catch (_) { /* ignore */ }
+      }
+    }
+    var target = null;
+    if (r.target) {
+      if (String(r.target).charAt(0) === '@') target = pseudoTarget(String(r.target));
+      else target = state.layers[r.target] || null;
+    }
     var stage = state.stage;
     if (!stage) return;
+    var g = target || stage;
     if (r.effect === 'ripple') {
       var el = document.createElement('span');
       el.className = 'skin-ripple';
@@ -326,17 +536,9 @@
       stage.appendChild(el);
       setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 680);
     } else if (r.effect === 'glow-pulse') {
-      var g = target || stage;
-      g.classList.remove('is-glow-pulse');
-      void g.offsetWidth;
-      g.classList.add('is-glow-pulse');
-      setTimeout(function () { g.classList.remove('is-glow-pulse'); }, 560);
+      pulseClass(g, 'is-glow-pulse', dur);
     } else if (r.effect === 'color-flash') {
-      var body = document.body;
-      body.classList.remove('skin-color-flash');
-      void body.offsetWidth;
-      body.classList.add('skin-color-flash');
-      setTimeout(function () { body.classList.remove('skin-color-flash'); }, 560);
+      pulseClass(document.body, 'skin-color-flash', dur);
     } else if (r.effect === 'particle-burst') {
       var p = (state.manifest.palette || {});
       var colors = [p.accent || '#FF7EB6', p.accent2 || '#5CE1E6', p.glow || '#FF9E7A'];
@@ -350,24 +552,25 @@
       if (state.bursts.length > 90) state.bursts.splice(0, state.bursts.length - 90);
       if (reducedMotion()) drawParticles(0, true);
     } else if (r.effect === 'screen-shimmer') {
-      stage.classList.remove('skin-shimmer');
-      void stage.offsetWidth;
-      stage.classList.add('skin-shimmer');
-      setTimeout(function () { stage.classList.remove('skin-shimmer'); }, 660);
+      pulseClass(stage, 'skin-shimmer', dur);
     } else if (r.effect === 'scan-sweep') {
       var s = null;
       for (var k in state.layers) if (state.layers[k].classList.contains('skin-kind-scanlines')) s = state.layers[k];
-      if (s) {
-        s.classList.remove('is-scan-sweep'); void s.offsetWidth; s.classList.add('is-scan-sweep');
-        setTimeout(function () { s.classList.remove('is-scan-sweep'); }, 720);
-      }
+      if (s) pulseClass(s, 'is-scan-sweep', dur);
     } else if (r.effect === 'neon-flicker') {
-      var n2 = target || stage;
-      n2.classList.remove('is-neon-flicker'); void n2.offsetWidth; n2.classList.add('is-neon-flicker');
-      setTimeout(function () { n2.classList.remove('is-neon-flicker'); }, 500);
+      pulseClass(target || stage, 'is-neon-flicker', dur);
     } else if (r.effect === 'palm-sway') {
-      var palms = state.layers['palms'];
-      if (palms) { palms.classList.remove('is-glow-pulse'); void palms.offsetWidth; palms.classList.add('is-glow-pulse'); setTimeout(function () { palms.classList.remove('is-glow-pulse'); }, 560); }
+      var palms = target;
+      if (!palms) for (var pk in state.layers) if (state.layers[pk].classList.contains('skin-kind-palms')) { palms = state.layers[pk]; break; }
+      pulseClass(palms || stage, 'is-glow-pulse', dur);
+    } else {
+      var map = {
+        'wave-pulse': 'is-wave-pulse', 'orbit-spin': 'is-orbit-spin', 'star-twinkle': 'is-star-twinkle',
+        'shockwave': 'is-shockwave', 'tile-bounce': 'is-tile-bounce', 'shine-sweep': 'is-shine-sweep',
+        'hue-shift': 'is-hue-shift', 'zoom-pulse': 'is-zoom-pulse', 'focus-beacon': 'is-focus-beacon',
+        'particle-magnet': 'is-particle-magnet'
+      };
+      if (map[r.effect]) pulseClass(g, map[r.effect], dur);
     }
   }
 
@@ -395,6 +598,34 @@
     }, 190);
   }
 
+  function pushSceneEnergy() {
+    var scene = state.manifest && state.manifest.scene;
+    if (!scene || !scene.audio_reactive || scene.audio_reactive.enabled === false) return;
+    if (!window.SkinRenderer || typeof window.SkinRenderer.setEnergy !== 'function') return;
+    var now = Date.now();
+    if (!state.visBusy && now - state.visLast >= 900 && token()) {
+      state.visBusy = true;
+      state.visLast = now;
+      fetch('/api/audio/visualizer', { headers: { 'X-DSM-Token': token() }, cache: 'no-store', credentials: 'omit' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          var v = data && data.visualizer ? data.visualizer : null;
+          if (v && v.bands) {
+            state.visEnergy = {
+              low: clamp(Number(v.bands.low) || 0, 0, 1),
+              mid: clamp(Number(v.bands.mid) || 0, 0, 1),
+              high: clamp(Number(v.bands.high) || 0, 0, 1),
+              energy: clamp(Number(v.energy) || 0, 0, 1)
+            };
+          }
+        })
+        .catch(function () { /* keep previous envelope */ })
+        .then(function () { state.visBusy = false; });
+    }
+    var e = state.visEnergy || { low: 0.26, mid: 0.26, high: 0.26, energy: 0.26 };
+    try { window.SkinRenderer.setEnergy(e.low, e.mid, e.high, e.energy); } catch (_) { /* ignore */ }
+  }
+
   async function pollLive() {
     if (!state.activeId || state.activeId === 'default' || document.visibilityState !== 'visible' || state.pollBusy) {
       if (state.activeId && state.activeId !== 'default' && document.visibilityState === 'visible') schedulePoll();
@@ -408,12 +639,18 @@
         var data = await res.json();
         state.liveCount++;
         processLive(data && data.live ? data.live : null);
+        pushSceneEnergy();
       }
     } catch (_) { /* keep quiet; next tick retries */ }
     state.pollBusy = false;
     schedulePoll();
   }
 
+  function triggerForPressed(name) {
+    if (name === 'touch_click') return 'button-touchpad';
+    if (name.indexOf('dpad_') === 0) return name.replace('_', '-');
+    return 'button-' + name;
+  }
   function processLive(live) {
     if (!live || !state.manifest) return;
     var pressed = Array.isArray(live.pressed) ? live.pressed : [];
@@ -422,7 +659,7 @@
       var name = String(pressed[i]);
       seen[name] = true;
       if (!state.prevPressed[name]) {
-        fire('button-' + name, { x: window.innerWidth / 2, y: window.innerHeight / 2 });
+        fire(triggerForPressed(name), { x: window.innerWidth / 2, y: window.innerHeight / 2 });
         fire('button-any', { x: window.innerWidth / 2, y: window.innerHeight / 2 });
       }
     }
@@ -445,10 +682,33 @@
         sendSound('spatial', clamp(tx * 0.85, -1, 1));
       }
     }
+    var rActive = Math.abs(rx) > 0.25 || Math.abs(ry) > 0.25;
+    if (rActive && !state.rightStickActive) {
+      fire('stick-right', { x: window.innerWidth / 2 + rx * 120, y: window.innerHeight / 2 + ry * 80 });
+    }
+    state.rightStickActive = rActive;
+
+    if (state.prevConnected !== null && state.prevConnected !== !!live.connected) {
+      fire(live.connected ? 'connected' : 'disconnected', {});
+    }
+    state.prevConnected = !!live.connected;
+
     var batt = live.battery && typeof live.battery.percent === 'number' ? live.battery.percent : null;
+    var bstate = live.battery && live.battery.state ? String(live.battery.state) : '';
+    var charging = bstate === 'charging';
+    if (charging && state.prevBatteryState !== 'charging') {
+      fire('charging-start', {});
+      fire('charging', {});
+    } else if (!charging && state.prevBatteryState === 'charging') {
+      fire('charging-stop', {});
+    }
+    state.prevBatteryState = bstate;
     if (batt != null) {
       if (batt <= 15 && !state.lowBatt) { state.lowBatt = true; fire('battery-low', {}); }
       else if (batt > 25) state.lowBatt = false;
+      var full = batt >= 100;
+      if (full && !state.prevBattFull) fire('battery-full', {});
+      state.prevBattFull = full;
     }
   }
 
@@ -456,12 +716,20 @@
    *  Skin soundscape (host Audio Engine via API)
    * ---------------------------------------------------------------------- */
 
+  var UI_CUE_KINDS = ['click', 'hover', 'focus', 'toggle', 'confirm', 'back', 'error', 'tile-open', 'tile-close',
+    'dialog-open', 'dialog-close', 'transition', 'suspend-down', 'resume-up'];
   function soundAllowed(kind) {
     if (!state.soundOn || !state.activeId || state.activeId === 'default' || !state.manifest) return false;
     var a = state.manifest.audio || {};
     if (a.enabled === false) return false;
-    if ((kind === 'click' || kind === 'hover' || kind === 'transition' || kind === 'error') && a.ui === false) return false;
+    if (UI_CUE_KINDS.indexOf(kind) >= 0 && a.ui === false) return false;
     if (kind === 'spatial' && a.spatial === false) return false;
+    // Autoplay policy (SKINS-V2 §3): power-on/off/splash are allowed once on a
+    // visible launch; ambient and UI/spatial hooks only after the first gesture.
+    if (kind !== 'power-on' && kind !== 'power-off' && kind !== 'splash') {
+      if (document.visibilityState !== 'visible') return false;
+      if (!state.userGestured) return false;
+    }
     return true;
   }
 
@@ -478,10 +746,23 @@
   function playSound(kind, pan) {
     if (!soundAllowed(kind)) return;
     var now = Date.now();
-    var minGap = kind === 'hover' ? 140 : (kind === 'click' ? 70 : (kind === 'transition' ? 160 : 0));
+    var minGap = 0;
+    if (kind === 'hover' || kind === 'focus') minGap = 140;
+    else if (kind === 'click' || kind === 'toggle' || kind === 'confirm' || kind === 'back' || kind === 'error') minGap = 70;
+    else if (kind === 'transition' || kind === 'tile-open' || kind === 'tile-close' || kind === 'dialog-open' || kind === 'dialog-close') minGap = 160;
     if (minGap && now - (state.lastSound[kind] || 0) < minGap) return;
     state.lastSound[kind] = now;
     sendSound(kind, pan);
+  }
+  function hookCue(name, fallback) {
+    var a = state.manifest && state.manifest.audio ? state.manifest.audio : {};
+    var hooks = (a.hooks && typeof a.hooks === 'object') ? a.hooks : {};
+    var cue = hooks[name];
+    return (typeof cue === 'string' && cue) ? cue : fallback;
+  }
+  function playHook(name, fallback, pan) {
+    var cue = hookCue(name, fallback || name);
+    if (cue) playSound(cue, pan);
   }
 
   /* ---------------------------------------------------------------------- *
@@ -576,6 +857,9 @@
           text = m.name + ' v' + m.version + ' · ' + m.author + ' · ' + m.license + ' · ' +
             (m.layers ? m.layers.length : 0) + ' ' + t('слоёв', 'layers') + ' · ' +
             (m.reactions ? m.reactions.length : 0) + ' ' + t('реакций', 'reactions') +
+            ' · API v' + (Number(m.schema_version) || 2) + (Number(m.source_schema) === 1 ? t(' (из v1)', ' (from v1)') : '') +
+            (m.motion && m.motion.pack ? ' · ' + t('motion ', 'motion ') + m.motion.pack : '') +
+            (m.shell && m.shell.home && m.shell.home.layout ? ' · ' + t('home ', 'home ') + m.shell.home.layout : '') +
             (desc ? ' — ' + desc : '');
         } else {
           text = t('Шкурка выключена: используется стандартное оформление.', 'No skin active: standard appearance is used.');
@@ -623,7 +907,12 @@
     }
     var reader = new FileReader();
     reader.onload = function () {
-      api('/api/skins/import', { method: 'POST', raw: reader.result, contentType: 'application/zip' }).then(function (data) {
+      // P2 dry-run: validate and normalise in memory before writing anything.
+      api('/api/skins/validate', { method: 'POST', raw: reader.result, contentType: 'application/zip' }).then(function (report) {
+        state.message = t('Проверка пройдена (v', 'Validation passed (v') + String(report.source_schema || 2) + t('), устанавливаем…', '), installing…');
+        updateCard();
+        return api('/api/skins/import', { method: 'POST', raw: reader.result, contentType: 'application/zip' });
+      }).then(function (data) {
         state.catalog = data.catalog;
         state.message = t('Установлена: ', 'Installed: ') + data.installed.name;
         state.error = '';
@@ -669,9 +958,10 @@
     state.message = t('Применяем…', 'Applying…');
     state.error = '';
     updateCard();
-    if (prev && prev !== 'default' && prev !== id && state.soundOn) sendSound('power-off', 0);
+    var prevAudio = (state.manifest && state.manifest.audio) || {};
+    if (prev && prev !== 'default' && prev !== id && state.soundOn && prevAudio.enabled !== false) sendSound('power-off', 0);
     if (prev && prev !== 'default' && prev !== id) sendSound('ambient-stop', 0);
-    if (id === 'default' && prev && prev !== 'default' && state.soundOn) {
+    if (id === 'default' && prev && prev !== 'default' && state.soundOn && prevAudio.enabled !== false) {
       sendSound('power-off', 0);
       sendSound('ambient-stop', 0);
     }
@@ -681,9 +971,10 @@
       state.error = '';
       applyCatalog({ autoSound: false }).then(function () {
         if (id !== 'default' && state.soundOn) {
-          sendSound('power-on', 0);
-          if (state.manifest && state.manifest.audio && state.manifest.audio.ambient) {
-            setTimeout(function () { if (state.activeId === id && state.soundOn) sendSound('ambient', 0); }, 760);
+          var nextAudio = (state.manifest && state.manifest.audio) || {};
+          if (nextAudio.enabled !== false && document.visibilityState === 'visible') sendSound('power-on', 0);
+          if (nextAudio.enabled !== false && nextAudio.ambient && state.userGestured) {
+            setTimeout(function () { if (state.activeId === id && soundAllowed('ambient')) sendSound('ambient', 0); }, 760);
           }
         }
         updateCard();
@@ -750,14 +1041,17 @@
     await loadAssets(item.manifest);
     if (state.activeId !== activeId || !state.manifest) return;
     applyPalette(item.manifest);
+    applyTokens(item.manifest);
     renderStage(item.manifest);
     var audio = item.manifest.audio || {};
     if (autoSound && state.soundOn && audio.enabled !== false) {
-      if (!state.splashPlayed) {
+      if (!state.splashPlayed && document.visibilityState === 'visible') {
         state.splashPlayed = true;
-        setTimeout(function () { if (state.activeId === activeId) sendSound('splash', 0); }, 220);
+        setTimeout(function () { if (state.activeId === activeId && document.visibilityState === 'visible') sendSound('splash', 0); }, 220);
       }
-      if (audio.ambient) setTimeout(function () { if (state.activeId === activeId && state.soundOn) sendSound('ambient', 0); }, 700);
+      if (audio.ambient && state.userGestured && document.visibilityState === 'visible') {
+        setTimeout(function () { if (state.activeId === activeId && soundAllowed('ambient')) sendSound('ambient', 0); }, 700);
+      }
     }
     schedulePoll();
     updateCard();
@@ -789,7 +1083,7 @@
       var nav = tgt.closest('.nav-item, .sys-tab, [data-ui-mode], [data-hdr-theme], [data-lang]');
       if (nav) {
         fire('screen-change', { x: ev.clientX, y: ev.clientY });
-        playSound('transition', 0);
+        playHook('back', 'transition', 0);
         return;
       }
       if (tgt.closest('#hdr-lang-seg [data-lang], [data-lang]')) {
@@ -799,7 +1093,8 @@
         fire('click', { x: ev.clientX, y: ev.clientY });
         if (tgt.closest('button, .btn, [role="button"]')) {
           fire('button-any', { x: ev.clientX, y: ev.clientY });
-          playSound('click', 0);
+          if (tgt.closest('.btn-primary, [data-confirm], #sys-reloc-confirm')) playHook('confirm', 'confirm', 0);
+          else playHook('click', 'click', 0);
         }
       }
     }, true);
@@ -834,7 +1129,8 @@
         return;
       }
       if (el.id === 'skin-import-file') { onSkinFile(ev); return; }
-      playSound('click', 0);
+      if (el.matches && el.matches('input[type="checkbox"], select')) playHook('toggle', 'toggle', 0);
+      else playHook('click', 'click', 0);
     }, true);
     document.addEventListener('input', function (ev) {
       var el = ev.target;
@@ -847,15 +1143,46 @@
       if (!tgt || !tgt.closest) return;
       if (tgt.closest('button, .btn, .nav-item, .sys-tab, .card')) {
         fire('hover', { x: ev.clientX, y: ev.clientY });
-        playSound('hover', 0);
+        playHook('focus', 'focus', 0);
       }
     }, true);
     window.addEventListener('resize', function () { resizeParticlesCanvas(); });
+    function firstGesture() {
+      if (state.userGestured) return;
+      state.userGestured = true;
+      if (state.manifest && state.manifest.audio && state.manifest.audio.ambient && soundAllowed('ambient')) {
+        setTimeout(function () { if (soundAllowed('ambient')) sendSound('ambient', 0); }, 80);
+      }
+    }
+    document.addEventListener('pointerdown', firstGesture, true);
+    document.addEventListener('keydown', firstGesture, true);
+    function onReducedMotionChange() {
+      if (!state.manifest) return;
+      applyMotion(state.manifest);
+      if (reducedMotion()) { stopParticles(); drawParticles(0, true); }
+      else if (state.particles) { startParticles(); }
+      if (window.PSShell && typeof window.PSShell.onA11yChange === 'function') window.PSShell.onA11yChange();
+    }
+    if (reducedMq) {
+      try { reducedMq.addEventListener('change', onReducedMotionChange); }
+      catch (_) { try { reducedMq.addListener(onReducedMotionChange); } catch (_) { } }
+    }
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
-        if (state.manifest) { resizeParticlesCanvas(); schedulePoll(); if (!reducedMotion()) startParticles(); }
+        if (window.SkinRenderer && typeof window.SkinRenderer.setPaused === 'function') { try { window.SkinRenderer.setPaused(false); } catch (_) {} }
+        if (state.manifest) {
+          resizeParticlesCanvas();
+          schedulePoll();
+          if (!reducedMotion()) startParticles();
+          if (state.soundOn && state.userGestured && state.manifest.audio && state.manifest.audio.ambient && soundAllowed('ambient')) {
+            sendSound('ambient', 0);
+          }
+        }
       } else {
         stopParticles();
+        stopPoll();
+        if (window.SkinRenderer && typeof window.SkinRenderer.setPaused === 'function') { try { window.SkinRenderer.setPaused(true); } catch (_) {} }
+        if (state.activeId && state.activeId !== 'default' && token()) sendSound('ambient-stop', 0);
       }
     });
     window.addEventListener('pagehide', function () {
@@ -896,6 +1223,8 @@
     refresh: refreshAll,
     fire: fire,
     sound: function (kind, pan) { return sendSound(kind, pan); },
+    hook: function (name, fallback, pan) { playHook(name, fallback || name, pan); },
+    playHook: function (name, fallback, pan) { playHook(name, fallback || name, pan); },
     setTilt: setTilt,
     __test: {
       state: function () {
@@ -917,7 +1246,35 @@
           message: state.message,
           error: state.error,
           hasSettingsCard: !!document.getElementById('sys-skins-field'),
-          cardStatus: (document.getElementById('skin-status') || {}).textContent || ''
+          cardStatus: (document.getElementById('skin-status') || {}).textContent || '',
+          apiVersion: state.catalog && state.catalog.skin_api_version ? state.catalog.skin_api_version : 1,
+          schemaVersion: state.manifest ? (Number(state.manifest.schema_version) || 0) : 0,
+          sourceSchema: state.manifest ? (Number(state.manifest.source_schema) || 0) : 0,
+          tokens: state.manifest ? (state.manifest.tokens || null) : null,
+          motion: state.manifest ? (state.manifest.motion || null) : null,
+          shell: state.manifest ? (state.manifest.shell || null) : null,
+          audioPack: state.manifest && state.manifest.audio ? (state.manifest.audio.ui_pack || null) : null,
+          spatialMode: state.manifest && state.manifest.audio ? (state.manifest.audio.spatial_mode || null) : null,
+          hooks: state.manifest && state.manifest.audio ? (state.manifest.audio.hooks || {}) : {},
+          motionData: document.body ? (document.body.getAttribute('data-motion') || '') : '',
+          motionScreen: document.body ? (document.body.getAttribute('data-motion-screen') || '') : '',
+          density: document.body ? (document.body.getAttribute('data-density') || '') : '',
+          shellLayout: document.body ? (document.body.getAttribute('data-shell-layout') || '') : '',
+          shellHero: document.body ? (document.body.getAttribute('data-shell-hero') || '') : '',
+          sourceSchemaAttr: document.body ? (document.body.getAttribute('data-source-schema') || '') : '',
+          reducedMotion: reducedMotion(),
+          particleCount: state.particlesList.length,
+          cssCard: document.documentElement ? document.documentElement.style.getPropertyValue('--sk-radius-card') : '',
+          cssGlassBlur: document.documentElement ? document.documentElement.style.getPropertyValue('--sk-glass-blur') : '',
+          cssAccentInk: document.documentElement ? document.documentElement.style.getPropertyValue('--skin-accent-ink') : '',
+          cssFocusWidth: document.documentElement ? document.documentElement.style.getPropertyValue('--sk-focus-width') : '',
+          reactionCount: Object.keys(state.lastReaction).length,
+          perfLevel: document.body ? (document.body.getAttribute('data-perf-level') || 'L0') : 'L0',
+          userGestured: state.userGestured,
+          renderer: state.manifest ? (state.manifest.renderer || 'css') : 'css',
+          rendererState: (window.SkinRenderer && typeof window.SkinRenderer.state === 'function') ? window.SkinRenderer.state() : null,
+          sceneMounted: !!state.sceneMounted,
+          rendererError: state.rendererError || ''
         };
       }
     }
