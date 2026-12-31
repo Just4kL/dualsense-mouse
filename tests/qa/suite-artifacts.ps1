@@ -32,7 +32,7 @@ foreach ($rel in $required) {
 }
 
 # Manifest matches files on disk; modules are manifest-driven (app, any
-# extension listed in dist\extensions, hid-driver).
+# extension listed in dist\extensions; hid-driver is optional and excluded from app releases).
 $manifestPath = Join-Path $dist 'update-manifest.json'
 if (Test-Path -LiteralPath $manifestPath) {
     try {
@@ -40,7 +40,7 @@ if (Test-Path -LiteralPath $manifestPath) {
         $modIds = @($m.modules.PSObject.Properties.Name)
         $appOk = ($m.modules.app.version -eq $Version) -and (Test-Path -LiteralPath (Join-Path $dist $m.modules.app.asset))
         Assert-Qa -Name 'manifest_app_version_and_asset' -Condition $appOk -Detail ("app=" + $m.modules.app.version) -Severity 'severe' -Category 'artifacts'
-        Assert-Qa -Name 'manifest_modules_include_extensions' -Condition (($modIds -contains 'swipe-keypad') -and ($modIds -contains 'stt') -and ($modIds -contains 'hid-driver')) -Detail ($modIds -join ',') -Severity 'severe' -Category 'artifacts'
+        Assert-Qa -Name 'manifest_modules_include_extensions' -Condition (($modIds -contains 'swipe-keypad') -and ($modIds -contains 'stt')) -Detail ($modIds -join ',') -Severity 'severe' -Category 'artifacts'
         foreach ($id in $modIds) {
             $mod = $m.modules.$id
             $asset = Join-Path $dist ([string]$mod.asset)

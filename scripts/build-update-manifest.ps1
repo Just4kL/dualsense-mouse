@@ -11,7 +11,9 @@
     dist\DualSenseMouse-<version>-x64.msi    -> module "app"       (must exist)
     dist\extensions\<id>\extension.json      -> module "<id>"      (every extension folder)
     dist\<id>-<ext version>.zip              -> built flat from extension.json "package"
-    dist\dsmvmouse-<driver version>.zip      -> module "hid-driver"
+    dist\dsmvmouse-<driver version>.zip      -> module "hid-driver"  (only with -IncludeDriver;
+                                                the driver is released separately on branch
+                                                extensions/driver and is excluded by default)
     dist\update-manifest.json                -> upload as a release asset
     dist\update-manifest.json.sig            -> mandatory RSA-3072 PSS signature asset
 
@@ -48,6 +50,8 @@ param(
     [ValidateSet('direct', 'free', 'shareware', 'steam')]
     [string]$Edition = 'direct',
     [switch]$SkipModuleZips,
+    [switch]$IncludeDriver,
+    [switch]$RawSignature,
     [string]$TokenDir = '',
     [switch]$NoTokenRotation,
     [int]$TokenValidDays = 0,
@@ -150,30 +154,41 @@ foreach ($d in $extDirs) {
     }
 }
 
-$driverSrcDir = Join-Path $root 'driver\vmouse\x64\Release'
-$infPath = Join-Path $driverSrcDir 'dsmvmouse.inf'
-if (-not (Test-Path -LiteralPath $infPath)) { throw "Missing driver INF: $infPath" }
-$infText = Get-Content -LiteralPath $infPath -Raw -Encoding UTF8
-if ($infText -notmatch 'DriverVer\s*=\s*[^,\r\n]+,\s*([0-9]+(?:\.[0-9]+){1,3})') {
-    throw "Could not parse DriverVer from $infPath"
-}
-$driverFull = $Matches[1]
-$driverVersion = $driverFull
-$dparts = $driverFull.Split('.')
-if ($dparts.Count -eq 4 -and $dparts[3] -eq '0') {
-    $driverVersion = ($dparts[0..2] -join '.')
+# Driver module: off by default. The HID driver is released separately on
+# branch `extensions/driver`; pass -IncludeDriver only when building the
+# driver release line.
+$drvZip = $null
+$driverVersion = $null
+if ($IncludeDriver) {
+    $driverSrcDir = Join-Path $root 'driver\vmouse\x64\Release'
+    $infPath = Join-Path $driverSrcDir 'dsmvmouse.inf'
+    if (-not (Test-Path -LiteralPath $infPath)) { throw "Missing driver INF: $infPath" }
+    $infText = Get-Content -LiteralPath $infPath -Raw -Encoding UTF8
+    if ($infText -notmatch 'DriverVer\s*=\s*[^,\r\n]+,\s*([0-9]+(?:\.[0-9]+){1,3})') {
+        throw "Could not parse DriverVer from $infPath"
+    }
+    $driverFull = $Matches[1]
+    $driverVersion = $driverFull
+    $dparts = $driverFull.Split('.')
+    if ($dparts.Count -eq 4 -and $dparts[3] -eq '0') {
+        $driverVersion = ($dparts[0..2] -join '.')
+    }
+    $drvZip = Join-Path $DistDir "dsmvmouse-$driverVersion.zip"
 }
 
-$drvZip = Join-Path $DistDir "dsmvmouse-$driverVersion.zip"
 if (-not $SkipModuleZips) {
     foreach ($e in $exts) {
         $files = @($e.Files | ForEach-Object { Join-Path $e.Dir $_ })
         New-FlatZip $files $e.Zip
     }
-    $drvFiles = @('dsmvmouse.inf', 'dsmvmouse.dll', 'dsmvmouse.cat') | ForEach-Object { Join-Path $driverSrcDir $_ }
-    New-FlatZip $drvFiles $drvZip
+    if ($IncludeDriver) {
+        $drvFiles = @('dsmvmouse.inf', 'dsmvmouse.dll', 'dsmvmouse.cat') | ForEach-Object { Join-Path $driverSrcDir $_ }
+        New-FlatZip $drvFiles $drvZip
+    }
 }
-foreach ($z in (@($exts | ForEach-Object { $_.Zip }) + @($drvZip))) {
+$moduleZips = @($exts | ForEach-Object { $_.Zip })
+if ($IncludeDriver) { $moduleZips += $drvZip }
+foreach ($z in $moduleZips) {
     if (-not (Test-Path -LiteralPath $z -PathType Leaf)) { throw "Missing module archive: $z (omit -SkipModuleZips or build it first)" }
 }
 
@@ -220,7 +235,9 @@ $modules['app'] = (New-ModuleEntry 'app' $Version $appMsi $null $null)
 foreach ($e in $exts) {
     $modules[$e.Id] = (New-ModuleEntry $e.Id $e.Version $e.Zip $e.MinApp $e.Name)
 }
-$modules['hid-driver'] = (New-ModuleEntry 'hid-driver' $driverVersion $drvZip $null $null)
+if ($IncludeDriver) {
+    $modules['hid-driver'] = (New-ModuleEntry 'hid-driver' $driverVersion $drvZip $null $null)
+}
 $manifest = [ordered]@{
     schema  = 1
     edition = $Edition
@@ -232,23 +249,35 @@ Write-Utf8NoBom $manifestPath ($json + "`n")
 $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
 $sigPath = Join-Path $DistDir 'update-manifest.json.sig'
 $rotated = $false
-if (-not $NoTokenRotation) {
-    $rotated = Sign-ArtifactWithRotatingToken -Path $sigPath -Role 'update' -Domain 'DSM-UPDATE-MANIFEST-V1' -Data $manifestBytes -RootKeyPath $SigningKeyPath -TokenDir $TokenDir -ValidDays $TokenValidDays -RotationDays $TokenRotationDays
-}
-if ($rotated) {
-    $envSig = [System.IO.File]::ReadAllBytes($sigPath)
-    if (-not (Test-EnvelopeSignatureWithRotation $signingRsa 'update' 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $envSig)) {
-        $signingRsa.Dispose()
-        throw 'Internal error: rotating manifest signature verification failed'
-    }
-} else {
+if ($RawSignature) {
+    # Legacy raw 384-byte RSA-PSS signature: accepted by both old (<= rc9.7)
+    # and current clients; used for public GitHub releases.
     $sig = Sign-UpdateData $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes
-    Write-UpdateSignatureFile $sigPath $signingRsa 'update' $sig
+    [System.IO.File]::WriteAllBytes($sigPath, $sig)
     if (-not (Test-UpdateSignature $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $sig)) {
         $signingRsa.Dispose()
-        throw 'Internal error: manifest signature verification failed'
+        throw 'Internal error: raw manifest signature verification failed'
     }
-    Write-Host ("Update manifest signing key id: {0}" -f (Get-SigningKeyId $signingRsa 'update'))
+    Write-Host ("Update manifest signed with raw 384-byte signature, key id: {0}" -f (Get-SigningKeyId $signingRsa 'update'))
+} else {
+    if (-not $NoTokenRotation) {
+        $rotated = Sign-ArtifactWithRotatingToken -Path $sigPath -Role 'update' -Domain 'DSM-UPDATE-MANIFEST-V1' -Data $manifestBytes -RootKeyPath $SigningKeyPath -TokenDir $TokenDir -ValidDays $TokenValidDays -RotationDays $TokenRotationDays
+    }
+    if ($rotated) {
+        $envSig = [System.IO.File]::ReadAllBytes($sigPath)
+        if (-not (Test-EnvelopeSignatureWithRotation $signingRsa 'update' 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $envSig)) {
+            $signingRsa.Dispose()
+            throw 'Internal error: rotating manifest signature verification failed'
+        }
+    } else {
+        $sig = Sign-UpdateData $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes
+        Write-UpdateSignatureFile $sigPath $signingRsa 'update' $sig
+        if (-not (Test-UpdateSignature $signingRsa 'DSM-UPDATE-MANIFEST-V1' $manifestBytes $sig)) {
+            $signingRsa.Dispose()
+            throw 'Internal error: manifest signature verification failed'
+        }
+        Write-Host ("Update manifest signing key id: {0}" -f (Get-SigningKeyId $signingRsa 'update'))
+    }
 }
 $signingRsa.Dispose()
 
@@ -256,7 +285,8 @@ $signingRsa.Dispose()
 $sums = New-Object System.Collections.Generic.List[string]
 $assetNames = @("DualSenseMouse-$Version-win64.zip", "DualSenseMouse-$Version-x64.msi")
 foreach ($e in $exts) { $assetNames += (Split-Path -Leaf $e.Zip) }
-$assetNames += @("dsmvmouse-$driverVersion.zip", 'update-manifest.json', 'update-manifest.json.sig')
+if ($IncludeDriver) { $assetNames += "dsmvmouse-$driverVersion.zip" }
+$assetNames += @('update-manifest.json', 'update-manifest.json.sig')
 foreach ($n in $assetNames) {
     $p = Join-Path $DistDir $n
     if (Test-Path -LiteralPath $p -PathType Leaf) {
