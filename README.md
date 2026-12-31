@@ -7,7 +7,7 @@
 окна, передачей управления играм, анимированными шкурками, собственным
 **Audio Engine** и генеративной музыкой.
 
-**Текущая версия:** `0.2.14-beta.1` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
+**Текущая версия:** `0.2.14-beta.2` (Бета) · Windows 10/11 x64 · Rust + Win32 API · 0-dependency аудио-ядро
 
 > **Состав релиза:** без DOOM (с RC9.8 `doom.exe`/`doom1.wad` не входят в MSI и portable-сборку)
 > и **без драйвера** — виртуальный HID-драйвер развивается и выпускается отдельной
@@ -75,6 +75,26 @@
   [`docs/ROADMAP-PLAYSTATION-OS.md`](docs/ROADMAP-PLAYSTATION-OS.md).
 
 ---
+
+## 🆕 Что нового в 0.2.14-beta.2
+
+- **Пространственный эмбиент (`crates/dsm-audio/src/ambient.rs`):** 5 слоёв —
+  пэд-кровать (5–7 голосов × 3 партиала ±7 центов), саб-дрон, периодические
+  шумовые свеллы, негармонические колокольчики на орбитах, FxBus
+  `ambient-spatial` (Hall/chorus/delay/width/EQ) и циклический мастер
+  (−20 LUFS, safe-peak); бесшовный луп, детерминизм, лады Lydian/Dorian/
+  Aeolian/Pentatonic.
+- **Адаптивная музыка ожидания (`waiting.rs`):** `plan_waiting` —
+  Arrival → Pulse → Drift → Patience (или Arrival → Patience для <8 с;
+  открытый план 4 фазы, `loopable=true`), энтропия фаз не растёт, BPM 60–72
+  от `urgency`; `render_waiting_plan` — мягкие пэды, mallet-ячейки 3–5 нот с
+  ≥30% пауз, свеллы, fade-in/out для конечного ожидания и циклический мастер
+  для открытого; −21 LUFS.
+- **API/UI:** `/api/audio/ambient/render|export|status`,
+  `/api/audio/waiting/render|export|status` (WAV/FLAC); карточка
+  «Generative · Step 3» в «Аудио» — лад/длина лупа эмбиента, ожидание
+  6/12/30 с или открытый луп 30 с, срочность, экспорт WAV, LUFS/true-peak/
+  фазы/события.
 
 ## 🆕 Что нового в 0.2.14-beta.1
 
@@ -183,17 +203,17 @@
 ## 📦 Установка и обновление
 
 Готовые файлы — в [GitHub Releases](https://github.com/Just4kL/dualsense-mouse/releases)
-(тег `v0.2.14-beta.1`, Pre-release):
+(тег `v0.2.14-beta.2`, Pre-release):
 
-- `DualSenseMouse-0.2.14-beta.1-x64.msi` — per-user установщик (WiX, без прав администратора);
-- `DualSenseMouse-0.2.14-beta.1-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
+- `DualSenseMouse-0.2.14-beta.2-x64.msi` — per-user установщик (WiX, без прав администратора);
+- `DualSenseMouse-0.2.14-beta.2-win64.zip` — portable-сборка (**без DOOM и без драйвера**):
   `DualSenseMouse.exe` + `.sig`, `dsm-security.exe` + `.sig`;
 - `swipe-keypad-0.3.2.zip`, `stt-0.2.7.zip` — модули расширений (обновления из
   «Настройки → Обновления»); для Swipe-KeyPad нужен лицензионный токен;
 - `update-manifest.json` + `update-manifest.json.sig`, `SHA256SUMS.txt`.
 
 ```powershell
-msiexec /i dist\DualSenseMouse-0.2.14-beta.1-x64.msi /qn AUTOSTART=0 TRAYSTART=0
+msiexec /i dist\DualSenseMouse-0.2.14-beta.2-x64.msi /qn AUTOSTART=0 TRAYSTART=0
 ```
 
 После запуска настройки открываются в браузере; повторный запуск `DualSenseMouse.exe`
@@ -256,9 +276,10 @@ powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -SkipUnit
 powershell -ExecutionPolicy Bypass -File tests\qa\run-qa.ps1 -Vm
 ```
 
-Текущая база QA `0.2.14-beta.1`: `cargo test --workspace --locked` — 741 passed,
-0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 257/257
-(250 базовых + 4 Tempo Reader + 3 Studio FX/master); `quietloop quick` — PASS.
+Текущая база QA `0.2.14-beta.2`: `cargo test --workspace --locked` — 749 passed,
+0 failed, 5 ignored; `suite-artifacts.ps1` — 27/27; `suite-web-ui.ps1` — 260/260
+(250 базовых + 4 Tempo Reader + 3 Studio FX/master + 3 Generative/Ambient/Waiting);
+`quietloop quick` — PASS.
 Ключи подписи обновлений и лицензий хранятся вне репозитория (`docs/UPDATES.md`).
 
 ---

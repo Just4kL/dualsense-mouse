@@ -18,7 +18,11 @@ use dsm_audio::music::{
     compose_tempo_layers, render_synced_layers, LayerMask, LayerRole, OctaveLock, PhaseAlign,
     Quantize, SyncSpec, SyncedLayerPlan, TempoGrid, TempoLockMode,
 };
+use dsm_audio::ambient::{
+    render_ambient_spatial as render_ambient_core, AmbientMode, AmbientSpatialConfig, SpatialTarget,
+};
 use dsm_audio::mastering::song_studio_preset;
+use dsm_audio::waiting::{render_waiting as render_waiting_core, WaitingConfig};
 use dsm_audio::quality::QualityMetrics;
 use dsm_audio::song::{compose_song, render_song_loop_studio, suggest_style_for_card, SongBrief, SongStyleId};
 use dsm_audio::tempo::{analyze_music as analyze_tempo, TempoReaderConfig, TempoReading};
@@ -177,6 +181,12 @@ fn quality_metrics_json(m: &QualityMetrics) -> Value {
     })
 }
 
+/// Cached generative bed (ambient or waiting) for status/export.
+struct GenerativeSession {
+    buffer: AudioBuffer,
+    report: Value,
+}
+
 pub struct AudioService {
     player: Option<Player>,
     volume: f32,
@@ -196,6 +206,10 @@ pub struct AudioService {
     music_last_error: Option<String>,
     studio_session: Option<StudioSession>,
     studio_last_error: Option<String>,
+    ambient_session: Option<GenerativeSession>,
+    waiting_session: Option<GenerativeSession>,
+    ambient_last_error: Option<String>,
+    waiting_last_error: Option<String>,
 }
 
 impl Default for AudioService {
@@ -226,6 +240,10 @@ impl AudioService {
             music_last_error: None,
             studio_session: None,
             studio_last_error: None,
+            ambient_session: None,
+            waiting_session: None,
+            ambient_last_error: None,
+            waiting_last_error: None,
         }
     }
 
@@ -1283,6 +1301,207 @@ impl AudioService {
         }
     }
 
+    pub fn ambient_status_json(&self) -> Value {
+        json!({
+            "schema": "dsm.audio.ambient.status.v1",
+            "prepared": self.ambient_session.is_some(),
+            "report": self.ambient_session.as_ref().map(|s| s.report.clone()).unwrap_or(Value::Null),
+            "last_error": self.ambient_last_error,
+        })
+    }
+
+    pub fn waiting_status_json(&self) -> Value {
+        json!({
+            "schema": "dsm.audio.waiting.status.v1",
+            "prepared": self.waiting_session.is_some(),
+            "report": self.waiting_session.as_ref().map(|s| s.report.clone()).unwrap_or(Value::Null),
+            "last_error": self.waiting_last_error,
+        })
+    }
+
+    /// Renders a stereo spatial ambient loop (Step 3) and caches it for export.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_ambient_bed(
+        &mut self,
+        seed: Option<u64>,
+        mode: Option<&str>,
+        duration_seconds: Option<f32>,
+        density: Option<f32>,
+        motion: Option<f32>,
+        brightness: Option<f32>,
+        lufs_target: Option<f32>,
+    ) -> Result<Value, String> {
+        let result = (|| -> Result<Value, String> {
+            let mode = match mode.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(m) => AmbientMode::parse(m)
+                    .ok_or_else(|| format!("Неизвестный лад: {m} (lydian/dorian/aeolian/pentatonic)"))?,
+                None => AmbientMode::Lydian,
+            };
+            let cfg = AmbientSpatialConfig {
+                seed: seed.unwrap_or(1),
+                sample_rate: 48_000,
+                duration_seconds: duration_seconds.unwrap_or(16.0).clamp(8.0, 60.0),
+                root_midi: 50,
+                mode,
+                density: density.unwrap_or(0.35).clamp(0.0, 1.0),
+                motion: motion.unwrap_or(0.40).clamp(0.0, 1.0),
+                brightness: brightness.unwrap_or(0.45).clamp(0.0, 1.0),
+                width: 0.85,
+                reverb_mix: 0.45,
+                target: SpatialTarget::Stereo,
+                lufs_target: Some(lufs_target.unwrap_or(-20.0).clamp(-40.0, -10.0)),
+            };
+            cfg.validate().map_err(|e| format!("Ambient: {e}"))?;
+            let started = std::time::Instant::now();
+            let (buffer, rep) = render_ambient_core(cfg).map_err(|e| format!("Ambient-рендер: {e}"))?;
+            let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let report = json!({
+                "schema": "dsm.audio.ambient.v1",
+                "mode": cfg.mode.id(),
+                "seed": cfg.seed,
+                "duration_seconds": cfg.duration_seconds,
+                "lufs_target": cfg.lufs_target,
+                "frames": rep.frames,
+                "events": rep.events,
+                "layers": rep.layers,
+                "true_peak_4x": rep.true_peak_4x,
+                "integrated_lufs": rep.integrated_lufs,
+                "render_ms": render_ms,
+                "audio": {"rate": buffer.sample_rate(), "channels": buffer.channels(), "peak": buffer.peak(), "rms": buffer.rms(), "loop_frames": buffer.frames()},
+            });
+            self.ambient_session = Some(GenerativeSession { buffer, report: report.clone() });
+            Ok(report)
+        })();
+        match &result {
+            Ok(_) => self.ambient_last_error = None,
+            Err(e) => self.ambient_last_error = Some(e.clone()),
+        }
+        result
+    }
+
+    /// Renders adaptive waiting music (finite expected wait or open-ended loop).
+    pub fn render_waiting_bed(
+        &mut self,
+        seed: Option<u64>,
+        expected_seconds: Option<f32>,
+        open_ended: bool,
+        max_seconds: Option<f32>,
+        urgency: Option<f32>,
+        lufs_target: Option<f32>,
+    ) -> Result<Value, String> {
+        let result = (|| -> Result<Value, String> {
+            let cfg = WaitingConfig {
+                seed: seed.unwrap_or(1),
+                sample_rate: 48_000,
+                expected_seconds: if open_ended { None } else { Some(expected_seconds.unwrap_or(12.0).clamp(1.0, 120.0)) },
+                max_seconds: max_seconds.unwrap_or(30.0).clamp(30.0, 120.0),
+                urgency: urgency.unwrap_or(0.30).clamp(0.0, 1.0),
+                target: SpatialTarget::Stereo,
+                lufs_target: Some(lufs_target.unwrap_or(-21.0).clamp(-40.0, -10.0)),
+                fade_ms: 350,
+            };
+            cfg.validate().map_err(|e| format!("Waiting: {e}"))?;
+            if let Some(e) = cfg.expected_seconds {
+                if e > cfg.max_seconds {
+                    return Err(format!("Ожидаемое время {e} с больше max_seconds {}", cfg.max_seconds));
+                }
+            }
+            let plan = dsm_audio::waiting::plan_waiting(cfg.expected_seconds, cfg.urgency, cfg.max_seconds)
+                .map_err(|e| format!("Waiting-план: {e}"))?;
+            let started = std::time::Instant::now();
+            let (buffer, rep) = render_waiting_core(cfg).map_err(|e| format!("Waiting-рендер: {e}"))?;
+            let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let phases: Vec<Value> = plan.phases.iter().map(|p| json!({
+                "kind": p.kind.id(),
+                "start_s": p.start_s,
+                "end_s": p.end_s,
+                "entropy": p.entropy,
+                "event_density": p.event_density,
+                "brightness": p.brightness,
+                "pulse": p.pulse,
+                "width": p.width,
+            })).collect();
+            let report = json!({
+                "schema": "dsm.audio.waiting.v1",
+                "seed": cfg.seed,
+                "bpm": plan.bpm,
+                "total_seconds": plan.total_seconds,
+                "loopable": plan.loopable,
+                "phases": phases,
+                "phase_count": rep.phases,
+                "events": rep.events,
+                "frames": rep.frames,
+                "lufs_target": cfg.lufs_target,
+                "true_peak_4x": rep.true_peak_4x,
+                "integrated_lufs": rep.integrated_lufs,
+                "render_ms": render_ms,
+                "audio": {"rate": buffer.sample_rate(), "channels": buffer.channels(), "peak": buffer.peak(), "rms": buffer.rms()},
+            });
+            self.waiting_session = Some(GenerativeSession { buffer, report: report.clone() });
+            Ok(report)
+        })();
+        match &result {
+            Ok(_) => self.waiting_last_error = None,
+            Err(e) => self.waiting_last_error = Some(e.clone()),
+        }
+        result
+    }
+
+    fn export_generative(
+        session: Option<&GenerativeSession>,
+        missing: &str,
+        base: &str,
+        container: AudioExportContainer,
+        format: AudioExportFormat,
+        bits: Option<u8>,
+    ) -> Result<(Vec<u8>, Value), String> {
+        let session = session.ok_or_else(|| missing.to_string())?;
+        let buffer = &session.buffer;
+        match container {
+            AudioExportContainer::Wav => {
+                let dither = if format == AudioExportFormat::F32 { Dither::None } else { Dither::Tpdf { seed: DITHER_SEED } };
+                let bytes = encode_wav(buffer, format.sample_format(), WavWriteOptions::with_dither(dither))
+                    .map_err(|e| format!("WAV encode: {e}"))?;
+                let filename = format!("{base}.wav");
+                let meta = json!({
+                    "container": "wav", "format": format.id(), "rate": buffer.sample_rate(), "channels": buffer.channels(),
+                    "frames": buffer.frames(), "duration_seconds": buffer.duration_seconds(), "bytes": bytes.len(),
+                    "peak": buffer.peak(), "true_peak": true_peak_4x(buffer), "lufs": integrated_lufs(buffer),
+                    "filename": filename,
+                });
+                Ok((bytes, meta))
+            }
+            AudioExportContainer::Flac => {
+                let resolved = bits.unwrap_or(match format {
+                    AudioExportFormat::U8 => 8,
+                    AudioExportFormat::I16 => 16,
+                    AudioExportFormat::I32 | AudioExportFormat::F32 => 24,
+                });
+                if !matches!(resolved, 8 | 16 | 24) {
+                    return Err("Разрядность FLAC должна быть 8, 16 или 24 бит".into());
+                }
+                let options = FlacEncodeOptions { bits_per_sample: resolved, ..FlacEncodeOptions::default() };
+                let bytes = encode_flac_with_options(buffer, options).map_err(|e| format!("FLAC encode: {e}"))?;
+                let filename = format!("{base}.flac");
+                let meta = json!({
+                    "container": "flac", "format": format!("flac{resolved}"), "bits": resolved,
+                    "rate": buffer.sample_rate(), "channels": buffer.channels(), "frames": buffer.frames(),
+                    "duration_seconds": buffer.duration_seconds(), "bytes": bytes.len(), "peak": buffer.peak(),
+                    "true_peak": true_peak_4x(buffer), "lufs": integrated_lufs(buffer), "filename": filename,
+                });
+                Ok((bytes, meta))
+            }
+        }
+    }
+
+    pub fn export_ambient_bed(&self, container: AudioExportContainer, format: AudioExportFormat, bits: Option<u8>) -> Result<(Vec<u8>, Value), String> {
+        Self::export_generative(self.ambient_session.as_ref(), "Ambient ещё не отрендерен", "ambient-spatial", container, format, bits)
+    }
+
+    pub fn export_waiting_bed(&self, container: AudioExportContainer, format: AudioExportFormat, bits: Option<u8>) -> Result<(Vec<u8>, Value), String> {
+        Self::export_generative(self.waiting_session.as_ref(), "Waiting ещё не отрендерен", "waiting", container, format, bits)
+    }
+
     /// Loads WAV or MIDI bytes; never opens the output device.
     pub fn load(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
@@ -2275,6 +2494,63 @@ mod tests {
         assert!(service.seek(1.0).is_err());
         service.stop();
         assert_eq!(service.status_json()["playback"]["volume"], 1.25);
+    }
+
+    #[test]
+    fn ambient_and_waiting_generative_roundtrip() {
+        let mut service = AudioService::new();
+        assert_eq!(service.ambient_status_json()["prepared"], false);
+        assert_eq!(service.waiting_status_json()["prepared"], false);
+        assert!(service.export_ambient_bed(AudioExportContainer::Wav, AudioExportFormat::I16, None).is_err());
+        assert!(service.export_waiting_bed(AudioExportContainer::Wav, AudioExportFormat::I16, None).is_err());
+        assert!(service.render_ambient_bed(None, Some("nope"), None, None, None, None, None).is_err());
+
+        let amb = service.render_ambient_bed(Some(42), Some("lydian"), Some(8.0), Some(0.45), Some(0.4), Some(0.5), Some(-20.0)).unwrap();
+        assert_eq!(amb["schema"], "dsm.audio.ambient.v1");
+        assert_eq!(amb["mode"], "lydian");
+        assert_eq!(amb["frames"], 8 * 48_000);
+        assert!(amb["events"].as_u64().unwrap() >= 1);
+        assert_eq!(amb["layers"], 5);
+        assert!(amb["true_peak_4x"].as_f64().unwrap() <= 0.96);
+        assert!(amb["audio"]["peak"].as_f64().unwrap() <= 0.950001);
+        assert!((amb["integrated_lufs"].as_f64().unwrap() - (-20.0)).abs() < 3.0);
+        assert_eq!(service.ambient_status_json()["prepared"], true);
+        let (wav, meta) = service.export_ambient_bed(AudioExportContainer::Wav, AudioExportFormat::I16, None).unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(meta["filename"], "ambient-spatial.wav");
+        let (flac, fmeta) = service.export_ambient_bed(AudioExportContainer::Flac, AudioExportFormat::I16, Some(16)).unwrap();
+        assert_eq!(&flac[0..4], b"fLaC");
+        assert_eq!(fmeta["filename"], "ambient-spatial.flac");
+
+        // Waiting finite (8 s) and open-ended (30 s) plans.
+        let wait = service.render_waiting_bed(Some(7), Some(6.0), false, Some(30.0), Some(0.35), Some(-21.0)).unwrap();
+        assert_eq!(wait["schema"], "dsm.audio.waiting.v1");
+        assert_eq!(wait["loopable"], false);
+        assert_eq!(wait["frames"], 6 * 48_000);
+        assert_eq!(wait["phase_count"], 2);
+        let phases = wait["phases"].as_array().unwrap();
+        assert_eq!(phases.len(), 2);
+        assert!(phases[1]["entropy"].as_f64().unwrap() <= phases[0]["entropy"].as_f64().unwrap());
+        assert!(wait["bpm"].as_f64().unwrap() >= 60.0 && wait["bpm"].as_f64().unwrap() <= 72.0);
+        assert!(wait["true_peak_4x"].as_f64().unwrap() <= 0.96);
+        assert!(wait["audio"]["peak"].as_f64().unwrap() <= 0.950001);
+        let (wwav, wmeta) = service.export_waiting_bed(AudioExportContainer::Wav, AudioExportFormat::I16, None).unwrap();
+        assert_eq!(&wwav[0..4], b"RIFF");
+        assert_eq!(wmeta["filename"], "waiting.wav");
+
+        let open = service.render_waiting_bed(Some(8), None, true, Some(30.0), Some(0.3), None).unwrap();
+        assert_eq!(open["loopable"], true);
+        assert_eq!(open["phase_count"], 4);
+        assert_eq!(open["frames"], 30 * 48_000);
+        let open_phases = open["phases"].as_array().unwrap();
+        assert_eq!(open_phases.len(), 4);
+        for w in open_phases.windows(2) {
+            assert!(w[1]["entropy"].as_f64().unwrap() <= w[0]["entropy"].as_f64().unwrap() + 1e-6);
+        }
+        assert_eq!(service.waiting_status_json()["prepared"], true);
+        // Invalid expected wait > max_seconds fails without losing the previous session.
+        assert!(service.render_waiting_bed(None, Some(60.0), false, Some(30.0), None, None).is_err());
+        assert_eq!(service.waiting_status_json()["report"]["loopable"], true);
     }
 
     #[test]

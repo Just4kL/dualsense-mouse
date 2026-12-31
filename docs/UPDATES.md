@@ -1597,3 +1597,24 @@ Authentication для внутренней ротации токена подп�
   API `POST /api/audio/studio/render|export`, `GET /api/audio/studio/status`,
   карточка «Studio FX · Master» в «Аудио» (пресет, LUFS до/после, цель,
   true-peak, пик, драйв, FX-хвост, экспорт WAV/FLAC). Отчёт `dsm.audio.studio.v1`.
+
+## Пространственный эмбиент и музыка ожидания (0.2.14-beta.2)
+
+- **`crates/dsm-audio/src/ambient.rs`**: `AmbientSpatialConfig`/`AmbientMode`
+  (Lydian/Dorian/Aeolian/Pentatonic), `render_ambient_spatial`: пэд-кровать
+  5–7 голосов ×3 партиала (±7 центов), саб-дрон, периодические шумовые
+  свеллы, негармонические колокольчики (1/2.76/5.40/8.93) на орбитах,
+  FxBus `ambient-spatial` (Hall/chorus/delay/width/EQ) → сворачивание хвоста
+  по модулю лупа → `MasterChain::process_cyclic_with_report` (цель −20 LUFS).
+  `AmbientSpatialReport { frames, events, layers, true_peak_4x, integrated_lufs }`.
+- **`crates/dsm-audio/src/waiting.rs`**: `plan_waiting` (4 фазы Arrival →
+  Pulse → Drift → Patience; 2 фазы для <8 с; открытый план 4 фазы,
+  `loopable=true`; энтропия не растёт; BPM 60–72 от urgency),
+  `render_waiting`/`render_waiting_plan` (пэды, mallet-ячейки 3–5 нот с ≥30%
+  пауз, свеллы, fade-in/out для конечного ожидания, циклический мастер и
+  сворачивание хвоста для открытого; −21 LUFS).
+- **Хост/API/UI:** `AudioService::{render_ambient_bed, render_waiting_bed,
+  export_ambient_bed, export_waiting_bed, ambient_status_json,
+  waiting_status_json}`; маршруты `/api/audio/ambient/*` и
+  `/api/audio/waiting/*` (render/export/status); карточка «Generative · Step 3»
+  в экране «Аудио». 5.1-варианты — Шаг 4 (`surround.rs`).

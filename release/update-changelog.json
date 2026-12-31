@@ -3,6 +3,15 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.14-beta.2",
+        "date": "2026-12-31",
+        "notes": [
+          "Пространственный эмбиент (crates/dsm-audio/src/ambient.rs): 5 слоёв (пэд-кровать с detune ±7 центов, саб-дрон, периодические шумовые свеллы, негармонические колокольчики на орбитах, FxBus ambient-spatial + циклический мастер −20 LUFS); бесшовный луп, детерминизм, safe-peak.",
+          "Адаптивная музыка ожидания (waiting.rs): plan_waiting (Arrival→Pulse→Drift→Patience, Arrival→Patience для <8 с, открытый луп 4 фазы, энтропия не растёт, BPM 60–72 от urgency), render_waiting/render_waiting_plan (мягкие mallet-ячейки с ≥30% пауз, пэды, свеллы, fade-in/out для конечного ожидания, циклический мастер для открытого, −21 LUFS).",
+          "API/UI: /api/audio/ambient/render|export|status, /api/audio/waiting/render|export|status; карточка Generative · Step 3 в «Аудио» (режим/длина эмбиента, 6/12/30 с или открытый луп ожидания, срочность, WAV-экспорт, LUFS/true-peak/фазы); 749 unit-тестов passed; QA 260/260 web-ui, 27/27 artifacts; релиз без DOOM/драйвера."
+        ]
+      },
+      {
         "version": "0.2.14-beta.1",
         "date": "2026-12-31",
         "notes": [

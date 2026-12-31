@@ -111,6 +111,12 @@ release notes, сборка и подпись EXE/MSI/portable (2 exe + 2 под
   limiter, отчёт pre/post), `render_orchestra_raw` + `render_song_loop_studio`,
   `AudioService`/API `/api/audio/studio/*` и карточка Studio FX · Master в UI;
   QA «до/после»; релиз `v0.2.14-beta.1` опубликован.
-- **Шаг 3 (0.2.14-beta.2) — СЛЕДУЮЩИЙ:** пространственный эмбиент
-  (`ambient.rs`) и адаптивная музыка ожидания (`waiting.rs`).
-- **Шаги 4–10:** запланированы, выполняются строго по цепочке после Шага 3.
+- **Шаг 3 (0.2.14-beta.2) — ЗАВЕРШЁН:** `ambient.rs` (5 слоёв, FxBus,
+  циклический мастер −20 LUFS, бесшовный луп) и `waiting.rs` (`plan_waiting`,
+  4/2 фазы, энтропия не растёт, BPM 60–72, `render_waiting_plan`, fade/loop),
+  `AudioService`/API `/api/audio/ambient/*` + `/api/audio/waiting/*`, карточка
+  «Generative · Step 3» в UI; QA; релиз `v0.2.14-beta.2` опубликован.
+- **Шаг 4 (0.2.14-beta.3) — СЛЕДУЮЩИЙ:** surround 5.1 ITU-R BS.775
+  (`surround.rs`:апмикс/даунмикс, bass management, 6-канальный WAV,
+  `SurroundBuffer`/метрики/валидация, API).
+- **Шаги 5–10:** запланированы, выполняются строго по цепочке после Шага 4.
