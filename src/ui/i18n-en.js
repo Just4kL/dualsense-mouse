@@ -2012,5 +2012,18 @@ Object.assign(window.DSM_I18N_EN || (window.DSM_I18N_EN = {}), {
   "До доли / такта": "To beat / bar",
   "Грув": "Groove",
   "Слой": "Layer",
-  "Длина лупа": "Loop length"
+  "Длина лупа": "Loop length",
+  "Студийные эффекты и мастер": "Studio effects and master",
+  "Рендерит песню выбранного стиля через студийную FX-цепочку (EQ, компрессор, сатурация, хорус, дилэй, FDN-реверб) и мастер (glue, LUFS, safe-master). Офлайн, 48 кГц.": "Renders a song of the selected style through the studio FX chain (EQ, compressor, saturation, chorus, delay, FDN reverb) and master (glue, LUFS, safe-master). Offline, 48 kHz.",
+  "Стиль песни": "Song style",
+  "Рендер Studio (FX + мастер)": "Render Studio (FX + master)",
+  "Скачать WAV Studio": "Download Studio WAV",
+  "Пресет": "Preset",
+  "LUFS до / после": "LUFS before / after",
+  "Цель LUFS": "LUFS target",
+  "True-peak после": "True-peak after",
+  "Пик сэмпла": "Sample peak",
+  "Драйв": "Drive",
+  "FX-хвост": "FX tail",
+  "Рендер": "Render"
 });

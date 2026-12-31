@@ -356,6 +356,11 @@
     _musicRefreshing: false,
     musicMessage: '',
     musicMessageAt: 0,
+    studio: null,
+    studioBusy: false,
+    _studioRefreshing: false,
+    studioMessage: '',
+    studioMessageAt: 0,
     about: null,
     aboutLoading: false,
     aboutError: '',
@@ -7049,11 +7054,42 @@
             '<div><dt>Длина лупа</dt><dd data-music-out="loop">—</dd></div>' +
           '</dl>' +
           '<p class="hint audio-message" data-music-out="message" role="status"></p>' +
+        '</div>' +
+        '<div class="card audio-card" id="studio-fx-card">' +
+          '<div class="card-head">' +
+            '<div>' +
+              '<div class="eyebrow">Studio FX · Master</div>' +
+              '<h2 class="card-title">Студийные эффекты и мастер</h2>' +
+              '<p class="card-desc">Рендерит песню выбранного стиля через студийную FX-цепочку (EQ, компрессор, сатурация, хорус, дилэй, FDN-реверб) и мастер (glue, LUFS, safe-master). Офлайн, 48 кГц.</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="audio-tempo-bar">' +
+            '<label>Стиль песни<select class="select" data-studio-style>' +
+              '<option value="racer">Racer · Synthwave</option>' +
+              '<option value="toon">Toon · Polka</option>' +
+              '<option value="kitchen">Kitchen · Disco-Funk</option>' +
+              '<option value="ocean">Ocean · Cinematic</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-studio-render>Рендер Studio (FX + мастер)</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-studio-export>Скачать WAV Studio</button>' +
+          '</div>' +
+          '<dl class="audio-meta audio-tempo-meta">' +
+            '<div><dt>Пресет</dt><dd data-studio-out="preset">—</dd></div>' +
+            '<div><dt>LUFS до / после</dt><dd data-studio-out="lufs">—</dd></div>' +
+            '<div><dt>Цель LUFS</dt><dd data-studio-out="target">—</dd></div>' +
+            '<div><dt>True-peak после</dt><dd data-studio-out="truepeak">—</dd></div>' +
+            '<div><dt>Пик сэмпла</dt><dd data-studio-out="peak">—</dd></div>' +
+            '<div><dt>Драйв</dt><dd data-studio-out="drive">—</dd></div>' +
+            '<div><dt>FX-хвост</dt><dd data-studio-out="tail">—</dd></div>' +
+            '<div><dt>Рендер</dt><dd data-studio-out="render">—</dd></div>' +
+          '</dl>' +
+          '<p class="hint audio-message" data-studio-out="message" role="status"></p>' +
         '</div>';
       host.dataset.ready = '1';
     }
     refreshAudioStatus(false);
     refreshMusicStatus(true);
+    refreshStudioStatus(true);
     startAudioPolling();
   }
 
@@ -7184,7 +7220,136 @@
     } finally {
       state._audioRefreshing = false;
     }
-    if (state.screen === 'audio') refreshMusicStatus(true);
+    if (state.screen === 'audio') { refreshMusicStatus(true); refreshStudioStatus(true); }
+  }
+
+  async function refreshStudioStatus(silent) {
+    if (state._studioRefreshing) return;
+    state._studioRefreshing = true;
+    try {
+      const data = await api('/api/audio/studio/status');
+      if (data && data.studio) {
+        const prev = JSON.stringify(state.studio);
+        state.studio = data.studio;
+        if (prev !== JSON.stringify(state.studio) || !silent) updateStudioDom();
+        else updateStudioControls();
+      }
+    } catch (err) {
+      if (!silent && !err.unauthorized) setStudioMessage(err.message || pmL('Studio FX недоступен', 'Studio FX is unavailable'));
+    } finally {
+      state._studioRefreshing = false;
+    }
+  }
+
+  function setStudioMessage(text) {
+    state.studioMessage = text || '';
+    state.studioMessageAt = Date.now();
+    const el = document.querySelector('#studio-fx-card [data-studio-out="message"]');
+    if (el) el.textContent = state.studioMessage;
+  }
+
+  function studioMetrics(r) {
+    const rep = r || {};
+    const layer = rep.layer || null;
+    // Studio status keeps the report under `report`; direct render returns it at top level.
+    return rep.report || rep;
+  }
+
+  function updateStudioControls() {
+    const host = $('#studio-fx-card');
+    if (!host) return;
+    const busy = !!state.studioBusy || !!state.audioBusy;
+    host.querySelectorAll('[data-studio-render]').forEach(function (b) { b.disabled = busy; });
+    host.querySelectorAll('[data-studio-export]').forEach(function (b) { b.disabled = busy || !(state.studio && state.studio.prepared); });
+    host.querySelectorAll('select').forEach(function (s) { s.disabled = busy; });
+    // API `last_error` stays in status/log (not auto-displayed): UI messages
+    // are localized explicitly, so English mode never shows raw Russian errors.
+    const msg = state.studioMessage || '';
+    const el = host.querySelector('[data-studio-out="message"]');
+    if (el) el.textContent = msg;
+  }
+
+  function updateStudioDom() {
+    const host = $('#studio-fx-card');
+    if (!host) return;
+    const rep = studioMetrics(state.studio);
+    const master = (rep && rep.master) || null;
+    const post = master && master.post ? master.post : null;
+    const pre = master && master.pre ? master.pre : null;
+    const set = function (slot, text) {
+      const el = host.querySelector('[data-studio-out="' + slot + '"]');
+      if (el) el.textContent = text;
+    };
+    if (rep && master) {
+      set('preset', String(rep.fx_preset || '—') + ' · ' + String(rep.style || '') + ' · ' + String(rep.bpm || '') + ' BPM');
+      set('lufs', (pre && pre.integrated_lufs !== null && pre.integrated_lufs !== undefined ? Number(pre.integrated_lufs).toFixed(2) : '—') + ' / ' + (post && post.integrated_lufs !== null && post.integrated_lufs !== undefined ? Number(post.integrated_lufs).toFixed(2) : '—') + ' LUFS');
+      set('target', master.target_lufs !== null && master.target_lufs !== undefined ? Number(master.target_lufs).toFixed(1) + ' LUFS' : '—');
+      set('truepeak', post ? Number(post.true_peak_4x || 0).toFixed(3) : '—');
+      set('peak', post ? Number(post.sample_peak || 0).toFixed(3) : '—');
+      set('drive', Number(master.drive_gain || 0).toFixed(3) + '×');
+      set('tail', rep.fx_tail_frames ? (Number(rep.fx_tail_frames) / 48).toFixed(0) + ' ' + pmL('мс', 'ms') : '—');
+      set('render', (Number(rep.render_ms) || 0) + ' ' + pmL('мс', 'ms') + ' · ' + (rep.loop_frames || 0) + pmL(' кадров', ' frames'));
+    } else {
+      ['preset', 'lufs', 'target', 'truepeak', 'peak', 'drive', 'tail', 'render'].forEach(function (k) { set(k, '—'); });
+    }
+    updateStudioControls();
+  }
+
+  async function renderStudioSong() {
+    const host = $('#studio-fx-card');
+    if (!host || state.studioBusy || state.audioBusy) return;
+    const styleSel = host.querySelector('[data-studio-style]');
+    state.studioBusy = true;
+    setStudioMessage('');
+    updateStudioControls();
+    try {
+      const data = await api('/api/audio/studio/render', { method: 'POST', body: { style: styleSel ? styleSel.value : 'racer', seed: 7, bars: 8 } });
+      if (data && data.studio) state.studio = data.studio;
+      setStudioMessage(pmL('Studio-рендер готов: FX и мастер применены', 'Studio render ready: FX and master applied'));
+      updateStudioDom();
+    } catch (err) {
+      if (!err.unauthorized) setStudioMessage(err.message || pmL('Studio-рендер не выполнен', 'Studio render failed'));
+    } finally {
+      state.studioBusy = false;
+      updateStudioDom();
+    }
+  }
+
+  async function downloadStudioLayer() {
+    const host = $('#studio-fx-card');
+    if (!host || state.studioBusy || state.audioBusy) return;
+    state.studioBusy = true;
+    setStudioMessage('');
+    updateStudioControls();
+    try {
+      const res = await fetch('/api/audio/studio/export', {
+        method: 'POST',
+        headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ container: 'wav', format: 'i16' }), cache: 'no-store', credentials: 'omit'
+      });
+      if (res.status === 401) { sessionExpired(); return; }
+      const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+      if (!res.ok || ctype.indexOf('audio/') !== 0) {
+        let msg = pmL('Ошибка экспорта (HTTP ', 'Export failed (HTTP ') + res.status + ')';
+        try { const data = await res.json(); if (data && data.error) msg = data.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      const cd = res.headers.get('Content-Disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const filename = match ? match[1] : 'studio.wav';
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = filename;
+      document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+      setStudioMessage(pmL('Сохранено: ', 'Saved: ') + filename + ' (' + blob.size + ' ' + pmL('байт', 'bytes') + ')');
+    } catch (err) {
+      setStudioMessage(err.message || pmL('Экспорт Studio не выполнен', 'Studio export failed'));
+    } finally {
+      state.studioBusy = false;
+      updateStudioControls();
+    }
   }
 
   async function refreshMusicStatus(silent) {
@@ -7429,8 +7594,10 @@
   function onAudioClick(e) {
     const host = $('#screen-audio');
     if (!host || !host.contains(e.target)) return;
-    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export]');
+    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export],[data-studio-render],[data-studio-export]');
     if (!act) return;
+    if (act.hasAttribute('data-studio-render')) { renderStudioSong(); return; }
+    if (act.hasAttribute('data-studio-export')) { downloadStudioLayer(); return; }
     if (act.hasAttribute('data-music-analyze')) { state.musicMessage = ''; musicAction('/api/music/analyze', {}); return; }
     if (act.hasAttribute('data-music-prepare')) {
       const styleSel = host.querySelector('[data-music-style]');

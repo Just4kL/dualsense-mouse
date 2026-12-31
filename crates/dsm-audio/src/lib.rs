@@ -240,6 +240,8 @@ pub mod sample;
 pub mod song;
 pub mod tempo;
 pub mod music;
+pub mod fx;
+pub mod mastering;
 pub mod sound_pack;
 pub mod spu;
 pub mod synth;

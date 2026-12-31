@@ -99,8 +99,18 @@ release notes, сборка и подпись EXE/MSI/portable (2 exe + 2 под
 
 ## Текущий прогресс
 
-- **Шаг 1 (0.2.13-beta.3):** код Tempo Reader (`tempo.rs`), tempo-locked слой
-  (`music.rs`), `SongBrief::from_audio_analysis`, `AudioService`/API/UI,
-  unit-тесты и QA-сценарии добавлены; 730 unit passed; идут финальные
-  артефакты/QA/релиз (см. `docs/release-notes-0.2.13-beta.3.md`).
-- **Шаги 2–10:** запланированы, ожидают завершения предыдущего шага.
+- **Шаг 1 (0.2.13-beta.3) — ЗАВЕРШЁН:** Tempo Reader (`tempo.rs`),
+  tempo-locked слой (`music.rs`), `SongBrief::from_audio_analysis`,
+  `AudioService`/API/UI, unit-тесты и QA добавлены; 730 unit passed, artifacts
+  27/27, web-ui 254/254, quickloop quick PASS; релиз
+  `v0.2.13-beta.3` опубликован (GitHub pre-release), ветка
+  `extensions/driver` синхронизирована; см. `docs/release-notes-0.2.13-beta.3.md`.
+- **Шаг 2 (0.2.14-beta.1) — ЗАВЕРШЁН:** `fx.rs` (EQ, компрессор/sidechain,
+  ADAA1-сатурация, хорус, BPM-дилей, 8-линейный FDN-реверб, M/S-width,
+  4 стилевых пресета), `mastering.rs` (MasterChain, auto-LUFS, cyclic
+  limiter, отчёт pre/post), `render_orchestra_raw` + `render_song_loop_studio`,
+  `AudioService`/API `/api/audio/studio/*` и карточка Studio FX · Master в UI;
+  QA «до/после»; релиз `v0.2.14-beta.1` опубликован.
+- **Шаг 3 (0.2.14-beta.2) — СЛЕДУЮЩИЙ:** пространственный эмбиент
+  (`ambient.rs`) и адаптивная музыка ожидания (`waiting.rs`).
+- **Шаги 4–10:** запланированы, выполняются строго по цепочке после Шага 3.

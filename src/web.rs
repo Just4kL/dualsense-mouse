@@ -2785,6 +2785,93 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                 Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
             }
         }
+        ("GET", "/api/audio/studio/status") => {
+            let result = shared
+                .audio
+                .lock()
+                .map(|audio| audio.studio_status_json())
+                .map_err(|_| "Audio Engine недоступен".to_string());
+            match result {
+                Ok(studio) => send_json(stream, 200, &json!({"ok": true, "studio": studio})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/audio/studio/render") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                style: Option<String>,
+                #[serde(default)]
+                seed: Option<u64>,
+                #[serde(default)]
+                bars: Option<u16>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let style = body.style.unwrap_or_else(|| "racer".to_string());
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    let report = audio.render_studio_song(&style, body.seed, body.bars)?;
+                    Ok((report, audio.studio_status_json()))
+                });
+            match result {
+                Ok((report, status)) => send_json(stream, 200, &json!({"ok": true, "report": report, "studio": status})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/audio/studio/export") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                container: Option<String>,
+                #[serde(default)]
+                format: Option<String>,
+                #[serde(default)]
+                bits: Option<u8>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let container = crate::audio_service::AudioExportContainer::parse(
+                body.container.as_deref().unwrap_or("wav"),
+            )
+            .map_err(|e| (400, e))?;
+            let format = crate::audio_service::AudioExportFormat::parse(
+                body.format.as_deref().unwrap_or("i16"),
+            )
+            .map_err(|e| (400, e))?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|audio| audio.export_studio_loop(container, format, body.bits));
+            match result {
+                Ok((bytes, meta)) => {
+                    let flac = container == crate::audio_service::AudioExportContainer::Flac;
+                    let filename = meta["filename"]
+                        .as_str()
+                        .unwrap_or(if flac { "studio.flac" } else { "studio.wav" })
+                        .to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(
+                        stream,
+                        200,
+                        if flac { "audio/flac" } else { "audio/wav" },
+                        &bytes,
+                        &[("Content-Disposition", &disposition)],
+                    );
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
         ("POST", "/api/audio/export-midi") => {
             let result = shared
                 .audio

@@ -18,7 +18,9 @@ use dsm_audio::music::{
     compose_tempo_layers, render_synced_layers, LayerMask, LayerRole, OctaveLock, PhaseAlign,
     Quantize, SyncSpec, SyncedLayerPlan, TempoGrid, TempoLockMode,
 };
-use dsm_audio::song::{suggest_style_for_card, SongStyleId};
+use dsm_audio::mastering::song_studio_preset;
+use dsm_audio::quality::QualityMetrics;
+use dsm_audio::song::{compose_song, render_song_loop_studio, suggest_style_for_card, SongBrief, SongStyleId};
 use dsm_audio::tempo::{analyze_music as analyze_tempo, TempoReaderConfig, TempoReading};
 use serde_json::{json, Value};
 
@@ -154,6 +156,27 @@ struct MusicLayerSession {
     render_ms: u64,
 }
 
+/// Studio FX + master render session (0.2.14-beta.1 Step 2).
+struct StudioSession {
+    style: SongStyleId,
+    buffer: AudioBuffer,
+    report: Value,
+}
+
+fn quality_metrics_json(m: &QualityMetrics) -> Value {
+    json!({
+        "frames": m.frames,
+        "sample_peak": m.sample_peak,
+        "true_peak_4x": m.true_peak_4x,
+        "rms_dbfs": m.rms_dbfs,
+        "integrated_lufs": m.integrated_lufs,
+        "dc_offset_left": m.dc_offset_left,
+        "dc_offset_right": m.dc_offset_right,
+        "click_count": m.click_count,
+        "max_step": m.max_step,
+    })
+}
+
 pub struct AudioService {
     player: Option<Player>,
     volume: f32,
@@ -171,6 +194,8 @@ pub struct AudioService {
     music_analysis: Option<MusicAnalysisState>,
     music_layer: Option<MusicLayerSession>,
     music_last_error: Option<String>,
+    studio_session: Option<StudioSession>,
+    studio_last_error: Option<String>,
 }
 
 impl Default for AudioService {
@@ -199,6 +224,8 @@ impl AudioService {
             music_analysis: None,
             music_layer: None,
             music_last_error: None,
+            studio_session: None,
+            studio_last_error: None,
         }
     }
 
@@ -1086,6 +1113,165 @@ impl AudioService {
                     "loop_frames": session.loop_frames,
                     "duration_seconds": buffer.duration_seconds(),
                     "bpm": session.grid.tempo_bpm,
+                    "bytes": bytes.len(),
+                    "peak": buffer.peak(),
+                    "true_peak": true_peak_4x(buffer),
+                    "lufs": integrated_lufs(buffer),
+                    "filename": filename,
+                });
+                Ok((bytes, meta))
+            }
+        }
+    }
+
+    /// Status of the last Studio FX/master render (`/api/audio/studio/status`).
+    pub fn studio_status_json(&self) -> Value {
+        json!({
+            "schema": "dsm.audio.studio.status.v1",
+            "prepared": self.studio_session.is_some(),
+            "report": self.studio_session.as_ref().map(|s| s.report.clone()).unwrap_or(Value::Null),
+            "last_error": self.studio_last_error,
+        })
+    }
+
+    /// Renders a full Song Engine song through the style FX bus and cyclic
+    /// mastering chain (offline, 48 kHz), caching the loop for export.
+    pub fn render_studio_song(&mut self, style: &str, seed: Option<u64>, bars: Option<u16>) -> Result<Value, String> {
+        let result = (|| -> Result<Value, String> {
+            let style_id = SongStyleId::parse(style.trim())
+                .ok_or_else(|| format!("Неизвестный стиль: {style} (racer/toon/kitchen/ocean)"))?;
+            let seed = seed.unwrap_or(0x5354_5544_494F);
+            let mut brief = SongBrief::new(style_id, seed);
+            brief.bars = bars.map(|b| b.clamp(4, 16));
+            let song = compose_song(&brief).map_err(|e| format!("Композиция: {e}"))?;
+            let preset = song_studio_preset(style_id).map_err(|e| format!("Studio-пресет: {e}"))?;
+            let started = std::time::Instant::now();
+            let (buffer, report) = render_song_loop_studio(&song, 48_000)
+                .map_err(|e| format!("Studio-рендер: {e}"))?;
+            let render_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let sidechain = match preset.fx.compressor.sidechain {
+                dsm_audio::fx::SidechainSource::SelfFull => "self-full",
+                dsm_audio::fx::SidechainSource::SelfBand { .. } => "self-band",
+                dsm_audio::fx::SidechainSource::External => "external",
+            };
+            let sat_kind = match preset.fx.saturator.kind {
+                dsm_audio::fx::SaturationKind::Tape => "tape",
+                dsm_audio::fx::SaturationKind::Tube => "tube",
+                dsm_audio::fx::SaturationKind::Console => "console",
+                dsm_audio::fx::SaturationKind::Fold => "fold",
+            };
+            let rev_kind = match preset.fx.reverb.kind {
+                dsm_audio::fx::ReverbKind::Room => "room",
+                dsm_audio::fx::ReverbKind::Plate => "plate",
+                dsm_audio::fx::ReverbKind::Hall => "hall",
+                dsm_audio::fx::ReverbKind::Cathedral => "cathedral",
+            };
+            let report_json = json!({
+                "schema": "dsm.audio.studio.v1",
+                "style": style_id.key(),
+                "title": song.info.title,
+                "seed": seed,
+                "bpm": song.info.bpm,
+                "bars": song.info.bars,
+                "loop_frames": report.loop_frames,
+                "loop_seconds": buffer.duration_seconds(),
+                "fx_tail_frames": report.fx_tail_frames,
+                "fx_preset": preset.fx.name,
+                "fx": {
+                    "eq_bands": preset.fx.eq.bands.len(),
+                    "compressor": {"enabled": preset.fx.compressor.enabled, "ratio": preset.fx.compressor.ratio, "sidechain": sidechain},
+                    "saturator": {"enabled": preset.fx.saturator.enabled, "kind": sat_kind, "drive_db": preset.fx.saturator.drive_db, "mix": preset.fx.saturator.mix},
+                    "chorus": {"enabled": preset.fx.chorus.enabled, "rate_hz": preset.fx.chorus.rate_hz, "mix": preset.fx.chorus.mix},
+                    "delay": {"enabled": preset.fx.delay.enabled, "sync_beats": preset.fx.delay.sync_beats, "feedback": preset.fx.delay.feedback, "mix": preset.fx.delay.mix},
+                    "reverb": {"enabled": preset.fx.reverb.enabled, "kind": rev_kind, "rt60_s": preset.fx.reverb.rt60_s, "mix": preset.fx.reverb.mix},
+                    "width": {"width": preset.fx.width.width, "bass_mono": preset.fx.width.bass_mono},
+                    "tail_frames": report.fx_tail_frames,
+                },
+                "master": {
+                    "pre": quality_metrics_json(&report.master.pre),
+                    "post": quality_metrics_json(&report.master.post),
+                    "drive_gain": report.master.drive_gain,
+                    "lufs_delta": report.master.lufs_delta,
+                    "target_lufs": preset.master.target_lufs,
+                    "glue_ratio": preset.master.glue.ratio,
+                    "glue_mix": preset.master.glue.mix,
+                },
+                "render_ms": render_ms,
+                "audio": {
+                    "rate": buffer.sample_rate(),
+                    "channels": buffer.channels(),
+                    "peak": buffer.peak(),
+                    "rms": buffer.rms(),
+                },
+            });
+            self.studio_session = Some(StudioSession { style: style_id, buffer, report: report_json.clone() });
+            Ok(report_json)
+        })();
+        match &result {
+            Ok(_) => self.studio_last_error = None,
+            Err(e) => self.studio_last_error = Some(e.clone()),
+        }
+        result
+    }
+
+    /// Exports the last Studio loop as WAV/FLAC (offline).
+    pub fn export_studio_loop(
+        &self,
+        container: AudioExportContainer,
+        format: AudioExportFormat,
+        bits: Option<u8>,
+    ) -> Result<(Vec<u8>, Value), String> {
+        let session = self
+            .studio_session
+            .as_ref()
+            .ok_or_else(|| "Studio-слой ещё не отрендерен (POST /api/audio/studio/render)".to_string())?;
+        let buffer = &session.buffer;
+        let base = format!("studio-{}", session.style.key());
+        match container {
+            AudioExportContainer::Wav => {
+                let dither = if format == AudioExportFormat::F32 {
+                    Dither::None
+                } else {
+                    Dither::Tpdf { seed: DITHER_SEED }
+                };
+                let bytes = encode_wav(buffer, format.sample_format(), WavWriteOptions::with_dither(dither))
+                    .map_err(|e| format!("WAV encode: {e}"))?;
+                let filename = format!("{base}.wav");
+                let meta = json!({
+                    "container": "wav",
+                    "format": format.id(),
+                    "rate": buffer.sample_rate(),
+                    "channels": buffer.channels(),
+                    "frames": buffer.frames(),
+                    "duration_seconds": buffer.duration_seconds(),
+                    "bytes": bytes.len(),
+                    "peak": buffer.peak(),
+                    "true_peak": true_peak_4x(buffer),
+                    "lufs": integrated_lufs(buffer),
+                    "filename": filename,
+                });
+                Ok((bytes, meta))
+            }
+            AudioExportContainer::Flac => {
+                let resolved = bits.unwrap_or(match format {
+                    AudioExportFormat::U8 => 8,
+                    AudioExportFormat::I16 => 16,
+                    AudioExportFormat::I32 | AudioExportFormat::F32 => 24,
+                });
+                if !matches!(resolved, 8 | 16 | 24) {
+                    return Err("Разрядность FLAC должна быть 8, 16 или 24 бит".into());
+                }
+                let options = FlacEncodeOptions { bits_per_sample: resolved, ..FlacEncodeOptions::default() };
+                let bytes = encode_flac_with_options(buffer, options).map_err(|e| format!("FLAC encode: {e}"))?;
+                let filename = format!("{base}.flac");
+                let meta = json!({
+                    "container": "flac",
+                    "format": format!("flac{resolved}"),
+                    "bits": resolved,
+                    "rate": buffer.sample_rate(),
+                    "channels": buffer.channels(),
+                    "frames": buffer.frames(),
+                    "duration_seconds": buffer.duration_seconds(),
                     "bytes": bytes.len(),
                     "peak": buffer.peak(),
                     "true_peak": true_peak_4x(buffer),
@@ -2089,6 +2275,54 @@ mod tests {
         assert!(service.seek(1.0).is_err());
         service.stop();
         assert_eq!(service.status_json()["playback"]["volume"], 1.25);
+    }
+
+    #[test]
+    fn studio_fx_master_render_and_export_roundtrip() {
+        let mut service = AudioService::new();
+        assert_eq!(service.studio_status_json()["prepared"], false);
+        assert!(service.export_studio_loop(AudioExportContainer::Wav, AudioExportFormat::I16, None).is_err());
+        assert!(service.render_studio_song("nope", None, None).is_err());
+
+        let report = service.render_studio_song("racer", Some(7), Some(4)).unwrap();
+        assert_eq!(report["schema"], "dsm.audio.studio.v1");
+        assert_eq!(report["style"], "racer");
+        assert_eq!(report["bars"], 4);
+        assert_eq!(report["fx_preset"], "racer-studio");
+        assert!(report["loop_frames"].as_u64().unwrap() > 10000);
+        assert!(report["fx_tail_frames"].as_u64().unwrap() > 0);
+        assert_eq!(report["fx"]["reverb"]["enabled"], true);
+        assert_eq!(report["fx"]["delay"]["enabled"], true);
+        assert_eq!(report["master"]["target_lufs"], -14.0);
+        let pre_lufs = report["master"]["pre"]["integrated_lufs"].as_f64().unwrap();
+        let post_lufs = report["master"]["post"]["integrated_lufs"].as_f64().unwrap();
+        assert!((post_lufs - (-14.0)).abs() < 3.0, "post LUFS {post_lufs}");
+        assert!(pre_lufs.is_finite());
+        assert!(report["master"]["drive_gain"].as_f64().unwrap() > 0.0);
+        assert!(report["master"]["post"]["true_peak_4x"].as_f64().unwrap() <= 0.96);
+        assert!(report["master"]["post"]["sample_peak"].as_f64().unwrap() <= 0.950001);
+        assert!(report["audio"]["peak"].as_f64().unwrap() <= 0.950001);
+        assert_eq!(report["audio"]["rate"], 48000);
+
+        let status = service.studio_status_json();
+        assert_eq!(status["prepared"], true);
+        assert_eq!(status["report"]["style"], "racer");
+        let (wav, meta) = service.export_studio_loop(AudioExportContainer::Wav, AudioExportFormat::I16, None).unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(meta["filename"], "studio-racer.wav");
+        assert_eq!(meta["frames"].as_u64().unwrap(), report["loop_frames"].as_u64().unwrap());
+        let (flac, fmeta) = service.export_studio_loop(AudioExportContainer::Flac, AudioExportFormat::I16, Some(16)).unwrap();
+        assert_eq!(&flac[0..4], b"fLaC");
+        assert_eq!(fmeta["filename"], "studio-racer.flac");
+
+        // Another style preset and invalid style keeping the previous session.
+        let ocean = service.render_studio_song("ocean", Some(9), Some(4)).unwrap();
+        assert_eq!(ocean["style"], "ocean");
+        assert_eq!(ocean["fx_preset"], "ocean-studio");
+        assert_eq!(ocean["master"]["target_lufs"], -17.0);
+        assert!(service.render_studio_song("bad", None, None).is_err());
+        assert_eq!(service.studio_status_json()["report"]["style"], "ocean");
+        assert!(service.studio_status_json()["last_error"].as_str().unwrap().contains("Неизвестный стиль"));
     }
 
     #[test]

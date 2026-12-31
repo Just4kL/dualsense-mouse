@@ -1573,3 +1573,27 @@ Authentication для внутренней ротации токена подп�
   ??????, ????, ????, ????, ???, ??????? WAV).
 - **???????????:** ????? loopback/???????? ? beat-synced ????????? ?? ???????
   ?????, 3/4 ? 6/8, ????? ?????/????? ?????? ????? ? P1/P2.
+
+## Студийные FX-цепочки и мастер (0.2.14-beta.1)
+
+- **`crates/dsm-audio/src/fx.rs`**: `EqBand`/`EqSettings` (HP/LP/shelf/bell,
+  ≤8 полос), `CompressorSettings` (soft-knee, stereo-linked,
+  `SidechainSource::{SelfFull, SelfBand, External}`), `SaturatorSettings`
+  (Tape/Tube/Console/Fold, ADAA1, auto-compensate, DC-block),
+  `ChorusSettings` (1–4 голоса, Hermite), `DelaySettings` (ping-pong,
+  BPM-sync, tone/low-cut в петле, feedback ≤0.92), `StudioReverbSettings`
+  (Room/Plate/Hall/Cathedral, 8-линейный FDN с Hadamard 8×8, damping,
+  predelay), `WidthSettings` (M/S, bass-mono, pan), `FxPreset`/`FxBus`
+  (EQ→comp→sat→chorus→delay→reverb→width→out), `style_fx_preset` для 4 стилей.
+- **`crates/dsm-audio/src/mastering.rs`**: `MasterSettings`,
+  `MasterChain::{process, process_with_report, process_cyclic_with_report}`,
+  `MasterReport { pre, post, drive_gain, lufs_delta }`; авто-драйв по LUFS
+  (−6…+12 дБ, ≥400 мс, одна коррекция >0.7 LU), pre-roll для цикла,
+  `song_studio_preset(style)` (цели −14/−14/−14/−17 LUFS).
+- **Интеграция:** `orchestra::render_orchestra_raw(_with_tail)` (старый
+  `render_orchestra` бит-в-бит), `song::render_song_loop_studio` +
+  `StudioLoopReport` (FX-хвост сворачивается по модулю `loop_frames`),
+  `AudioService::{render_studio_song, export_studio_loop, studio_status_json}`,
+  API `POST /api/audio/studio/render|export`, `GET /api/audio/studio/status`,
+  карточка «Studio FX · Master» в «Аудио» (пресет, LUFS до/после, цель,
+  true-peak, пик, драйв, FX-хвост, экспорт WAV/FLAC). Отчёт `dsm.audio.studio.v1`.
