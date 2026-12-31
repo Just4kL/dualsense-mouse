@@ -34,6 +34,9 @@ const ELECTRONIKA_GAMES_JS: &str = include_str!("ui/electronika-games.js");
 const ELECTRONIKA_CSS: &str = include_str!("ui/electronika.css");
 const SKINS_CSS: &str = include_str!("ui/skins.css");
 const SKINS_JS: &str = include_str!("ui/skins.js");
+const SKINS_RENDERER_JS: &str = include_str!("ui/skins-renderer.js");
+const PS_SHELL_CSS: &str = include_str!("ui/ps-shell.css");
+const PS_SHELL_JS: &str = include_str!("ui/ps-shell.js");
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -119,6 +122,9 @@ fn embedded_asset(name: &str) -> Option<&'static str> {
         "electronika-games.js" => Some(ELECTRONIKA_GAMES_JS),
         "skins.css" => Some(SKINS_CSS),
         "skins.js" => Some(SKINS_JS),
+        "skins-renderer.js" => Some(SKINS_RENDERER_JS),
+        "ps-shell.css" => Some(PS_SHELL_CSS),
+        "ps-shell.js" => Some(PS_SHELL_JS),
         _ => None,
     }
 }
@@ -601,7 +607,24 @@ fn live_json(shared: &Shared) -> Value {
     btn!(dpad_down, "dpad_down");
     btn!(dpad_left, "dpad_left");
     btn!(dpad_right, "dpad_right");
+    // Schema v2: analogue triggers also appear as digital buttons for skin
+    // triggers (button-l2/r2) once pressed past a small dead zone.
+    if st.l2 > 32 {
+        pressed.push("l2");
+    }
+    if st.r2 > 32 {
+        pressed.push("r2");
+    }
+    let battery_state = |state: crate::dualsense::BatteryState| -> &'static str {
+        match state {
+            crate::dualsense::BatteryState::Discharging => "discharging",
+            crate::dualsense::BatteryState::Charging => "charging",
+            crate::dualsense::BatteryState::Charged => "charged",
+            crate::dualsense::BatteryState::Unknown => "unknown",
+        }
+    };
     json!({
+        "connected": l.connected,
         "lx": st.lx, "ly": st.ly, "rx": st.rx, "ry": st.ry,
         "l2": st.l2, "r2": st.r2,
         "pressed": pressed,
@@ -624,7 +647,7 @@ fn live_json(shared: &Shared) -> Value {
         },
         "full": if l.connected && l.has_state { st.full } else { false },
         "has_state": l.has_state,
-        "battery": if l.connected { l.battery.map(|b| json!({"percent": b.percent})) } else { None },
+        "battery": if l.connected { l.battery.map(|b| json!({"percent": b.percent, "state": battery_state(b.state)})) } else { None },
         "energy": energy_json(shared),
         "game_haptics": crate::game_feedback::status_json(shared),
     })
@@ -1043,7 +1066,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
         MAX_AUDIO_BODY_BYTES
     } else if method == "POST" && path == "/api/wallpaper/custom" {
         MAX_WALLPAPER_BODY_BYTES
-    } else if method == "POST" && path == "/api/skins/import" {
+    } else if method == "POST" && (path == "/api/skins/import" || path == "/api/skins/validate") {
         MAX_SKIN_BODY_BYTES
     } else {
         MAX_BODY_BYTES
@@ -1149,6 +1172,52 @@ fn audio_status_response(shared: &Shared) -> Value {
         Ok(mut audio) => json!({"ok": true, "audio": audio.status_json()}),
         Err(_) => json!({"ok": false, "error": "Audio Engine недоступен"}),
     }
+}
+
+/// Lightweight audio-reactive envelope for skin scenes/visualizers.
+/// The engine does not expose an FFT yet, so bands are a smooth synthetic
+/// envelope driven by playback state/volume/peak (explicit `synthetic: true`).
+fn audio_visualizer_response(shared: &Shared) -> Value {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let (playing, volume, peak) = match shared.audio.lock() {
+        Ok(mut audio) => {
+            let st = audio.status_json();
+            let pb = st.get("playback").cloned().unwrap_or(Value::Null);
+            (
+                pb.get("state").and_then(|v| v.as_str()) == Some("playing"),
+                pb.get("volume").and_then(|v| v.as_f64()).unwrap_or(0.6),
+                pb.get("recent_peak").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            )
+        }
+        Err(_) => (false, 0.6, 0.0),
+    };
+    let t = (now_ms % 600_000) as f64 / 1000.0;
+    let amp = if playing {
+        0.55 + 0.35 * volume.clamp(0.0, 1.0) + 0.25 * peak.clamp(0.0, 1.0)
+    } else {
+        0.18
+    };
+    let low = (amp * (0.72 + 0.28 * (t * 2.1).sin())).clamp(0.0, 1.0);
+    let mid = (amp * (0.65 + 0.35 * (t * 3.3 + 1.1).sin())).clamp(0.0, 1.0);
+    let high = (amp * (0.58 + 0.42 * (t * 5.7 + 2.3).sin())).clamp(0.0, 1.0);
+    let energy = ((low + mid + high) / 3.0).clamp(0.0, 1.0);
+    json!({
+        "ok": true,
+        "visualizer": {
+            "schema": "dsm.audio.visualizer.v1",
+            "playing": playing,
+            "volume": volume,
+            "recent_peak": peak,
+            "energy": energy,
+            "bands": {"low": low, "mid": mid, "high": high},
+            "synthetic": true,
+            "updated_ms": now_ms
+        }
+    })
 }
 
 /// Custom wallpaper status: unlock progress and the stored picture metadata.
@@ -1265,6 +1334,9 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
             "/electronika-games.js" => ("electronika-games.js", "application/javascript; charset=utf-8"),
             "/skins.css" => ("skins.css", "text/css; charset=utf-8"),
             "/skins.js" => ("skins.js", "application/javascript; charset=utf-8"),
+            "/skins-renderer.js" => ("skins-renderer.js", "application/javascript; charset=utf-8"),
+            "/ps-shell.css" => ("ps-shell.css", "text/css; charset=utf-8"),
+            "/ps-shell.js" => ("ps-shell.js", "application/javascript; charset=utf-8"),
             "/favicon.ico" => {
                 send_response(stream, 200, "image/x-icon", APP_ICO, &[]);
                 return Ok(());
@@ -1350,6 +1422,26 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     }));
                 }
                 Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/skins/validate") => {
+            match crate::skins::validate_skin_package(&req.body) {
+                Ok(report) => {
+                    let manifest = report.manifest;
+                    send_json(stream, 200, &json!({
+                        "ok": true,
+                        "valid": true,
+                        "dry_run": true,
+                        "api_version": crate::skins::SKIN_API_VERSION,
+                        "source_schema": report.source_schema,
+                        "package": report.package,
+                        "assets_checked": report.assets_checked,
+                        "assets": report.assets,
+                        "id": manifest.id,
+                        "manifest": manifest,
+                    }))
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "valid": false, "error": error})),
             }
         }
         ("POST", "/api/skins/activate") => {
@@ -2504,6 +2596,9 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
         }
         ("GET", "/api/audio/status") => {
             send_json(stream, 200, &audio_status_response(shared));
+        }
+        ("GET", "/api/audio/visualizer") => {
+            send_json(stream, 200, &audio_visualizer_response(shared));
         }
         ("POST", "/api/audio/load") => {
             // Raw WAV/MIDI bytes in the body; optional percent-encoded display
@@ -3727,6 +3822,34 @@ mod tests {
     }
 
     #[test]
+    fn ps_shell_assets_are_embedded_and_scoped() {
+        let css = embedded_asset("ps-shell.css").expect("ps-shell.css embedded");
+        let js = embedded_asset("ps-shell.js").expect("ps-shell.js embedded");
+        let app = embedded_asset("app.js").expect("app.js embedded");
+        let html = embedded_asset("index.html").expect("index.html embedded");
+        assert!(html.contains("href=\"ps-shell.css\"") && html.contains("src=\"ps-shell.js\""), "ps-shell assets not included in index.html");
+        assert!(css.contains("body[data-ui-variant=\"playstation\"]") && css.contains("#home-tiles") && css.contains("scroll-snap-type"), "ps-shell css markers missing");
+        assert!(js.contains("window.PSShell") && js.contains("home-tiles") && js.contains("data-perf-level"), "ps-shell runtime markers missing");
+        assert!(app.contains("ui_variant") && app.contains("data-ui-variant") && app.contains("id=\"ps-home\""), "app.js variant wiring missing");
+        // Classic stays default: PS rules must be scoped to the variant attribute.
+        assert!(!css.contains("\n.home-tile {") && !css.contains("\n#home-tiles {"), "unscoped PS rules would leak into classic");
+    }
+
+    #[test]
+    fn skins_v3_scene_renderer_asset_is_embedded_and_safe() {
+        let r = embedded_asset("skins-renderer.js").expect("skins-renderer.js embedded");
+        let html = embedded_asset("index.html").expect("index.html embedded");
+        let css = embedded_asset("skins.css").expect("skins.css embedded");
+        assert!(html.contains("src=\"skins-renderer.js\""), "renderer script missing in index.html");
+        assert!(css.contains(".skin-scene-canvas"), "scene canvas CSS missing");
+        assert!(r.contains("window.SkinRenderer") && r.contains("webgl2") && r.contains("webglcontextlost"), "renderer contract markers missing");
+        assert!(!r.contains("new Function") && !r.contains("eval("), "renderer must not evaluate code");
+        let m = crate::skins::builtin_manifest_for("liquid-glass").expect("liquid-glass builtin");
+        assert_eq!(m.schema_version, 3);
+        assert_eq!(m.renderer, crate::skins::SkinRenderer::Vector3d);
+    }
+
+    #[test]
     fn simple_gamepad_diagram_is_symmetric_and_has_full_shell() {
         let js = embedded_asset("app.js").expect("app.js embedded");
         let html = embedded_asset("index.html").expect("index.html embedded");
@@ -3828,12 +3951,16 @@ mod tests {
         let expected = [
             "cross", "circle", "square", "triangle", "l1", "r1", "l3", "r3",
             "create", "options", "ps", "mute", "touch_click",
-            "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+            "dpad_up", "dpad_down", "dpad_left", "dpad_right", "l2", "r2",
         ];
         assert_eq!(pressed.len(), expected.len(), "{pressed:?}");
         for e in expected {
             assert!(pressed.contains(&e), "missing {e}: {pressed:?}");
         }
+        // Skin API v2 live contract: connected + battery.state.
+        assert_eq!(v["live"]["connected"], true);
+        assert_eq!(v["live"]["battery"]["percent"], 42);
+        assert_eq!(v["live"]["battery"]["state"], "discharging");
         assert_eq!(v["live"]["lx"], 10);
         assert_eq!(v["live"]["ly"], 20);
         assert_eq!(v["live"]["rx"], 30);

@@ -2869,11 +2869,11 @@
     hideBootOverlay();
     if (!state.booted || !state.config) return;
     const d = state.display || {};
-    if (d.anti_cheat && d.anti_cheat.passive) return; // app remains visible with the passive banner
+    if (d.anti_cheat && d.anti_cheat.passive) { startShellBootIfNeeded(); return; } // app remains visible with the passive banner
     if (ready) {
       // Connection is already present when the UI opens: no transition
       // animation, just show the right surface immediately.
-      if (onboardingFinished()) return;
+      if (onboardingFinished()) { startShellBootIfNeeded(); return; }
       if (document.visibilityState === 'visible' && document.hasFocus() && !prefersReducedMotion()) {
         showConnectStep1({ instant: true, noFocus: true });
         startHudBoot(tr);
@@ -3009,6 +3009,7 @@
     const app = $('#app');
     if (app) { app.hidden = false; app.classList.remove('is-flip-out', 'is-flip-in', 'is-flip-back-out', 'is-flip-back-in', 'is-link-out'); }
     document.body.classList.remove('is-onboarding');
+    startShellBootIfNeeded();
   }
 
   function focusActiveNav() {
@@ -3022,7 +3023,7 @@
     ensureAppSurface();
     clearFlipClasses();
     ob.bypassed = false;
-    go('gamepad', { keepScroll: true, initial: false });
+    go(uiVariant() === 'playstation' ? 'simple' : 'gamepad', { keepScroll: true, initial: false });
     obAnnounce(obT('Геймпад готов. Открыты настройки.', 'Gamepad ready. Settings are open.'));
     focusActiveNav();
   }
@@ -3038,7 +3039,7 @@
     clearFlipClasses();
     ensureAppSurface();
     ob.bypassed = true;
-    go('gamepad', { keepScroll: true, initial: false });
+    go(uiVariant() === 'playstation' ? 'simple' : 'gamepad', { keepScroll: true, initial: false });
     obAnnounce('');
     focusActiveNav();
   }
@@ -3544,6 +3545,7 @@
   function onServerConfigAdopted() {
     clearTimeout(state.saveTimer); state.saveTimer = null;
     applyUiMode();
+    applyUiVariant();
     applyUiLang();
     ensureScreenAllowed();
     applyTheme();
@@ -3589,6 +3591,7 @@
 
   function refreshUiFromState() {
     applyUiMode();
+    applyUiVariant();
     applyUiLang();
     ensureScreenAllowed();
     applyTheme();
@@ -3697,6 +3700,7 @@
 
     if (initial) {
       applyUiMode();
+      applyUiVariant({ silent: true });
       applyUiLang();
       applyTheme();
       updateHeader();
@@ -3743,6 +3747,54 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
   }
+  function uiVariant() {
+    return (state.config && state.config.app && state.config.app.ui_variant === 'playstation') ? 'playstation' : 'classic';
+  }
+  function syncVariantControls() {
+    const v = uiVariant();
+    $$('[data-shell-variant]').forEach(function (b) {
+      const on = b.dataset.shellVariant === v;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const sel = $('#simple-ui-variant');
+    if (sel) sel.value = v;
+  }
+  function applyUiVariant(opts) {
+    opts = opts || {};
+    const v = uiVariant();
+    const prev = (document.body && document.body.getAttribute('data-ui-variant')) || 'classic';
+    if (document.body && document.body.getAttribute('data-ui-variant') !== v) {
+      document.body.setAttribute('data-ui-variant', v);
+    }
+    try { localStorage.setItem('dsm-ui-variant', v); } catch (_) { /* ignore */ }
+    syncVariantControls();
+    if (window.PSShell && typeof window.PSShell.setVariant === 'function') window.PSShell.setVariant(v);
+    if (opts.silent || !state.booted) return;
+    if (prev !== v) {
+      if (window.PSShell && typeof window.PSShell.onVariantSwitch === 'function') window.PSShell.onVariantSwitch(v);
+      if (v === 'classic') ensureScreenAllowed();
+      if (state.screen === 'simple') renderSimpleScreen();
+      else if (state.screen === 'system') syncVariantControls();
+      if (v === 'playstation') startShellBootIfNeeded();
+    }
+  }
+  function setUiVariant(next) {
+    if (!state.config || state.sessionExpired) return;
+    const v = next === 'playstation' ? 'playstation' : 'classic';
+    const a = appCfgMut();
+    if (a.ui_variant === v) { applyUiVariant(); return; }
+    a.ui_variant = v;
+    applyUiVariant();
+    scheduleSave();
+  }
+  function startShellBootIfNeeded() {
+    if (state._psBootStarted) return;
+    if (uiVariant() !== 'playstation' || !state.booted) return;
+    if (ob.active || document.body.classList.contains('is-onboarding')) return;
+    state._psBootStarted = true;
+    if (window.PSShell && typeof window.PSShell.onBootReady === 'function') window.PSShell.onBootReady(null, {});
+  }
   function uiLang() {
     return (state.config && state.config.app && state.config.app.ui_lang === 'en') ? 'en' : 'ru';
   }
@@ -3760,6 +3812,7 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     if (window.DSM_I18N && window.DSM_I18N.getLang() !== lang) window.DSM_I18N.setLang(lang);
+    if (window.PSShell && typeof window.PSShell.onLangChange === 'function') { try { window.PSShell.onLangChange(); } catch (_) {} }
     applyClockPalette();
     if (typeof renderDaypartChip === 'function') { try { renderDaypartChip(); } catch (_) {} }
     if (typeof updateCustomWallpaperDom === 'function') updateCustomWallpaperDom();
@@ -3777,6 +3830,7 @@
     updateClock(true);
   }
   function ensureScreenAllowed() {
+    if (uiVariant() === 'playstation') return;
     const mode = uiMode();
     if (mode === 'simple' && state.screen !== 'simple') {
       state.advScreen = state.screen || 'gamepad';
@@ -6035,7 +6089,8 @@
     document.addEventListener('visibilitychange', onFxVisibility);
   }
   function applyEffectsSettings() {
-    const kind = prefersReducedMotion() ? 'none' : effectsKind();
+    const skinOn = document.body.classList.contains('has-skin');
+    const kind = (prefersReducedMotion() || skinOn) ? 'none' : effectsKind();
     document.documentElement.dataset.fx = kind;
     document.documentElement.dataset.fxTheme = effectsThemeSetting();
     const canvas = $('#fx-over');
@@ -6544,6 +6599,7 @@
   function simpleScreenHtml() {
     const app = (state.config && state.config.app) || {};
     return '<div class="simple-wrap">' +
+      '<div id="ps-home" class="ps-home" hidden></div>' +
       '<div class="simple-col simple-col-main">' +
       '<section class="card simple-hero">' +
         '<div class="simple-hero-top">' +
@@ -6619,6 +6675,12 @@
       '<section class="card simple-extra">' +
         '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Эффекты, обои и оверлей</h2>' +
           '<p class="card-desc">Тема переключается в шапке (Авто / Солнце / Луна). Здесь — эффекты, обои Steam и оверлей заряда.</p></div></div>' +
+        '<div class="simple-theme simple-variant-field"><label class="simple-label" for="simple-ui-variant">Оболочка интерфейса</label>' +
+          '<select class="select simple-effects-select" id="simple-ui-variant" data-simple-ui-variant="1" aria-label="Оболочка интерфейса">' +
+            '<option value="classic">Classic — лёгкая</option>' +
+            '<option value="playstation">PlayStation — плитки и заставка</option>' +
+          '</select>' +
+          '<small class="hint simple-effects-note">Classic остаётся по умолчанию; PlayStation добавляет домашние плитки, виджеты, визуализатор и заставку запуска. Настройки, профили и шкурки общие.</small></div>' +
         '<div class="simple-theme simple-theme-effects"><span class="simple-label">Эффекты</span><div class="simple-effects-row"><div class="seg" id="simple-effects-seg" role="group" aria-label="Эффекты оформления">' + simpleEffectsSegHtml(app.ui_effects || 'auto') + '</div>' +
           '<select class="select simple-effects-select" id="simple-effect-theme" data-simple-effect-theme="1" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select></div>' +
           '<small class="hint simple-effects-note" id="simple-effects-note"></small></div>' +
@@ -6820,6 +6882,7 @@
     refreshLocatorDom();
     syncPadModeUi();
     refreshGamepadDiagram();
+    syncVariantControls();
   }
   function renderSimpleScreen() {
     if (!state.config) return;
@@ -6833,6 +6896,9 @@
     }
     updateSimpleDom();
     updateCustomWallpaperDom();
+    if (window.PSShell && typeof window.PSShell.onSimpleRendered === 'function') {
+      try { window.PSShell.onSimpleRendered(); } catch (_) { /* ignore */ }
+    }
   }
   function onSimpleClick(e) {
     if (!state.config) return;
@@ -6888,6 +6954,7 @@
   function onSimpleChange(e) {
     const el = e.target;
     if (!el || !el.matches || !state.config) return;
+    if (el.matches('[data-simple-ui-variant]')) { setUiVariant(el.value); return; }
     if (el.id === 'simple-enabled') { setEnabled(!!el.checked); return; }
     if (el.id === 'simple-pad-remember') { setPadMode(currentPadModeSelection(), !!el.checked); return; }
     if (el.matches('[data-simple-clock-palette]')) {
@@ -8281,14 +8348,19 @@
     opts = opts || {};
     if (!SCREENS[screen]) screen = 'gamepad';
     const mode = uiMode();
-    if (mode === 'simple' && screen !== 'simple' && screen !== 'about' && screen !== 'electronika') {
-      if (state.config) state.advScreen = screen;
-      screen = 'simple';
-    } else if (mode === 'advanced' && screen === 'simple') {
-      screen = state.advScreen || 'gamepad';
-      if (screen === 'simple' || !SCREENS[screen]) screen = 'gamepad';
+    const psVariant = uiVariant() === 'playstation';
+    if (!psVariant) {
+      if (mode === 'simple' && screen !== 'simple' && screen !== 'about' && screen !== 'electronika') {
+        if (state.config) state.advScreen = screen;
+        screen = 'simple';
+      } else if (mode === 'advanced' && screen === 'simple') {
+        screen = state.advScreen || 'gamepad';
+        if (screen === 'simple' || !SCREENS[screen]) screen = 'gamepad';
+      }
+      if (mode === 'advanced' && screen !== 'simple' && state.booted) state.advScreen = screen;
+    } else if (screen !== 'simple' && state.booted) {
+      state.advScreen = screen;
     }
-    if (mode === 'advanced' && screen !== 'simple' && state.booted) state.advScreen = screen;
     if (state.keyCapture) cancelCapture();
     state.screen = screen;
     $$('#nav .nav-item').forEach(function (b) {
@@ -8320,6 +8392,9 @@
     if (!opts.keepScroll) { try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) { window.scrollTo(0, 0); } }
     if (state.booted) syncDisplayUi(true);
     if (opts.scrollInspector) scrollToInspector();
+    if (window.PSShell && typeof window.PSShell.onScreenChange === 'function') {
+      try { window.PSShell.onScreenChange(screen, opts); } catch (_) { /* ignore */ }
+    }
   }
 
   function renderScreen(screen, opts) {
@@ -10417,6 +10492,10 @@
       const on = (app.ui_effects || 'auto') === t[0];
       return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-app-effects="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
     }).join('');
+    const variantSeg = [['classic', 'Classic', 'Лёгкая и быстрая классическая оболочка (по умолчанию)'], ['playstation', 'PlayStation', 'Оболочка в духе PlayStation: плитки, виджеты, визуализатор и заставка']].map(function (v) {
+      const on = (app.ui_variant || 'classic') === v[0];
+      return '<button type="button" class="seg-btn' + (on ? ' is-active' : '') + '" data-shell-variant="' + v[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + v[2] + '">' + v[1] + '</button>';
+    }).join('');
     const memHint = state.memoryAt
       ? ('Замер после выгрузки в ' + state.memoryAt + '. Working Set и Private — память процесса сервиса после трима.')
       : 'Значения появятся после нажатия «Выгрузить UI из памяти». Закрытие вкладки тоже запускает выгрузку UI из памяти.';
@@ -10487,6 +10566,11 @@
         '<div class="card sys-card sys-span2" id="sys-look-card">' +
           '<div class="card-head"><div><div class="eyebrow">Оформление</div><h2 class="card-title">Эффекты и обои</h2>' +
             '<p class="card-desc">Тема переключается в шапке (Авто / Солнце / Луна). Здесь — сезонные эффекты и локальные обои Steam.</p></div></div>' +
+          '<div class="mini-field sys-shell-variant-field" id="sys-ui-variant-card">' +
+            '<span id="sys-ui-variant-label">Оболочка интерфейса</span>' +
+            '<div class="seg" role="group" aria-labelledby="sys-ui-variant-label">' + variantSeg + '</div>' +
+            '<span class="hint">Classic — лёгкая оболочка по умолчанию. PlayStation — домашние плитки, виджеты, визуализатор и заставка запуска. Настройки, профили и шкурки общие.</span>' +
+          '</div>' +
           '<div class="form-grid">' +
             '<div class="mini-field sys-effects-field"><span>Эффекты оформления</span><div class="seg" role="group" aria-label="Эффекты оформления">' + effectsSeg + '</div><span class="hint">Авто — по сезону (снег, дождь, пыльца, листья); Вкл + Авто — снег круглый год; выбранный набор — всегда. Слой не перехватывает клики.</span></div>' +
             '<div class="mini-field sys-effect-theme-field"><span>Набор эффектов</span><select class="select" data-app-select="ui_effect_theme" aria-label="Набор эффектов">' + effectThemeOptionsHtml(normalizeEffectTheme(app.ui_effect_theme)) + '</select><span class="hint" id="sys-effects-note"></span></div>' +
@@ -10987,6 +11071,12 @@
       scheduleSave();
       return;
     }
+    const variantBtn = e.target.closest('[data-shell-variant]');
+    if (variantBtn) {
+      e.preventDefault();
+      setUiVariant(variantBtn.dataset.shellVariant);
+      return;
+    }
     const effectsBtn = e.target.closest('[data-app-effects]');
     if (effectsBtn) {
       if (!state.config) return;
@@ -11391,7 +11481,7 @@
         const link = state.deepLink;
         state.deepLink = '';
         if (link === 'updates') openUpdatesSection();
-        else go(state.screen, { initial: true, keepScroll: true });
+        else go(uiVariant() === 'playstation' && state.screen === 'gamepad' ? 'simple' : state.screen, { initial: true, keepScroll: true });
         startLiveLoop();
         startOnboardingProbe();
         if (onboardingProbeNeedsCover()) {
@@ -11402,6 +11492,7 @@
           setText($('#boot-text'), 'Смотрим, подключён ли геймпад (DualSense, DualShock 4 или Xbox Wireless Controller) по USB или Bluetooth.');
         } else {
           hideBootOverlay();
+          startShellBootIfNeeded();
         }
       } else {
         hideBootOverlay();
@@ -11433,6 +11524,12 @@
       if (link === 'updates') openUpdatesSection();
     });
     if (!state.token) { showAuthOverlay(); return; }
+    try {
+      const hv = localStorage.getItem('dsm-ui-variant');
+      if (document.body && !document.body.getAttribute('data-ui-variant')) {
+        document.body.setAttribute('data-ui-variant', hv === 'playstation' ? 'playstation' : 'classic');
+      }
+    } catch (_) { /* ignore */ }
     startFocusHeartbeat();
     showBootOverlay('loading');
     await bootLoad(true);
@@ -11746,6 +11843,9 @@
     window.addEventListener('pagehide', function () {
       if (electronikaCaptureOn) { electronikaCaptureOn = false; postElectronikaCapture(false, true); }
     });
+    document.addEventListener('dsm:skin-change', function () {
+      if (state.booted) { try { applyEffectsSettings(); } catch (_) { /* ignore */ } }
+    });
 
     if (darkMq.addEventListener) darkMq.addEventListener('change', onSystemThemeChange);
     else if (darkMq.addListener) darkMq.addListener(onSystemThemeChange);
@@ -11764,6 +11864,13 @@
   /* ---------------------------------------------------------------------- *
    *  Go
    * ---------------------------------------------------------------------- */
+  window.DSMApp = {
+    go: go,
+    ensureAllowed: ensureScreenAllowed,
+    state: function () { return state; },
+    uiVariant: uiVariant,
+    applyUiVariant: applyUiVariant
+  };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

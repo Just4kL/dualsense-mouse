@@ -1,6 +1,6 @@
 # Шкурки Just4Sense Mouse (анимированные скины)
 
-Дата: 2026-12-30. Версия: `0.2.12-beta.3`.
+Дата: 2026-12-31. Версия: `0.2.15-beta.1` (Skin API v2; v1 совместим).
 
 Шкурка — сменное визуальное оформление «как в старом WinAMP»: фоновые
 2D/3D-слои, плавные анимации, реакции на геймпад/ввод и звуковая оболочка
@@ -48,7 +48,99 @@ ZIP (или папка в `%LOCALAPPDATA%\DualSenseMouse\skins\<id>\`) с фай
   allowlist-санитайзер, растровые — проверку сигнатуры и размеров.
 
 Лимиты: ZIP ≤ 8 МБ, распакованный пакет ≤ 12 МБ, ≤ 48 файлов, ассет ≤ 3 МБ
-(SVG ≤ 1 МБ), ≤ 24 слоёв, ≤ 32 реакций, растр ≤ 16 Мпикс.
+(SVG ≤ 1 МБ), ≤ 24 слоёв, ≤ 48 реакций, ≤ 48 частиц суммарно, ≤ 3 слоёв с
+blur/фильтром, растр ≤ 16 Мпикс, GIF ≤ 240 кадров, ≤ 64 установленных шкурок.
+
+
+## 1a. Skin API v2 (декларативно, `schema_version: 2`)
+
+Манифест v2 — строгая схема (`deny_unknown_fields` на каждом блоке; неизвестные
+поля, код, URL, селекторы, GLSL запрещены). v1-манифесты по-прежнему
+принимаются строго (новые поля в v1 запрещены), мигрируют **в памяти** в
+нормализованную v2-форму; `skin.json` на диске не переписывается. API отдаёт
+`schema_version: 2`, `source_schema` (`1` для мигрированных, `2` для v2) и
+`skin_api_version: 2`.
+
+```json
+{
+  "schema_version": 2,
+  "id": "my-skin", "name": "My Skin", "version": "1.0.0",
+  "author": "Author", "license": "MIT", "min_app_version": "0.2.14",
+  "palette": { "bg": "#101020", "bg2": "#202040", "surface": "#181830",
+    "accent": "#FF7EB6", "accent2": "#5CE1E6", "text": "#FFFFFF",
+    "muted": "#CCCCCC", "glow": "#FFAA88" },
+  "tokens": {
+    "radius": { "card": 22, "control": 14, "tile": 20 },
+    "density": "comfortable",
+    "glass": { "blur": 16, "alpha": 0.62, "saturate": 1.15 },
+    "shadow": "soft", "accent_ink": "#0B0E14",
+    "focus": { "style": "ring-glow", "width": 2, "offset": 2 },
+    "cursor": { "fx": "spotlight", "radius": 120, "opacity": 0.22 }
+  },
+  "motion": { "pack": "fluid", "speed": 1.0, "easing": "standard",
+    "screen_in": "zoom-soft", "tile_focus": "lift-glow", "press": "ripple" },
+  "shell": {
+    "home": { "layout": "tiles", "hero": "gamepad" },
+    "boot": { "preset": "wave-bloom", "duration_ms": 2200, "logo_asset": "boot-mark.svg", "sound": "splash" },
+    "splash": { "preset": "ring-pulse", "duration_ms": 1400, "sound": "power-on" },
+    "suspend": { "preset": "dim", "duration_ms": 800, "sound": "suspend-down" },
+    "resume": { "preset": "brighten", "duration_ms": 900, "sound": "resume-up" }
+  },
+  "layers": [ { "id": "waves", "kind": "waves", "params": { "bands": 5, "amplitude": 0.32 } } ],
+  "reactions": [ { "trigger": "tile-open", "effect": "tile-bounce", "target": "@tiles",
+    "strength": 0.8, "duration_ms": 420, "cooldown_ms": 80 } ],
+  "audio": { "enabled": true, "ambient": "song-ocean", "ui_pack": "glass",
+    "spatial_mode": "pan_filter",
+    "hooks": { "confirm": "confirm", "back": "back", "toggle": "toggle" } }
+}
+```
+
+- **`tokens`** (только числа/перечисления/hex; рантайм пишет CSS-переменные
+  под `body.has-skin` и снимает их при teardown): radius 0–32 px; density
+  `comfortable|compact`; glass blur 0–18, alpha 0.5–1.0, saturate 0.8–1.4;
+  shadow `flat|soft|raised|glow`; focus `ring|ring-glow|bar`, width 2–4,
+  offset 0–6; cursor `none|spotlight|ring|trail` (radius 40–240 для fx,
+  opacity ≤ 0.35). Контраст `text/bg`, `muted/bg`, `accent_ink/accent` ≥ 4.5:1.
+- **`motion`**: pack `calm|snappy|fluid|cinematic|retro|none`, speed 0.5–2.0;
+  easing/screen_in/tile_focus/press — только enum. `prefers-reduced-motion`
+  принудительно включает `data-motion="none"` (в т.ч. на лету).
+- **`shell`**: home `classic|tiles`, hero `gamepad|now-playing|clock|none`;
+  boot/splash/suspend/resume preset из allowlist, duration_ms 400–4000,
+  опциональные `sound` и `logo_asset` (должен быть объявлен и упакован).
+- **`layers`**: к 12 видам v1 добавлены `waves`, `mesh`, `bokeh`, `starfield`,
+  `beam`, `orbit`, `horizon`, `grain`; `params` (allowlist): bands 1–12,
+  amplitude 0–1, variant `dust|stars|snow|rain|embers|petals`, count 8–48
+  (суммарно ≤48), anchor/fit/motion, scale 0.1–4, size 0.1–3, softness 0–1,
+  angle ±180.
+- **`reactions`**: 45 триггеров (+dpad, l3/r3/create/options/ps/touchpad,
+  charging-start/stop, battery-full, connected/disconnected, boot-enter/exit,
+  splash-end, suspend, resume, tile-focus/open/close, song-change), 19 эффектов
+  (+wave-pulse, orbit-spin, star-twinkle, shockwave, tile-bounce, shine-sweep,
+  hue-shift, zoom-pulse, focus-beacon, particle-magnet), псевдо-цели `@shell`,
+  `@tiles`, `@active-tile`, `@home-hero`, `@topbar`; duration_ms 120–1500,
+  cooldown_ms 0–5000.
+- **`audio`**: `ui_pack` (`classic|glass|arcade|organic|mechanical`),
+  `spatial_mode` (`pan|pan_filter|pan_reverb`), `hooks` (11 имён →
+  allowlist cue, включая `confirm/back/toggle/tile-open/dialog-open/
+  suspend-down/resume-up`); `ambient` допускает `song-racer|song-toon|
+  song-kitchen|song-ocean` (лупы Song Engine, fallback на 20-с эмбиент);
+  `audio.enabled/ui/spatial=false` — жёсткие выключатели. Новые cue-звуки
+  детерминированно синтезируются Audio Engine.
+- **`/api/live`** дополнен `connected`, `battery.state`
+  (`discharging|charging|charged|unknown`) и цифровыми `l2/r2` в `pressed`.
+- **Безопасность:** allowlist SVG-тегов/атрибутов, ≤32 анимационных узлов,
+  ≤4 фильтров, `stdDeviation` ≤40, `viewBox`/opacity проверяются; GIF
+  разбирается по блокам (≤240 кадров, обязательный трейлер); WebP
+  VP8/VP8L/VP8X с проверкой размеров и кадров; blocked Windows-имена
+  (`con/prn/aux/nul/com1..9/lpt1..9`); `min_app_version` сравнивается с
+  версией приложения; bidi/control-символы в метаданных запрещены; квоты
+  (≤64 шкурок, ZIP ≤8 МБ, распаковано ≤12 МБ, ≤48 файлов).
+- **`POST /api/skins/validate`** — dry-run без записи: принимает ZIP-пакет
+  (`application/zip`, проверяет манифест и все ассеты) или сырой `skin.json`
+  (`application/json`, проверяет схему без ассетов). Ответ:
+  `{ok, valid, dry_run, source_schema, package, assets_checked, assets, id,
+  manifest}` или `{ok:false, valid:false, error}`. UI-импорт вызывает validate
+  перед установкой.
 
 ### Слои (`layers[].kind`)
 
@@ -160,6 +252,8 @@ particle-burst, shimmer при смене экрана, color-flash при power
   `skin_sounds`, статус Workshop-заглушки).
 - `GET /api/skins/active` — активный манифест + `asset_base`.
 - `POST /api/skins/import` — тело `application/zip`, установка пакета.
+- `POST /api/skins/validate` — dry-run проверка ZIP или `skin.json` (v1→v2
+  нормализация, `source_schema`, `assets_checked`, без записи на диск).
 - `POST /api/skins/activate {id}` — выбрать шкурку или `default`.
 - `POST /api/skins/delete {id}` — удалить установленную (встроенную нельзя).
 - `POST /api/skins/settings {sounds, volume}` — звук оболочки вкл/выкл и громкость 0–100.

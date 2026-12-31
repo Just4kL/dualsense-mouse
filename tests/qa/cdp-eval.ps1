@@ -41,6 +41,7 @@ function Invoke-EdgeCdp {
         [string]$PreExpression = '',
         [string]$ScreenshotPath = '',
         [string]$Edge = '',
+        [string]$Media = '',
         [switch]$NoSkipOnboarding
     )
     $ErrorActionPreference = 'Stop'
@@ -77,6 +78,11 @@ function Invoke-EdgeCdp {
         [void](Send-CdpCommand $state 'Emulation.setDeviceMetricsOverride' @{
             width = $Width; height = $Height; deviceScaleFactor = 1; mobile = ($Width -lt 600)
         })
+        if ($Media) {
+            [void](Send-CdpCommand $state 'Emulation.setEmulatedMedia' @{
+                features = @(@{ name = 'prefers-reduced-motion'; value = $Media })
+            })
+        }
         [void](Send-CdpCommand $state 'Page.navigate' @{ url = $Url })
         Start-Sleep -Milliseconds $WaitMs
         # RC9.8: without live gamepad data the app shows the connect-gate over #app

@@ -3,6 +3,17 @@
   "modules": {
     "app": [
       {
+        "version": "0.2.15",
+        "date": "2027-01-01",
+        "notes": [
+          "Skin API v2 (schema_version 2): tokens, motion-паки, shell (boot/splash/suspend/resume), audio.ui_pack/spatial_mode/hooks, 8 новых видов слоёв, 10 эффектов, 24 триггера, псевдо-цели @tiles/@active-tile/@home-hero/@topbar; миграция v1→v2 в памяти без перезаписи skin.json; POST /api/skins/validate (dry-run JSON/ZIP); усиленная безопасность SVG/GIF/WebP/имён/min_app_version/квот; /api/live: connected, battery.state, цифровые l2/r2.",
+          "PS-оболочка как второй вариант UI: app.ui_variant = classic (по умолчанию, без изменений) | playstation; hero, 6 home-плиток #home-tiles, виджеты, Canvas2D-визуализатор, boot/splash/suspend/resume-сцены с пресетами шкурок и скипом, FPS-губернатор L0–L3, :focus-visible, reduced-motion/reduced-transparency/forced-colors, RU/EN, адаптив 1440×900 и 390×844; переключатель в «Настройки → Оформление» и на «Главной».",
+          "Skin API v3 scene: schema_version 3, renderer css|vector3d, декларативная сцена (камера/параллакс/DOF/fog, 11 типов узлов, 17 материалов, таймлайны, реакции сцены, audio_reactive), строгий allowlist и лимиты (path ≤16 КБ/≤256 команд, частицы ≤128, без GLSL/JS/URL); skins-renderer.js (window.SkinRenderer): WebGL2 → WebGL1 → Canvas2D-lite → CSS-фолбэк, фиксированные шейдеры, контекст-лост, reduced-motion статичный кадр.",
+          "Встроенная тема liquid-glass («Just4Sense OS · Liquid Glass») на vector3d; материалы glass_liquid/glass_tinted/glass_frosted/glass_clear, gradient_mesh, water, hologram, grain/crt/blur_layer; GET /api/audio/visualizer (dsm.audio.visualizer.v1, огибающая low/mid/high/energy) + setEnergy; LOD-губернатор связан с SkinRenderer.setLod.",
+          "Документация: docs/SKINS-V2.md, docs/SKINS-V3-SCENE.md, docs/PS-SHELL.md, docs/SKINS.md, docs/PLAN-0.2.15-BETA.md, docs/CHANGELOG-0.2.15-NOTES.md; тесты: unit 783 passed / 0 failed / 5 ignored, новые API/CDP-проверки в suite-web-ui.ps1."
+        ]
+      },
+      {
         "version": "0.2.14-beta.4",
         "date": "2026-12-31",
         "notes": [

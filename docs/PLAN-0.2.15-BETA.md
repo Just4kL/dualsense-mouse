@@ -133,7 +133,85 @@ release notes, сборка и подпись EXE/MSI/portable (2 exe + 2 под
   Follow-пересчёт слоя, loop-воспроизведение через `LivePlayer`, конфиг
   `app.music_*`, карточки «MusicDirector · Adaptive» и «Музыка и MusicDirector»;
   QA + live-прогон; релиз `v0.2.14-beta.4` опубликован.
-- **Шаг 6 (0.2.15-beta.1) — СЛЕДУЮЩИЙ:** Skin API v2 (`schema_version: 2`,
-  motion-паки, UI-токены, звуковые хуки, allowlist без кода/сети/GLSL,
-  миграция v1→v2, `POST /api/skins/validate`, `docs/SKINS-V2.md`).
-- **Шаги 7–10:** запланированы, выполняются строго по цепочке после Шага 6.
+- **Шаг 6 (0.2.15-beta.1) — ЗАВЕРШЁН ЛОКАЛЬНО (без публикации на GitHub):**
+  `src/skins.rs`: канонический `SkinManifest` v2 + строгие `SkinManifestV1/V2Input`,
+  миграция v1→v2 в памяти (`source_schema`, исходный `skin.json` не
+  переписывается), `tokens` (radius/density/glass/shadow/accent_ink/focus/cursor +
+  контраст ≥4.5), `motion` (pack/speed/easing/screen_in/tile_focus/press),
+  `shell` (home/boot/splash/suspend/resume, presets, logo_asset, sound),
+  `audio` (`ui_pack`, `spatial_mode`, `hooks` allowlist, `song-*` ambient),
+  8 новых `layers[].kind` + `params` (particles ≤48, фильтры ≤3), +24 триггера,
+  +10 эффектов, псевдо-цели `@shell/@tiles/@active-tile/@home-hero/@topbar`,
+  `duration_ms`/`cooldown_ms`; `POST /api/skins/validate` (dry-run JSON/ZIP),
+  безопасность: allowlist SVG-атрибутов, ≤32 анимаций/≤4 фильтров,
+  `stdDeviation≤40`, GIF ≤240 кадров, WebP VP8/VP8L/VP8X, blocked Windows-имена,
+  `min_app_version`, bidi/control-фильтр, квоты; `src/ui/skins.js` применяет
+  токены/motion/shell/audio hooks, новые слои/эффекты, live-триггеры
+  (`/api/live`: `connected`, `battery.state`, цифровые `l2/r2`), reduced-motion;
+  unit 11 + QA/CDP; `docs/SKINS.md`/`docs/SKINS-V2.md` обновлены.
+- **Ограничение владельца (перед Шагом 7):** сохранять **две версии UI** —
+  лёгкую и быструю (текущая, остаётся доступной и по умолчанию) и новый
+  PlayStation-подобный вариант; переключение между ними без удаления старой
+  оболочки и без регрессий текущей.
+- **Шаг 7 (0.2.15-beta.2) — ЗАВЕРШЁН ЛОКАЛЬНО (без публикации на GitHub):**
+  второй вариант UI — PS-оболочка при сохранённой classic: `app.ui_variant`
+  (`classic` по умолчанию | `playstation`, строгий enum; `src/model.rs`);
+  `src/ui/ps-shell.js` + `src/ui/ps-shell.css` (все правила под
+  `body[data-ui-variant="playstation"]`): `#ps-home` в начале `#screen-simple`
+  с hero `#home-hero`, 6 home-плиток `#home-tiles` → `go(screen)` (roving
+  tabindex, `aria-current`, цели ≥44 px, ≤760 px — scroll-snap-лента),
+  виджетами и Canvas2D-визуализатором; shell state machine
+  `booting → splash → ready → suspending → suspended → resuming →
+  powering-off` (`#shell-boot`/`#shell-splash`, пресеты шкурок v2, скип
+  клик/Esc/Enter/Space, reduced-motion 300 мс, `visibilitychange`/`pagehide`);
+  интеграция токенов/событий `Skins.fire`/`playHook`; переключатель в
+  «Настройки → Оформление» `#sys-ui-variant-card` и на «Главной»
+  `#simple-ui-variant`; FPS-губернатор L0–L3 (22/28/40 мс, 3×>50 мс, возврат
+  при <15 мс не чаще 10 с, DPR ≤2, LOD, `data-perf-level`); a11y
+  (`:focus-visible`, reduced-motion/reduced-transparency/forced-colors); RU/EN;
+  адаптив 1440×900 и 390×844 без overflow; classic не изменён и остаётся по
+  умолчанию. Unit 781 passed / 0 failed / 5 ignored (включая
+  `app_ui_variant_is_additive_and_defaults_to_classic` и
+  `ps_shell_assets_are_embedded_and_scoped`), `suite-web-ui.ps1`:
+  `ui_variant_default_classic`, `ui_variant_config_roundtrip_and_strict_enum`,
+  `ps_shell_static_assets_scoping_and_docs`,
+  `edge_cdp_0215_ps_shell_home_tiles_widgets_navigation_governor`,
+  `edge_cdp_0215_ps_shell_mobile_390_scroll_snap`,
+  `edge_cdp_0215_ps_shell_reduced_motion`; `docs/PS-SHELL.md` создан,
+  `docs/SKINS-V2.md` §3.0, `docs/CHANGELOG-0.2.15-NOTES.md`; точечный
+  CDP-smoke пройден, полный QA-прогон — на Шаге 10.
+- **Шаг 8 (0.2.15-beta.3) — ЗАВЕРШЁН ЛОКАЛЬНО (без публикации на GitHub):**
+  `src/skins.rs`: `SKIN_SCHEMA_VERSION_V3 = 3`, `SkinRenderer` (`css|vector3d`),
+  строгая `SceneSpec` (камера/DOF/fog, ≤64 узлов 11 типов, ≤8 материалов
+  17 типов, ≤16 таймлайнов ×≤8 треков ×≤32 ключа, реакции сцены, `audio_reactive`,
+  `path d` ≤16 КБ/≤256 команд allowlist, частицы ≤128, неизвестные поля
+  отклоняются), v3-манифесты (`source_schema=3`), встроенная тема
+  `liquid-glass` («Just4Sense OS · Liquid Glass», `renderer=vector3d`);
+  `src/ui/skins-renderer.js` (`window.SkinRenderer`: WebGL2 → WebGL1 →
+  Canvas2D-lite → CSS-фолбэк, фиксированные шейдеры, все 11 типов узлов,
+  материалы включая `glass_*`/`neon`/`water`/`gradient_mesh`, таймлайны,
+  реакции, `setLod`/`setPaused`/`setEnergy`/`fire`, контекст-лост и
+  reduced-motion статичный кадр); `skins.js`: загрузка ассетов сцены, mount/
+  destroy, события, `__test.state()` (`renderer`, `rendererState`,
+  `sceneMounted`, `rendererError`); `web.rs`: `/api/audio/visualizer`
+  (синтетическая огибающая `low/mid/high/energy` по состоянию playback);
+  unit 783 passed / 0 failed / 5 ignored; точечный CDP-smoke: активная
+  `liquid-glass`, `backend=webgl2`, 8 узлов, `frames=280`, `drawCalls=2`,
+  reduced-motion `frames=1`/`staticFrame=true`; `docs/SKINS-V3-SCENE.md`.
+- **Шаг 9 (0.2.15-beta.4) — ЗАВЕРШЁН ЛОКАЛЬНО (без публикации на GitHub):**
+  материалы P1 (`glass_liquid`/`glass_tinted`/`water`/`hologram`/`grain`/`crt`/
+  `gradient_mesh` в allowlist и рендерере), `audio_reactive` + `/api/audio/
+  visualizer` (огибающая, `setEnergy`), LOD-губернатор связан с
+  `SkinRenderer.setLod` (L3 → постер/фолбэк), встроенная v3-тема
+  `liquid-glass`, стабилизация/аудит безопасности сцены (allowlist, лимиты,
+  CSP, без eval/GLSL/URL), документация `docs/SKINS-V3-SCENE.md` обновлена,
+  `docs/CHANGELOG-0.2.15-NOTES.md` дополнен; полный QA-прогон — на Шаге 10
+  перед финальным релизом (включая новые проверки v3/PS-оболочки).
+- **Шаг 10 → 0.2.15 release beta — СЛЕДУЮЩИЙ:** бамп версии/changelog/
+  release notes, сборка и подпись EXE/MSI/portable (без DOOM и драйвера),
+  `update-manifest.json`, SHA256SUMS, полный QA (unit/artifacts/web-ui/
+  quickloop), README/`docs/UPDATES.md`, коммит/тег `v0.2.15`/GitHub Release
+  (не pre-release), синхронизация `extensions/driver`.
+- **Правило публикации (с 0.2.15):** промежуточные шаги/rc не публикуются на
+  GitHub; только финальный релиз `0.2.15` beta со всем списком изменений
+  (коммит/тег/GitHub Release/синхронизация `extensions/driver` — на Шаге 10).

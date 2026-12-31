@@ -1689,3 +1689,54 @@ Authentication для внутренней ротации токена подп�
   стиль, Adaptive, play/pause/resume/stop, sync, beat-synced переход,
   показатели) и карточка «Музыка и MusicDirector» в «Системе» (`app.music_*`);
   EN/RU переводы в `i18n-en.js`.
+
+## Skin API v2/v3, PS-оболочка и Just4Sense OS (0.2.15)
+
+Финальный beta-релиз 0.2.15 объединяет четыре локальных шага плана
+`docs/PLAN-0.2.15-BETA.md` (промежуточные версии не публиковались на GitHub):
+
+- **Skin API v2 (0.2.15-beta.1):** `schema_version: 2`, `tokens` (radius/density/
+  glass/shadow/accent_ink/focus/cursor), `motion` (pack/speed/easing/screen_in/
+  tile_focus/press), `shell` (home/boot/splash/suspend/resume, пресеты,
+  `logo_asset`, звуки), `audio` (`ui_pack`, `spatial_mode`, `hooks`, `song-*`
+  ambient), 8 новых `layers[].kind`, 10 эффектов, 24 триггера, псевдо-цели
+  `@shell/@tiles/@active-tile/@home-hero/@topbar`; `POST /api/skins/validate`
+  (dry-run JSON/ZIP); безопасность SVG/GIF/WebP/HTML allowlist, blocked
+  Windows-имена, `min_app_version`, bidi-фильтр, квоты; рантайм `skins.js`
+  применяет токены/motion/shell/audio hooks, реакции с `duration_ms`/
+  `cooldown_ms`, autoplay-политику звука и `ambient-stop` при скрытой вкладке;
+  `/api/live` дополнен `connected`, `battery.state`, цифровыми `l2/r2`.
+  Подробности — `docs/SKINS.md`, `docs/SKINS-V2.md`.
+- **PS-оболочка как второй вариант UI (0.2.15-beta.2):** `app.ui_variant`
+  (`classic` по умолчанию — прежняя лёгкая оболочка без изменений;
+  `playstation` — новый вариант). `ps-shell.js`/`ps-shell.css` (все правила под
+  `body[data-ui-variant="playstation"]`): `#home-hero`, 6 плиток `#home-tiles`
+  (roving tabindex, `aria-current`, цели ≥44 px, ≤760 px scroll-snap),
+  виджеты, Canvas2D-визуализатор, автомат `booting → splash → ready →
+  suspending → suspended → resuming → powering-off` (`#shell-boot`/
+  `#shell-splash`, пресеты шкурок v2, скип, reduced-motion 300 мс,
+  `visibilitychange`/`pagehide`), FPS-губернатор L0–L3 (22/28/40 мс, 3×>50 мс,
+  возврат <15 мс не чаще 10 с, DPR ≤2), `:focus-visible`, reduced-motion/
+  reduced-transparency/forced-colors, RU/EN, адаптив 1440×900/390×844.
+  Подробности — `docs/PS-SHELL.md`.
+- **Scene v3 и trusted-рендерер (0.2.15-beta.3):** `schema_version: 3`,
+  `renderer: css|vector3d`, строгая декларативная `scene` (камера/DOF/fog,
+  ≤64 узлов 11 типов, ≤8 материалов 17 типов, ≤16 таймлайнов, реакции сцены,
+  `audio_reactive`; `path d` ≤16 КБ/≤256 команд, частицы ≤128, без GLSL/JS/URL).
+  `src/ui/skins-renderer.js` (`window.SkinRenderer`): WebGL2 → WebGL1 →
+  Canvas2D-lite → CSS-фолбэк, фиксированные встроенные шейдеры, таймлайны,
+  реакции, `setLod`/`setPaused`/`setEnergy`/`fire`, контекст-лост,
+  reduced-motion статичный кадр. Встроенная тема **`liquid-glass`**
+  («Just4Sense OS · Liquid Glass») на `vector3d`. Подробности —
+  `docs/SKINS-V3-SCENE.md`.
+- **Материалы и audio-reactive (0.2.15-beta.4):** `glass_liquid`/`glass_tinted`/
+  `glass_frosted`/`glass_clear`, `gradient_mesh`, `water`, `hologram`, `grain`/
+  `crt`/`blur_layer` в allowlist и рендерере; `audio_reactive` + `setEnergy` +
+  `GET /api/audio/visualizer` (`dsm.audio.visualizer.v1`: `playing`, `bands.low/
+  mid/high`, `energy`, `synthetic: true`); LOD-губернатор связан с
+  `SkinRenderer.setLod`; v1/v2-темы и формат не изменены.
+
+**Проверки:** `cargo test --workspace --locked` — 783 passed, 0 failed,
+5 ignored; полный QA-прогон (unit/artifacts/web-ui/quickloop) — на финальном
+шаге релиза; отчёты и подробности — `docs/release-notes-0.2.15.md`,
+`docs/CHANGELOG-0.2.15-NOTES.md`.

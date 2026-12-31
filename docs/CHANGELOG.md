@@ -360,3 +360,21 @@
   работает и без него.
 - **Секрет:** внутри спрятан DOOM — запускается отдельным процессом после секретной
   последовательности.
+
+## 0.2.15 (финальный beta-релиз)
+
+- Skin API v2: `schema_version: 2`, `tokens`/`motion`/`shell`/`audio hooks`,
+  8 новых слоёв, 10 эффектов, 24 триггера, псевдо-цели; `POST /api/skins/validate`;
+  миграция v1→v2 в памяти; безопасность SVG/GIF/WebP/имён/квот; `/api/live`
+  (`connected`, `battery.state`, цифровые `l2/r2`).
+- PS-оболочка как второй вариант UI: `app.ui_variant = classic | playstation`;
+  home-плитки, hero, виджеты, Canvas2D-визуализатор, boot/splash/suspend/resume,
+  FPS-губернатор L0–L3, a11y, RU/EN, адаптив 1440×900/390×844; `classic` по
+  умолчанию без изменений.
+- Skin API v3 `scene`: `renderer: css|vector3d`, строгая декларативная сцена
+  (11 типов узлов, 17 материалов, таймлайны, реакции, `audio_reactive`),
+  `skins-renderer.js` (WebGL2 → WebGL1 → Canvas2D-lite → CSS-фолбэк,
+  контекст-лост, reduced-motion), встроенная тема `liquid-glass`,
+  `/api/audio/visualizer` (синтетическая огибающая), LOD-интеграция.
+- Документация: `docs/SKINS-V2.md`, `docs/SKINS-V3-SCENE.md`,
+  `docs/PS-SHELL.md`, `docs/release-notes-0.2.15.md`; unit 783 passed.

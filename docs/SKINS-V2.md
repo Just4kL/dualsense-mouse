@@ -1,8 +1,15 @@
 # Skin API v2 и Playstation-OS-подобная оболочка (проект)
 
-Дата: 2026-12-31. Статус: **проект P0/P1/P2** (код ещё не написан; база —
-`0.2.13-beta.1`, текущий формат — `docs/SKINS.md`). Источник: отчёт
-архитектора роя (PlayStation OS UX + Skin API v2, 2 субагента).
+Дата: 2026-12-31. Статус: **P0 реализован локально (Шаг 6, 0.2.15-beta.1):
+`SkinManifest` v1→v2, migration, tokens/motion/shell/audio hooks, `POST /api/skins/validate`,
+strict allowlists + security hardening (SVG/GIF/WebP/SVG limits, blocked names,
+`min_app_version`, bidi), runtime tokens/motion/hooks/reactions, CDP+unit;
+Шаг 7 (0.2.15-beta.2) — PS-оболочка как второй вариант `app.ui_variant`:
+home-плитки/hero/виджеты, boot/splash/suspend/resume, FPS-губернатор L0–L3,
+`docs/PS-SHELL.md`.**
+P1/P2 (WebGL2-рендерер/стекло, материалы, 3-я встроенная шкурка v2) — шаги 8–9 плана;
+база формата — `docs/SKINS.md`. Источник: отчёт архитектора роя (PlayStation OS
+UX + Skin API v2, 2 субагента).
 
 ## 1. Аудит текущего состояния
 
@@ -171,6 +178,49 @@ aurora, убрать blur карточек); >40 мс или 3 кадра >50 м
 фон/палитра). Возврат вверх — не чаще 1 раза в 10 с при среднем <15 мс;
 `hardwareConcurrency ≤2`/`saveData` → старт с L1; уровень виден в
 `Skins.__test.state()`.
+
+### 3.0 Статус реализации (Шаги 6–7, 0.2.15-beta.1/2 — локально)
+
+- **Токены/движение:** `skins.js` пишет `--sk-*`/`--skin-*` на `<html>` и
+  `data-motion*`, `data-density`, `data-cursor-fx`, `data-shell-layout`,
+  `data-shell-hero`, `data-source-schema` на `<body>`; teardown снимает всё,
+  включая `data-cursor-fx`. Значения проходят `safeHex/safeNum/safeEnum`.
+  Контраст-гард ≥4.5 применяется к v2; мигрированные v1 сохраняют палитру.
+- **Звук:** `audio.hooks` → UI-cue с rate-limit; autoplay-политика (power-on/
+  off/splash — при видимом запуске; ambient/UI — после первого жеста);
+  `visibilitychange` шлёт `ambient-stop`; при активной шкуре `#fx-over`
+  отключается событием `dsm:skin-change`. `audio.ui_pack`/`spatial_mode`
+  валидируются и хранятся как резерв (движок — Шаг 9).
+- **PS-оболочка (Шаг 7):** `app.ui_variant = classic|playstation` (дефолт
+  `classic`), `ps-shell.js`/`ps-shell.css` под
+  `body[data-ui-variant="playstation"]`; реальные узлы `#home-hero`,
+  `#home-tiles` (6 плиток), `#home-widgets`; псевдо-цели `@tiles`,
+  `@active-tile`, `@home-hero` находят их; `shell.boot/splash.preset` →
+  `data-boot-preset`/`data-splash-preset`; `shell.home.hero` →
+  `data-shell-hero`; события `boot-enter/exit`, `splash-end`, `tile-open/close`,
+  `tile-focus`, `screen-change`, `suspend`, `resume`, `song-change` уходят в
+  `Skins.fire`/`Skins.playHook`. Boot/splash — отдельные оверлеи `#shell-boot`/
+  `#shell-splash` поверх приложения (существующий `#boot-overlay` classic не
+  изменён); скип кликом/Esc/Enter/Space, reduced-motion 300 мс; смена
+  шкурки/варианта — power-off → splash → ready.
+- **FPS-губернатор:** L0–L3 (пороги 22/28/40 мс, 3×>50 мс, возврат <15 мс не
+  чаще 10 с, старт L1 при `cores ≤2`/`saveData`, DPR ≤2); `data-perf-level` на
+  `body`; LOD-правила для PS-слоёв и `#skin-stage` под PS-вариантом; в classic
+  атрибута и rAF нет. Единый rAF-планировщик сцены (частицы + визуализатор) —
+  Шаг 9.
+- **A11y:** `:focus-visible` от `--sk-focus-*`, reduced-motion (в т.ч. живая
+  смена media-query), reduced-transparency и forced-colors (CSS для PS и
+  `skins.css` для `body.has-skin`); `data-shell-hero="none"` скрывает hero.
+- **Шаги 8–9 (0.2.15-beta.3/4, локально):** `scene` v3 + доверенный
+  `src/ui/skins-renderer.js` (WebGL2 → WebGL1 → Canvas2D-lite → CSS-фолбэк,
+  фиксированные шейдеры, 11 типов узлов, 17 материалов, таймлайны/реакции,
+  контекст-лост, reduced-motion статичный кадр) и встроенная тема
+  `liquid-glass` на `vector3d`; `audio_reactive` + `/api/audio/visualizer`
+  (синтетическая огибающая `low/mid/high/energy`) + `setEnergy`; LOD
+  губернатора связан с `SkinRenderer.setLod`; см. `docs/SKINS-V3-SCENE.md`.
+- **Ещё не реализовано:** полноценные пост-проходы bloom/DOF/SDF-преломления
+  и вершинный path-morph, пружинные драйверы, курсорный слой `#skin-cursor`,
+  live-превью в карточке, `-Dpr`/`-CpuThrottle`/lifecycle в `cdp-eval.ps1`.
 
 ### 3a. Дальше v2: `vector3d`-сцена и стеклянные темы iOS-like
 
