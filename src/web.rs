@@ -1039,7 +1039,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
         .map(|v| v.parse::<usize>().map_err(|_| (400, "Некорректный Content-Length".to_string())))
         .transpose()?
         .unwrap_or(0);
-    let max_body = if method == "POST" && path == "/api/audio/load" {
+    let max_body = if method == "POST" && (path == "/api/audio/load" || path == "/api/music/analyze") {
         MAX_AUDIO_BODY_BYTES
     } else if method == "POST" && path == "/api/wallpaper/custom" {
         MAX_WALLPAPER_BODY_BYTES
@@ -2654,6 +2654,124 @@ fn handle_inner(stream: &mut TcpStream, shared: &Arc<Shared>, port: u16, token: 
                     let filename = meta["filename"]
                         .as_str()
                         .unwrap_or(if flac { "audio.flac" } else { "audio.wav" })
+                        .to_string();
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    send_response(
+                        stream,
+                        200,
+                        if flac { "audio/flac" } else { "audio/wav" },
+                        &bytes,
+                        &[("Content-Disposition", &disposition)],
+                    );
+                }
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("GET", "/api/music/status") => {
+            let music = match shared.audio.lock() {
+                Ok(audio) => Ok(audio.music_status_json()),
+                Err(_) => Err("Audio Engine недоступен".to_string()),
+            };
+            match music {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/analyze") => {
+            // Empty/JSON body analyzes the currently loaded source; raw audio
+            // bytes (WAV/FLAC/MP3/MIDI) are loaded first, then analyzed.
+            let trimmed_start = req.body.iter().position(|b| !b.is_ascii_whitespace());
+            let raw_audio = match trimmed_start {
+                // JSON bodies ({...} or [...]) keep the already loaded source;
+                // anything else (RIFF/fLaC/ID3/MPEG/MThd magic) is raw audio.
+                Some(i) => req.body[i] != b'{' && req.body[i] != b'[',
+                None => false,
+            };
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    if raw_audio {
+                        audio.load("upload", &req.body)?;
+                    }
+                    audio.analyze_loaded_tempo()?;
+                    Ok(audio.music_status_json())
+                });
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/prepare") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                style: Option<String>,
+                #[serde(default)]
+                seed: Option<u64>,
+                #[serde(default)]
+                layers: Option<Vec<String>>,
+                #[serde(default)]
+                beats: Option<u32>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|mut audio| {
+                    audio.prepare_music_layer(
+                        body.style.as_deref(),
+                        body.seed,
+                        body.layers.as_deref(),
+                        body.beats,
+                    )?;
+                    Ok(audio.music_status_json())
+                });
+            match result {
+                Ok(music) => send_json(stream, 200, &json!({"ok": true, "music": music})),
+                Err(error) => send_json(stream, 200, &json!({"ok": false, "error": error})),
+            }
+        }
+        ("POST", "/api/music/export") => {
+            #[derive(Default, serde::Deserialize)]
+            struct B {
+                #[serde(default)]
+                container: Option<String>,
+                #[serde(default)]
+                format: Option<String>,
+                #[serde(default)]
+                bits: Option<u8>,
+            }
+            let body: B = if req.body.iter().all(|b| b.is_ascii_whitespace()) {
+                B::default()
+            } else {
+                parse_json(&req)?
+            };
+            let container = crate::audio_service::AudioExportContainer::parse(
+                body.container.as_deref().unwrap_or("wav"),
+            )
+            .map_err(|e| (400, e))?;
+            let format = crate::audio_service::AudioExportFormat::parse(
+                body.format.as_deref().unwrap_or("i16"),
+            )
+            .map_err(|e| (400, e))?;
+            let result = shared
+                .audio
+                .lock()
+                .map_err(|_| "Audio Engine недоступен".to_string())
+                .and_then(|audio| audio.export_music_loop(container, format, body.bits));
+            match result {
+                Ok((bytes, meta)) => {
+                    let flac = container == crate::audio_service::AudioExportContainer::Flac;
+                    let filename = meta["filename"]
+                        .as_str()
+                        .unwrap_or(if flac { "tempo-layer.flac" } else { "tempo-layer.wav" })
                         .to_string();
                     let disposition = format!("attachment; filename=\"{filename}\"");
                     send_response(

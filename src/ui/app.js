@@ -350,6 +350,12 @@
     audioBusy: false,
     audioPollTimer: null,
     audioMessage: '',
+    // 0.2.13-beta.3: Tempo Reader / tempo-locked layer status
+    music: null,
+    musicBusy: false,
+    _musicRefreshing: false,
+    musicMessage: '',
+    musicMessageAt: 0,
     about: null,
     aboutLoading: false,
     aboutError: '',
@@ -7005,10 +7011,49 @@
             '</div>' +
           '</div>' +
           '<p class="hint audio-message" data-audio-out="message" role="status"></p>' +
+        '</div>' +
+        '<div class="card audio-card" id="music-tempo-card">' +
+          '<div class="card-head">' +
+            '<div>' +
+              '<div class="eyebrow">Tempo Reader · Tempo-locked</div>' +
+              '<h2 class="card-title">Темп, тональность и слой в темпе</h2>' +
+              '<p class="card-desc">Считывает темп (дробный BPM), фазу бита, тональность и грув из загруженного трека и собирает 4-тактовый слой в этом темпе. Анализ и рендер — офлайн, без сети.</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="audio-tempo-bar">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-music-analyze>Определить темп и ключ</button>' +
+            '<label>Стиль слоя<select class="select" data-music-style>' +
+              '<option value="auto">Авто по звучанию</option>' +
+              '<option value="racer">Racer · Synthwave</option>' +
+              '<option value="toon">Toon · Polka</option>' +
+              '<option value="kitchen">Kitchen · Disco-Funk</option>' +
+              '<option value="ocean">Ocean · Cinematic</option>' +
+            '</select></label>' +
+            '<label>Слои<select class="select" data-music-layers>' +
+              '<option value="accompaniment">Аккомпанемент (барабаны, бас, пэд, арп)</option>' +
+              '<option value="all">Все слои (+ лид, FX)</option>' +
+              '<option value="drums,bass,harmony">Барабаны, бас, пэд</option>' +
+              '<option value="drums,bass,harmony,arp,lead">Без FX</option>' +
+            '</select></label>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-music-prepare>Создать слой в темпе</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-music-export>Скачать WAV слоя</button>' +
+          '</div>' +
+          '<dl class="audio-meta audio-tempo-meta">' +
+            '<div><dt>Темп</dt><dd data-music-out="bpm">—</dd></div>' +
+            '<div><dt>Тональность</dt><dd data-music-out="key">—</dd></div>' +
+            '<div><dt>Уверенность</dt><dd data-music-out="conf">—</dd></div>' +
+            '<div><dt>Захват</dt><dd data-music-out="lock">—</dd></div>' +
+            '<div><dt>До доли / такта</dt><dd data-music-out="phase">—</dd></div>' +
+            '<div><dt>Грув</dt><dd data-music-out="groove">—</dd></div>' +
+            '<div><dt>Слой</dt><dd data-music-out="layer">—</dd></div>' +
+            '<div><dt>Длина лупа</dt><dd data-music-out="loop">—</dd></div>' +
+          '</dl>' +
+          '<p class="hint audio-message" data-music-out="message" role="status"></p>' +
         '</div>';
       host.dataset.ready = '1';
     }
     refreshAudioStatus(false);
+    refreshMusicStatus(true);
     startAudioPolling();
   }
 
@@ -7125,6 +7170,7 @@
     if (file) file.disabled = !!state.audioBusy;
     const refresh = host.querySelector('[data-audio-refresh]');
     if (refresh) refresh.disabled = !!state.audioBusy;
+    updateMusicControls();
   }
 
   async function refreshAudioStatus(silent) {
@@ -7137,6 +7183,153 @@
       if (!silent && !err.unauthorized) setAudioMessage(err.message || pmL('Audio Engine недоступен', 'Audio Engine is unavailable'));
     } finally {
       state._audioRefreshing = false;
+    }
+    if (state.screen === 'audio') refreshMusicStatus(true);
+  }
+
+  async function refreshMusicStatus(silent) {
+    if (state._musicRefreshing) return;
+    state._musicRefreshing = true;
+    try {
+      const data = await api('/api/music/status');
+      if (data && data.music) {
+        const prevSig = JSON.stringify(state.music);
+        state.music = data.music;
+        if (prevSig !== JSON.stringify(state.music) || !silent) updateMusicDom();
+        else updateMusicControls();
+      }
+    } catch (err) {
+      if (!silent && !err.unauthorized) setMusicMessage(err.message || pmL('Tempo Reader недоступен', 'Tempo Reader is unavailable'));
+    } finally {
+      state._musicRefreshing = false;
+    }
+  }
+
+  function setMusicMessage(text) {
+    state.musicMessage = text || '';
+    state.musicMessageAt = Date.now();
+    const el = document.querySelector('#music-tempo-card [data-music-out="message"]');
+    if (el) el.textContent = state.musicMessage;
+  }
+
+  function musicKeyName(reading) {
+    const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const key = reading && reading.key ? reading.key : null;
+    if (!key) return '—';
+    const tonic = Math.max(0, Math.min(11, parseInt(key.tonic, 10) || 0));
+    const mode = String(key.mode || 'major');
+    return names[tonic] + ' ' + (mode === 'minor' ? pmL('минор', 'minor') : pmL('мажор', 'major'));
+  }
+
+  function updateMusicControls() {
+    const host = $('#music-tempo-card');
+    if (!host) return;
+    const a = state.audio || {};
+    const loaded = !!a.loaded && !!(a.source && a.source.loaded);
+    const m = state.music || {};
+    const hasReading = !!m.reading;
+    const hasLayer = !!(m.layer && m.layer.loop_frames);
+    const busy = !!state.audioBusy || !!state.musicBusy;
+    const setDisabled = function (sel, disabled) {
+      host.querySelectorAll(sel).forEach(function (b) { b.disabled = !!disabled; });
+    };
+    setDisabled('[data-music-analyze]', busy || !loaded);
+    setDisabled('[data-music-prepare]', busy || !hasReading);
+    setDisabled('[data-music-export]', busy || !hasLayer);
+    host.querySelectorAll('select').forEach(function (s) { s.disabled = busy; });
+    const msg = state.musicMessage || (m.last_error ? String(m.last_error) : '');
+    const mel = host.querySelector('[data-music-out="message"]');
+    if (mel) mel.textContent = msg;
+  }
+
+  function updateMusicDom() {
+    const host = $('#music-tempo-card');
+    if (!host) return;
+    const m = state.music || {};
+    const r = m.reading || null;
+    const layer = m.layer || null;
+    const set = function (slot, text) {
+      const el = host.querySelector('[data-music-out="' + slot + '"]');
+      if (el) el.textContent = text;
+    };
+    if (r) {
+      const bpmVal = Number(r.bpm);
+      const rawVal = Number(r.bpm_raw);
+      set('bpm', (Number.isFinite(bpmVal) ? bpmVal.toFixed(2) : '—') + ' BPM' + (Number.isFinite(rawVal) && Math.abs(rawVal - bpmVal) > 0.05 ? pmL(' (сырой ', ' (raw ') + rawVal.toFixed(2) + ')' : ''));
+      set('key', musicKeyName(r));
+      set('conf', Math.round((Number(r.confidence) || 0) * 100) + '%');
+      const lockMap = { locked: pmL('захвачен', 'locked'), tracking: pmL('слежение', 'tracking'), unstable: pmL('нестабилен', 'unstable') };
+      set('lock', lockMap[String(r.lock || 'unstable')] || String(r.lock || '—'));
+      const nb = Number(r.next_beat_ms), nbar = Number(r.next_bar_ms);
+      set('phase', (Number.isFinite(nb) ? Math.round(nb) : '—') + ' / ' + (Number.isFinite(nbar) ? Math.round(nbar) : '—') + ' ' + pmL('мс', 'ms'));
+      const g = r.groove || {};
+      set('groove', pmL('свинг ', 'swing ') + (Number(g.swing) || 0.5).toFixed(2) + ' · ' + pmL('синкопа ', 'sync ') + Math.round((Number(g.syncopation) || 0) * 100) + '%');
+    } else {
+      ['bpm', 'key', 'conf', 'lock', 'phase', 'groove'].forEach(function (k) { set(k, '—'); });
+    }
+    if (layer) {
+      const layers = Array.isArray(layer.layers) ? layer.layers.map(function (l) { return l.role + ':' + l.notes; }).join(', ') : '';
+      set('layer', String(layer.style || '') + ' · ' + Number(layer.bpm || 0).toFixed(2) + ' BPM · ' + (layer.notes || 0) + pmL(' нот', ' notes') + (layers ? ' (' + layers + ')' : ''));
+      const sec = Number(layer.loop_seconds || (layer.audio && layer.audio.loop_seconds) || 0);
+      set('loop', sec.toFixed(2) + ' ' + pmL('с', 's') + ' · ' + (layer.loop_frames || 0) + pmL(' кадров', ' frames'));
+    } else {
+      set('layer', '—');
+      set('loop', '—');
+    }
+    updateMusicControls();
+  }
+
+  async function musicAction(path, body) {
+    if (state.musicBusy || state.audioBusy) return;
+    state.musicBusy = true;
+    setMusicMessage('');
+    updateMusicControls();
+    try {
+      const data = await api(path, { method: 'POST', body: body || {} });
+      if (data && data.music) state.music = data.music;
+      updateMusicDom();
+    } catch (err) {
+      if (!err.unauthorized) setMusicMessage(err.message || pmL('Операция Tempo Reader не выполнена', 'Tempo Reader operation failed'));
+    } finally {
+      state.musicBusy = false;
+      updateMusicDom();
+    }
+  }
+
+  async function downloadMusicLayer() {
+    const host = $('#music-tempo-card');
+    if (!host || state.musicBusy || state.audioBusy) return;
+    state.musicBusy = true;
+    setMusicMessage('');
+    updateMusicControls();
+    try {
+      const res = await fetch('/api/music/export', {
+        method: 'POST',
+        headers: { 'X-DSM-Token': state.token || '', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ container: 'wav', format: 'i16' }), cache: 'no-store', credentials: 'omit'
+      });
+      if (res.status === 401) { sessionExpired(); return; }
+      const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+      if (!res.ok || ctype.indexOf('audio/') !== 0) {
+        let msg = pmL('Ошибка экспорта (HTTP ', 'Export failed (HTTP ') + res.status + ')';
+        try { const data = await res.json(); if (data && data.error) msg = data.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      const cd = res.headers.get('Content-Disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const filename = match ? match[1] : 'tempo-layer.wav';
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = filename;
+      document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+      setMusicMessage(pmL('Сохранено: ', 'Saved: ') + filename + ' (' + blob.size + ' ' + pmL('байт', 'bytes') + ')');
+    } catch (err) {
+      setMusicMessage(err.message || pmL('Экспорт слоя не выполнен', 'Layer export failed'));
+    } finally {
+      state.musicBusy = false;
+      updateMusicControls();
     }
   }
 
@@ -7174,12 +7367,16 @@
         throw new Error((data && data.error) || (pmL('Ошибка загрузки (HTTP ', 'Load failed (HTTP ') + res.status + ')'));
       }
       if (data.audio) state.audio = data.audio;
+      state.music = null;
+      setMusicMessage('');
       updateAudioDom();
     } catch (err) {
       setAudioMessage(err.message || pmL('Не удалось загрузить аудио', 'Failed to load audio'));
     } finally {
       state.audioBusy = false;
       if (state.audio) updateAudioDom();
+      updateMusicControls();
+      refreshMusicStatus(true);
     }
   }
 
@@ -7232,8 +7429,19 @@
   function onAudioClick(e) {
     const host = $('#screen-audio');
     if (!host || !host.contains(e.target)) return;
-    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh]');
+    const act = e.target.closest('[data-audio-pick],[data-audio-play],[data-audio-pause],[data-audio-resume],[data-audio-stop],[data-audio-export],[data-audio-render],[data-audio-midi],[data-audio-refresh],[data-music-analyze],[data-music-prepare],[data-music-export]');
     if (!act) return;
+    if (act.hasAttribute('data-music-analyze')) { state.musicMessage = ''; musicAction('/api/music/analyze', {}); return; }
+    if (act.hasAttribute('data-music-prepare')) {
+      const styleSel = host.querySelector('[data-music-style]');
+      const layersSel = host.querySelector('[data-music-layers]');
+      const body = {};
+      if (styleSel && styleSel.value && styleSel.value !== 'auto') body.style = styleSel.value;
+      if (layersSel && layersSel.value) body.layers = [layersSel.value];
+      musicAction('/api/music/prepare', body);
+      return;
+    }
+    if (act.hasAttribute('data-music-export')) { downloadMusicLayer(); return; }
     if (act.hasAttribute('data-audio-pick')) { const input = host.querySelector('[data-audio-file]'); if (input) input.click(); return; }
     if (act.hasAttribute('data-audio-play')) { setAudioMessage(''); audioAction('/api/audio/play', {}); return; }
     if (act.hasAttribute('data-audio-pause')) { audioAction('/api/audio/pause', {}); return; }

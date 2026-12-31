@@ -382,7 +382,7 @@ fn profile(style: SongStyleId) -> Profile {
 // ---------------------------------------------------------------------------
 
 /// Input to the generator: a style, a seed and optional conditioning overrides.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SongBrief {
     /// Which style profile to use.
     pub style: SongStyleId,
@@ -416,6 +416,55 @@ impl SongBrief {
             energy: None,
             brightness: None,
             density: None,
+            bars: None,
+        }
+    }
+
+    /// Builds a brief conditioned on an external audio reading
+    /// ([`crate::tempo::TempoReading`]): style (explicit, card or heuristic),
+    /// octave-resolved BPM, key/root, mode, energy/brightness/density.
+    pub fn from_audio_analysis(
+        reading: &crate::tempo::TempoReading,
+        card: Option<&StyleCard>,
+        style: Option<SongStyleId>,
+        seed: u64,
+    ) -> Self {
+        let style = style
+            .or_else(|| card.map(suggest_style_for_card))
+            .unwrap_or_else(|| {
+                if reading.energy < 0.45 && reading.brightness < 0.64 {
+                    SongStyleId::Ocean
+                } else if reading.brightness > 0.72 && reading.energy > 0.5 {
+                    SongStyleId::Toon
+                } else if reading.energy > 0.68 {
+                    SongStyleId::Racer
+                } else {
+                    SongStyleId::Kitchen
+                }
+            });
+        let bpm_exact = crate::music::resolve_octave_bpm(
+            reading.bpm,
+            &reading.candidates,
+            crate::music::OctaveLock::Auto,
+        );
+        let bpm = (bpm_exact.round() as i32).clamp(40, 240) as u16;
+        let root_midi = (60 + reading.key.tonic % 12).clamp(36, 72);
+        let mode = reading.key.mode_hint.unwrap_or(match reading.key.mode {
+            crate::learn::StyleMode::Major => SongMode::Ionian,
+            crate::learn::StyleMode::Minor => SongMode::Aeolian,
+        });
+        let density = ((reading.onset_density / 6.0).clamp(0.0, 1.0) * 0.6
+            + reading.groove.density.clamp(0.0, 1.0) * 0.4)
+            .clamp(0.0, 1.0);
+        Self {
+            style,
+            seed,
+            bpm: Some(bpm),
+            root_midi: Some(root_midi),
+            mode: Some(mode),
+            energy: Some(reading.energy.clamp(0.0, 1.0)),
+            brightness: Some(reading.brightness.clamp(0.0, 1.0)),
+            density: Some(density),
             bars: None,
         }
     }
